@@ -32,6 +32,11 @@ jobs:
         with:
           name: Luminux-native-sources-${{ github.run_number }}
           path: build/sources/
+      - name: Cache verified Robolectric runtimes
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts', 'app/src/test/**/DesignReviewTest.kt') }}
       - name: Build and test the installer
         run: gradle --console=plain -PbuildNumber="$GITHUB_RUN_NUMBER" :app:assembleRelease :app:testDebugUnitTest :app:lintDebug
       - name: Save review screens
