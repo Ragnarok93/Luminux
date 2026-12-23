@@ -4,6 +4,8 @@ import androidx.activity.compose.setContent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Rule
 import org.junit.Test
@@ -43,18 +45,16 @@ class DesignReviewTest {
         ui.onNodeWithText("Open terminal").assertIsDisplayed()
         ui.onNodeWithText("Install LXQt").assertExists()
         ui.onNodeWithText("Start LXQt").assertExists()
-        // Drive the input field and its cursor animation with a bounded test clock.
-        ui.mainClock.autoAdvance=false
-        ui.onNodeWithText("Install packages").performClick()
-        ui.mainClock.advanceTimeBy(500)
+        // Use accessibility actions in the dialog's separate Android window.
+        ui.onNodeWithText("Install packages").performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
         ui.onNodeWithText("Your normal terminal stays in chroot.",substring=true).assertExists()
         ui.onNodeWithText("Continue").assertIsNotEnabled()
-        ui.onNode(hasSetTextAction()).performTextInput("nano git")
-        ui.mainClock.advanceTimeBy(500)
+        ui.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.SetText) {
+            it(AnnotatedString("nano git"))
+        }
         ui.onNodeWithText("Continue").assertIsEnabled()
-        ui.onNodeWithText("Back").performClick()
-        ui.mainClock.advanceTimeBy(500)
-        ui.mainClock.autoAdvance=true
+        ui.onNodeWithText("Back").performSemanticsAction(SemanticsActions.OnClick)
         ui.onNodeWithText("Open terminal").assertIsDisplayed()
     }
 
