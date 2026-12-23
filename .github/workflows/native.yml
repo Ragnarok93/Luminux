@@ -97,16 +97,11 @@ jobs:
           touch "$stage/stop"
           wait "$worker"
           test -f "$stage/packages.ready"
-          ls -l /tmp/lx/var/cache/apk/
-          if ! "${guest[@]}" -0 /bin/sh -ec 'apk --no-network search -x nano | grep "^nano-"'; then
-            echo 'Cache lookup failed. Inspect the expected filenames using a separate temporary cache.'
-            mkdir /tmp/lx/tmp/expected
-            cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
-            "${guest[@]}" -0 /bin/sh -ec 'apk --cache-dir /tmp/expected update; ls -l /tmp/expected; cat /etc/apk/config || true'
-            echo "cache not accessible" > "$stage/cache-error"
-          fi
-          echo 'Verified LXQt installation with guest downloads disabled'
-          cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
+          "${guest[@]}" -0 /bin/sh -ec '
+            apk --no-network search -x nano | grep "^nano-"
+            apk --no-network policy lxqt-panel | grep -F "v3.24/community"
+          '
+          echo 'Verified both stock indexes and LXQt installation with guest downloads disabled'
           # A second setup must resolve the installed world without downloading it again.
           rm -f "$stage/packages.ready" "$stage/packages.request" "$stage/progress"
           "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh)
@@ -115,9 +110,10 @@ jobs:
           # A corrupt signed index must abort before any package changes.
           printf bad > "$stage/main/aarch64/APKINDEX.tar.gz"
           if "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh)
-          apk update"; then echo "Accepted invalid package index"; exit 1; fi
+          apk update"; then echo "Accepted invalid package index"; exit 1; else test "$?" = 2; fi
+          "${guest[@]}" -0 /bin/sh -ec 'apk --no-network search -x nano | grep "^nano-"'
           echo "Verified corrupt index rejection"
-          test ! -f "$stage/cache-error"
+          cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
           trap - EXIT
           rm -rf "$stage"
           for icd in adreno xclipse; do

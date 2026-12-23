@@ -34,12 +34,25 @@ if [ "$(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' /etc/apk/repositories)" = "$s
     touch /tmp/index.request
     wait_for_files index
     printf '/tmp/main\n/tmp/community\n' > /tmp/repositories
-    local_apk update
-    # apk-tools 3 uses the first eight hex digits of the full index URL's SHA-256.
-    # Publish only after apk has verified both signatures.
+    # apk 3.0.9 can return success for a partial local repository set.
+    # Require a signed release record for each source before touching the cache.
+    local_apk --no-progress update > /tmp/index-report
+    cat /tmp/index-report
+    for repo in main community; do
+        if ! grep -Eq "^v3[.]24[^ ]* \\[/tmp/$repo\\]$" /tmp/index-report; then
+            echo "Alpine could not verify the $repo index. Retry the download." >&2
+            exit 2
+        fi
+    done
+    # Exact cache keys emitted by the pinned 3.24.4 aarch64 image for the two
+    # stock URLs above. ARM CI checks offline lookup against both repositories.
     save_index() {
         repo=$1
-        key=$(printf '%s/%s/aarch64/APKINDEX.tar.gz' "$base" "$repo" | sha256sum | cut -c1-8)
+        case "$repo" in
+            main) key=5773bea6 ;;
+            community) key=3cace40b ;;
+            *) return 1 ;;
+        esac
         dest=/var/cache/apk/APKINDEX.$key.tar.gz
         tmp=$(mktemp /var/cache/apk/.luminux.XXXXXX) || return 1
         if cp "/tmp/$repo/aarch64/APKINDEX.tar.gz" "$tmp" && mv -f "$tmp" "$dest"; then return 0; fi
