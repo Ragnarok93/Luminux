@@ -27,7 +27,7 @@ s.sendall(bytes([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]))
 s.sendall(struct.pack(">BBHi",2,0,1,0))
 # Send real key events to the focused guest terminal and verify persistent guest writes.
 root = Path(sys.argv[2])
-for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid\ncat runuid\n":
+for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid\ncat runuid\nprintenv VK_DRIVER_FILES > /tmp/chosen-vk\n":
     for pressed in (1,0):
         s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
 time.sleep(3)
@@ -57,6 +57,12 @@ assert reason in ("disabled", "no-node")
 if sys.argv[3]=="1000":
     assert (tmp/"graphics").read_text().splitlines()[2]=="/tmp/Xvnc", "bundled server did not run"
 assert "llvmpipe" in renderer.lower() or "softpipe" in renderer.lower()
+vk_status, vk_name = (tmp/"graphics").read_text().splitlines()[3:5]
+assert vk_status == ("software-driver" if sys.argv[3]=="1000" else "software-disabled"), vk_status
+assert "llvmpipe" in vk_name.lower(), vk_name
+icd=(tmp/"chosen-vk").read_text().strip()
+assert icd.startswith("/usr/share/vulkan/icd.d/lvp") and icd.endswith(".json"), icd
+print("Verified Vulkan X11 presentation with",vk_name,icd)
 assert stat.S_ISFIFO((tmp/"audio.pcm").stat().st_mode)
 samples = [round(12000*math.sin(2*math.pi*i/48)) for i in range(24000)]
 with wave.open(str(tmp/"test.wav"),"wb") as wav:
@@ -76,3 +82,11 @@ while time.monotonic()<deadline and active<12000:
 os.close(fd)
 assert active>=12000, f"Insufficient stereo audio: {active}"
 print("Verified 48 kHz stereo PCM frames:",active)
+import subprocess
+assert stat.S_ISFIFO((tmp/"test-vulkan").stat().st_mode)
+tester=os.open(tmp/"test-vulkan",os.O_WRONLY|os.O_NONBLOCK)
+os.write(tester,b"draw\n")
+os.close(tester)
+time.sleep(2)
+assert subprocess.run(["pgrep","-x","vkcube"]).returncode==0
+print("Session details launched the Vulkan cube")

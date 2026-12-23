@@ -38,6 +38,27 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
     return GraphicsReport(name.ifBlank { "Unknown renderer" },detail,hardware)
 }
 
+internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
+    val lines=raw.lineSequence().drop(3).take(2).toList()
+    val result=lines.firstOrNull()
+    val selected=lines.getOrNull(1).orEmpty().filter { it in ' '..'~' }.take(150).trim()
+    val name=selected.substringBeforeLast(", type: ").trim()
+    val type=selected.substringAfterLast(", type: ","").lowercase()
+    val cpu=listOf("llvmpipe","lavapipe","softpipe","swrast","swiftshader","software").any { name.contains(it,true) }
+    val hardware=requested && result in setOf("adreno","xclipse") && name.isNotEmpty() && !cpu &&
+        type in setOf("integratedgpu","discretegpu")
+    val detail=when {
+        hardware && result=="adreno" -> "Turnip · KGSL · X11 presentation verified"
+        hardware -> "RADV Xclipse · X11 presentation verified"
+        result=="missing" || result==null -> "Run Install LXQt to add Vulkan tools and drivers."
+        result=="software-disabled" && cpu -> "Lavapipe · Software rendering selected"
+        result=="software-no-node" && cpu -> "Lavapipe · No compatible GPU device available"
+        result=="software-driver" && cpu -> "Lavapipe · The hardware driver could not present frames"
+        else -> "Vulkan presentation unverified. Check the session log."
+    }
+    return GraphicsReport(name.ifBlank { "Unavailable" },detail,hardware)
+}
+
 internal fun stereoChime():ByteArray {
     val rate=48000
     val samples=rate/2
@@ -61,6 +82,12 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     var graphics by mutableStateOf<GraphicsReport?>(null)
         private set
+    var vulkan by mutableStateOf<GraphicsReport?>(null)
+        private set
+    var demoReady by mutableStateOf(false)
+        private set
+    var demoError by mutableStateOf(false)
+        private set
     var audioState by mutableStateOf(if(audioEnabled) "Waiting for PulseAudio" else "Disabled")
         private set
     var muted by mutableStateOf(false)
@@ -68,16 +95,26 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         private set
     var testError by mutableStateOf(false)
         private set
+    fun playCube() {
+        if(!demoReady) return
+        demoReady=false
+        scope.launch {
+            demoError=runCatching { signal("test-vulkan","draw\n") }.isFailure
+            delay(if(demoError) 1200L else 12000L)
+            demoReady=true
+        }
+    }
+    private fun signal(name:String,request:String) {
+        val fd=Os.open(File(dir,name).path,O_WRONLY or O_NOFOLLOW or O_NONBLOCK or closeOnExecFlag,0)
+        try {
+            require(S_ISFIFO(Os.fstat(fd).st_mode))
+            check(Os.write(fd,request.toByteArray(),0,request.length)==request.length)
+        } finally { Os.close(fd) }
+    }
     fun playTest() {
         if(!ready || muted) return
         scope.launch {
-            testError=runCatching {
-                val fd=Os.open(File(dir,"test-audio").path,O_WRONLY or O_NOFOLLOW or O_NONBLOCK or closeOnExecFlag,0)
-                try {
-                    require(S_ISFIFO(Os.fstat(fd).st_mode))
-                    check(Os.write(fd,"play\n".toByteArray(),0,5)==5)
-                } finally { Os.close(fd) }
-            }.isFailure
+            testError=runCatching { signal("test-audio","play\n") }.isFailure
         }
     }
     private val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -96,8 +133,10 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     String(bytes,0,n,Charsets.US_ASCII)
                 } finally { Os.close(fd) }
                 graphics=graphicsReport(raw,gpu)
+                vulkan=vulkanReport(raw,gpu)
+                demoReady=File(dir,"test-vulkan").exists()
             } catch(e:Exception) {
-                if(isActive) graphics=graphicsReport("",gpu)
+                if(isActive) { graphics=graphicsReport("",gpu);vulkan=vulkanReport("",gpu) }
             }
         }
         if(audioEnabled) scope.launch {

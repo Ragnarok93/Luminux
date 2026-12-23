@@ -23,6 +23,8 @@ subprocess.run(["sudo","chown","-R","11001:11001",tmp],check=True)
 cmd = ["sudo",helper,"desktop",root,token]
 assert subprocess.run(cmd+["127"],timeout=10).returncode == 125
 assert subprocess.run(cmd+["/dev/dri/card0"],timeout=10).returncode == 125
+assert subprocess.run(cmd+["kgsl-3d0"],timeout=10).returncode == 125
+assert subprocess.run(cmd+["kgsl","128"],timeout=10).returncode == 125
 assert subprocess.run(cmd,timeout=10).returncode == 125, "started without an app lock"
 assert subprocess.run([helper,"desktop",root,token]).returncode == 125
 fcntl.lockf(lease,fcntl.LOCK_EX,1)

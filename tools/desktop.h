@@ -55,20 +55,22 @@ static void fd_path(int fd, char buf[64]) {
     snprintf(buf,64,"/proc/self/fd/%d",fd);
 }
 
-// Only an explicitly selected DRM render device. Preserve existing permissions.
+// Only an explicitly selected DRM render node or KGSL device. Preserve existing permissions.
 // Missing driver support or a denied bind leaves the software desktop available.
 static void render_device(const char *name) {
     char path[64], source[64];
-    snprintf(path,sizeof(path),"/dev/dri/%s",name);
+    int kgsl = !strcmp(name,"kgsl-3d0");
+    const char *prefix = kgsl ? "" : "dri/";
+    snprintf(path,sizeof(path),"/dev/%s%s",prefix,name);
     int fd=open(path,O_PATH|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0) return;
     struct stat st;
-    if (fstat(fd,&st) || !S_ISCHR(st.st_mode) || mkdir("dri",0755)) { close(fd); return; }
+    if (fstat(fd,&st) || !S_ISCHR(st.st_mode) || (!kgsl && mkdir("dri",0755))) { close(fd); return; }
     fd_path(fd,source);
-    snprintf(path,sizeof(path),"dri/%s",name);
+    snprintf(path,sizeof(path),"%s%s",prefix,name);
     int target=open(path,O_CREAT|O_EXCL|O_CLOEXEC|O_WRONLY,0600);
     if (target>=0) {
-        if (mount(source,path,NULL,MS_BIND,NULL)) perror("DRM unavailable");
+        if (mount(source,path,NULL,MS_BIND,NULL)) perror("GPU unavailable");
         close(target);
     }
     close(fd);

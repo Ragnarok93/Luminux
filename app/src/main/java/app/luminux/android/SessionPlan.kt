@@ -23,13 +23,42 @@ enum class Resolution(val width:Int,val height:Int) {
 data class LaunchOptions(val mode:Mode,val resolution:Resolution=Resolution.HD,
                          val audio:Boolean=true,val gpu:Boolean=false)
 
-enum class RenderNode(val number:Int) {
-    FIRST(128), SECOND(129);
-    val path get()="/dev/dri/renderD$number"
+enum class RenderNode(val token:String) {
+    FIRST("128"), SECOND("129"), KGSL("kgsl");
+    val path get()=if(this==KGSL) "/dev/kgsl-3d0" else "/dev/dri/renderD$token"
 }
 
 internal fun chooseNode(enabled:Boolean, accessible:(RenderNode)->Boolean):RenderNode? =
-    if(enabled) RenderNode.entries.firstOrNull(accessible) else null
+    if(enabled) listOf(RenderNode.FIRST,RenderNode.SECOND).firstOrNull(accessible) else null
+
+internal fun guestDevice(enabled:Boolean,family:Family?,accessible:(RenderNode)->Boolean):RenderNode? {
+    if(!enabled) return null
+    if(family!=Family.XCLIPSE && accessible(RenderNode.KGSL)) return RenderNode.KGSL
+    return chooseNode(true,accessible)
+}
+
+internal fun guestIcd(node:RenderNode?,family:Family?):String = when {
+    node==null -> "none"
+    node==RenderNode.KGSL -> "adreno"
+    family==Family.XCLIPSE -> "xclipse"
+    else -> "none"
+}
+
+private fun stageIcd(context:Context,dir:File,choice:String) {
+    require(choice=="adreno" || choice=="xclipse")
+    val library=File(dir,"guest-vk.so")
+    val config=File(dir,"guest-vk.json")
+    try {
+        context.assets.open("guest/$choice.so").use { input ->
+            library.outputStream().use { input.copyTo(it) }
+        }
+        check(library.setReadOnly())
+        config.writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/tmp/guest-vk.so","api_version":"1.4.0"}}""")
+    } catch(_:Exception) {
+        config.delete()
+        library.delete()
+    }
+}
 
 private fun openable(node:RenderNode):Boolean = runCatching {
     val fd=android.system.Os.open(node.path, android.system.OsConstants.O_RDWR or
@@ -116,7 +145,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val desktop=task==Task.DESKTOP
     val audio=desktop && options?.audio!=false
     val gpu=desktop && options?.gpu==true
-    val node=chooseNode(gpu,::openable)
+    val family=if(gpu) hardwareFamily(rendererName()) else null
+    val node=guestDevice(gpu,family,::openable)
+    val icd=guestIcd(node,family)
     val alpine=item.digest==images.first().sha
     if(!shell) require(images.any {it.sha==item.digest}) { "Use the terminal for this custom image." }
     if(task==Task.SETUP || desktop) require(alpine)
@@ -140,7 +171,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
         Task.DESKTOP -> {
             check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            "geometry=${resolution.geometry}\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            "geometry=${resolution.geometry}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -149,6 +180,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
     if(gpu && tmp!=null) {
+        if(icd!="none") stageIcd(context,tmp,icd)
         val server=File(tmp,"Xvnc")
         runCatching {
             context.assets.open("guest/Xvnc").use { source ->

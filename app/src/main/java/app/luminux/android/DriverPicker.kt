@@ -108,7 +108,7 @@ internal fun DriverPicker(id:String,desktop:Boolean,select:(String)->Unit) {
         title={Text("Graphics driver")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
             detected?.let { Text(it,style=MaterialTheme.typography.labelLarge,color=colors.primary) }
-            Text(if(desktop) "Applies to this desktop’s next launch. Linux OpenGL uses its own driver."
+            Text(if(desktop) "Select the Android display driver for the next launch. Turn on Try GPU acceleration at startup to test native Linux Vulkan and OpenGL separately."
                 else "This system has terminal access only. Your choice is saved for future desktop sessions.")
             Column(Modifier.selectableGroup(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 drivers.forEach { driver ->

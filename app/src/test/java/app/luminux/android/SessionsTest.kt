@@ -45,6 +45,32 @@ class SessionsTest {
         assertThrows(IllegalArgumentException::class.java){runtime.chroot(temp.root,"shell",node=RenderNode.FIRST)}
     }
 
+    @Test fun selectLinuxVulkanByAccessibleDevice() {
+        assertNull(guestDevice(false,Family.ADRENO){error("no probe")})
+        assertNull(guestDevice(true,Family.XCLIPSE){it==RenderNode.KGSL})
+        assertEquals(RenderNode.KGSL,guestDevice(true,Family.ADRENO){true})
+        assertEquals(RenderNode.FIRST,guestDevice(true,Family.XCLIPSE){true})
+        assertEquals("none",guestIcd(null,Family.ADRENO))
+        assertEquals("adreno",guestIcd(RenderNode.KGSL,Family.ADRENO))
+        assertEquals("xclipse",guestIcd(RenderNode.SECOND,Family.XCLIPSE))
+        assertEquals("none",guestIcd(RenderNode.FIRST,null))
+        val args=GuestRuntime(File("/lib"),temp.root).chroot(temp.root,"desktop",java.util.UUID.randomUUID(),RenderNode.KGSL)
+        assertTrue(args.last().endsWith(" kgsl"))
+    }
+
+    @Test fun guestVulkanRequiresItsOwnPresentationResult() {
+        val base="no-node\nllvmpipe\nXvnc\n"
+        val radv=base+"xclipse\nAMD Radeon Graphics (RADV MAGELLAN), type: IntegratedGpu"
+        assertTrue(vulkanReport(radv,true).hardware)
+        assertFalse(graphicsReport(radv,true).hardware)
+        assertFalse(vulkanReport(radv,false).hardware)
+        assertTrue(vulkanReport(base+"adreno\nTurnip Adreno 650, type: IntegratedGpu",true).hardware)
+        assertFalse(vulkanReport(base+"adreno\nllvmpipe, type: IntegratedGpu",true).hardware)
+        assertFalse(vulkanReport(base+"xclipse\nUnknown, type: Cpu",true).hardware)
+        assertFalse(vulkanReport(base+"software-driver\nllvmpipe (LLVM), type: Cpu",true).hardware)
+        assertEquals("Unavailable",vulkanReport("",true).renderer)
+    }
+
     @Test fun desktopRuntimeIsExplicit() {
         val rootless=Installed(temp.root,"Alpine",Mode.PROOT,0,images.first().sha)
         val rooted=rootless.copy(mode=Mode.CHROOT)

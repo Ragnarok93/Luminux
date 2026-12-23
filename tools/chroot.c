@@ -32,6 +32,7 @@ int main(int argc, char **argv) {
     if (desktop && argc==5) {
         if (strcmp(argv[4],"128")==0) render="renderD128";
         else if (strcmp(argv[4],"129")==0) render="renderD129";
+        else if (strcmp(argv[4],"kgsl")==0) render="kgsl-3d0";
         else return 125;
     } else if (argc != (desktop ? 4 : 3)) return 125;
     int probe = !strcmp(argv[1], "probe");

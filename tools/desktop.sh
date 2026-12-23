@@ -100,7 +100,66 @@ if [ -z "$node" ]; then
   fi
   probe_gl
 fi
-printf '%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" > /tmp/graphics.tmp
+# A driver must create a device, draw and present through this exact X server.
+# Select only a session-private Linux ICD, never a Bionic library from an Android ZIP.
+vk_status=missing
+vk_device=
+vk_choice=${vk_choice:-none}
+unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
+probe_vk() {
+  export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1"
+  if ! timeout -k 2 12 vkcube --wsi xcb --width 128 --height 128 --c 4 --suppress_popups > /tmp/cube.log 2>&1; then
+    head -c 1024 /tmp/cube.log
+    return 1
+  fi
+  vk_device=$(sed -n 's/^Selected GPU [0-9]*: //p' /tmp/cube.log | head -n1 | cut -c1-150)
+  [ -n "$vk_device" ]
+}
+if command -v vkcube >/dev/null; then
+  vk_status=disabled
+  if [ "$gpu" = auto ]; then
+    vk_status=no-node
+    case "$vk_choice" in
+      adreno|xclipse)
+        vk_status=driver
+        if [ -s /tmp/guest-vk.json ] && [ -s /tmp/guest-vk.so ]; then
+          # GPU rendering with X11 image copies works even when GLX fell back.
+          export MESA_VK_WSI_DEBUG=sw
+          if probe_vk /tmp/guest-vk.json &&
+              echo "$vk_device" | grep -Eqi 'type: .*(integrated|discrete)' &&
+              ! echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|softpipe|swiftshader|software'; then
+            vk_status=$vk_choice
+          fi
+        fi
+        ;;
+      none) ;;
+      *) exit 64 ;;
+    esac
+  fi
+  if [ "$vk_status" != adreno ] && [ "$vk_status" != xclipse ]; then
+    unset MESA_VK_WSI_DEBUG
+    vk_device=
+    # Restrict discovery to Lavapipe even if other ICDs were installed by the user.
+    set -- /usr/share/vulkan/icd.d/lvp*.json
+    if [ -f "$1" ] && probe_vk "$1" && echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|type: .*cpu'; then
+      vk_status=software-$vk_status
+    else
+      vk_status=unavailable
+      vk_device=
+      unset VK_DRIVER_FILES VK_ICD_FILENAMES
+    fi
+  fi
+fi
+if [ -n "$vk_device" ] && mkfifo /tmp/test-vulkan; then
+  (while true; do
+    if read -r request < /tmp/test-vulkan && [ "$request" = draw ]; then
+      # One demo at a time. A slow or disconnected viewer cannot leave it running.
+      timeout -k 2 10 vkcube --wsi xcb --width 400 --height 400 --suppress_popups || true
+    fi
+  done) &
+fi
+echo "Luminux Vulkan: $vk_status $vk_device"
+printf '%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" > /tmp/graphics.tmp
 mv /tmp/graphics.tmp /tmp/graphics
 echo "Luminux renderer: $reason $renderer"
 

@@ -2,16 +2,18 @@ name: Luminux Android
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml', '.github/workflows/android.yml']
+    paths-ignore: ['**.md', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml']
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  vulkan:
+    uses: ./.github/workflows/vulkan.yml
   display:
     uses: ./.github/workflows/xvnc.yml
   preview:
-    needs: display
+    needs: [display, vulkan]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -22,6 +24,17 @@ jobs:
         with:
           name: Alpine-Xvnc
           path: app/src/main/assets/guest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Alpine-adreno
+          path: app/src/main/assets/guest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Alpine-xclipse
+          path: app/src/main/assets/guest
+      - name: Verify Linux Vulkan drivers
+        working-directory: app/src/main/assets/guest
+        run: sha256sum -c adreno.sha256 xclipse.sha256
       - name: Verify display server
         working-directory: app/src/main/assets/guest
         run: sha256sum -c Xvnc.sha256
@@ -64,6 +77,9 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
+          for icd in adreno xclipse; do
+            unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
+          done
           for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libhook_impl.so libmain_hook.so; do
             unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
           done
@@ -90,7 +106,7 @@ jobs:
           keytool -certreq -alias luminux -keystore "$store" -storepass:env STORE_PASS | openssl req -verify -noout
           echo "Verified Luminux certificate $actual"
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          apk="Luminux-0.6.$GITHUB_RUN_NUMBER-alpha.apk"
+          apk="Luminux-0.7.$GITHUB_RUN_NUMBER-alpha.apk"
           "$tools/apksigner" sign --ks "$store" --ks-key-alias luminux --ks-pass env:STORE_PASS \
             --key-pass env:STORE_PASS --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset STORE_PASS
@@ -103,7 +119,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Luminux-0.6.${{ github.run_number }}-alpha
+          name: Luminux-0.7.${{ github.run_number }}-alpha
           path: |
             Luminux-*.apk
             Luminux-*.apk.sha256

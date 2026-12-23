@@ -26,7 +26,7 @@ internal class GuestRuntime(private val libs: File, private val temp: File) {
         require(if(display==null) action in setOf("probe","check","shell") else action=="desktop")
         val safe = Regex("[a-zA-Z0-9/_.=+~-]+")
         require(listOf(helper.path,root.path).all { safe.matches(it) && ".." !in it })
-        val token = display?.let { " $it" }.orEmpty() + node?.let { " ${it.number}" }.orEmpty()
+        val token = display?.let { " $it" }.orEmpty() + node?.let { " ${it.token}" }.orEmpty()
         return listOf("su","-c","exec '${helper.path}' $action '${root.path}'$token")
     }
 

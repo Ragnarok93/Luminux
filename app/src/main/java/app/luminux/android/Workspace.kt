@@ -102,8 +102,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    if(gpu) Text("Shares one accessible DRM render node with this session. Linux will use software if its driver cannot accelerate OpenGL.",style=MaterialTheme.typography.bodyMedium)
-                    Text("Upgrading an existing desktop? Run Install LXQt once to add sound and graphics tools.",style=MaterialTheme.typography.bodyMedium)
+                    if(gpu) Text("Shares one accessible GPU device with Linux. Luminux tests Turnip on Adreno or RADV on Xclipse. Vulkan and OpenGL can fall back to software separately.",style=MaterialTheme.typography.bodyMedium)
+                    Text("Upgrading an existing desktop? Run Install LXQt once to add Vulkan tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                     if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
@@ -125,7 +125,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         })
                     if(names.isNotEmpty()&&!valid) Text("Enter up to 20 package names separated by spaces.",color=colors.error)
                 }
-                if(selected==Task.SETUP) Text("Installs or updates LXQt, TigerVNC, PulseAudio and Mesa. Allow at least 1 GiB free.")
+                if(selected==Task.SETUP) Text("Installs or updates LXQt, TigerVNC, PulseAudio, Mesa and Vulkan tools. Allow at least 1 GiB free.")
             } else {
                 Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
                 DriverPicker(driver,alpine){
@@ -214,6 +214,15 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
             Text("Android display",style=MaterialTheme.typography.titleMedium)
             Text(link?.presentation ?: "Waiting for display…")
             link?.monitor?.let { Text("Monitor · $it") }
+            HorizontalDivider()
+            Text("Linux Vulkan",style=MaterialTheme.typography.titleMedium)
+            val vk=media.vulkan
+            Text(vk?.renderer ?: "Checking Vulkan presentation…")
+            if(vk!=null) Text(vk.detail,style=MaterialTheme.typography.bodyMedium)
+            if(vk!=null && vk.renderer!="Unavailable") {
+                OutlinedButton({media.playCube();dismiss()},enabled=media.demoReady){Text("Show Vulkan cube")}
+                if(media.demoError) Text("Demo unavailable. Check the session log.")
+            }
             HorizontalDivider()
             Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
             Text(gl?.renderer ?: "Checking the guest renderer…")

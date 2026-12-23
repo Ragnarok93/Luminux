@@ -6,10 +6,12 @@ on:
 permissions:
   contents: read
 jobs:
+  vulkan:
+    uses: ./.github/workflows/vulkan.yml
   display:
     uses: ./.github/workflows/xvnc.yml
   arm64:
-    needs: display
+    needs: [display, vulkan]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -20,6 +22,17 @@ jobs:
         with:
           name: Alpine-Xvnc
           path: guest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Alpine-adreno
+          path: guest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Alpine-xclipse
+          path: guest
+      - name: Verify Linux Vulkan drivers
+        working-directory: guest
+        run: sha256sum -c adreno.sha256 xclipse.sha256
       - name: Verify display server
         working-directory: guest
         run: sha256sum -c Xvnc.sha256
@@ -72,7 +85,16 @@ jobs:
           export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
           guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts)
           "${guest[@]}" -0 /bin/sh -ec "$(cat tools/provision.sh)"
-          gpu=auto "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
+          for icd in adreno xclipse; do
+            cp "guest/$icd.so" "$display/"
+            "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /usr/bin/ldd "/tmp/$icd.so" > "$RUNNER_TEMP/$icd.ldd" 2>&1 || { cat "$RUNNER_TEMP/$icd.ldd"; exit 1; }
+            cat "$RUNNER_TEMP/$icd.ldd"
+            if grep -E 'not found|Error loading|Error relocating' "$RUNNER_TEMP/$icd.ldd"; then exit 1; fi
+          done
+          # Exercise a real ICD without a matching device and require a working software fallback.
+          cp "$display/xclipse.so" "$display/guest-vk.so"
+          echo '{"file_format_version":"1.0.0","ICD":{"library_path":"/tmp/guest-vk.so","api_version":"1.4.0"}}' > "$display/guest-vk.json"
+          gpu=auto vk_choice=xclipse "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
           desktop=$!
           trap 'kill -QUIT "$desktop" || true' EXIT
           for i in {1..40}; do

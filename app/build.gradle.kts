@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = providers.gradleProperty("buildNumber").get().toInt()
-        versionName = "0.6." + versionCode + "-alpha"
+        versionName = "0.7." + versionCode + "-alpha"
     }
     packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/lib*.so" } }
     sourceSets.getByName("main") {
