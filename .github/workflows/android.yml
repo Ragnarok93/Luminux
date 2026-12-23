@@ -1,0 +1,76 @@
+name: Luminux Android
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+      - name: Build and test the design preview
+        run: gradle --console=plain -PbuildNumber="$GITHUB_RUN_NUMBER" :app:assembleRelease :app:testDebugUnitTest :app:lintDebug
+      - name: Save review screens
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Luminux-review-${{ github.run_number }}
+          path: |
+            app/build/review/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: warn
+      - name: Stop Gradle before signing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: gradle --stop
+      - name: Sign and verify the release APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          STORE_DATA: ${{ secrets.LUMINUX_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.LUMINUX_SIGNING_PASSWORD }}
+          PIN: '1f543e778022697014f2fcb9400f9d24c32af4bf46b489b071a817fa4ce12478'
+        run: |
+          set -euo pipefail
+          umask 077
+          store="$RUNNER_TEMP/luminux.p12"
+          trap 'rm -f "$store"' EXIT
+          : "${STORE_DATA:?Missing LUMINUX_KEYSTORE_B64}"
+          : "${STORE_PASS:?Missing LUMINUX_SIGNING_PASSWORD}"
+          printf '%s' "$STORE_DATA" | tr -d '[:space:]' | base64 --decode > "$store"
+          unset STORE_DATA
+          actual=$(keytool -exportcert -alias luminux -storetype PKCS12 -keystore "$store" -storepass:env STORE_PASS | sha256sum | cut -d ' ' -f1)
+          [[ "$actual" == "$PIN" ]] || { echo "::error::Unexpected signing certificate"; exit 1; }
+          keytool -certreq -alias luminux -keystore "$store" -storepass:env STORE_PASS | openssl req -verify -noout
+          echo "Verified Luminux certificate $actual"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="Luminux-0.1.$GITHUB_RUN_NUMBER-preview.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias luminux --ks-pass env:STORE_PASS \
+            --key-pass env:STORE_PASS --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
+          unset STORE_PASS
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signer.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $PIN" "$RUNNER_TEMP/signer.txt"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='app.luminux.android' versionCode='$GITHUB_RUN_NUMBER'" "$RUNNER_TEMP/badging"
+          sha256sum "$apk" > "$apk.sha256"
+      - name: Publish verified APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Luminux-0.1.${{ github.run_number }}-preview
+          path: |
+            Luminux-*.apk
+            Luminux-*.apk.sha256
+          if-no-files-found: error

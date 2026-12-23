@@ -1,0 +1,64 @@
+package app.luminux.android
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h892dp-xhdpi")
+class DesignReviewTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    private fun screen(name: String) {
+        ui.waitForIdle()
+        ui.runOnIdle {
+            val view = ui.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            val dir = File("build/review").apply { mkdirs() }
+            File(dir, "$name.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            bitmap.recycle()
+        }
+    }
+
+    @Test fun previewFlow() {
+        ui.onNodeWithText("CutefishOS").assertIsDisplayed()
+        screen("01-desktops")
+        ui.onNodeWithText("Add desktop").performClick()
+        ui.onNodeWithText("Fedora").assertIsDisplayed()
+        screen("02-catalog")
+        ui.onNodeWithText("Ubuntu").performClick()
+        ui.onNodeWithText("PRoot").assertIsSelected()
+        ui.onNodeWithText("chroot").performClick().assertIsSelected()
+        ui.onNodeWithText("microSD").performClick().assertIsSelected()
+        screen("03-setup")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithText("Settings").performClick()
+        ui.onNodeWithText("Dark").performClick()
+        ui.onNodeWithText("16").performScrollTo().performClick()
+        ui.onNodeWithText("16 GB").assertExists()
+        screen("04-settings-dark")
+        ui.onNodeWithText("Desktops").performClick()
+        screen("05-desktops-dark")
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun docked() {
+        ui.onNodeWithText("Add desktop").assertIsDisplayed()
+        screen("06-docked")
+        ui.onNodeWithText("Debian").performClick()
+        ui.onNodeWithText("chroot").assertIsSelected()
+        screen("07-docked-setup")
+    }
+}

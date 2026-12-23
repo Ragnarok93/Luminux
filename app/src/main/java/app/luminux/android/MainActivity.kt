@@ -1,0 +1,156 @@
+package app.luminux.android
+
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent { Luminux() }
+    }
+}
+
+private val destinations = listOf(
+    "Desktops" to Icons.Rounded.DesktopWindows,
+    "Catalog" to Icons.Rounded.Widgets,
+    "Settings" to Icons.Rounded.Settings
+)
+private val day = lightColorScheme(
+    primary = Color(0xFF6145C9), onPrimary = Color.White,
+    primaryContainer = Color(0xFFE9E1FF), onPrimaryContainer = Color(0xFF382484),
+    secondaryContainer = Color(0xFFE7DFFF), onSecondaryContainer = Color(0xFF412C99),
+    background = Color(0xFFF6F5FA), surface = Color.White,
+    surfaceContainer = Color(0xFFF0EEF7), surfaceContainerLow = Color.White,
+    surfaceContainerHigh = Color(0xFFECEAF4), onSurface = Color(0xFF1D1B29),
+    onSurfaceVariant = Color(0xFF615E71), outlineVariant = Color(0xFFE5E2EC)
+)
+private val night = darkColorScheme(
+    primary = Color(0xFFC9B8FF), onPrimary = Color(0xFF311A77),
+    primaryContainer = Color(0xFF432D86), onPrimaryContainer = Color(0xFFE9DFFF),
+    secondaryContainer = Color(0xFF4A3880), onSecondaryContainer = Color(0xFFF2EFFF),
+    background = Color(0xFF111016), surface = Color(0xFF1F1E26),
+    surfaceContainer = Color(0xFF282632), surfaceContainerLow = Color(0xFF1F1E26),
+    surfaceContainerHigh = Color(0xFF302E3A), onSurface = Color(0xFFF5F2FF),
+    onSurfaceVariant = Color(0xFFC5C0D5), outlineVariant = Color(0xFF393644)
+)
+val colors: ColorScheme @Composable get() = MaterialTheme.colorScheme
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun Luminux() {
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var theme by rememberSaveable { mutableIntStateOf(0) }
+    var dynamic by rememberSaveable { mutableStateOf(false) }
+    var cache by rememberSaveable { mutableIntStateOf(8) }
+    var info by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableIntStateOf(-1) }
+    var runtime by rememberSaveable { mutableIntStateOf(0) }
+    var storage by rememberSaveable { mutableIntStateOf(0) }
+    val dark = when (theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+    val context = LocalContext.current
+    val palette = if (dynamic && Build.VERSION.SDK_INT >= 31) {
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else if (dark) night else day
+    val view = LocalView.current
+    SideEffect {
+        (context as? ComponentActivity)?.let {
+            WindowCompat.getInsetsController(it.window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
+    fun open(id: Int) {
+        selected = id
+        runtime = if (page == 0 && id == 2) 1 else 0
+        storage = if (page == 0 && id == 2) 1 else 0
+    }
+    fun navigate(index: Int) { page = index; selected = -1 }
+    BackHandler(selected >= 0 || page != 0) {
+        if (selected >= 0) selected = -1 else navigate(0)
+    }
+    MaterialTheme(colorScheme = palette, motionScheme = MotionScheme.expressive()) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
+            val wide = maxWidth >= 740.dp
+            Row {
+                if (wide) NavigationRail(containerColor = Color.Transparent, windowInsets = WindowInsets(0)) {
+                    Spacer(Modifier.height(24.dp))
+                    Image(painterResource(R.drawable.ic_luminux), "Luminux", Modifier.size(42.dp))
+                    Spacer(Modifier.height(36.dp))
+                    destinations.forEachIndexed { i, (name, icon) ->
+                        NavigationRailItem(page == i, { navigate(i) }, { Icon(icon, null) }, label = { Text(name) })
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val editing = selected >= 0
+                    val heading = when {
+                        editing -> "Desktop setup"
+                        page == 0 -> "Luminux"
+                        else -> destinations[page].first
+                    }
+                    Row(Modifier.widthIn(max = 1140.dp).fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (editing) IconButton({ selected = -1 }) {
+                            Icon(Icons.Rounded.ArrowBack, "Back")
+                        } else if (!wide && page == 0) {
+                            Image(painterResource(R.drawable.ic_luminux), null, Modifier.size(36.dp))
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Text(heading, Modifier.weight(1f), fontSize = if (editing) 24.sp else 30.sp,
+                            fontWeight = FontWeight.Bold, letterSpacing = (-1).sp, color = colors.onSurface)
+                        TextButton({ info = true }) {
+                            Icon(Icons.Rounded.Info, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Preview")
+                        }
+                    }
+                    Box(Modifier.weight(1f).widthIn(max = 1140.dp).fillMaxWidth()) {
+                        key(page, selected) {
+                            when {
+                                editing -> Setup(selected, runtime, { runtime = it }, storage, { storage = it }, wide)
+                                page == 0 -> Home(wide, ::open) { navigate(1) }
+                                page == 1 -> Catalog(wide, ::open)
+                                else -> Settings(theme, { theme = it }, dynamic, { dynamic = it }, cache, { cache = it }, wide)
+                            }
+                        }
+                    }
+                    if (!wide && !editing) NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0)) {
+                        destinations.forEachIndexed { i, (name, icon) ->
+                            NavigationBarItem(page == i, { navigate(i) }, { Icon(icon, null) }, label = { Text(name) })
+                        }
+                    }
+                }
+            }
+        }
+        if (info) AlertDialog(
+            onDismissRequest = { info = false },
+            title = { Text("Design preview") },
+            text = { Text("These desktops and storage options are examples. Explore the layouts and change selections without installing Linux, writing files or requesting root. Changes last for this preview session.") },
+            confirmButton = { TextButton({ info = false }) { Text("Got it") } }
+        )
+    }
+}
