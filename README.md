@@ -61,8 +61,36 @@ and VNC TCP listeners disabled. Use a physical keyboard, touch or a mouse.
 The monitor button appears when Android offers a presentation display.
 Use **Log** for startup output, or Back to minimize. Save your work before
 using **Stop**. Stopping a native desktop or terminating the app releases
-the session lock and ends the private process namespace. Audio and GPU
-acceleration remain pending.
+the session lock and ends the private process namespace.
+
+### Audio and graphics
+
+After upgrading from 0.4, stop the old desktop and run **Install LXQt** once
+on each existing Alpine system. This adds PulseAudio, Mesa and the renderer
+probe to that system. Keep the app installed to preserve your files.
+
+**Desktop audio** defaults to on and is saved per installation. A private
+PulseAudio server sends 48 kHz signed 16-bit stereo PCM through a session FIFO
+to Android AudioTrack. There is no network audio listener or microphone input.
+Use the sliders icon in the desktop toolbar to open **Session details**.
+**Play test sound** sends a two-note WAV through the guest and the same
+playback route used by Linux applications. Mute is immediate for that session.
+If Android takes audio focus, unmute when ready to resume.
+
+**Try GPU acceleration** is opt-in per launch. Luminux checks whether the
+Android app can already open renderD128 or renderD129. Only the first usable
+render node is shared. The helper does not change device permissions or mount
+the whole host device tree. An ARM64 build of TigerVNC with DRI3 enabled
+attempts direct rendering. **Session details** reports the guest OpenGL
+renderer and the fallback reason. Acceleration requires direct rendering,
+an affirmative acceleration report from glxinfo and a non-software renderer.
+A compatible device driver and Android policy are required. A failed probe
+keeps the desktop on software rendering. If startup itself fails, try again
+with the GPU switch off. RFB frame transport still uses the CPU.
+
+For device testing, record the phone model, Android version, runtime, resolution,
+renderer and audio test result. Check the phone speaker and the dock separately.
+Avoid inferring Linux acceleration from the Android driver name.
 
 ### Custom images and storage
 
@@ -92,7 +120,7 @@ with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The separate ARM64 Linux job exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
-PRoot and 1080p in chroot, and checks shutdown. These tests run on a Linux runner without
+PRoot and 1080p in chroot, checks for stereo audio at the FIFO, inspects\nthe GLX renderer and checks shutdown. The runner has no phone GPU or speakers.\nThese tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,
 image, selected runtime, failing stage and exact error text.

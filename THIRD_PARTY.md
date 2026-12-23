@@ -26,9 +26,26 @@ build inputs. Preserve this artifact with any APK that is redistributed.
   Publish these sources, the matching Luminux revision and its build scripts
   together with the application.
 - The display client speaks RFB 3.8 over a private Unix socket. TigerVNC,
-  LXQt, Openbox and QTerminal are installed on request from Alpine repositories
+  Mesa, PulseAudio, LXQt, Openbox and QTerminal are installed on request from Alpine repositories
   by [the setup script](tools/provision.sh). The guest package manager verifies
   repository signatures. Installed versions depend on the repository date.
+
+## Bundled guest display server
+
+The APK includes an independent Alpine ARM64 Xvnc executable in
+`assets/guest`. [TigerVNC 1.16.2](https://github.com/TigerVNC/tigervnc/tree/v1.16.2)
+uses GPL-2.0-or-later terms. The build incorporates
+[Xorg server 21.1.22](https://www.x.org/releases/individual/xserver/xorg-server-21.1.22.tar.xz)
+under the notices in its COPYING file. See TigerVNC-LICENSE.txt and
+Xorg-COPYING.txt beside the binary. Individual file headers apply.
+
+[The display workflow](.github/workflows/xvnc.yml) verifies the upstream
+SHA-512 hashes, applies TigerVNC's Xorg patch, and runs the
+[build script](ci/guest-display.sh) in Alpine 3.24.4. The recipe adapts
+[Alpine's TigerVNC package](https://github.com/alpinelinux/aports/blob/c5f2929ab039cf01fdc05ca8f723f576b7086c1c/community/tigervnc/APKBUILD)
+to enable DRI3. Preserve and distribute the matching `Alpine-Xvnc-sources`
+artifact alongside the APK and native sources. It contains both upstream
+archives, the workflow, script and build package list.
 
 ## On-demand images
 
