@@ -1,0 +1,30 @@
+name: Native runtime checks
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tools/native.sh', 'tools/talloc-config.h', '.github/workflows/native.yml']
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check upstream rootfs archives
+        run: |
+          for src in \
+            https://raw.githubusercontent.com/alpinelinux/docker-alpine/0c9af76133a2dd9a31dedf3600e423087b29a879/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz \
+            https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/c6456e3451089a15330de6fa33c75d47fa1ef247/trixie/slim/oci/blobs/rootfs.tar.gz \
+            https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz; do
+            if curl -fLsS --max-time 60 "$src" -o /tmp/root.tar.gz; then
+              echo "$src"
+              sha256sum /tmp/root.tar.gz
+              wc -c /tmp/root.tar.gz
+              tar tvzf /tmp/root.tar.gz > /tmp/contents
+              awk '{size+=$3} END {print size}' /tmp/contents
+              grep -E ' (\./)?(bin |usr/bin/sh |bin/sh |etc/os-release |usr/bin/dash$|bin/busybox$)' /tmp/contents || true
+            fi
+          done
+      - run: bash tools/native.sh

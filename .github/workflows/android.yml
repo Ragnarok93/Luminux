@@ -2,6 +2,7 @@ name: Luminux Android
 on:
   push:
     branches: [main]
+    paths-ignore: ['tools/**', '.github/workflows/native.yml']
   pull_request:
   workflow_dispatch:
 permissions:
