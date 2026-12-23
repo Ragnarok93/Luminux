@@ -17,23 +17,44 @@ static void fail(const char *step) {
     _exit(125);
 }
 
+#include "desktop.h"
+
+static void drop(const struct stat *st) {
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) fail("no_new_privs");
+    if (setgroups(0,NULL) || setresgid(st->st_gid,st->st_gid,st->st_gid) ||
+        setresuid(st->st_uid,st->st_uid,st->st_uid) || geteuid()!=st->st_uid) fail("drop privileges");
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3 || geteuid() != 0) return 125;
+    if (argc < 3 || geteuid()!=0) return 125;
+    int desktop = !strcmp(argv[1],"desktop");
+    if (argc != (desktop ? 4 : 3)) return 125;
     int probe = !strcmp(argv[1], "probe");
     int shell = !strcmp(argv[1], "shell");
-    if (!probe && !shell && strcmp(argv[1], "check")) return 125;
+    if (!desktop && !probe && !shell && strcmp(argv[1], "check")) return 125;
     const char *path = argv[2];
     if (strncmp(path, "/data/user/", 11) != 0 && strncmp(path, "/data/data/", 11) != 0) return 125;
     if (!strstr(path, "/app.luminux.android/no_backup/systems/") || strstr(path, "/../")) return 125;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_DIRECTORY);
+    int temp = -1;
+    int fd = desktop ? desktop_root(path,argv[3],&temp) : open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_DIRECTORY);
     if (fd < 0) fail("open rootfs");
     struct stat st;
     if (fstat(fd, &st) || st.st_uid % 100000 < 10000 || st.st_gid != st.st_uid) return 125;
+    if (desktop) {
+        if (unshare(CLONE_NEWPID)) fail("private PID namespace unavailable");
+        pid_t child = fork();
+        if (child<0) fail("namespace fork");
+        if (child) {
+            drop(&st);
+            int status;
+            while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
+            return result(status);
+        }
+        private_mounts(fd,temp);
+    }
     if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) fail("no_new_privs");
-    if (setgroups(0, NULL) || setresgid(st.st_gid,st.st_gid,st.st_gid) ||
-        setresuid(st.st_uid,st.st_uid,st.st_uid) || geteuid() != st.st_uid) fail("drop privileges");
+    drop(&st);
     if (probe) {
         puts("LUMINUX_READY");
         return 0;
@@ -44,6 +65,7 @@ int main(int argc, char **argv) {
     for (long i=3; i<max; ++i) close((int)i);
     char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                    "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL};
+    if (desktop) return supervise(env);
     if (shell) {
         if (chdir("/home/luminux") != 0) fail("open guest home");
         char *tty[] = {"/bin/sh","-i",NULL};

@@ -26,7 +26,8 @@ read(int.from_bytes(read(4),"big"))
 s.sendall(bytes([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]))
 s.sendall(struct.pack(">BBHi",2,0,1,0))
 # Send real key events to the focused guest terminal and verify persistent guest writes.
-for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u\n":
+root = Path(sys.argv[2])
+for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid\ncat runuid\n":
     for pressed in (1,0):
         s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
 time.sleep(3)
@@ -40,7 +41,9 @@ for i in range(int.from_bytes(read(2),"big")):
     rect=read(rw*rh*4)
     pixels += rect
     frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
-frame.save("desktop.png")
+frame.save(sys.argv[4])
 assert len(pixels) and len(set(pixels)) > 4
-assert Path("/tmp/lx/home/luminux/inputcheck").read_text().strip() == "luminux"
+assert (root/"home/luminux/inputcheck").read_text().strip() == "luminux"
+assert (root/"home/luminux/runuid").read_text().strip() == sys.argv[3]
+print("Verified graphical terminal UID",sys.argv[3])
 print("ARM64 desktop frame received",w,h,len(pixels))

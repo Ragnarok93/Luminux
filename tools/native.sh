@@ -48,4 +48,4 @@ for f in "$out"/*.so; do
 done
 cp "$here"/{talloc-config.h,native.sh} "$sources/"
 "$cc" -O2 -fPIE -pie -Wl,-z,max-page-size=16384,-z,noexecstack "$here/chroot.c" -o "$out/libluminux-chroot.so"
-cp "$here/chroot.c" "$sources/"
+cp "$here/chroot.c" "$here/desktop.h" "$sources/"

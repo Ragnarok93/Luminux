@@ -74,10 +74,10 @@ jobs:
             kill -0 "$desktop"
             sleep 1
           done
-          sleep 38
+          sleep 10
           ps -eo comm,state | grep -E 'lxqt|openbox|pcmanfm|qterminal|Xvnc' || true
           kill -0 "$desktop"
-          python3 tools/read-frame.py "$display/screen"
+          python3 tools/read-frame.py "$display/screen" /tmp/lx 1000 desktop-proot.png
           pgrep -a -x openbox
           pgrep -a -x lxqt-panel
           pgrep -a -x pcmanfm-qt
@@ -85,9 +85,21 @@ jobs:
           trap - EXIT
           wait "$desktop" || true
           ! pgrep -a -x Xvnc || exit 1
+      - name: Run LXQt in a private native chroot after dropping privileges
+        run: |
+          set -euo pipefail
+          base=/data/user/0/app.luminux.android
+          root="$base/no_backup/systems/linux-$(cat /proc/sys/kernel/random/uuid)/rootfs"
+          sudo mkdir -p "$(dirname "$root")" "$base/files"
+          sudo chown "$(id -u):$(id -g)" "$base/files"
+          sudo mv /tmp/lx "$root"
+          sudo chown 11001:11001 "$base"
+          sudo chown -hR 11001:11001 "$root"
+          cp tools/read-frame.py /tmp/read-frame.py
+          python3 tools/check-chroot.py "$RUNNER_TEMP/chroot-helper" "$base" "$root"
       - name: Save desktop evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-desktop
-          path: desktop.png
+          path: desktop-*.png

@@ -1,0 +1,43 @@
+"""Exercise the packaged helper, including the app's lock-based stop protocol."""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+helper, base, path = sys.argv[1:]
+root = Path(path)
+subprocess.run(["sudo","grep","-qx","luminux",root/"home/luminux/inputcheck"],check=True)
+subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/runuid"],check=True)
+token = str(uuid.uuid4())
+tmp = Path(base)/"files"/("display-"+token)
+tmp.mkdir(mode=0o700,parents=True)
+(tmp/"desktop.sh").write_bytes(Path("tools/desktop.sh").read_bytes())
+lease = open(tmp/"lease","wb")
+subprocess.run(["sudo","chown","-R","11001:11001",tmp],check=True)
+cmd = ["sudo",helper,"desktop",root,token]
+assert subprocess.run(cmd,timeout=10).returncode == 125, "started without an app lock"
+assert subprocess.run([helper,"desktop",root,token]).returncode == 125
+fcntl.lockf(lease,fcntl.LOCK_EX,1)
+job = subprocess.Popen(cmd)
+try:
+    for i in range(60):
+        assert job.poll() is None, "desktop exited early"
+        if subprocess.run(["pgrep","-x","qterminal"]).returncode == 0:
+            break
+        time.sleep(1)
+    time.sleep(8)
+    assert job.poll() is None
+    assert not os.path.ismount(root/"dev") and not os.path.ismount(root/"proc")
+    assert not os.path.ismount(root/"tmp")
+    # Connect as the simulated app user.
+    subprocess.run(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","/tmp/read-frame.py",tmp/"screen",root,"11001",tmp/"desktop-chroot.png"],check=True)
+    subprocess.run(["sudo","cp",tmp/"desktop-chroot.png","desktop-chroot.png"],check=True)
+finally:
+    lease.close()
+    assert job.wait(timeout=12) == 0
+assert subprocess.run(["pgrep","-x","Xvnc|lxqt-panel|qterminal|pcmanfm-qt"]).returncode==1
+assert not os.path.ismount(root/"dev") and not os.path.ismount(root/"proc")
+print("Chroot app-lock release stopped the desktop and removed private mounts")
