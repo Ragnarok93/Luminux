@@ -24,6 +24,9 @@ static int valid_id(const char *id) {
 
 // Open each directory relative to a pinned parent, without following guest links.
 static int desktop_root(const char *path, const char *id, int *temp) {
+    // Mount targets must be opened inside the new mount namespace.
+    if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC|MS_PRIVATE, NULL))
+        fail("private mount namespace unavailable");
     const char *suffix = "/app.luminux.android/no_backup/systems/linux-";
     if (strncmp(path, "/data/user/", 11) || !valid_id(id)) _exit(125);
     const char *user = path + 11;
@@ -53,8 +56,6 @@ static void fd_path(int fd, char buf[64]) {
 }
 
 static void private_mounts(int root, int temp) {
-    if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC|MS_PRIVATE, NULL))
-        fail("private mount namespace unavailable");
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);

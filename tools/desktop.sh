@@ -1,4 +1,6 @@
 set -eu
+geometry=${geometry:-1280x720}
+case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
 export DISPLAY=:81 XAUTHORITY=/tmp/auth
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
@@ -9,7 +11,7 @@ cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 test "${#cookie}" -eq 32
 xauth add "$DISPLAY" . "$cookie"
 # The host app binds a unique private directory at /tmp for this session.
-Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry 1280x720 -depth 24 -extension MIT-SHM -nolisten tcp \
+Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
   -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
   -AcceptCutText=0 -SendCutText=0 &
 server=$!

@@ -14,7 +14,7 @@ subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/ru
 token = str(uuid.uuid4())
 tmp = Path(base)/"files"/("display-"+token)
 tmp.mkdir(mode=0o700,parents=True)
-(tmp/"desktop.sh").write_bytes(Path("tools/desktop.sh").read_bytes())
+(tmp/"desktop.sh").write_bytes(b"geometry=1920x1080\n"+Path("tools/desktop.sh").read_bytes())
 lease = open(tmp/"lease","wb")
 subprocess.run(["sudo","chown","-R","11001:11001",tmp],check=True)
 cmd = ["sudo",helper,"desktop",root,token]
@@ -37,7 +37,8 @@ try:
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.png","desktop-chroot.png"],check=True)
 finally:
     lease.close()
-    assert job.wait(timeout=12) == 0
+    status=job.wait(timeout=12)
+assert status == 0
 assert subprocess.run(["pgrep","-x","Xvnc|lxqt-panel|qterminal|pcmanfm-qt"]).returncode==1
 assert not os.path.ismount(root/"dev") and not os.path.ismount(root/"proc")
 print("Chroot app-lock release stopped the desktop and removed private mounts")
