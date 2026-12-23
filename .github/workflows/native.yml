@@ -97,8 +97,15 @@ jobs:
           touch "$stage/stop"
           wait "$worker"
           test -f "$stage/packages.ready"
-          "${guest[@]}" -0 /bin/sh -ec 'apk --no-network search -x nano | grep "^nano-"'
-          echo 'Verified stock apk cache and LXQt installation with guest downloads disabled'
+          ls -l /tmp/lx/var/cache/apk/
+          if ! "${guest[@]}" -0 /bin/sh -ec 'apk --no-network search -x nano | grep "^nano-"'; then
+            echo 'Cache lookup failed. Inspect the expected filenames using a separate temporary cache.'
+            mkdir /tmp/lx/tmp/expected
+            cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
+            "${guest[@]}" -0 /bin/sh -ec 'apk --cache-dir /tmp/expected update; ls -l /tmp/expected; cat /etc/apk/config || true'
+            echo "cache not accessible" > "$stage/cache-error"
+          fi
+          echo 'Verified LXQt installation with guest downloads disabled'
           cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
           # A second setup must resolve the installed world without downloading it again.
           rm -f "$stage/packages.ready" "$stage/packages.request" "$stage/progress"
@@ -110,6 +117,7 @@ jobs:
           if "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh)
           apk update"; then echo "Accepted invalid package index"; exit 1; fi
           echo "Verified corrupt index rejection"
+          test ! -f "$stage/cache-error"
           trap - EXIT
           rm -rf "$stage"
           for icd in adreno xclipse; do
