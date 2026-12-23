@@ -9,7 +9,7 @@ cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 test "${#cookie}" -eq 32
 xauth add "$DISPLAY" . "$cookie"
 # The host app binds a unique private directory at /tmp for this session.
-Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry 1280x720 -depth 24 -nolisten tcp \
+Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry 1280x720 -depth 24 -extension MIT-SHM -nolisten tcp \
   -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
   -AcceptCutText=0 -SendCutText=0 &
 server=$!

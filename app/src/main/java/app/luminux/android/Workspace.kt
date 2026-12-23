@@ -33,23 +33,19 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         Sessions.open(context,item,task,names)
     }
     val selected=action
-    if(selected!=null) {
-        val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
-        AlertDialog(onDismissRequest={action=null},title={Text(selected.title)},
-            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){
+    val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
+    AlertDialog(onDismissRequest={if(selected==null) dismiss() else action=null},
+        title={Text(selected?.title ?: item.name)},
+        text={key(selected) {
+          Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            if(selected!=null) {
                 Text(if(selected==Task.DESKTOP) "Start an LXQt session on this filesystem using PRoot. Display access stays inside Luminux."
                     else "Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                 if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
                 if(selected==Task.INSTALL) OutlinedTextField(names,{names=it},label={Text("Package names")},placeholder={Text("e.g. nano git")},singleLine=true,
                     isError=names.isNotEmpty()&&!valid)
                 if(selected==Task.SETUP) Text("Downloads LXQt, TigerVNC and dependencies. Allow at least 1 GiB free.")
-            }},
-            confirmButton={TextButton({open(selected)},enabled=valid){Text("Continue")}},
-            dismissButton={TextButton({action=null}){Text("Back")}})
-        return
-    }
-    AlertDialog(onDismissRequest=dismiss,title={Text(item.name)},
-        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            } else {
             Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
             if(session!=null) {
                 Text(if(session.exit==null) "Active · "+session.task.title else "Finished · Exit ${session.exit}")
@@ -70,9 +66,17 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start LXQt")}
                 }
             }
+            }
+          }
         }},
-        confirmButton={ TextButton(dismiss) { Text("Close") } },
-        dismissButton={if(session==null) TextButton(check) { Text("Run check") }})
+        confirmButton={
+            if(selected==null) TextButton(dismiss) { Text("Close") }
+            else TextButton({open(selected)},enabled=valid){Text("Continue")}
+        },
+        dismissButton={
+            if(selected!=null) TextButton({action=null}){Text("Back")}
+            else if(session==null) TextButton(check) { Text("Run check") }
+        })
 }
 
 @Composable
