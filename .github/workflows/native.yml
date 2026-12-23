@@ -91,8 +91,9 @@ jobs:
           stage=$(mktemp -d)
           java -cp "$RUNNER_TEMP:$jar" app.luminux.android.CheckMirror "$stage" &
           worker=$!
-          trap 'touch "$stage/stop"; if test -f "$stage/packages.request"; then head -c 650 "$stage/packages.request"; fi' EXIT
-          timeout 300 "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh tools/provision.sh)"
+          trap 'touch "$stage/stop"; for f in plan packages.request failed; do if test -f "$stage/$f"; then head -c 1800 "$stage/$f"; fi; done' EXIT
+          "${guest[@]}" -0 /bin/sh -c 'apk --version; apk query --help; apk fetch --help'
+          timeout 300 "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -exc "$(cat tools/alpine.sh tools/provision.sh)"
           touch "$stage/stop"
           wait "$worker"
           test -f "$stage/packages.ready"
