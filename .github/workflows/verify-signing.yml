@@ -1,0 +1,31 @@
+name: Verify Luminux signing
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-signing.yml']
+permissions: {}
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify signing identity and private key
+        env:
+          STORE_DATA: ${{ secrets.LUMINUX_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.LUMINUX_SIGNING_PASSWORD }}
+          PIN: '1f543e778022697014f2fcb9400f9d24c32af4bf46b489b071a817fa4ce12478'
+        run: |
+          set -euo pipefail
+          umask 077
+          store="$RUNNER_TEMP/luminux.p12"
+          trap 'rm -f "$store"' EXIT
+          : "${STORE_DATA:?Missing LUMINUX_KEYSTORE_B64}"
+          : "${STORE_PASS:?Missing LUMINUX_SIGNING_PASSWORD}"
+          printf '%s' "$STORE_DATA" | tr -d '[:space:]' | base64 --decode > "$store"
+          unset STORE_DATA
+          actual=$(keytool -exportcert -alias luminux -storetype PKCS12 -keystore "$store" -storepass:env STORE_PASS | sha256sum | cut -d ' ' -f1)
+          [[ "$actual" == "$PIN" ]] || { echo "::error::Unexpected signing certificate"; exit 1; }
+          keytool -certreq -alias luminux -keystore "$store" -storepass:env STORE_PASS | openssl req -verify -noout
+          echo "Verified Luminux certificate $actual"
