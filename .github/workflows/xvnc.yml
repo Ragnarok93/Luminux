@@ -1,0 +1,47 @@
+name: Alpine DRI3 display server
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    paths: ['ci/guest-display.sh', '.github/workflows/xvnc.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: cache
+        with:
+          path: display-build
+          key: alpine-dri3-${{ hashFiles('ci/guest-display.sh', '.github/workflows/xvnc.yml') }}
+      - name: Build in a pinned ARM64 Alpine filesystem
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p display-build/{guest,sources}
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/alpinelinux/docker-alpine/0c9af76133a2dd9a31dedf3600e423087b29a879/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz -o alpine.tar.gz
+          echo '4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de  alpine.tar.gz' | sha256sum -c -
+          docker import alpine.tar.gz luminux-builder
+          cp ci/guest-display.sh .github/workflows/xvnc.yml display-build/sources/
+          cd display-build/sources
+          curl -fsSL --retry 3 https://github.com/TigerVNC/tigervnc/archive/refs/tags/v1.16.2/tigervnc-1.16.2.tar.gz -o tigervnc.tar.gz
+          curl -fsSL --retry 3 https://www.x.org/releases/individual/xserver/xorg-server-21.1.22.tar.xz -o xorg.tar.xz
+          echo 'acc2a380b3dc7237d9cc1500cd55cc9a6a295ef0aba21678f53d23673b44610717d3d462377ab32e9ea0f5ca9f4959335bf8645c442a8205a7ed62696de927cc  tigervnc.tar.gz' | sha512sum -c -
+          echo '6cb37ff971e10eb4a7dfcb3e8071afd769c7632d50e4ad8bc948b810dc4847e152b8a05ec135f55e0695b35908abd07e7728ef85dd3135456fd532e919f440f4  xorg.tar.xz' | sha512sum -c -
+          cd ..
+          docker run --rm -v "$PWD:/out" luminux-builder /bin/sh /out/sources/guest-display.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Alpine-Xvnc
+          path: display-build/guest/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Alpine-Xvnc-sources
+          path: display-build/sources/
+          if-no-files-found: error
