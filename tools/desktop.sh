@@ -11,18 +11,96 @@ touch "$XAUTHORITY"
 cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 test "${#cookie}" -eq 32
 xauth add "$DISPLAY" . "$cookie"
-# The host app binds a unique private directory at /tmp for this session.
-Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
-  -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
-  -AcceptCutText=0 -SendCutText=0 &
-server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
-for tick in $(seq 1 40); do
-  if [ -S /tmp/screen ]; then break; fi
-  kill -0 "$server"
-  sleep .25
-done
-test -S /tmp/screen
+# Use private local sockets only. Android supplies either a fixed render node
+# name or a software request, never guest-provided command line options.
+gpu=${gpu:-off}
+audio=${audio:-on}
+reason=disabled
+node=
+case "$gpu" in
+  off) ;;
+  auto)
+    reason=no-node
+    for candidate in /dev/dri/renderD128 /dev/dri/renderD129; do
+      if [ -c "$candidate" ] && [ -r "$candidate" ] && [ -w "$candidate" ]; then
+        node=$candidate
+        break
+      fi
+    done
+    ;;
+  *) exit 64 ;;
+esac
+if [ -n "$node" ]; then
+  if ! command -v glxinfo >/dev/null; then
+    node=; reason=no-tools
+  elif ! Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
+    node=; reason=no-dri3
+  fi
+fi
+
+start_server() {
+  Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
+    -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
+    -AcceptCutText=0 -SendCutText=0 "$@" &
+  server=$!
+  for tick in $(seq 1 60); do
+    if [ -S /tmp/screen ]; then return 0; fi
+    kill -0 "$server" 2>/dev/null || return 1
+    sleep .25
+  done
+  return 1
+}
+stop_server() {
+  kill "$server" 2>/dev/null || true
+  wait "$server" 2>/dev/null || true
+}
+probe_gl() {
+  if command -v glxinfo >/dev/null; then
+    timeout 12 glxinfo -B >/tmp/gl.txt 2>&1 || true
+    cat /tmp/gl.txt
+    renderer=$(sed -n 's/^OpenGL renderer string: //p' /tmp/gl.txt | head -n1 | cut -c1-150)
+  else
+    renderer=
+  fi
+}
+trap 'stop_server' EXIT
+if [ -n "$node" ]; then
+  reason=driver
+  if start_server -rendernode "$node"; then
+    probe_gl
+    if [ -n "$renderer" ] && grep -qi 'Accelerated: yes' /tmp/gl.txt &&
+        grep -q '^direct rendering: Yes' /tmp/gl.txt &&
+        ! echo "$renderer" | grep -Eqi 'llvmpipe|softpipe|swrast|swiftshader|software'; then
+      reason=accelerated
+    fi
+  fi
+  if [ "$reason" != accelerated ]; then
+    stop_server
+    rm -f /tmp/screen
+    node=
+  fi
+fi
+if [ -z "$node" ]; then
+  export LIBGL_ALWAYS_SOFTWARE=1
+  start_server || exit 1
+  probe_gl
+fi
+printf '%s\n%s\n' "$reason" "$renderer" > /tmp/graphics.tmp
+mv /tmp/graphics.tmp /tmp/graphics
+echo "Luminux renderer: $reason $renderer"
+
+if [ "$audio" = on ] && command -v pulseaudio >/dev/null; then
+  export PULSE_RUNTIME_PATH=/tmp/pulse PULSE_SERVER=unix:/tmp/pulse/native
+  mkdir -p "$PULSE_RUNTIME_PATH"
+  cat > /tmp/luminux.pa <<'PA'
+.fail
+load-module module-native-protocol-unix socket=/tmp/pulse/native
+load-module module-pipe-sink sink_name=luminux file=/tmp/audio.pcm format=s16le rate=48000 channels=2
+set-default-sink luminux
+PA
+  pulseaudio -n --file=/tmp/luminux.pa --daemonize=no --exit-idle-time=-1 \
+    --disable-shm=yes --use-pid-file=no --log-target=stderr &
+fi
 mkdir -p /tmp/.ICE-unix
 export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 export QT_X11_NO_MITSHM=1 QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=lxqt

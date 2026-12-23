@@ -61,7 +61,7 @@ jobs:
           export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
           guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts)
           "${guest[@]}" -0 /bin/sh -ec "$(cat tools/provision.sh)"
-          "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
+          gpu=auto "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
           desktop=$!
           trap 'kill -QUIT "$desktop" || true' EXIT
           for i in {1..40}; do

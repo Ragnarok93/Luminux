@@ -47,3 +47,30 @@ assert (root/"home/luminux/inputcheck").read_text().strip() == "luminux"
 assert (root/"home/luminux/runuid").read_text().strip() == sys.argv[3]
 print("Verified graphical terminal UID",sys.argv[3])
 print("ARM64 desktop frame received",w,h,len(pixels))
+
+# Test Linux application audio across the same FIFO used by AudioTrack.
+import os, select, stat, wave, math
+tmp = Path(sys.argv[1]).parent
+print("Graphics probe:", (tmp/"graphics").read_text())
+reason, renderer = (tmp/"graphics").read_text().splitlines()[:2]
+assert reason in ("disabled", "no-node")
+assert "llvmpipe" in renderer.lower() or "softpipe" in renderer.lower()
+assert stat.S_ISFIFO((tmp/"audio.pcm").stat().st_mode)
+samples = [round(12000*math.sin(2*math.pi*i/48)) for i in range(24000)]
+with wave.open(str(tmp/"test.wav"),"wb") as wav:
+    wav.setparams((2,2,48000,0,"NONE","NONE"))
+    wav.writeframes(b"".join(struct.pack("<hh",a,-a) for a in samples))
+fd=os.open(tmp/"audio.pcm", os.O_RDONLY|os.O_NONBLOCK)
+for char in "paplay /tmp/test.wav\n":
+    for pressed in (1,0):
+        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
+deadline=time.monotonic()+15
+active=0
+while time.monotonic()<deadline and active<12000:
+    if not select.select([fd],[],[],.5)[0]: continue
+    data=os.read(fd,8192)
+    if not data: break
+    active+=sum(1 for a,b in struct.iter_unpack("<hh",data) if abs(a)>2500 and abs(a+b)<12)
+os.close(fd)
+assert active>=12000, f"Insufficient stereo audio: {active}"
+print("Verified 48 kHz stereo PCM frames:",active)
