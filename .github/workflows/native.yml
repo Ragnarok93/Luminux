@@ -95,6 +95,8 @@ jobs:
           sudo mv /tmp/lx "$root"
           sudo chown 11001:11001 "$base"
           sudo chown -hR 11001:11001 "$root"
+          sudo groupadd --gid 11001 luminux-test
+          sudo useradd --uid 11001 --gid 11001 --no-create-home --shell /usr/sbin/nologin luminux-test
           cp tools/read-frame.py /tmp/read-frame.py
           python3 tools/check-chroot.py "$RUNNER_TEMP/chroot-helper" "$base" "$root"
       - name: Save desktop evidence

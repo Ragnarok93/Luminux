@@ -38,19 +38,31 @@ resolver availability.
 
 On Alpine, select **Install LXQt** with at least 1 GiB free and a working
 connection. Wait for exit code 0, tap **Done**, then select **Start LXQt**.
-A software-rendered 1280×720 desktop opens inside the app. A physical keyboard
-is recommended for desktop input. Use touch or a mouse for the pointer. A
-monitor button appears when Android provides a presentation display. Use
-**Log** for startup output. Save first and use **Stop** to end a desktop.
-Audio, GPU acceleration and dynamic resolution are pending.
+Select 720p, 900p or 1080p and tap **Continue**. The app remembers the choice
+for that installation. A new session is required to change it. Software rendering
+uses more memory at higher resolutions, so start at 720p on a phone.
 
-Package operations use PRoot's simulated root. The graphical session uses
-PRoot with guest UID 1000 and TigerVNC through a private Unix socket. No
-X11 or VNC TCP listener is enabled. On chroot installations the app asks
-before using PRoot for these actions on the same filesystem. This keeps
-package scripts and desktop processes away from Android root. The normal
-terminal still uses chroot. No guest /proc or /dev mounts are made in chroot,
-so some shell tools require PRoot.
+- **PRoot installations** always launch without Android root. LXQt runs with
+  simulated guest UID 1000.
+- **chroot installations** default to **Native chroot**. The installed root
+  manager must allow private PID and mount namespaces, proc, tmpfs and devpts.
+  A fixed helper prepares these resources and drops to the app UID before
+  running Linux desktop code. A temporary passwd mapping gives that UID a
+  name for D-Bus. The base account file stays unchanged.
+- If native startup fails, check **Log**, tap **Done** after exit, then choose
+  **Start LXQt → PRoot compatibility mode**. This uses the same files without
+  root. Luminux does not switch runtimes after an error.
+- **Install LXQt** and package operations still use PRoot's simulated root
+  with explicit confirmation. The normal chroot terminal does not create
+  mounts, so some shell tools require a graphical session or PRoot.
+
+Both desktop modes use TigerVNC through an app-private Unix socket with X11
+and VNC TCP listeners disabled. Use a physical keyboard, touch or a mouse.
+The monitor button appears when Android offers a presentation display.
+Use **Log** for startup output, or Back to minimize. Save your work before
+using **Stop**. Stopping a native desktop or terminating the app releases
+the session lock and ends the private process namespace. Audio and GPU
+acceleration remain pending.
 
 ### Custom images and storage
 
@@ -64,8 +76,8 @@ The installer supports up to 512 MiB for imported archives and 2 GiB of file
 content. It leaves space for Android. Each attempt uses a separate staging
 directory and moves into place after the shell check. Interrupted stages are
 removed when the manager next starts. Files belong to the Android app UID,
-not the original guest owners. No host device nodes, elevated guest permissions,
-shared directories or system mounts are created.
+with no attempt to reproduce original guest owners. The installer skips device
+nodes. Native desktops use a private device directory for the session.
 
 Systems live in app-private internal storage. Uninstalling the app or clearing
 its data removes all installations. External storage, cache allocation, backup,
@@ -78,8 +90,9 @@ All builds and tests run in GitHub Actions. The Android workflow downloads
 pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The separate ARM64 Linux job exercises interactive shells on all catalog images,
-checks the chroot UID, installs Alpine desktop packages, and captures an RFB
-frame from the guest. These tests run on a Linux runner without
+checks the chroot UID and installs Alpine desktop packages. It sends keyboard
+input, checks file writes and guest identity, captures RFB frames at 720p in
+PRoot and 1080p in chroot, and checks shutdown. These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,
 image, selected runtime, failing stage and exact error text.
