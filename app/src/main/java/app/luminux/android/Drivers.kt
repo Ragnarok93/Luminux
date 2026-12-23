@@ -84,14 +84,14 @@ internal class DriverStore(private val root:File) {
                     check(target.setReadOnly())
                 }
             }
-            val info=parse(stage,"")
             val id=digest(stage)
+            val info=parse(stage,id)
             val dest=File(root,id)
             synchronized(lock) {
                 if(!dest.exists()) Files.move(stage.toPath(),dest.toPath(),ATOMIC_MOVE)
                 else check(verify(id)!=null) { "Previously installed copy is damaged." }
             }
-            return info.copy(id=id)
+            return info
         } finally { removeTree(work) }
     }
 
@@ -129,7 +129,7 @@ internal class DriverStore(private val root:File) {
         var budget=256*MIB
         val bytes=ByteArray(65536)
         val files=checkNotNull(dir.listFiles()).sortedBy { it.name }
-        require(files.size in 2..96)
+        require(files.size in 2..96) { "Choose an Android ZIP containing meta.json and its driver library." }
         for(file in files) {
             require((file.name=="meta.json" || libraryName.matches(file.name)) &&
                 Files.isRegularFile(file.toPath(),NOFOLLOW_LINKS))

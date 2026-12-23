@@ -11,6 +11,7 @@ loader = 'waylandcomp/src/vk_loader.c'
 replace(loader, ' | ADRENOTOOLS_DRIVER_CONTEXT_PRIORITY', '')
 replace(loader, '#include "vk_loader.h"', '#include "vk_loader.h"\n#include <android/api-level.h>')
 replace(loader, 'if (asprintf(', 'if (android_get_device_api_level() < 29 && asprintf(')
+replace(loader, '"%stemp", driver_path', '"%s/../.scratch", driver_path')
 replace(loader, '"DroidDeckWayland"', '"LuminuxDisplay"')
 # A successful Vulkan loader handle alone does not confirm that a custom HAL loaded.
 # The renderer service serializes opens and checks this marker after instance creation.

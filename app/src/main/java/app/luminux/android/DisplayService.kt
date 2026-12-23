@@ -106,7 +106,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         if(mirror) link.monitor=value else link.presentation=value
     }
     init {
-        alpha=0f
+        alpha=0.01f // Keep the texture eligible for creation until the first submitted frame.
         surfaceTextureListener=this
         isFocusable=false
     }
@@ -114,6 +114,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
     override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int) {
         texture.setDefaultBufferSize(link.size.width,link.size.height)
         current?.stop()
+        alpha=0.01f
         val connection=Channel(texture)
         current=connection
         connection.start()
@@ -146,7 +147,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
                 else {
                     if(m.what==FRAME) {
                         report(m.data.getString("result") ?: "Vulkan")
-                        if(alpha==0f) { alpha=1f;changed(true) }
+                        if(alpha<1f) { alpha=1f;changed(true) }
                     }
                     busy=false
                     drawLatest()

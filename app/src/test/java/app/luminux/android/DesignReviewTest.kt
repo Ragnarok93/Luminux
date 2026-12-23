@@ -95,7 +95,7 @@ class DesignReviewTest {
         ui.onNodeWithText("Ubuntu").performClick()
         ui.onNodeWithText("PRoot").assertIsSelected()
         ui.onNodeWithText("Graphics driver").performScrollTo().performClick()
-        ui.onNodeWithText("Android default").assertIsSelected()
+        ui.onNode(hasText("Android default") and isSelected()).assertExists()
         ui.onNodeWithText("Import ZIP").performClick()
         ui.onNodeWithText("Trust this driver?").assertExists()
         ui.onNodeWithText("Cancel").performClick()
