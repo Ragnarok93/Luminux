@@ -13,23 +13,30 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Prepare stock Linux PRoot, chroot helper and trusted fixtures
+      - name: Prepare pinned Termux PRoot for Linux, chroot helper and trusted fixtures
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y proot
+          sudo apt-get install -y libtalloc-dev gawk clang
+          curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
+          echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
+          mkdir proot
+          tar xzf proot.tar.gz --strip-components=1 -C proot
+          make -C proot/src -j2 CC=clang PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           bash tools/fixtures.sh
       - name: Check ARM64 guest execution under both runtimes
         run: |
           set -euo pipefail
+          failed=0
           for archive in app/build/fixtures/*; do
             root="/data/user/0/app.luminux.android/no_backup/systems/linux-$(basename "$archive")/rootfs"
             sudo mkdir -p "$root"
             sudo chown "$(id -u):$(id -g)" "$root"
             tar --no-same-owner -xzf "$archive" -C "$root"
             grep '^PRETTY_NAME=' "$root/etc/os-release"
-            proot -r "$root" -w / /bin/sh -c '[ -r /etc/os-release ] && echo PROOT_READY' | grep -x PROOT_READY
+            proot/src/proot --kill-on-exit -r "$root" -w / /bin/sh -c '[ -r /etc/os-release ] && echo PROOT_READY' | grep -x PROOT_READY || failed=1
             sudo chown 11001:11001 "$root"
-            sudo "$RUNNER_TEMP/chroot-helper" probe "$root" | grep -x LUMINUX_READY
-            sudo "$RUNNER_TEMP/chroot-helper" check "$root" | grep -x LUMINUX_READY
+            sudo "$RUNNER_TEMP/chroot-helper" probe "$root" | grep -x LUMINUX_READY || failed=1
+            sudo "$RUNNER_TEMP/chroot-helper" check "$root" | grep -x LUMINUX_READY || failed=1
           done
+          exit "$failed"

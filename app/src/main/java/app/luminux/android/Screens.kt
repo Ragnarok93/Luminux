@@ -245,3 +245,8 @@ fun Settings(theme:Int, setTheme:(Int)->Unit, dynamic:Boolean, setDynamic:(Boole
         Note("Preview only. Changing this setting does not allocate storage.")
     })
 }
+
+@Composable
+private fun Note(text: String) {
+    Text(text, Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+}

@@ -1,0 +1,34 @@
+# Installer sources
+
+The APK contains independent native ARM64 executables. The [native build](tools/native.sh)
+checks each upstream archive against a pinned SHA-256 digest. Each Android run
+publishes a matching native source artifact with both upstream archives and the
+build inputs. Preserve this artifact with any APK that is redistributed.
+
+- [Termux PRoot](https://github.com/termux/proot/tree/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f)
+  supplies the rootless executable and loader. See its COPYING file, shipped in
+  APK assets as licenses/PRoot.txt, for copyright and GPL terms.
+- [Samba talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz)
+  is linked into PRoot. See licenses/talloc.txt and upstream file headers for
+  license terms and the source archive for rebuilding.
+- The Android build recipe and talloc feature configuration adapt
+  [DroidDeck tools/proot](https://github.com/Droid-Deck/DroidDeck/tree/3fcbe6862b6cc5c2919ee2f3b1f91ecb697163bb/tools/proot)
+  under GPL-3.0. Luminux uses the upstream Termux source without the DroidDeck
+  patch series. The separate chroot helper is maintained here.
+- [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/)
+  1.28.0 is used under Apache-2.0 to read tar entries.
+
+## On-demand images
+
+Linux archives are downloaded by the device or the CI test job. They are
+not part of the APK. Their packages retain their respective licenses.
+See [the catalog](app/src/main/java/app/luminux/android/Rootfs.kt) and
+[test fixtures](tools/fixtures.sh) for exact URLs, byte counts and hashes.
+
+- [Alpine minirootfs](https://github.com/alpinelinux/docker-alpine/tree/0c9af76133a2dd9a31dedf3600e423087b29a879/aarch64)
+- [Debian trixie slim](https://github.com/debuerreotype/docker-debian-artifacts/tree/c6456e3451089a15330de6fa33c75d47fa1ef247/trixie/slim/oci/blobs)
+- [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS)
+
+Update pins only after checking upstream provenance and exercising the archive
+through both runtimes. Never fetch a mutable checksum from the download server
+as a substitute for the digest pinned in the signed APK.
