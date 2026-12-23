@@ -53,6 +53,9 @@ jobs:
       - name: Check ARM64 guest execution under both runtimes
         run: |
           set -euo pipefail
+          # Keep the Android storage fixtures independent of any runner data.
+          sudo mkdir -p /data/user
+          sudo mkdir /data/user/0
           failed=0
           for archive in app/build/fixtures/*; do
             root="/data/user/0/app.luminux.android/no_backup/systems/linux-$(basename "$archive")/rootfs"
@@ -165,7 +168,16 @@ jobs:
           sudo groupadd --gid 11001 luminux-test
           sudo useradd --uid 11001 --gid 11001 --no-create-home --shell /usr/sbin/nologin luminux-test
           cp tools/read-frame.py /tmp/read-frame.py
-          python3 tools/check-chroot.py "$RUNNER_TEMP/chroot-helper" "$base" "$root"
+          helper="$RUNNER_TEMP/chroot-helper"
+          python3 tools/check-chroot.py "$helper" "$base" "$root"
+          echo "Verified native chroot with a real user directory"
+          # Reuse the exact installation after a stop, now with Android's
+          # primary-user storage alias. The helper still receives /data/user/0.
+          test ! -e /data/data && test ! -L /data/data || exit 1
+          sudo mv -T /data/user/0 /data/data
+          sudo ln -s /data/data /data/user/0
+          python3 tools/check-chroot.py "$helper" "$base" "$root"
+          echo "Verified native chroot restart via /data/user/0 -> /data/data"
       - name: Save desktop evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

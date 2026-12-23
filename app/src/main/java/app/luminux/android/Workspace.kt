@@ -266,7 +266,7 @@ fun Workspace(console:Console) {
             TextButton({if(ended) leave() else askStop=true}){Text(if(ended)"Done" else "Stop")}
         }
         if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
-            Text("chroot desktop stopped. Check root access and private namespace support, or choose PRoot compatibility mode on the next launch.",
+            Text("Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start LXQt.",
                 Modifier.padding(12.dp),color=colors.onSurface)
         }
         if(link!=null && console.showDesktop) {

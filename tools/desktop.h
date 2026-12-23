@@ -22,24 +22,57 @@ static int valid_id(const char *id) {
     return 1;
 }
 
+// Android can expose primary-user storage as a directory, bind mount or
+// /data/user/0 -> /data/data. Open the known destination ourselves. Never
+// pass a link's contents to openat, or follow a link inside app storage.
+static int storage_base(const char *user, int legacy) {
+    int data = directory(AT_FDCWD, "/data");
+    if (legacy) return directory(data, "data");
+    int users = directory(data, "user");
+    if (strcmp(user, "0")) return directory(users, user);
+
+    int fd = openat(users, "0", O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd >= 0) return fd;
+    if (errno != ENOTDIR && errno != ELOOP) fail("open Android user storage");
+    char target[64];
+    ssize_t count = readlinkat(users, "0", target, sizeof(target)-1);
+    if (count < 0) fail("read Android user storage alias");
+    target[count] = 0;
+    if (strcmp(target, "/data/data") && strcmp(target, "/data/data/") &&
+        strcmp(target, "../data") && strcmp(target, "../data/")) {
+        fputs("Unsupported Android user storage alias\n", stderr);
+        _exit(125);
+    }
+    return directory(data, "data");
+}
+
 // Open each directory relative to a pinned parent, without following guest links.
 static int desktop_root(const char *path, const char *id, int *temp) {
     // Mount targets must be opened inside the new mount namespace.
     if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC|MS_PRIVATE, NULL))
         fail("private mount namespace unavailable");
     const char *suffix = "/app.luminux.android/no_backup/systems/linux-";
-    if (strncmp(path, "/data/user/", 11) || !valid_id(id)) _exit(125);
-    const char *user = path + 11;
-    size_t digits = strspn(user, "0123456789");
-    if (!digits || digits > 5 || strncmp(user+digits, suffix, strlen(suffix))) _exit(125);
-    const char *tag = user + digits + strlen(suffix);
+    if (!valid_id(id)) _exit(125);
+    int legacy = !strncmp(path, "/data/data/", 11);
+    char user[6] = "0";
+    const char *rest = path + 10;
+    if (!legacy) {
+        if (strncmp(path, "/data/user/", 11)) _exit(125);
+        const char *start = path + 11;
+        size_t digits = strspn(start, "0123456789");
+        if (!digits || digits >= sizeof(user) || (digits > 1 && *start == '0')) _exit(125);
+        memcpy(user, start, digits);
+        user[digits] = 0;
+        rest = start + digits;
+    }
+    if (strncmp(rest, suffix, strlen(suffix))) _exit(125);
+    const char *tag = rest + strlen(suffix);
     if (strlen(tag) != 43 || strcmp(tag+36, "/rootfs")) _exit(125);
-    char uuid[37], base[48], folder[64];
+    char uuid[37], folder[64];
     memcpy(uuid, tag, 36);
     uuid[36] = 0;
     if (!valid_id(uuid)) _exit(125);
-    snprintf(base, sizeof(base), "/data/user/%.*s", (int)digits, user);
-    int app = directory(directory(AT_FDCWD, base), "app.luminux.android");
+    int app = directory(storage_base(user, legacy), "app.luminux.android");
     int systems = directory(directory(app, "no_backup"), "systems");
     snprintf(folder, sizeof(folder), "linux-%s", uuid);
     int root = directory(directory(systems, folder), "rootfs");
@@ -47,6 +80,7 @@ static int desktop_root(const char *path, const char *id, int *temp) {
     *temp = directory(directory(app, "files"), folder);
     struct stat a, b, c;
     if (fstat(app,&a) || fstat(root,&b) || fstat(*temp,&c) ||
+        a.st_uid / 100000 != strtoul(user, NULL, 10) ||
         a.st_uid != b.st_uid || a.st_uid != c.st_uid || (c.st_mode & 0077)) _exit(125);
     return root;
 }

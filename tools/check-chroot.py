@@ -31,7 +31,28 @@ assert subprocess.run(cmd+["127"],timeout=10).returncode == 125
 assert subprocess.run(cmd+["/dev/dri/card0"],timeout=10).returncode == 125
 assert subprocess.run(cmd+["kgsl-3d0"],timeout=10).returncode == 125
 assert subprocess.run(cmd+["kgsl","128"],timeout=10).returncode == 125
-assert subprocess.run(cmd,timeout=10).returncode == 125, "started without an app lock"
+def check_missing_lock(location):
+    # Exit 125 alone also happens on path failures. Require evidence that
+    # the helper reached the unprivileged session supervisor.
+    result = subprocess.run(["sudo", helper, "desktop", location, token],
+                            timeout=10, capture_output=True, text=True)
+    assert result.returncode == 125 and "No active Luminux session" in result.stderr, result.stderr
+
+check_missing_lock(root)
+if Path("/data/user/0").is_symlink():
+    check_missing_lock(root.resolve(strict=True))
+    print("Verified both Android path spellings reach the session lease check")
+# Android storage aliases must not permit links under the app directory.
+other = str(uuid.uuid4())
+link = tmp.with_name("display-" + other)
+link.symlink_to(tmp.name)
+try:
+    result = subprocess.run(["sudo", helper, "desktop", root, other],
+                            timeout=10, capture_output=True, text=True)
+    assert result.returncode == 125 and link.name in result.stderr, result.stderr
+finally:
+    link.unlink()
+print("Rejected symlinked session directory")
 assert subprocess.run([helper,"desktop",root,token]).returncode == 125
 fcntl.lockf(lease,fcntl.LOCK_EX,1)
 job = subprocess.Popen(cmd)

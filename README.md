@@ -52,6 +52,9 @@ uses more memory at higher resolutions, so start at 720p on a phone.
   simulated guest UID 1000.
 - **chroot installations** default to **Native chroot**. The installed root
   manager must allow private PID and mount namespaces, proc, tmpfs and devpts.
+  The helper supports primary-user storage at `/data/user/0` and its Android
+  alias to `/data/data`. If an earlier build stopped at `/data/user/0: Not a
+  directory`, update the app and start the same installation again.
   A fixed helper prepares these resources and drops to the app UID before
   running Linux desktop code. A temporary passwd mapping gives that UID a
   name for D-Bus. The base account file stays unchanged.
