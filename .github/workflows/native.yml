@@ -1,30 +1,35 @@
-name: Native runtime checks
+name: ARM64 guest smoke tests
 on:
   workflow_dispatch:
   push:
-    paths: ['tools/native.sh', 'tools/talloc-config.h', '.github/workflows/native.yml']
+    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt']
 permissions:
   contents: read
 jobs:
   arm64:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Check upstream rootfs archives
+      - name: Prepare stock Linux PRoot, chroot helper and trusted fixtures
         run: |
-          for src in \
-            https://raw.githubusercontent.com/alpinelinux/docker-alpine/0c9af76133a2dd9a31dedf3600e423087b29a879/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz \
-            https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/c6456e3451089a15330de6fa33c75d47fa1ef247/trixie/slim/oci/blobs/rootfs.tar.gz \
-            https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz; do
-            if curl -fLsS --max-time 60 "$src" -o /tmp/root.tar.gz; then
-              echo "$src"
-              sha256sum /tmp/root.tar.gz
-              wc -c /tmp/root.tar.gz
-              tar tvzf /tmp/root.tar.gz > /tmp/contents
-              awk '{size+=$3} END {print size}' /tmp/contents
-              grep -E ' (\./)?(bin |usr/bin/sh |bin/sh |etc/os-release |usr/bin/dash$|bin/busybox$)' /tmp/contents || true
-            fi
+          sudo apt-get update -qq
+          sudo apt-get install -y proot
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh
+      - name: Check ARM64 guest execution under both runtimes
+        run: |
+          set -euo pipefail
+          for archive in app/build/fixtures/*; do
+            root="/data/user/0/app.luminux.android/no_backup/systems/linux-$(basename "$archive")/rootfs"
+            sudo mkdir -p "$root"
+            sudo chown "$(id -u):$(id -g)" "$root"
+            tar --no-same-owner -xzf "$archive" -C "$root"
+            grep '^PRETTY_NAME=' "$root/etc/os-release"
+            proot -r "$root" -w / /bin/sh -c '[ -r /etc/os-release ] && echo PROOT_READY' | grep -x PROOT_READY
+            sudo chown 11001:11001 "$root"
+            sudo "$RUNNER_TEMP/chroot-helper" probe "$root" | grep -x LUMINUX_READY
+            sudo "$RUNNER_TEMP/chroot-helper" check "$root" | grep -x LUMINUX_READY
           done
-      - run: bash tools/native.sh
