@@ -110,6 +110,29 @@ jobs:
           sleep 10
           ps -eo comm,state | grep -E 'lxqt|openbox|pcmanfm|qterminal|Xvnc' || true
           kill -0 "$desktop"
+          if grep -qx unavailable "$display/graphics"; then
+            export DISPLAY=:81 XAUTHORITY=/tmp/auth XDG_RUNTIME_DIR=/tmp/runtime
+            export VK_DRIVER_FILES=$(cd /tmp/lx; echo /usr/share/vulkan/icd.d/$(basename usr/share/vulkan/icd.d/lvp*.json))
+            probe=("${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -c)
+            "${probe[@]}" 'vulkaninfo --summary; ldd /usr/bin/vkcube' || true
+            for wsi in xcb xlib; do
+              for knobs in '' 'LP_NUM_THREADS=1' 'MESA_VK_WSI_DEBUG=sw'; do
+                echo "Trial $wsi $knobs"
+                "${probe[@]}" "$knobs timeout 10 vkcube --wsi $wsi --c 3" && echo PASSED || echo "exit $?"
+              done
+            done
+            "${guest[@]}" -0 /sbin/apk add gdb || true
+            sudo unshare --mount --propagation private bash -ec '
+              mount --bind "$1" /tmp/lx/tmp
+              mount -t proc proc /tmp/lx/proc
+              for dev in null zero urandom random; do
+                touch "/tmp/lx/dev/$dev"
+                mount --bind "/dev/$dev" "/tmp/lx/dev/$dev"
+              done
+              export HOME=/home/luminux DISPLAY=:81 XAUTHORITY=/tmp/auth XDG_RUNTIME_DIR=/tmp/runtime VK_DRIVER_FILES="$3"
+              timeout 35 chroot --userspec="$2:$2" /tmp/lx /usr/bin/gdb -q -batch -ex run -ex "bt 24" -ex "info sharedlibrary" --args /usr/bin/vkcube --wsi xcb --c 3
+            ' _ "$display" "$(id -u)" "$VK_DRIVER_FILES" || true
+          fi
           python3 tools/read-frame.py "$display/screen" /tmp/lx 1000 desktop-proot.png
           pgrep -a -x openbox
           pgrep -a -x lxqt-panel
