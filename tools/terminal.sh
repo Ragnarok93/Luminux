@@ -14,6 +14,8 @@ cp tools/terminal.sh build/sources/
 cp tools/{provision,desktop}.sh app/src/main/assets/
 out=app/src/main/jniLibs/arm64-v8a
 ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+# Pair JNI releases with the original Java string (particularly on CheckJNI builds).
+sed -i 's/(env, cmd, cmd_cwd)/(env, cwd, cmd_cwd)/' "$src/terminal-emulator/src/main/jni/termux.c"
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" \
   -shared -fPIC -O2 -Wl,-z,max-page-size=16384,-z,noexecstack -o "$out/libtermux.so" \
   "$src/terminal-emulator/src/main/jni/termux.c"

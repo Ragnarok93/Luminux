@@ -1,4 +1,4 @@
-# Installer sources
+# Installer and session sources
 
 The APK contains independent native ARM64 executables. The [native build](tools/native.sh)
 checks each upstream archive against a pinned SHA-256 digest. Each Android run
@@ -17,6 +17,18 @@ build inputs. Preserve this artifact with any APK that is redistributed.
   patch series. The separate chroot helper is maintained here.
 - [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/)
   1.28.0 is used under Apache-2.0 to read tar entries.
+
+- [Termux terminal libraries](https://github.com/termux/termux-app/tree/5b657c6adf4304e5198951ce815fe0205dcac29c)
+  supply the terminal emulator, Android view and PTY JNI. See the upstream
+  LICENSE.md in assets/licenses/termux.md and individual source headers.
+  [The import script](tools/terminal.sh) archives both libraries before
+  applying the Android file descriptor, resource, JNI and session adaptations.
+  Publish these sources, the matching Luminux revision and its build scripts
+  together with the application.
+- The display client speaks RFB 3.8 over a private Unix socket. TigerVNC,
+  LXQt, Openbox and QTerminal are installed on request from Alpine repositories
+  by [the setup script](tools/provision.sh). The guest package manager verifies
+  repository signatures. Installed versions depend on the repository date.
 
 ## On-demand images
 

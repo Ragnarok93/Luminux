@@ -27,7 +27,7 @@ private val distros = listOf(
     Distro("Debian","Xfce",Color(0xFFC62459),Icons.Rounded.Adjust),
     Distro("Fedora","GNOME",Color(0xFF295EAB),Icons.Rounded.Layers),
     Distro("Arch Linux","KDE Plasma",Color(0xFF067AB5),Icons.Rounded.ChangeHistory),
-    Distro("Alpine Linux","Xfce",Color(0xFF146885),Icons.Rounded.Landscape)
+    Distro("Alpine Linux","LXQt",Color(0xFF146885),Icons.Rounded.Landscape)
 )
 private val curve = RoundedCornerShape(26.dp)
 
@@ -122,7 +122,7 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
                     Icons.Rounded.Terminal,modifier=Modifier.clickable { Sessions.visible=console }) { Forward() }
             }
         }
-        Note(if(first==null) "Install Alpine Linux for the experimental Xfce desktop." else "Select a system to open a terminal or manage packages.")
+        Note(if(first==null) "Install Alpine Linux for the experimental LXQt desktop." else "Select a system to open a terminal or manage packages.")
     })
     focused?.let { item ->
         SystemSheet(item, {focused=null}, {focused=null; installer.checkAgain(item)})

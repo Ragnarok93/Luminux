@@ -1,5 +1,6 @@
 package app.luminux.android
 
+import androidx.activity.compose.setContent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.test.*
@@ -30,6 +31,23 @@ class DesignReviewTest {
             }
             bitmap.recycle()
         }
+    }
+
+    @Test fun installedSystemActions() {
+        val alpine=Installed(File(ui.activity.filesDir,"linux-123456"),"Alpine Linux",Mode.CHROOT,0,images.first().sha)
+        ui.runOnIdle {
+            ui.activity.setContent {
+                androidx.compose.material3.MaterialTheme { SystemSheet(alpine, {}, {}) }
+            }
+        }
+        ui.onNodeWithText("Open terminal").assertIsDisplayed()
+        ui.onNodeWithText("Install LXQt").assertExists()
+        ui.onNodeWithText("Start LXQt").assertExists()
+        ui.onNodeWithText("Install packages").performClick()
+        ui.onNodeWithText("Your normal terminal stays in chroot.",substring=true).assertExists()
+        ui.onNodeWithText("Continue").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextInput("nano git")
+        ui.onNodeWithText("Continue").assertIsEnabled()
     }
 
     @Test fun previewFlow() {

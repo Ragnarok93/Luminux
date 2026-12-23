@@ -135,7 +135,8 @@ Check version-specific behavior on One UI 9 and record any unverified details.
 ## Development phase and builds
 
 - The Android design preview is approved. The current phase covers distro
-  installation and runtime verification for PRoot and chroot. Preserve the
+  installation, interactive terminals in PRoot and chroot, rootless package
+  management and experimental graphical sessions. Preserve the
   approved visual design. Distinguish an installed base system, an operational
   shell and a running desktop. Never present sample systems as real.
 - Use GitHub Actions for all builds and tests. Keep the workflow usable from

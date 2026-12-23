@@ -187,8 +187,8 @@ fun Luminux(installer: Installer = viewModel()) {
         }
         if (info) AlertDialog(
             onDismissRequest = { info = false },
-            title = { Text("Luminux installer") },
-            text = { Text("Select a system for its terminal and package tools. Alpine supports an experimental Xfce desktop through PRoot. Uninstalling Luminux removes its internal systems.") },
+            title = { Text("Luminux Alpha") },
+            text = { Text("Select a system for its terminal and package tools. Alpine supports an experimental LXQt desktop through PRoot. Uninstalling Luminux removes its internal systems.") },
             confirmButton = { TextButton({ info = false }) { Text("Got it") } }
         )
     }

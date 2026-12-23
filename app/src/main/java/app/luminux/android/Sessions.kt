@@ -84,7 +84,18 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     fun stop() {
         desktop?.stop()
-        if(session.pid>0) session.finishIfRunning()
+        val pid=session.pid
+        if(pid<=0) return
+        if(task==Task.SHELL && item.mode==Mode.CHROOT) {
+            session.finishIfRunning()
+            return
+        }
+        // PRoot handles SIGQUIT by stopping the entire traced Linux process tree.
+        runCatching { android.system.Os.kill(pid,android.system.OsConstants.SIGQUIT) }
+        CoroutineScope(Dispatchers.Main).launch {
+            delay(3000)
+            if(exit==null && session.pid==pid) session.finishIfRunning()
+        }
     }
     fun attach(context:Context):TerminalView {
         val view=TerminalView(context,null)
