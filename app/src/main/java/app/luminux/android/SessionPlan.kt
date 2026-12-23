@@ -3,6 +3,8 @@ package app.luminux.android
 import android.content.Context
 import android.net.ConnectivityManager
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.*
@@ -13,7 +15,36 @@ enum class Task(val title:String) {
     SETUP("Install LXQt"), DESKTOP("Start LXQt")
 }
 
-data class Command(val args:List<String>,val env:List<String>,val screen:File? = null)
+enum class Resolution(val width:Int,val height:Int) {
+    HD(1280,720), HD_PLUS(1600,900), FULL_HD(1920,1080);
+    val geometry get()="${width}x$height"
+}
+
+data class LaunchOptions(val mode:Mode,val resolution:Resolution=Resolution.HD)
+
+internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
+    if(task==Task.SHELL) return item.mode
+    if(task!=Task.DESKTOP) return Mode.PROOT
+    val mode=choice ?: item.mode
+    require(mode!=Mode.CHROOT || item.mode==Mode.CHROOT) { "Rootless installations cannot request chroot." }
+    return mode
+}
+
+data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
+                   val mode:Mode=Mode.PROOT,val resolution:Resolution=Resolution.HD,
+                   val lease:FileOutputStream?=null)
+
+internal fun holdSession(dir:File):FileOutputStream {
+    val handle=FileOutputStream(File(dir,"lease"))
+    try {
+        check(handle.channel.tryLock(0L,1L,false)!=null) { "Session is already in use." }
+        return handle
+    } catch(e:Exception) {
+        handle.close()
+        throw e
+    }
+}
+
 internal fun packages(alpine:Boolean, names:String):String {
     val list=names.trim().split(Regex("\\s+"))
     require(list.size in 1..20 && list.all { it.matches(Regex("[a-z0-9][a-z0-9.+_-]{0,79}")) }) {
@@ -50,7 +81,9 @@ internal fun updateResolver(root:File, servers:List<String>) {
     } finally { Files.deleteIfExists(tmp) }
 }
 
-internal fun plan(context:Context,item:Installed,task:Task,names:String):Command {
+internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null):Command {
+    val mode=runtimeFor(item,task,options?.mode)
+    val resolution=options?.resolution ?: Resolution.HD
     val root=File(item.folder,"rootfs")
     val libs=File(context.applicationInfo.nativeLibraryDir)
     val manager=GuestRuntime(libs,context.cacheDir)
@@ -66,7 +99,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String):Command
     updateResolver(root,servers)
     if(shell && item.mode==Mode.CHROOT) {
         val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
-        return Command(manager.chroot(root,"shell"),listOf("PATH=$path","TERM=xterm-256color"))
+        return Command(manager.chroot(root,"shell"),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)
     }
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
     val command=when(task) {
@@ -79,12 +112,26 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String):Command
         }
         Task.DESKTOP -> {
             check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            script("desktop")
+            "geometry=${resolution.geometry}\n"+script("desktop")
         }
     }
-    val tmp=if(desktop) File(context.filesDir,"display-"+UUID.randomUUID()).also {
-        check(it.mkdir() && File(it,"screen").path.toByteArray().size < 108)
+    val id=UUID.randomUUID()
+    val tmp=if(desktop) File(context.filesDir,"display-$id").also {
+        check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
+        Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
+    if(desktop && mode==Mode.CHROOT) {
+        val dir=checkNotNull(tmp)
+        try {
+            val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
+            File(dir,"desktop.sh").writeText(checkNotNull(command))
+            return Command(manager.chroot(root,"desktop",id), listOf("PATH=$path","TERM=xterm-256color"),
+                dir,mode,resolution,holdSession(dir))
+        } catch(e:Exception) {
+            removeTree(dir)
+            throw e
+        }
+    }
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     if(!shell && !desktop) argv.add("-0")
     if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
@@ -94,5 +141,5 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String):Command
     argv.addAll(if(command==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",command))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution)
 }

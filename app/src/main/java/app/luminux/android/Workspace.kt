@@ -12,6 +12,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -26,11 +30,18 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val session=Sessions.live[item.folder]
     val alpine=item.digest==images.first().sha
     val known=images.any { it.sha==item.digest }
+    val prefs=remember(context){context.getSharedPreferences("desktops",Context.MODE_PRIVATE)}
+    val keyName="resolution-"+item.folder.name
+    var resolution by rememberSaveable(keyName) {
+        mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
+    }
+    var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
     var names by remember { mutableStateOf("") }
     var action by remember { mutableStateOf<Task?>(null) }
     fun open(task:Task) {
         dismiss()
-        Sessions.open(context,item,task,names)
+        if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name).apply()
+        Sessions.open(context,item,task,names,LaunchOptions(mode,resolution))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -48,9 +59,35 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
           key(selected) {
           Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
             if(selected!=null) {
-                Text(if(selected==Task.DESKTOP) "Start an LXQt session on this filesystem using PRoot. Display access stays inside Luminux."
-                    else "Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
-                if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
+                if(selected==Task.DESKTOP) {
+                    if(item.mode==Mode.CHROOT) {
+                        Text("Desktop runtime",style=MaterialTheme.typography.titleMedium)
+                        Column(Modifier.selectableGroup()) {
+                            listOf(Mode.CHROOT, Mode.PROOT).forEach { value ->
+                                Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                                    .selectable(value==mode, role=Role.RadioButton, onClick={mode=value}),
+                                    verticalAlignment=Alignment.CenterVertically) {
+                                    RadioButton(value==mode,null)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(if(value==Mode.CHROOT) "Native chroot" else "PRoot compatibility mode")
+                                }
+                            }
+                        }
+                        Text(if(mode==Mode.CHROOT) "Requests root to create a private session. LXQt then runs as the app user. If your device blocks this, select PRoot."
+                            else "PRoot will use this chroot installation’s files without Android root. Your terminal stays in chroot.")
+                    } else Text("LXQt runs in PRoot without Android root.")
+                    Text("Resolution",style=MaterialTheme.typography.titleMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Resolution.entries.forEach { size ->
+                            FilterChip(resolution==size,{resolution=size},label={Text("${size.height}p")})
+                        }
+                    }
+                    Text("${resolution.width} × ${resolution.height}  ·  Software rendering")
+                    Text("Higher resolutions use more memory. Choose 720p for smoother interaction.",style=MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
+                    if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
+                }
                 if(selected==Task.INSTALL) {
                     Text("Package names",style=MaterialTheme.typography.labelLarge)
                     androidx.compose.foundation.text.BasicTextField(
@@ -130,13 +167,17 @@ private fun ExternalScreen(link:DesktopLink) {
         Icon(Icons.Rounded.Cast,if(mirror) "Disconnect monitor" else "Show on monitor",
             tint=if(mirror)colors.primary else colors.onSurface)
     }
-    if(mirror) DisposableEffect(ctx,screen) {
-        val panel=Presentation(ctx,screen)
+    if(mirror) {
+        val panel=remember(ctx,screen){Presentation(ctx,screen)}
+        val view=remember(panel){GuestScreen(panel.context,link)}
+        LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.invalidate() } }
+        DisposableEffect(panel) {
         runCatching {
-            panel.setContentView(GuestScreen(panel.context,link))
+            panel.setContentView(view)
             panel.show()
         }.onFailure { mirror=false;failed=true }
         onDispose { panel.dismiss() }
+        }
     }
     if(failed) Text("Unavailable")
 }
@@ -156,7 +197,7 @@ fun Workspace(console:Console) {
             IconButton({leave()}) {Icon(Icons.Rounded.ArrowBack,"Minimize session",tint=colors.onSurface)}
             Column(Modifier.weight(1f)){
                 Text(console.item.name, maxLines=1, overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
-                Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+if(console.task==Task.SHELL) console.item.mode.label else "PRoot",
+                Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
                     style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
             }
             if(link!=null&&!ended) {
@@ -164,6 +205,10 @@ fun Workspace(console:Console) {
                 TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
             }
             TextButton({if(ended) leave() else askStop=true}){Text(if(ended)"Done" else "Stop")}
+        }
+        if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
+            Text("chroot desktop stopped. Check root access and private namespace support, or choose PRoot compatibility mode on the next launch.",
+                Modifier.padding(12.dp),color=colors.onSurface)
         }
         if(link!=null && console.showDesktop) {
             if(link.frame==null) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){

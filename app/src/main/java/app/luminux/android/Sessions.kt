@@ -39,15 +39,19 @@ object Sessions {
     var opening by mutableStateOf(false)
     var failure by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    fun open(context:Context,item:Installed,task:Task,names:String="") {
+    fun open(context:Context,item:Installed,task:Task,names:String="",options:LaunchOptions?=null) {
         if(opening) return
         live[item.folder]?.let { visible=it; return }
         val app=context.applicationContext
         opening=true
         scope.launch {
             try {
-                val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names) }
-                val console=Console(app,item,task,cmd)
+                val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options) }
+                val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
+                    cmd.lease?.close()
+                    cmd.screen?.let { withContext(Dispatchers.IO) { removeTree(it) } }
+                    throw e
+                }
                 live[item.folder]=console
                 try {
                     app.startForegroundService(Intent(app,SessionService::class.java))
@@ -56,6 +60,7 @@ object Sessions {
                 } catch (e: Exception) {
                     live.remove(item.folder)
                     console.stop()
+                    if(cmd.screen!=null) withContext(Dispatchers.IO) { removeTree(cmd.screen) }
                     idle(app)
                     throw e
                 }
@@ -76,7 +81,8 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         cmd.env.toTypedArray(),4000,this)
     var exit by mutableStateOf<Int?>(null)
     var terminal:TerminalView?=null
-    var desktop=cmd.screen?.let { DesktopLink(File(it,"screen")) }
+    val mode=cmd.mode
+    val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution) }
     var showDesktop by mutableStateOf(desktop!=null)
     fun start() {
         session.updateSize(88,26,9,18)
@@ -84,6 +90,10 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     fun stop() {
         desktop?.stop()
+        if(cmd.lease!=null) {
+            cmd.lease.close()
+            return
+        }
         val pid=session.pid
         if(pid<=0) return
         if(task==Task.SHELL && item.mode==Mode.CHROOT) {
@@ -111,6 +121,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     fun send(text:String) { if(exit==null) session.write(text) }
     override fun onSessionFinished(finishedSession:TerminalSession) {
+        cmd.lease?.close()
         exit=finishedSession.exitStatus
         showDesktop=false
         desktop?.stop()

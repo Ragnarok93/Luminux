@@ -57,6 +57,24 @@ class DesignReviewTest {
         screen("09-package-install")
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithText("Open terminal").assertIsDisplayed()
+        ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
+        ui.onNodeWithText("Native chroot").assertIsSelected()
+        ui.onNodeWithText("1080p").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("1920 × 1080  ·  Software rendering").assertExists()
+        screen("10-native-chroot")
+        ui.onNodeWithText("PRoot compatibility mode").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Native chroot").assertIsNotSelected()
+    }
+
+    @Test fun rootlessDesktopOffersNoRootActions() {
+        val alpine=Installed(File(ui.activity.filesDir,"linux-222222"),"Alpine Linux",Mode.PROOT,0,images.first().sha)
+        ui.runOnIdle {
+            ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(alpine, {}, {}) } }
+        }
+        ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
+        ui.onNodeWithText("Native chroot").assertDoesNotExist()
+        ui.onNodeWithText("720p").assertIsSelected()
+        screen("11-rootless-desktop")
     }
 
     @Test fun previewFlow() {

@@ -12,7 +12,8 @@ import java.io.*
 import kotlin.math.min
 
 /** Only a private filesystem socket is accepted. There is no host/port option. */
-internal class FrameReader(private val input:DataInputStream,private val output:DataOutputStream) {
+internal class FrameReader(private val input:DataInputStream,private val output:DataOutputStream,
+                           private val size:Resolution=Resolution.HD) {
     fun handshake() {
         val banner=ByteArray(12)
         input.readFully(banner)
@@ -24,7 +25,7 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         output.writeByte(1)
         require(input.readInt()==0)
         output.writeByte(1)
-        require(input.readUnsignedShort()==1280 && input.readUnsignedShort()==720)
+        require(input.readUnsignedShort()==size.width && input.readUnsignedShort()==size.height)
         input.readFully(ByteArray(16))
         val n=input.readInt()
         require(n in 0..16384)
@@ -33,9 +34,10 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         output.write(byteArrayOf(2,0,0,1,0,0,0,0))
     }
     fun request(incremental:Boolean) = synchronized(output) {
-        output.write(byteArrayOf(3,if(incremental) 1 else 0,0,0,0,0,5,0,2,-48))
+        output.write(byteArrayOf(3,if(incremental) 1 else 0,0,0,0,0,
+            (size.width shr 8).toByte(),size.width.toByte(),(size.height shr 8).toByte(),size.height.toByte()))
     }
-    private val bytes=ByteArray(1280*720*4)
+    private val bytes=ByteArray(size.width*size.height*4)
     fun receive(pixels:IntArray):Boolean {
         when(input.readUnsignedByte()) {
             2 -> return false
@@ -44,18 +46,18 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         }
         val count=input.readUnsignedShort()
         require(count<=4096)
-        var remaining=1280*720*2
+        var remaining=size.width*size.height*2
         repeat(count) {
             val x=input.readUnsignedShort()
             val y=input.readUnsignedShort()
             val w=input.readUnsignedShort()
             val h=input.readUnsignedShort()
-            require(input.readInt()==0 && w+x<=1280 && h+y<=720 && w*h<=remaining)
+            require(input.readInt()==0 && w+x<=size.width && h+y<=size.height && w*h<=remaining)
             remaining-=w*h
             input.readFully(bytes,0,w*h*4)
             var p=0
             repeat(h) { row ->
-                var dest=(row+y)*1280+x
+                var dest=(row+y)*size.width+x
                 repeat(w) {
                     pixels[dest++]=0xff000000.toInt() or ((bytes[p+2].toInt() and 255) shl 16) or
                         ((bytes[p+1].toInt() and 255) shl 8) or (bytes[p].toInt() and 255)
@@ -67,7 +69,7 @@ internal class FrameReader(private val input:DataInputStream,private val output:
     }
 }
 
-class DesktopLink(private val file:File) {
+class DesktopLink(private val file:File,val size:Resolution) {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
@@ -80,9 +82,9 @@ class DesktopLink(private val file:File) {
                 withTimeout(45000) { while (!file.exists()) delay(250) }
                 socket.connect(LocalSocketAddress(file.path, LocalSocketAddress.Namespace.FILESYSTEM))
                 val output=DataOutputStream(socket.outputStream)
-                val reader=FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output)
+                val reader=FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)
                 reader.handshake()
-                val pixels=IntArray(1280*720)
+                val pixels=IntArray(size.width*size.height)
                 launch {
                     try { for(event in events) synchronized(output) { output.write(event) } }
                     catch (_:IOException) { socket.close() }
@@ -91,8 +93,8 @@ class DesktopLink(private val file:File) {
                 while(isActive) {
                     if(!reader.receive(pixels)) continue
                     withContext(Dispatchers.Main) {
-                        val b=frame ?: Bitmap.createBitmap(1280,720,Bitmap.Config.ARGB_8888)
-                        b.setPixels(pixels,0,1280,0,0,1280,720)
+                        val b=frame ?: Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
+                        b.setPixels(pixels,0,size.width,0,0,size.width,size.height)
                         frame=b
                         revision++
                     }
@@ -126,22 +128,27 @@ class DesktopLink(private val file:File) {
 class GuestScreen(context:Context,private val link:DesktopLink):View(context) {
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest=RectF()
+    private val w=link.size.width
+    private val h=link.size.height
     init { isFocusableInTouchMode=true; isFocusable=true; contentDescription="Linux desktop" }
     override fun onDraw(canvas:Canvas) {
         canvas.drawColor(Color.BLACK)
-        val s=min(width/1280f,height/720f)
-        val l=(width-s*1280)/2
-        val t=(height-s*720)/2
+        val s=min(width/w.toFloat(),height/h.toFloat())
+        val l=(width-s*w)/2
+        val t=(height-s*h)/2
         dest.set(l,t,width-l,height-t)
         link.frame?.let { canvas.drawBitmap(it,null,dest,paint) }
     }
     private fun point(e:MotionEvent,mask:Int) {
-        val x=((e.x-dest.left)*1280/dest.width()).toInt().coerceIn(0,1279)
-        val y=((e.y-dest.top)*720/dest.height()).toInt().coerceIn(0,719)
+        val x=((e.x-dest.left)*w/dest.width()).toInt().coerceIn(0,w-1)
+        val y=((e.y-dest.top)*h/dest.height()).toInt().coerceIn(0,h-1)
         link.pointer(mask,x,y)
     }
     override fun onTouchEvent(e:MotionEvent):Boolean {
-        if(e.actionMasked==MotionEvent.ACTION_DOWN) requestFocus()
+        if(e.actionMasked==MotionEvent.ACTION_DOWN) {
+            if(!dest.contains(e.x,e.y)) return false
+            requestFocus()
+        }
         val mask=when(e.actionMasked) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0
             else -> if(e.buttonState and MotionEvent.BUTTON_SECONDARY!=0 || e.pointerCount>1) 4 else 1

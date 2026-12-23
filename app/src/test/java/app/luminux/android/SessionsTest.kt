@@ -10,6 +10,49 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun desktopRuntimeIsExplicit() {
+        val rootless=Installed(temp.root,"Alpine",Mode.PROOT,0,images.first().sha)
+        val rooted=rootless.copy(mode=Mode.CHROOT)
+        assertEquals(Mode.PROOT,runtimeFor(rootless,Task.DESKTOP,null))
+        assertThrows(IllegalArgumentException::class.java){runtimeFor(rootless,Task.DESKTOP,Mode.CHROOT)}
+        assertEquals(Mode.CHROOT,runtimeFor(rooted,Task.DESKTOP,null))
+        assertEquals(Mode.PROOT,runtimeFor(rooted,Task.DESKTOP,Mode.PROOT))
+        assertEquals(Mode.CHROOT,runtimeFor(rooted,Task.SHELL,Mode.PROOT))
+        for(task in listOf(Task.REFRESH,Task.INSTALL,Task.SETUP))
+            assertEquals(Mode.PROOT,runtimeFor(rooted,task,Mode.CHROOT))
+    }
+
+    @Test fun desktopCommandOnlyAcceptsGeneratedToken() {
+        val helper=GuestRuntime(File("/lib"),temp.root)
+        val token=java.util.UUID.randomUUID()
+        assertTrue(helper.chroot(temp.root,"desktop",token).last().endsWith(" $token"))
+        assertThrows(IllegalArgumentException::class.java){helper.chroot(temp.root,"desktop")}
+        assertThrows(IllegalArgumentException::class.java){helper.chroot(temp.root,"shell",token)}
+        assertThrows(IllegalArgumentException::class.java){helper.chroot(File("/tmp/name x"),"desktop",token)}
+    }
+
+    @Test fun releaseDesktopLockOnStop() {
+        val lease=holdSession(temp.root)
+        assertTrue(lease.channel.isOpen)
+        lease.close()
+        assertFalse(lease.channel.isOpen)
+        holdSession(temp.root).close()
+    }
+
+    @Test fun displayRequestsMatchChosenGeometry() {
+        Resolution.entries.forEach { size ->
+            val saved=ByteArrayOutputStream()
+            val reader=FrameReader(DataInputStream(ByteArrayInputStream(byteArrayOf())),DataOutputStream(saved),size)
+            reader.request(true)
+            val packet=DataInputStream(ByteArrayInputStream(saved.toByteArray()))
+            assertEquals(3,packet.readUnsignedByte())
+            assertEquals(1,packet.readUnsignedByte())
+            assertEquals(0,packet.readInt())
+            assertEquals(size.width,packet.readUnsignedShort())
+            assertEquals(size.height,packet.readUnsignedShort())
+        }
+    }
+
     @Test fun packageNamesOnly() {
         assertEquals("apk add nano git",packages(true,"nano  git"))
         assertEquals("apt-get install -y g++",packages(false,"g++"))
