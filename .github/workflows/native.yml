@@ -50,20 +50,18 @@ jobs:
           tar --no-same-owner -xzf app/build/fixtures/4b14* -C /tmp/lx
           cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
           cat /tmp/lx/etc/apk/repositories
-          guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero)
-          "${guest[@]}" -0 /bin/sh -ec 'apk update && apk add --no-cache tigervnc xauth xterm xkeyboard-config xkbcomp font-dejavu dbus dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-terminal'
-          "${guest[@]}" -i 1000:1000 /bin/sh -ec '
-            export HOME=/tmp/user DISPLAY=:81
-            mkdir -p "$HOME"
-            export XAUTHORITY=$HOME/.Xauthority
-            xauth add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
-            Xvnc :81 -auth "$XAUTHORITY" -geometry 1280x720 -depth 24 -nolisten tcp -rfbport -1 -rfbunixpath /tmp/lx -rfbunixmode 0600 -SecurityTypes None &
-            pid=$!
-            sleep 5
-            test -S /tmp/lx
-            xterm &
-            client=$!
-            sleep 3
-            kill -0 "$client"
-            kill "$pid"
-          '
+          mkdir -m700 /tmp/screen-dir
+          guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts)
+          "${guest[@]}" -0 /bin/sh -ec "$(cat tools/provision.sh)"
+          "${guest[@]}" -i 1000:1000 -b /tmp/screen-dir:/tmp /bin/sh -ec "$(cat tools/desktop.sh)" &
+          desktop=$!
+          trap 'kill "$desktop" || true' EXIT
+          for i in {1..40}; do
+            if test -S /tmp/screen-dir/screen; then break; fi
+            kill -0 "$desktop"
+            sleep 1
+          done
+          sleep 8
+          kill -0 "$desktop"
+          python3 tools/read-frame.py /tmp/screen-dir/screen
+          pgrep -a -x xfce4-session
