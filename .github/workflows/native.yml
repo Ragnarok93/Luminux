@@ -16,7 +16,7 @@ jobs:
       - name: Prepare pinned Termux PRoot for Linux, chroot helper and trusted fixtures
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libtalloc-dev gawk clang lld
+          sudo apt-get install -y libtalloc-dev gawk clang lld python3-pil
           curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
           echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
           mkdir proot
@@ -61,7 +61,15 @@ jobs:
             kill -0 "$desktop"
             sleep 1
           done
-          sleep 8
+          sleep 25
           kill -0 "$desktop"
           python3 tools/read-frame.py /tmp/screen-dir/screen
           pgrep -a -x xfce4-session
+          pgrep -a -x xfce4-panel
+          pgrep -a -x xfdesktop
+      - name: Save desktop evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-desktop
+          path: desktop.png

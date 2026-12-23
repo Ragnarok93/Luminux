@@ -1,11 +1,15 @@
 """Check the same local-only, raw RFB 3.8 connection used on Android."""
 import socket, struct, sys
+from PIL import Image
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(15)
 s.connect(sys.argv[1])
 def read(n):
-    b = s.recv(n, socket.MSG_WAITALL)
-    assert len(b) == n
+    b = bytearray()
+    while len(b) < n:
+        data = s.recv(n-len(b))
+        if not data: raise EOFError("truncated frame")
+        b += data
     return b
 assert read(12) == b"RFB 003.008\n"
 s.sendall(b"RFB 003.008\n")
@@ -21,10 +25,14 @@ s.sendall(bytes([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]))
 s.sendall(struct.pack(">BBHi",2,0,1,0))
 s.sendall(struct.pack(">BBHHHH",3,0,0,0,w,h))
 assert read(2) == bytes(2)
+frame=Image.new("RGB",(w,h))
 pixels = bytearray()
 for i in range(int.from_bytes(read(2),"big")):
     x,y,rw,rh,encoding = struct.unpack(">HHHHi",read(12))
     assert encoding == 0 and rw <= w and rh <= h
-    pixels += read(rw*rh*4)
+    rect=read(rw*rh*4)
+    pixels += rect
+    frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
 assert len(pixels) and len(set(pixels)) > 4
+frame.save("desktop.png")
 print("ARM64 desktop frame received",w,h,len(pixels))
