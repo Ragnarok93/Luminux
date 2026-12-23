@@ -15,6 +15,10 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.sin
 
+// API 26 lacks the Java constant. The Linux ARM64 ABI uses octal 02000000.
+internal val closeOnExecFlag:Int
+    get()=if(android.os.Build.VERSION.SDK_INT>=27) O_CLOEXEC else 0x80000
+
 internal data class GraphicsReport(val renderer:String,val detail:String,val hardware:Boolean)
 
 internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
@@ -68,7 +72,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         if(!ready || muted) return
         scope.launch {
             testError=runCatching {
-                val fd=Os.open(File(dir,"test-audio").path,O_WRONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC,0)
+                val fd=Os.open(File(dir,"test-audio").path,O_WRONLY or O_NOFOLLOW or O_NONBLOCK or closeOnExecFlag,0)
                 try {
                     require(S_ISFIFO(Os.fstat(fd).st_mode))
                     check(Os.write(fd,"play\n".toByteArray(),0,5)==5)
@@ -84,7 +88,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             try {
                 val report=File(dir,"graphics")
                 withTimeout(90000) { while(!report.exists()) delay(200) }
-                val fd=Os.open(report.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or O_CLOEXEC,0)
+                val fd=Os.open(report.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
                 val raw=try {
                     require(S_ISREG(Os.fstat(fd).st_mode))
                     val bytes=ByteArray(512)
@@ -100,7 +104,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             try {
                 val fifo=File(dir,"audio.pcm")
                 withTimeout(90000) { while(!fifo.exists()) delay(250) }
-                val fd=Os.open(fifo.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or O_CLOEXEC,0)
+                val fd=Os.open(fifo.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
                 try {
                     require(S_ISFIFO(Os.fstat(fd).st_mode))
                     ready=true

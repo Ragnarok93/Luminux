@@ -10,6 +10,41 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun audioTestContainsStereoPcmAt48kHz() {
+        val data=java.nio.ByteBuffer.wrap(stereoChime()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(96044,data.capacity())
+        assertEquals(2,data.getShort(22).toInt())
+        assertEquals(48000,data.getInt(24))
+        assertEquals(16,data.getShort(34).toInt())
+        assertEquals(96000,data.getInt(40))
+        data.position(44)
+        var nonzero=0
+        while(data.hasRemaining()) {
+            val left=data.short
+            assertEquals(left,data.short)
+            if(left.toInt()!=0) nonzero++
+        }
+        assertTrue(nonzero>23000)
+    }
+
+    @Test fun accelerationRequiresMeasurement() {
+        assertFalse(graphicsReport("accelerated\nllvmpipe (LLVM)",true).hardware)
+        assertFalse(graphicsReport("accelerated\n",true).hardware)
+        assertFalse(graphicsReport("accelerated\nAdreno",false).hardware)
+        assertFalse(graphicsReport("no-node\nllvmpipe",true).hardware)
+        assertTrue(graphicsReport("no-node\nllvmpipe",true).detail.contains("DRM"))
+        assertTrue(graphicsReport("accelerated\nMesa Adreno",true).hardware)
+    }
+
+    @Test fun gpuIsExplicitAndLimitedToAccessibleRenderNodes() {
+        assertNull(chooseNode(false) { error("must never probe without opt-in") })
+        assertNull(chooseNode(true) { false })
+        assertEquals(RenderNode.SECOND,chooseNode(true) { it.path=="/dev/dri/renderD129" })
+        val runtime=GuestRuntime(File("/lib"),temp.root)
+        assertTrue(runtime.chroot(temp.root,"desktop",java.util.UUID.randomUUID(),RenderNode.FIRST).last().endsWith(" 128"))
+        assertThrows(IllegalArgumentException::class.java){runtime.chroot(temp.root,"shell",node=RenderNode.FIRST)}
+    }
+
     @Test fun desktopRuntimeIsExplicit() {
         val rootless=Installed(temp.root,"Alpine",Mode.PROOT,0,images.first().sha)
         val rooted=rootless.copy(mode=Mode.CHROOT)

@@ -33,7 +33,7 @@ internal fun chooseNode(enabled:Boolean, accessible:(RenderNode)->Boolean):Rende
 
 private fun openable(node:RenderNode):Boolean = runCatching {
     val fd=android.system.Os.open(node.path, android.system.OsConstants.O_RDWR or
-        android.system.OsConstants.O_CLOEXEC or android.system.OsConstants.O_NOFOLLOW or
+        closeOnExecFlag or android.system.OsConstants.O_NOFOLLOW or
         android.system.OsConstants.O_NONBLOCK,0)
     try { android.system.OsConstants.S_ISCHR(android.system.Os.fstat(fd).st_mode) }
     finally { android.system.Os.close(fd) }
@@ -148,6 +148,15 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
+    if(gpu && tmp!=null) {
+        val server=File(tmp,"Xvnc")
+        runCatching {
+            context.assets.open("guest/Xvnc").use { source ->
+                server.outputStream().use { target -> source.copyTo(target) }
+            }
+            check(server.setExecutable(true,true))
+        }.onFailure { server.delete() }
+    }
     if(audio && tmp!=null) {
         try { File(tmp,"test.wav").writeBytes(stereoChime()) }
         catch(e:Exception) { removeTree(tmp); throw e }

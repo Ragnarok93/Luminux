@@ -30,16 +30,21 @@ case "$gpu" in
     ;;
   *) exit 64 ;;
 esac
+xserver=Xvnc
+if [ "$gpu" = auto ] && [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
+  xserver=/tmp/Xvnc
+  echo "DRI3-capable Xvnc loaded"
+fi
 if [ -n "$node" ]; then
   if ! command -v glxinfo >/dev/null; then
     node=; reason=no-tools
-  elif ! Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
+  elif ! "$xserver" -help 2>&1 | grep -qi -- '-rendernode'; then
     node=; reason=no-dri3
   fi
 fi
 
 start_server() {
-  Xvnc "$DISPLAY" -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
+  "$xserver" "$DISPLAY" -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
     -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
     -AcceptCutText=0 -SendCutText=0 "$@" &
   server=$!
@@ -76,16 +81,26 @@ if [ -n "$node" ]; then
   fi
   if [ "$reason" != accelerated ]; then
     stop_server
+    xserver=Xvnc
     rm -f /tmp/screen
     node=
   fi
 fi
 if [ -z "$node" ]; then
   export LIBGL_ALWAYS_SOFTWARE=1
-  start_server || exit 1
+  if [ "$xserver" = /tmp/Xvnc ]; then
+    if ! start_server -rendernode ""; then
+      stop_server
+      rm -f /tmp/screen
+      xserver=Xvnc
+      start_server || exit 1
+    fi
+  else
+    start_server || exit 1
+  fi
   probe_gl
 fi
-printf '%s\n%s\n' "$reason" "$renderer" > /tmp/graphics.tmp
+printf '%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" > /tmp/graphics.tmp
 mv /tmp/graphics.tmp /tmp/graphics
 echo "Luminux renderer: $reason $renderer"
 

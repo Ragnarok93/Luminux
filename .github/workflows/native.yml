@@ -6,13 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
+  display:
+    uses: ./.github/workflows/xvnc.yml
   arm64:
+    needs: display
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Alpine-Xvnc
+          path: guest
+      - name: Verify display server
+        working-directory: guest
+        run: sha256sum -c Xvnc.sha256
       - name: Prepare pinned Termux PRoot for Linux, chroot helper and trusted fixtures
         run: |
           sudo apt-get update -qq
@@ -58,6 +68,7 @@ jobs:
           cat /tmp/lx/etc/apk/repositories
           display="$RUNNER_TEMP/display-$(cat /proc/sys/kernel/random/uuid)"
           mkdir -m700 "$display"
+          install -m700 guest/Xvnc "$display/Xvnc"
           export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
           guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts)
           "${guest[@]}" -0 /bin/sh -ec "$(cat tools/provision.sh)"

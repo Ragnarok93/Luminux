@@ -74,6 +74,10 @@ class DesignReviewTest {
         ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
         ui.onNodeWithText("Native chroot").assertDoesNotExist()
         ui.onNodeWithText("720p").assertIsSelected()
+        ui.onNodeWithText("Desktop audio").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("1280 × 720  ·  GPU requested").assertExists()
+        ui.onNodeWithText("Shares one accessible",substring=true).performScrollTo()
         screen("11-rootless-desktop")
     }
 
