@@ -28,6 +28,9 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.maxHeapSize = "3g"
+            if (!file("build/driver-samples").exists()) {
+                it.filter.excludeTestsMatching("app.luminux.android.DriverTest.publishedPackages")
+            }
             it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
         }
     }

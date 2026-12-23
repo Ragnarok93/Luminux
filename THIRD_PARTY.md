@@ -30,6 +30,30 @@ build inputs. Preserve this artifact with any APK that is redistributed.
   by [the setup script](tools/provision.sh). The guest package manager verifies
   repository signatures. Installed versions depend on the repository date.
 
+## Android Vulkan presentation
+
+[The graphics build](ci/graphics.sh) checks out
+[DroidDeck 7073a22276](https://github.com/Droid-Deck/DroidDeck/tree/7073a22276f0286d1596ad474918c82e424405c1/app/src/main/cpp)
+by full commit ID. Luminux compiles the Wayland compositor's
+`waylandcomp/src/vk_loader.c` and header under DroidDeck's GPL-3.0 terms,
+together with its vendored AdrenoTools and linker library (BSD-2-Clause,
+Billy Laws, see individual notices). [Adaptations](ci/graphics/adapt.py)
+disable context priority changes, omit the unused BC module, adjust temporary
+storage and distinguish a successful custom library load from fallback.
+The Kotlin ZIP importer adapts DroidDeck's `TurnipDriver.java` staging,
+metadata and ARM64 checks with content-addressed storage and Xclipse support.
+The Vulkan swapchain, Android service and frame exchange are Luminux code.
+
+The APK includes licenses/DroidDeck.txt, AdrenoTools.txt, Loader.txt and
+Components.md. Retain these notices, the matching Luminux source revision and
+the native sources artifact with its original loader code, patches and build
+scripts for redistribution. No vendor driver packages ship with the APK.
+
+[GameNative's driver catalog](https://github.com/utkarshdalal/GameNative/blob/d063c65b1a29a79d5164ab9bb84ad588338baf83/manifest.json)
+provides the sample URLs for the separate import tests. Its Vulkan JNI and
+AdrenotoolsManager informed the Android loader configuration. Sample archives
+are test inputs only. They are never installed on the runner or republished.
+
 ## Bundled guest display server
 
 The APK includes an independent Alpine ARM64 Xvnc executable in

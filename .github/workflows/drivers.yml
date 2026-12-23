@@ -28,9 +28,14 @@ jobs:
           url=https://downloads.gamenative.app/drivers
           curl -fsSL --max-filesize 134217728 --max-time 90 --retry 2 "$url/Turnip_v27.0.0-R4.zip" -o ADRENO.zip
           curl -fsSL --max-filesize 134217728 --max-time 90 --retry 2 "$url/radv-xclipse-27.0.0-devel-1fb017b.zip" -o XCLIPSE.zip
-          sha256sum *.zip
+          echo 'd4405b137f5938ee5de11f70a718bd81786d1607420e205d62ad35d63ea4aed6  ADRENO.zip' | sha256sum -c -
+          echo 'fb3e499f9f15ace690423a983f07cb40d7288384895f64a286ba75aed141f216  XCLIPSE.zip' | sha256sum -c -
       - name: Test imports without loading or distributing any driver
         run: |
+          mkdir -p build/sources app/src/main/assets/licenses app/src/main/jniLibs/arm64-v8a
           bash tools/terminal.sh
           gradle --console=plain -PbuildNumber=1 :app:testDebugUnitTest --tests app.luminux.android.DriverTest
           grep 'Imported and verified' app/build/test-results/testDebugUnitTest/*.xml
+      - name: Report test errors
+        if: failure()
+        run: grep -A8 '<failure' app/build/test-results/testDebugUnitTest/*.xml || true

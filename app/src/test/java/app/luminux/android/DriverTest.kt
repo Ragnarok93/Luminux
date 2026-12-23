@@ -76,7 +76,7 @@ class DriverTest {
 
     @Test fun publishedPackages() {
         val dir=File("build/driver-samples")
-        if(!dir.exists()) return // Only downloaded by the independent, unsigned compatibility job.
+        check(dir.isDirectory)
         for(family in Family.entries) {
             val driver=File(dir,"${family.name}.zip").inputStream().use(store::importZip)
             assertEquals(family,driver.family)

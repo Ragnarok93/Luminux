@@ -14,7 +14,8 @@ catalog version of Alpine Linux. No companion application is required.
    or choose Debian 13 slim or Ubuntu 24.04.5 LTS. These are separate base
    systems. CutefishOS is pending a verified standalone ARM64 root filesystem.
 3. Select **PRoot** to run under the app identity without root. Choose **chroot**
-   only if a root manager is already available. Confirm the installation and
+   only if a root manager is already available. Choose a **Graphics driver**
+   or keep **Android default**. Confirm the installation and
    keep the app open. chroot requests root for the preflight and filesystem
    entry, then drops privileges before running the guest shell.
 4. Luminux checks the SHA-256 digest before extraction and tests the guest shell
@@ -62,6 +63,37 @@ The monitor button appears when Android offers a presentation display.
 Use **Log** for startup output, or Back to minimize. Save your work before
 using **Stop**. Stopping a native desktop or terminating the app releases
 the session lock and ends the private process namespace.
+
+### Pick a graphics driver
+
+Choose **Graphics driver** during setup or open **Desktops → your installation
+→ Graphics driver** later. Selections apply on the next desktop start. Stop a
+running desktop after saving your work. Minimizing and resuming keeps its
+original driver. Existing installations retain **Android default**. Settings are
+independent even for two installations of the same distro.
+
+- **Android default** uses the original Android Canvas viewer.
+- **System Vulkan** presents frames through the phone's built-in Vulkan driver.
+- **Import ZIP** adds an ARM64 Android driver package to app-private storage.
+  Supported packages include Adreno Turnip and Samsung Xclipse RADV. Choose the
+  Android ZIP containing `meta.json`, the named library and any required
+  dependencies. Linux glibc and Wayland-only builds are incompatible. The
+  package limit is 128 MiB compressed and 256 MiB of extracted driver files.
+  Compatible imports are selected immediately. Other installations can select
+  the same copy. Reimporting an identical package reuses it.
+
+Import only trusted code. A separate graphics process helps contain crashes
+but runs with Luminux's permissions. Hashing detects changes to stored files,
+and cannot establish who built a driver. Vulkan presentation needs API 27+
+and a compatible GPU, OS and package. No root access is needed for the picker.
+
+**Session details → Android display** shows the presenter after a frame is
+submitted or the reason for reverting to Android default. The same presenter
+is requested on the external monitor. This changes how Android displays RFB
+frames. It does not install a Vulkan ICD inside Linux or accelerate Linux
+applications by itself. **Try GPU acceleration** separately controls the
+Linux OpenGL probe. Graphical sessions currently use Alpine LXQt. Other
+systems save the choice for future graphical support.
 
 ### Audio and graphics
 
@@ -117,10 +149,14 @@ and migration remain future work. See
 All builds and tests run in GitHub Actions. The Android workflow downloads
 pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
+The [driver compatibility job](.github/workflows/drivers.yml) tests published
+Android ZIPs as data without executing their libraries or using signing secrets.
 The separate ARM64 Linux job exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
-PRoot and 1080p in chroot, checks for stereo audio at the FIFO, inspects\nthe GLX renderer and checks shutdown. The runner has no phone GPU or speakers.\nThese tests run on a Linux runner without
+PRoot and 1080p in chroot, checks for stereo audio at the FIFO, inspects
+the GLX renderer and checks shutdown. The runner has no phone GPU or speakers.
+These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,
 image, selected runtime, failing stage and exact error text.
