@@ -12,13 +12,14 @@ jobs:
       - name: Test Alpine Vulkan Tools under Xvfb
         run: |
           docker run --rm alpine:3.24 /bin/sh -ec '
-            apk add --no-cache xvfb gdb vulkan-tools mesa-vulkan-swrast libxcb libx11 libx11-xcb libxshmfence
+            apk add --no-cache xvfb gdb vulkan-tools mesa-vulkan-swrast libxcb libx11 so:libX11-xcb.so.1 libxshmfence gcc musl-dev
             export DISPLAY=:85 XDG_RUNTIME_DIR=/tmp SHELL=/bin/sh
             Xvfb :85 -screen 0 640x480x24 -extension MIT-SHM -nolisten tcp &
             sleep 1
             ldd /usr/lib/libvulkan_lvp.so
             timeout 30 gdb -batch -ex "set startup-with-shell off" -ex run -ex "bt 20" -ex "info sharedlibrary" --args /usr/bin/vkcube --wsi xcb --c 3 || true
-            for mode in "LP_NUM_THREADS=0" "GALLIUM_DRIVER=softpipe" "VK_LOADER_DEBUG=warn" "MESA_SHADER_CACHE_DISABLE=true"; do
+            echo "int main(void) { return 0; }" | gcc -Wl,-z,stack-size=8388608 -shared -fPIC -x c - -o /tmp/stack.so
+            for mode in "LD_PRELOAD=/tmp/stack.so" "LP_NUM_THREADS=0" "GALLIUM_DRIVER=softpipe" "VK_LOADER_DEBUG=warn" "MESA_SHADER_CACHE_DISABLE=true"; do
               echo "$mode"
               env "$mode" timeout 10 vkcube --c 3 --wsi xcb && echo success || echo failed
             done
