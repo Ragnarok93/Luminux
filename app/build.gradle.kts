@@ -12,8 +12,9 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = providers.gradleProperty("buildNumber").get().toInt()
-        versionName = "0.1." + versionCode + "-preview"
+        versionName = "0.2." + versionCode + "-alpha"
     }
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/lib*.so" } }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -26,6 +27,9 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    implementation("org.apache.commons:commons-compress:1.28.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.material3:material3:1.5.0-alpha06")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")

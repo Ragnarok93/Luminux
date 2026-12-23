@@ -33,15 +33,17 @@ class DesignReviewTest {
     }
 
     @Test fun previewFlow() {
-        ui.onNodeWithText("CutefishOS").assertIsDisplayed()
+        ui.onNodeWithText("Your first system").assertIsDisplayed()
         screen("01-desktops")
         ui.onNodeWithText("Add desktop").performClick()
-        ui.onNodeWithText("Fedora").assertIsDisplayed()
+        ui.onNodeWithText("Alpine Linux").assertIsDisplayed()
         screen("02-catalog")
         ui.onNodeWithText("Ubuntu").performClick()
         ui.onNodeWithText("PRoot").assertIsSelected()
         ui.onNodeWithText("chroot").performClick().assertIsSelected()
-        ui.onNode(hasText("microSD") and hasClickAction()).performClick().assertIsSelected()
+        ui.onNodeWithText("Install with chroot").performScrollTo().performClick()
+        ui.onNodeWithText("Install Ubuntu?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
         screen("03-setup")
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithText("Settings").performClick()
@@ -57,7 +59,9 @@ class DesignReviewTest {
     fun docked() {
         ui.onNodeWithText("Add desktop").assertIsDisplayed()
         screen("06-docked")
+        ui.onNodeWithText("Add desktop").performClick()
         ui.onNodeWithText("Debian").performClick()
+        ui.onNodeWithText("chroot").performClick()
         ui.onNodeWithText("chroot").assertIsSelected()
         screen("07-docked-setup")
     }

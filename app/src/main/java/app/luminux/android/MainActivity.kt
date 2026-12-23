@@ -1,6 +1,9 @@
 package app.luminux.android
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.viewmodel.compose.viewModel
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -60,7 +63,7 @@ val colors: ColorScheme @Composable get() = MaterialTheme.colorScheme
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun Luminux() {
+fun Luminux(installer: Installer = viewModel()) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var theme by rememberSaveable { mutableIntStateOf(0) }
     var dynamic by rememberSaveable { mutableStateOf(false) }
@@ -68,7 +71,7 @@ fun Luminux() {
     var info by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableIntStateOf(-1) }
     var runtime by rememberSaveable { mutableIntStateOf(0) }
-    var storage by rememberSaveable { mutableIntStateOf(0) }
+    var source by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     val dark = when (theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
     val context = LocalContext.current
     val palette = if (dynamic && Build.VERSION.SDK_INT >= 31) {
@@ -85,8 +88,13 @@ fun Luminux() {
     }
     fun open(id: Int) {
         selected = id
-        runtime = if (page == 0 && id == 2) 1 else 0
-        storage = if (page == 0 && id == 2) 1 else 0
+        runtime = 0
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            source = uri
+            open(images.size)
+        }
     }
     fun navigate(index: Int) { page = index; selected = -1 }
     BackHandler(selected >= 0 || page != 0) {
@@ -125,15 +133,15 @@ fun Luminux() {
                         TextButton({ info = true }) {
                             Icon(Icons.Rounded.Info, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Preview")
+                            Text("Alpha")
                         }
                     }
                     Box(Modifier.weight(1f).widthIn(max = 1140.dp).fillMaxWidth()) {
                         key(page, selected) {
                             when {
-                                editing -> Setup(selected, runtime, { runtime = it }, storage, { storage = it }, wide)
-                                page == 0 -> Home(wide, ::open) { navigate(1) }
-                                page == 1 -> Catalog(wide, ::open)
+                                editing -> Setup(selected, runtime, { runtime = it }, source, installer, wide)
+                                page == 0 -> Home(wide, installer) { navigate(1) }
+                                page == 1 -> Catalog(wide, ::open) { picker.launch(arrayOf("*/*")) }
                                 else -> Settings(theme, { theme = it }, dynamic, { dynamic = it }, cache, { cache = it }, wide)
                             }
                         }
@@ -146,10 +154,33 @@ fun Luminux() {
                 }
             }
         }
+        installer.status?.let { state ->
+            fun close() {
+                if (state.title == "Base system installed") navigate(0)
+                installer.dismiss()
+            }
+            AlertDialog(
+                onDismissRequest = { if (!state.running) close() },
+                title = { Text(state.title) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(state.detail)
+                        if (state.running) {
+                            if (state.fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else LinearProgressIndicator(progress = { state.fraction },modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (state.running) TextButton(installer::cancel) { Text("Cancel") }
+                    else TextButton({ close() }) { Text("Done") }
+                }
+            )
+        }
         if (info) AlertDialog(
             onDismissRequest = { info = false },
-            title = { Text("Design preview") },
-            text = { Text("These desktops and storage options are examples. Explore the layouts and change selections without installing Linux, writing files or requesting root. Changes last for this preview session.") },
+            title = { Text("Luminux installer") },
+            text = { Text("Install ARM64 base systems and test their Linux shell. Graphical desktops, interactive terminals and external storage are still in development. Uninstalling Luminux removes its internal systems.") },
             confirmButton = { TextButton({ info = false }) { Text("Got it") } }
         )
     }

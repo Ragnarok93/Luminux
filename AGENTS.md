@@ -134,9 +134,10 @@ Check version-specific behavior on One UI 9 and record any unverified details.
 
 ## Development phase and builds
 
-- Keep this phase limited to Android UI and design until the owner approves the
-  preview. Use clearly identified sample data. Do not install images, invoke
-  root, allocate storage, start Linux or simulate successful operations.
+- The Android design preview is approved. The current phase covers distro
+  installation and runtime verification for PRoot and chroot. Preserve the
+  approved visual design. Distinguish an installed base system, an operational
+  shell and a running desktop. Never present sample systems as real.
 - Use GitHub Actions for all builds and tests. Keep the workflow usable from
   GitHub on a phone. No local machine, Android SDK or local signing step should
   be required. See [the review instructions](README.md).

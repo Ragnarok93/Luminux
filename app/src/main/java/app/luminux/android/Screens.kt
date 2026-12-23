@@ -78,20 +78,24 @@ private fun Item(
 private fun Forward() = Icon(Icons.Rounded.ChevronRight, null,tint=colors.onSurfaceVariant)
 
 @Composable
-fun Home(wide: Boolean, open: (Int)->Unit, add: ()->Unit) {
+fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
+    var focused by remember { mutableStateOf<Installed?>(null) }
+    val all = installer.installed
+    val first = all.firstOrNull()
     Split(wide, left = {
         Box(Modifier.fillMaxWidth().heightIn(min=if(wide) 330.dp else 264.dp)
-            .clip(RoundedCornerShape(32.dp)).clickable(onClickLabel="Review CutefishOS setup") { open(0) }) {
+            .clip(RoundedCornerShape(32.dp)).clickable { if (first == null) add() else focused = first }) {
             Landscape(Modifier.matchParentSize())
             Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(22.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("CutefishOS",color=Color.White,fontSize=30.sp,lineHeight=36.sp,
+                    Text(first?.name ?: "Your first system",color=Color.White,fontSize=28.sp,lineHeight=34.sp,
                         fontWeight=FontWeight.Bold,letterSpacing=(-.8).sp)
-                    Text("PRoot  ·  Internal storage",color=Color(0xFFEAE6FF),fontSize=14.sp)
+                    Text(first?.let { it.mode.label+"  ·  Internal storage" } ?: "Choose a Linux distribution",
+                        color=Color(0xFFEAE6FF),fontSize=14.sp)
                 }
                 Box(Modifier.size(52.dp).background(Color.White,CircleShape),contentAlignment=Alignment.Center) {
-                    Icon(Icons.Rounded.Tune,"Desktop setup",tint=Color(0xFF3D297D))
+                    Icon(if (first == null) Icons.Rounded.ArrowForward else Icons.Rounded.Tune,null,tint=Color(0xFF3D297D))
                 }
             }
         }
@@ -101,37 +105,51 @@ fun Home(wide: Boolean, open: (Int)->Unit, add: ()->Unit) {
             Text("Add desktop",fontSize=17.sp,fontWeight=FontWeight.SemiBold)
         }
     }, right = {
-        Section("Other desktops") {
-            for (id in 1..2) {
-                val d = distros[id]
-                Item(d.name,if(id==1) "PRoot  ·  Internal storage" else "chroot  ·  microSD",
-                    d.icon,d.color,Modifier.clickable { open(id) }) { Forward() }
+        if (all.size>1) Section("Other systems") {
+            all.drop(1).forEach { item ->
+                Item(item.name,item.mode.label+"  ·  "+item.folder.name.takeLast(6),
+                    Icons.Rounded.Computer,modifier=Modifier.clickable { focused = item }) { Forward() }
             }
         }
-        Note("Sample desktops for design review. No Linux systems are installed.")
+        if (first == null) Section("Choose a runtime") {
+            Item("PRoot","Runs without Android root access",Icons.Rounded.Shield)
+            Item("chroot","Uses your existing root manager",Icons.Rounded.Key)
+        }
+        Note("This alpha installs Linux base systems and checks their shell. Graphical desktops are coming later.")
     })
+    focused?.let { item ->
+        AlertDialog(onDismissRequest={ focused=null },title={ Text(item.name) },
+            text={ Text(item.mode.label+"  ·  Internal storage\n"+item.bytes/MIB+" MiB of files  ·  "+item.folder.name.takeLast(6)+
+                "\n\nRun /bin/sh again to verify this installation."+
+                if(item.mode==Mode.CHROOT) " This requests Android root." else "") },
+            confirmButton={ TextButton({ focused=null; installer.checkAgain(item) }) { Text("Run check") } },
+            dismissButton={ TextButton({focused=null}) {Text("Close")} })
+    }
 }
 
 @Composable
-private fun Note(text:String) {
-    Text(text,Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
-}
-
-@Composable
-fun Catalog(wide:Boolean, open:(Int)->Unit) {
+fun Catalog(wide:Boolean, open:(Int)->Unit, pick:()->Unit) {
     Split(wide,left = {
-        Section("Linux distributions") {
-            distros.forEachIndexed { index,d ->
-                Item(d.name,d.label,d.icon,d.color,Modifier.clickable { open(index) }) { Forward() }
+        Section("ARM64 base systems") {
+            images.forEachIndexed { index,spec ->
+                val d=distros.first { it.name==spec.name }
+                Item(d.name,spec.release+"  ·  "+formatSize(spec.bytes),d.icon,d.color,Modifier.clickable { open(index) }) { Forward() }
             }
+        }
+        Section("Bring your own") {
+            Item("Import root filesystem","ARM64 .tar or .tar.gz",Icons.Rounded.FolderOpen,
+                modifier=Modifier.clickable(onClick=pick)) { Forward() }
         }
     },right = {
-        Section("Bring your own") {
-            Item("Import root filesystem","ARM64 archive · Unavailable in preview",Icons.Rounded.FolderOpen)
+        Section("Not yet available") {
+            distros.filter { d -> images.none { it.name==d.name } }.forEach { d ->
+                Item(d.name,if (d.name=="CutefishOS") "ARM64 rootfs pending verification" else "No verified image",d.icon,d.color)
+            }
         }
-        Note("Choose a sample distribution to explore setup. Image availability and device compatibility are unverified.")
     })
 }
+
+private fun formatSize(n:Long)="%.1f MiB".format(n.toDouble()/MIB)
 
 @Composable
 private fun Options(title:String, choices:List<Triple<String,String,ImageVector>>, selected:Int, change:(Int)->Unit) {
@@ -146,27 +164,50 @@ private fun Options(title:String, choices:List<Triple<String,String,ImageVector>
 }
 
 @Composable
-fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, storage:Int, chooseStorage:(Int)->Unit, wide:Boolean) {
-    val d = distros[id]
+fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, installer:Installer, wide:Boolean) {
+    val known=images.getOrNull(id)
+    val selected=Mode.entries[mode]
+    var sha by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var trusted by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    val spec=known ?: ImageSpec("Imported Linux","","",sha.trim(),0,0)
+    val valid=spec.sha.isEmpty() || spec.sha.matches(Regex("[0-9a-fA-F]{64}"))
     Split(wide,left = {
-        Section("Distribution") { Item(d.name,d.label+"  ·  ARM64",d.icon,d.color) }
+        Section("Distribution") {
+            Item(spec.name,if (known==null) "Local archive  ·  ARM64" else spec.release+"  ·  ARM64",
+                distros.find { it.name==spec.name }?.icon ?: Icons.Rounded.FolderOpen)
+        }
         Options("Runtime",listOf(
             Triple("PRoot","No root required",Icons.Rounded.Shield),
             Triple("chroot","Requires root access",Icons.Rounded.Key)
         ),mode,chooseMode)
-    }, right = {
-        Options("Storage",listOf(
-            Triple("Internal storage","On this phone",Icons.Rounded.PhoneAndroid),
-            Triple("microSD","Requires compatible media",Icons.Rounded.SdCard)
-        ),storage,chooseStorage)
-        Surface(shape=curve,color=colors.primaryContainer) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text(d.name + "  ·  " + if(mode==0) "PRoot" else "chroot",fontWeight=FontWeight.Bold,fontSize=19.sp)
-                Text(if(storage==0) "Internal storage" else "microSD")
+        if (known==null) {
+            OutlinedTextField(value=sha,onValueChange={sha=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
+                label={ Text("SHA-256 (optional)") },isError=!valid)
+            Note("Only use trusted files. Root filesystems can run code as this app. The runtime is not a security sandbox.")
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Checkbox(trusted,{ trusted=it })
+                Text("I trust this archive",color=colors.onSurface)
             }
         }
-        Note("Preview only. Selections here won’t change your device or request root.")
+    }, right = {
+        Section("Storage") {
+            Item("Internal storage",if(known==null) "Up to 512 MiB archive · 2 GiB expanded" else
+                formatSize(spec.bytes)+" download · about "+formatSize(spec.installed)+" installed", Icons.Rounded.PhoneAndroid)
+        }
+        if (known!=null) Note(java.net.URL(known.url).host+" · SHA-256 checked before extraction")
+        Note("Base system only. Keep Luminux open during installation. Each installation uses separate storage.")
+        Button({confirm=true},Modifier.fillMaxWidth().heightIn(min=56.dp),
+            enabled=known!=null || (uri!=null && trusted && valid)) { Text("Install with "+selected.label) }
     })
+    if (confirm) AlertDialog(onDismissRequest={confirm=false},
+        title={Text("Install "+spec.name+"?")},
+        text={ Text(selected.label+"  ·  Internal storage\n\n"+
+            (if(selected==Mode.CHROOT) "Luminux will request root to enter the filesystem. " else "No Android root needed. ")+
+            (if(known==null && spec.sha.isBlank()) "This archive is unverified. " else "")+
+            "A shell check runs before the system is saved.") },
+        confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null)}){Text("Install")}},
+        dismissButton={TextButton({confirm=false}){Text("Cancel")}})
 }
 
 @Composable

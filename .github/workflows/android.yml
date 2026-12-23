@@ -2,7 +2,6 @@ name: Luminux Android
 on:
   push:
     branches: [main]
-    paths-ignore: ['tools/**', '.github/workflows/native.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -22,7 +21,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '8.13'
-      - name: Build and test the design preview
+      - name: Compile ARM64 runtimes and get checksum-pinned test images
+        run: |
+          bash tools/native.sh
+          bash tools/fixtures.sh
+      - name: Save native dependency sources
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Luminux-native-sources-${{ github.run_number }}
+          path: build/sources/
+      - name: Build and test the installer
         run: gradle --console=plain -PbuildNumber="$GITHUB_RUN_NUMBER" :app:assembleRelease :app:testDebugUnitTest :app:lintDebug
       - name: Save review screens
         if: always()
@@ -34,6 +42,12 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
           if-no-files-found: warn
+      - name: Check packaged executables
+        run: |
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          for bin in libproot.so libproot-loader.so libluminux-chroot.so; do
+            unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
+          done
       - name: Stop Gradle before signing
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: gradle --stop
@@ -57,7 +71,7 @@ jobs:
           keytool -certreq -alias luminux -keystore "$store" -storepass:env STORE_PASS | openssl req -verify -noout
           echo "Verified Luminux certificate $actual"
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          apk="Luminux-0.1.$GITHUB_RUN_NUMBER-preview.apk"
+          apk="Luminux-0.2.$GITHUB_RUN_NUMBER-alpha.apk"
           "$tools/apksigner" sign --ks "$store" --ks-key-alias luminux --ks-pass env:STORE_PASS \
             --key-pass env:STORE_PASS --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset STORE_PASS
@@ -70,7 +84,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Luminux-0.1.${{ github.run_number }}-preview
+          name: Luminux-0.2.${{ github.run_number }}-alpha
           path: |
             Luminux-*.apk
             Luminux-*.apk.sha256
