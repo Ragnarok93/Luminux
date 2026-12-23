@@ -71,6 +71,15 @@ class SessionsTest {
         assertEquals("Unavailable",vulkanReport("",true).renderer)
     }
 
+    @Test fun processScopeComesFromTheRunningSession() {
+        val report="disabled\nllvmpipe\nXvnc\nsoftware-disabled\nllvmpipe, type: Cpu\n"
+        assertNull(runtimeReport(report))
+        assertNull(runtimeReport(report+"unrecognized"))
+        assertEquals("Native chroot · Shared Android process IDs",runtimeReport(report+"shared\n"))
+        assertEquals("Native chroot · Private process IDs",runtimeReport(report+"private\n"))
+        assertEquals("PRoot · No root required",runtimeReport(report+"proot\n"))
+    }
+
     @Test fun desktopRuntimeIsExplicit() {
         val rootless=Installed(temp.root,"Alpine",Mode.PROOT,0,images.first().sha)
         val rooted=rootless.copy(mode=Mode.CHROOT)

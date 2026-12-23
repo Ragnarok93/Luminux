@@ -88,7 +88,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                                 }
                             }
                         }
-                        Text(if(mode==Mode.CHROOT) "Requests root to create a private session. LXQt then runs as the app user. If your device blocks this, select PRoot."
+                        Text(if(mode==Mode.CHROOT) "Root sets up private mounts. LXQt runs as the app user. If the kernel lacks private process IDs, Linux shares Android’s process IDs."
                             else "PRoot will use this chroot installation’s files without Android root. Your terminal stays in chroot.")
                     } else Text("LXQt runs in PRoot without Android root.")
                     Text("Resolution",style=MaterialTheme.typography.titleMedium)
@@ -211,6 +211,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
     val gl=media.graphics
     AlertDialog(onDismissRequest=dismiss,title={Text("Session details")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            media.runtime?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             Text("Android display",style=MaterialTheme.typography.titleMedium)
             Text(link?.presentation ?: "Waiting for display…")
             link?.monitor?.let { Text("Monitor · $it") }

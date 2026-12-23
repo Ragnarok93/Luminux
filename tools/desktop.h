@@ -5,6 +5,7 @@
 #include <sys/mount.h>
 #include <sys/wait.h>
 #include <limits.h>
+#include <dirent.h>
 
 static int directory(int parent, const char *name) {
     int fd = openat(parent, name, O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
@@ -110,7 +111,7 @@ static void render_device(const char *name) {
     close(fd);
 }
 
-static void private_mounts(int root, int temp, const char *render) {
+static void private_mounts(int root, int temp, const char *render, int shared) {
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
@@ -127,8 +128,18 @@ static void private_mounts(int root, int temp, const char *render) {
     fd_path(original,target);
     if (mount(source,target,NULL,MS_BIND,NULL)) fail("session account bind");
     fd_path(directory(root,"proc"),target);
-    if (mount("proc",target,"proc",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL))
+    const unsigned long restricted = MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC;
+    if (shared) {
+        // Retain Android's procfs visibility policy. Change only the new
+        // bind mount in this disposable mount namespace.
+        if (mount("/proc",target,NULL,MS_BIND,NULL)) fail("session proc bind");
+        // The old descriptor still refers to the covered directory.
+        fd_path(directory(root,"proc"),target);
+        if (mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|restricted,NULL))
+            fail("read-only session proc");
+    } else if (mount("proc",target,"proc",restricted,NULL)) {
         fail("private proc");
+    }
     fd_path(directory(root,"dev"),target);
     if (mount("tmpfs",target,"tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=1m"))
         fail("private dev");
@@ -161,13 +172,52 @@ static int result(int status) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128+WTERMSIG(status);
 }
 
-// The supervisor is PID 1, already running under the Android application UID.
-// Exiting it causes the kernel to reap all remaining processes in this namespace.
-static int supervise(char **env) {
+static volatile sig_atomic_t stopping;
+static void request_stop(int sig) { (void)sig; stopping = 1; }
+
+// A subreaper adopts orphaned descendants, including programs that called
+// setsid(). Never signal a process group or assume a shared UID means ownership.
+// Some phone kernels omit /proc/thread-self/children. Directory entries are
+// only candidates; waitpid must confirm each is our own live child.
+static int drain_children(DIR *proc) {
+    for (int pass=0; pass<120; ++pass) {
+        pid_t r;
+        do { r=waitpid(-1,NULL,WNOHANG); } while (r>0 || (r<0 && errno==EINTR));
+        if (r<0) return errno==ECHILD ? 0 : -1;
+        rewinddir(proc);
+        struct dirent *entry;
+        while ((entry=readdir(proc)) != NULL) {
+            char *end;
+            long id = strtol(entry->d_name,&end,10);
+            if (*end || id<=1 || id>INT_MAX) continue;
+            // SIGCHLD is at its default disposition. This single-threaded
+            // supervisor cannot recycle a child's PID until it reaps it.
+            if (waitpid((pid_t)id,NULL,WNOHANG)==0)
+                kill((pid_t)id,pass<15 ? SIGTERM : SIGKILL);
+        }
+        usleep(50000);
+    }
+    errno=ETIMEDOUT;
+    return -1;
+}
+
+static int supervise(char **env, int shared) {
     int lease = open("/tmp/lease",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (lease<0 || !active(lease)) {
         fputs("No active Luminux session\n",stderr);
         return 125;
+    }
+    DIR *proc=NULL;
+    if (shared) {
+        if (prctl(PR_SET_CHILD_SUBREAPER,1,0,0,0)) fail("session child supervisor");
+        proc=opendir("/proc");
+        if (!proc) fail("read session process directory");
+        if (signal(SIGCHLD,SIG_DFL)==SIG_ERR || signal(SIGHUP,request_stop)==SIG_ERR ||
+            signal(SIGTERM,request_stop)==SIG_ERR || signal(SIGINT,request_stop)==SIG_ERR ||
+            signal(SIGQUIT,request_stop)==SIG_ERR) fail("session signal handling");
+        fputs("Native chroot: shared Android process IDs, private mounts\n",stderr);
+    } else {
+        fputs("Native chroot: private process IDs and mounts\n",stderr);
     }
     pid_t desktop = fork();
     if (desktop < 0) fail("desktop fork");
@@ -176,14 +226,30 @@ static int supervise(char **env) {
         execve(args[0],args,env);
         fail("start desktop");
     }
-    while (active(lease)) {
+    int code=0;
+    while (!stopping && active(lease)) {
         int status;
         pid_t pid;
         while ((pid=waitpid(-1,&status,WNOHANG))>0) {
-            if (pid==desktop) return result(status);
+            if (pid==desktop) {
+                code=result(status);
+                goto finished;
+            }
         }
-        if (pid<0 && errno!=EINTR) fail("desktop wait");
+        if (pid<0 && errno!=EINTR) {
+            perror("desktop wait");
+            code=125;
+            break;
+        }
         usleep(200000);
     }
-    return 0;
+finished:
+    // In a private PID namespace this supervisor is PID 1. Exiting it
+    // releases the process tree in the kernel. Shared mode must reap it.
+    if (shared) {
+        if (drain_children(proc)) fail("session cleanup");
+        closedir(proc);
+        fputs("Native chroot: all session children reaped\n",stderr);
+    }
+    return code;
 }

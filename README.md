@@ -51,7 +51,12 @@ uses more memory at higher resolutions, so start at 720p on a phone.
 - **PRoot installations** always launch without Android root. LXQt runs with
   simulated guest UID 1000.
 - **chroot installations** default to **Native chroot**. The installed root
-  manager must allow private PID and mount namespaces, proc, tmpfs and devpts.
+  manager must allow private mount namespaces, proc, tmpfs and devpts.
+  Luminux requests a private PID namespace first. When the kernel reports
+  `EINVAL` for that request, native chroot uses Android's process IDs with
+  a read-only view of proc. Guest processes may see other processes that
+  Android permits the app UID to see. **Session details** shows the mode.
+  A permission denial still stops startup.
   The helper supports primary-user storage at `/data/user/0` and its Android
   alias to `/data/data`. If an earlier build stopped at `/data/user/0: Not a
   directory`, update the app and start the same installation again.
@@ -74,7 +79,10 @@ Use a physical keyboard, touch or a mouse.
 The monitor button appears when Android offers a presentation display.
 Use **Log** for startup output, or Back to minimize. Save your work before
 using **Stop**. Stopping a native desktop or terminating the app releases
-the session lock and ends the private process namespace.
+the session lock. With private process IDs the kernel ends the namespace.
+With shared process IDs an unprivileged supervisor adopts orphaned descendants
+and stops only its own children. A forced kill of the supervisor itself can
+prevent this cleanup.
 
 ### Pick a graphics driver
 
@@ -184,7 +192,9 @@ The separate ARM64 Linux job exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
 PRoot and 1080p in chroot, checks for stereo audio at the FIFO, checks the GLX renderer,
-Vulkan driver selection, the cube command and shutdown. The runner has no phone GPU or speakers.
+Vulkan driver selection, the cube command and shutdown. It also simulates
+a kernel without PID namespaces and checks that a detached child stops while
+an unrelated process under the same UID survives. The runner has no phone GPU or speakers.
 These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,

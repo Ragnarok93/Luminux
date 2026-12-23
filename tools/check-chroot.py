@@ -7,7 +7,8 @@ import sys
 import time
 import uuid
 
-helper, base, path = sys.argv[1:]
+helper, base, path = sys.argv[1:4]
+shared = sys.argv[4:] == ["shared"]
 root = Path(path)
 subprocess.run(["sudo","grep","-qx","luminux",root/"home/luminux/inputcheck"],check=True)
 subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/runuid"],check=True)
@@ -16,7 +17,15 @@ tmp = Path(base)/"files"/("display-"+token)
 tmp.mkdir(mode=0o700,parents=True)
 (tmp/"luminux-stack.so").write_bytes(Path("guest/luminux-stack.so").read_bytes())
 (tmp/"luminux-stack.so").chmod(0o400)
-(tmp/"desktop.sh").write_bytes(b"geometry=1920x1080\n"+Path("tools/desktop.sh").read_bytes())
+preamble = b"geometry=1920x1080\n"
+if shared:
+    # Exercise a detached descendant that ignores a graceful stop.
+    preamble += b"""set -e
+    grep -Eq '^[^ ]+ /proc proc ro[, ]' /proc/mounts
+    readlink /proc/self/ns/pid > /tmp/pid-ns
+    (sh -c 'trap "" TERM; echo $$ > /tmp/orphan; exec sleep 120' &)
+"""
+(tmp/"desktop.sh").write_bytes(preamble+Path("tools/desktop.sh").read_bytes())
 original = (root/"etc/passwd").read_bytes()
 assert b"luminux:x:1000:" in original
 (tmp/"passwd").write_bytes(original.replace(b"luminux:x:1000:1000:",b"luminux:x:11001:11001:"))
@@ -39,6 +48,11 @@ def check_missing_lock(location):
     assert result.returncode == 125 and "No active Luminux session" in result.stderr, result.stderr
 
 check_missing_lock(root)
+if shared:
+    denied = subprocess.run(["sudo", helper.removesuffix("-EINVAL")+"-EPERM", "desktop", root, token],
+                            timeout=10, capture_output=True, text=True)
+    assert denied.returncode == 125 and "private PID namespace unavailable" in denied.stderr, denied.stderr
+    print("Verified permission denial stops native launch")
 if Path("/data/user/0").is_symlink():
     check_missing_lock(root.resolve(strict=True))
     print("Verified both Android path spellings reach the session lease check")
@@ -55,6 +69,10 @@ finally:
 print("Rejected symlinked session directory")
 assert subprocess.run([helper,"desktop",root,token]).returncode == 125
 fcntl.lockf(lease,fcntl.LOCK_EX,1)
+if shared:
+    sibling = subprocess.Popen(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","-c",
+        "print('ready',flush=True);input()"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    assert sibling.stdout.readline().strip() == b"ready"
 job = subprocess.Popen(cmd)
 try:
     for i in range(60):
@@ -66,6 +84,13 @@ try:
     assert job.poll() is None
     assert not os.path.ismount(root/"dev") and not os.path.ismount(root/"proc")
     assert not os.path.ismount(root/"tmp")
+    def read_session(name):
+        return subprocess.check_output(["sudo","cat",tmp/name],text=True).strip()
+    assert read_session("graphics").splitlines()[5] == ("shared" if shared else "private")
+    if shared:
+        assert read_session("pid-ns")==os.readlink("/proc/self/ns/pid")
+        orphan = Path("/proc")/str(int(read_session("orphan")))
+        assert orphan.exists()
     # Connect as the simulated app user.
     subprocess.run(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","/tmp/read-frame.py",tmp/"screen",root,"11001",tmp/"desktop-chroot.png"],check=True)
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.png","desktop-chroot.png"],check=True)
@@ -73,6 +98,12 @@ try:
 finally:
     lease.close()
     status=job.wait(timeout=12)
+if shared:
+    assert sibling.poll() is None
+    sibling.communicate(input=b"done\n",timeout=5)
+    assert sibling.returncode==0
+    assert not orphan.exists()
+    print("Verified read-only proc, detached child cleanup and survival of unrelated same-UID process")
 assert status == 0
 assert subprocess.run(["pgrep","-x","Xvnc|lxqt-panel|qterminal|pcmanfm-qt"]).returncode==1
 assert not os.path.ismount(root/"dev") and not os.path.ismount(root/"proc")

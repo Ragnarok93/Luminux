@@ -49,6 +49,10 @@ jobs:
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
           make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          for err in EINVAL EPERM; do
+            gcc -O2 -Wall -Werror -DFORCE_PID_ERROR="$err" tools/chroot.c tools/test-pid-namespace.c \
+                -Wl,--wrap=unshare -o "$RUNNER_TEMP/chroot-helper-$err"
+          done
           bash tools/fixtures.sh
       - name: Check ARM64 guest execution under both runtimes
         run: |
@@ -178,6 +182,8 @@ jobs:
           sudo ln -s /data/data /data/user/0
           python3 tools/check-chroot.py "$helper" "$base" "$root"
           echo "Verified native chroot restart via /data/user/0 -> /data/data"
+          python3 tools/check-chroot.py "$helper-EINVAL" "$base" "$root" shared
+          echo "Verified native chroot without CLONE_NEWPID"
       - name: Save desktop evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

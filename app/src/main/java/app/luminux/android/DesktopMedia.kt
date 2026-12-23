@@ -59,6 +59,13 @@ internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
     return GraphicsReport(name.ifBlank { "Unavailable" },detail,hardware)
 }
 
+internal fun runtimeReport(raw:String):String? = when(raw.lineSequence().elementAtOrNull(5)) {
+    "shared" -> "Native chroot · Shared Android process IDs"
+    "private" -> "Native chroot · Private process IDs"
+    "proot" -> "PRoot · No root required"
+    else -> null
+}
+
 internal fun stereoChime():ByteArray {
     val rate=48000
     val samples=rate/2
@@ -80,6 +87,8 @@ internal fun stereoChime():ByteArray {
 internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean) {
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    var runtime by mutableStateOf<String?>(null)
+        private set
     var graphics by mutableStateOf<GraphicsReport?>(null)
         private set
     var vulkan by mutableStateOf<GraphicsReport?>(null)
@@ -132,6 +141,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     val n=Os.read(fd,bytes,0,bytes.size)
                     String(bytes,0,n,Charsets.US_ASCII)
                 } finally { Os.close(fd) }
+                runtime=runtimeReport(raw)
                 graphics=graphicsReport(raw,gpu)
                 vulkan=vulkanReport(raw,gpu)
                 demoReady=File(dir,"test-vulkan").exists()

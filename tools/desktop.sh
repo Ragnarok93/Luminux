@@ -185,7 +185,7 @@ if [ -n "$vk_device" ] && mkfifo /tmp/test-vulkan; then
   done) &
 fi
 echo "Luminux Vulkan: $vk_status $vk_device"
-printf '%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" > /tmp/graphics.tmp
+printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" "${LUMINUX_PIDS:-proot}" > /tmp/graphics.tmp
 mv /tmp/graphics.tmp /tmp/graphics
 echo "Luminux renderer: $reason $renderer"
 

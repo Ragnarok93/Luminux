@@ -46,8 +46,14 @@ int main(int argc, char **argv) {
     if (fd < 0) fail("open rootfs");
     struct stat st;
     if (fstat(fd, &st) || st.st_uid % 100000 < 10000 || st.st_gid != st.st_uid) return 125;
+    int shared = 0;
     if (desktop) {
-        if (unshare(CLONE_NEWPID)) fail("private PID namespace unavailable");
+        if (unshare(CLONE_NEWPID)) {
+            // Android kernels built without PID namespaces report EINVAL.
+            // Never treat a permission denial as missing kernel support.
+            if (errno != EINVAL) fail("private PID namespace unavailable");
+            shared = 1;
+        }
         pid_t child = fork();
         if (child<0) fail("namespace fork");
         if (child) {
@@ -56,7 +62,7 @@ int main(int argc, char **argv) {
             while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
             return result(status);
         }
-        private_mounts(fd,temp,render);
+        private_mounts(fd,temp,render,shared);
     }
     if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
@@ -70,8 +76,11 @@ int main(int argc, char **argv) {
     if (max < 0) return 125;
     for (long i=3; i<max; ++i) close((int)i);
     char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL};
-    if (desktop) return supervise(env);
+                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL};
+    if (desktop) {
+        env[6] = shared ? "LUMINUX_PIDS=shared" : "LUMINUX_PIDS=private";
+        return supervise(env,shared);
+    }
     if (shell) {
         if (chdir("/home/luminux") != 0) fail("open guest home");
         char *tty[] = {"/bin/sh","-i",NULL};
