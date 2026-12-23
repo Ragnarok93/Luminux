@@ -63,7 +63,11 @@ uses more memory at higher resolutions, so start at 720p on a phone.
   mounts, so some shell tools require a graphical session or PRoot.
 
 Both desktop modes use TigerVNC through an app-private Unix socket with X11
-and VNC TCP listeners disabled. Use a physical keyboard, touch or a mouse.
+and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
+private session directory and waits for the server to signal readiness. If
+a previous version stopped at `xauth: error in locking authority file`, tap
+**Done** and **Start LXQt** after updating. Existing desktops need no reinstall.
+Use a physical keyboard, touch or a mouse.
 The monitor button appears when Android offers a presentation display.
 Use **Log** for startup output, or Back to minimize. Save your work before
 using **Stop**. Stopping a native desktop or terminating the app releases

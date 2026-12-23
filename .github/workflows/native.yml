@@ -125,6 +125,9 @@ jobs:
           # Exercise a real ICD without a matching device and require a working software fallback.
           cp "$display/xclipse.so" "$display/guest-vk.so"
           echo '{"file_format_version":"1.0.0","ICD":{"library_path":"/tmp/guest-vk.so","api_version":"1.4.0"}}' > "$display/guest-vk.json"
+          # Make the legacy authority lock and server PID lock unavailable.
+          mkdir "$display/auth-c" "$display/auth-l"
+          printf '%10d\n' 1 > "$display/.X81-lock"
           gpu=auto vk_choice=xclipse "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
           desktop=$!
           trap 'kill -QUIT "$desktop" || true' EXIT

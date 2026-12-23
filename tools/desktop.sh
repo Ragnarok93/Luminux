@@ -7,10 +7,28 @@ mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 umask 077
 mkdir -p /tmp/.X11-unix
-touch "$XAUTHORITY"
-cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-test "${#cookie}" -eq 32
-xauth add "$DISPLAY" . "$cookie"
+# Each launch owns a new private /tmp. Publish a single FamilyLocal record
+# before starting any clients. xauth's shared-file lock needs hard links
+# that Android can deny even in a writable app directory.
+write_authority() (
+  export LC_ALL=C
+  host=$(uname -n)
+  length=$(printf '%s' "$host" | wc -c)
+  [ "$length" -gt 0 ] && [ "$length" -lt 256 ] || exit 1
+  tmp=$(mktemp /tmp/.auth.XXXXXX)
+  trap 'rm -f "$tmp"' EXIT
+  # Xauthority uses big-endian 16-bit lengths. Write random bytes directly
+  # to the file, never through a shell variable, command line or log.
+  printf '\001\000\000%b%s\000\002%s\000\022%s\000\020' \
+    "\\0$(printf '%03o' "$length")" "$host" "81" MIT-MAGIC-COOKIE-1 > "$tmp" || exit 1
+  head -c 16 /dev/urandom >> "$tmp" || exit 1
+  [ "$(wc -c < "$tmp")" -eq "$((46+length))" ] || exit 1
+  mv "$tmp" "$XAUTHORITY"
+)
+if ! write_authority; then
+  echo "Could not create private X11 credentials. Stop this session and retry." >&2
+  exit 1
+fi
 # Use private local sockets only. Android supplies either a fixed render node
 # name or a software request, never guest-provided command line options.
 gpu=${gpu:-off}
@@ -44,20 +62,25 @@ if [ -n "$node" ]; then
 fi
 
 start_server() {
-  "$xserver" "$DISPLAY" -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
+  # Xorg's displayfd mode reports readiness without a hard-linked PID lock.
+  # Keep the explicit display number to match the local authorization record.
+  : > /tmp/display-ready || return 1
+  "$xserver" "$DISPLAY" -displayfd 3 -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
     -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
-    -AcceptCutText=0 -SendCutText=0 "$@" &
+    -AcceptCutText=0 -SendCutText=0 "$@" 3>/tmp/display-ready &
   server=$!
   for tick in $(seq 1 60); do
-    if [ -S /tmp/screen ]; then return 0; fi
+    if [ -S /tmp/screen ] && grep -qx 81 /tmp/display-ready; then return 0; fi
     kill -0 "$server" 2>/dev/null || return 1
     sleep .25
   done
   return 1
 }
 stop_server() {
+  [ -n "${server:-}" ] || return 0
   kill "$server" 2>/dev/null || true
   wait "$server" 2>/dev/null || true
+  server=
 }
 probe_gl() {
   if command -v glxinfo >/dev/null; then

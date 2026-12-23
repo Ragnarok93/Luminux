@@ -3,6 +3,34 @@ import socket, struct, sys
 from PIL import Image
 from pathlib import Path
 import time
+
+def check_x11(directory):
+    assert all((directory/name).is_dir() for name in ("auth-c","auth-l"))
+    assert (directory/".X81-lock").read_text().strip() == "1"
+    assert (directory/"display-ready").read_text().strip() == "81"
+    auth = directory/"auth"
+    assert auth.stat().st_mode & 0o777 == 0o600
+    raw = auth.read_bytes()
+    assert raw[:2] == b"\x01\x00"  # FamilyLocal
+    host_len = int.from_bytes(raw[2:4],"big")
+    assert raw[4:4+host_len] == socket.gethostname().encode()
+    protocol = b"MIT-MAGIC-COOKIE-1"
+    assert raw[4+host_len:-16] == b"\x00\x0281\x00\x12" + protocol + b"\x00\x10"
+    cookie = raw[-16:]
+    assert len(cookie)==16 and any(cookie)
+    def setup(name, data):
+        with socket.socket(socket.AF_UNIX) as x:
+            x.settimeout(5)
+            x.connect(str(directory/".X11-unix"/"X81"))
+            x.sendall(struct.pack("<BBHHHHH",ord("l"),0,11,0,len(name),len(data),0)
+                      + name + bytes(-len(name)%4) + data + bytes(-len(data)%4))
+            return x.recv(1)
+    assert setup(b"",b"")==b"\x00", "missing cookie was accepted"
+    assert setup(protocol,bytes(16))==b"\x00", "invalid cookie was accepted"
+    assert setup(protocol,cookie)==b"\x01", "session cookie was rejected"
+    print("Verified private X11 authentication with blocked lock paths")
+
+check_x11(Path(sys.argv[1]).parent)
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(15)
 s.connect(sys.argv[1])

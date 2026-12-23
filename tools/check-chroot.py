@@ -20,6 +20,10 @@ tmp.mkdir(mode=0o700,parents=True)
 original = (root/"etc/passwd").read_bytes()
 assert b"luminux:x:1000:" in original
 (tmp/"passwd").write_bytes(original.replace(b"luminux:x:1000:1000:",b"luminux:x:11001:11001:"))
+# Same blocked lock paths as PRoot, now under the real app UID.
+for lock in ("auth-c", "auth-l"):
+    (tmp/lock).mkdir()
+(tmp/".X81-lock").write_text("%10d\n" % 1)
 lease = open(tmp/"lease","wb")
 subprocess.run(["sudo","chown","-R","11001:11001",tmp],check=True)
 cmd = ["sudo",helper,"desktop",root,token]
