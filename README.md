@@ -33,8 +33,13 @@ Android may end the process in the background. Save your work regularly.
 
 Use **Refresh packages** before **Install packages** and enter names separated
 by spaces, such as `nano git`. Luminux uses apk on Alpine and apt-get on
-Debian and Ubuntu. It reads active network DNS at launch and preserves
-explicit guest nameservers. Network access depends on device policy and
+Debian and Ubuntu. For the stock Alpine 3.24 repositories, Luminux fetches
+indexes and packages over Android HTTPS from Alpine’s CDN or the kernel.org
+mirror. Alpine verifies the signed indexes, resolves dependencies and installs
+from temporary local files. This also applies to **Install LXQt** in both
+runtimes. If a download fails, retry the same action. No reinstall is needed.
+Custom repositories and other distributions use guest networking. Luminux
+reads active network DNS at launch and preserves explicit guest nameservers. Network access depends on device policy and
 resolver availability.
 
 On Alpine, select **Install LXQt** with at least 1 GiB free and a working

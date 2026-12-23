@@ -79,7 +79,8 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
                    val mode:Mode=Mode.PROOT,val resolution:Resolution=Resolution.HD,
-                   val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false)
+                   val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
+                   val downloads:AlpineMirror?=null)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -225,8 +226,20 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     for(path in listOf("/proc","/dev/null","/dev/zero","/dev/random","/dev/urandom","/dev/ptmx","/dev/pts")) {
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
-    argv.addAll(if(command==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",command))
+    val useMirror=alpine && task in setOf(Task.SETUP,Task.REFRESH,Task.INSTALL)
+    val run=if(useMirror) script("alpine")+"\n"+checkNotNull(command) else command
+    val mirror=if(useMirror) {
+        val dir=Files.createTempDirectory(context.cacheDir.toPath(),"alpine-").toFile()
+        try {
+            argv.addAll(listOf("-b","${dir.path}:/tmp"))
+            AlpineMirror(dir)
+        } catch(e:Exception) {
+            removeTree(dir)
+            throw e
+        }
+    } else null
+    argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror)
 }

@@ -49,6 +49,7 @@ object Sessions {
                 val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options) }
                 val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
                     cmd.lease?.close()
+                    cmd.downloads?.let { withContext(Dispatchers.IO) { removeTree(it.directory()) } }
                     cmd.screen?.let { withContext(Dispatchers.IO) { removeTree(it) } }
                     throw e
                 }
@@ -60,6 +61,7 @@ object Sessions {
                 } catch (e: Exception) {
                     live.remove(item.folder)
                     console.stop()
+                    console.releaseDownloads()
                     if(cmd.screen!=null) withContext(Dispatchers.IO) { removeTree(cmd.screen) }
                     idle(app)
                     throw e
@@ -86,12 +88,23 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu) }
     val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver) }
     var showDesktop by mutableStateOf(desktop!=null)
+    private var transfer:Thread?=null
+    fun releaseDownloads() {
+        val mirror=cmd.downloads ?: return
+        mirror.stop()
+        CoroutineScope(Dispatchers.IO).launch {
+            transfer?.join()
+            runCatching { removeTree(mirror.directory()) }
+        }
+    }
     fun start() {
+        cmd.downloads?.let { transfer=kotlin.concurrent.thread(name="Alpine download") { it.run() } }
         session.updateSize(88,26,9,18)
         media?.start()
         desktop?.start()
     }
     fun stop() {
+        cmd.downloads?.stop()
         media?.stop()
         desktop?.stop()
         if(cmd.lease!=null) {
@@ -126,6 +139,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     fun send(text:String) { if(exit==null) session.write(text) }
     override fun onSessionFinished(finishedSession:TerminalSession) {
         cmd.lease?.close()
+        releaseDownloads()
         exit=finishedSession.exitStatus
         showDesktop=false
         media?.stop()
