@@ -31,6 +31,16 @@ class SessionsTest {
         assertThrows(IllegalArgumentException::class.java){helper.chroot(File("/tmp/name x"),"desktop",token)}
     }
 
+    @Test fun temporaryAccountUsesAppUidWithoutChangingOtherAccounts() {
+        val original="root:x:0:0:root:/root:/bin/sh\nluminux:x:1000:1000::/home/luminux:/bin/sh\n"
+        val mapped=mappedAccount(original,11001)
+        assertTrue(mapped.startsWith("root:x:0:0:root:/root:/bin/sh\n"))
+        assertTrue(mapped.contains("luminux:x:11001:11001:"))
+        assertFalse(mapped.contains("luminux:x:1000:"))
+        assertThrows(IllegalArgumentException::class.java){mappedAccount(original,0)}
+        assertThrows(IllegalArgumentException::class.java){mappedAccount(original+"alt:x:11001:11001::/:/bin/sh",11001)}
+    }
+
     @Test fun releaseDesktopLockOnStop() {
         val lease=holdSession(temp.root)
         assertTrue(lease.channel.isOpen)

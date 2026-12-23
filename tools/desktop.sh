@@ -6,6 +6,7 @@ export DISPLAY=:81 XAUTHORITY=/tmp/auth
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 umask 077
+mkdir -p /tmp/.X11-unix
 touch "$XAUTHORITY"
 cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 test "${#cookie}" -eq 32

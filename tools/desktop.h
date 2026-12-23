@@ -60,6 +60,17 @@ static void private_mounts(int root, int temp) {
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
     if (mount(source,target,NULL,MS_BIND,NULL)) fail("session directory");
+    // Present an app-prepared account file only in the private mount namespace.
+    int etc=directory(root,"etc");
+    int original=openat(etc,"passwd",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    int account=openat(temp,"passwd",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    struct stat a,b;
+    if (original<0 || account<0 || fstat(original,&a) || fstat(account,&b) ||
+        !S_ISREG(a.st_mode) || !S_ISREG(b.st_mode) || b.st_nlink!=1 || b.st_size>1048576)
+        fail("session account");
+    fd_path(account,source);
+    fd_path(original,target);
+    if (mount(source,target,NULL,MS_BIND,NULL)) fail("session account bind");
     fd_path(directory(root,"proc"),target);
     if (mount("proc",target,"proc",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL))
         fail("private proc");

@@ -34,6 +34,13 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val mode:Mode=Mode.PROOT,val resolution:Resolution=Resolution.HD,
                    val lease:FileOutputStream?=null)
 
+internal fun mappedAccount(passwd:String,uid:Int):String {
+    require(uid%100000 >= 10000)
+    val entries=passwd.lineSequence().filter { it.isNotBlank() && !it.startsWith("luminux:") }.toList()
+    require(entries.none { it.split(':').getOrNull(2)==uid.toString() }) { "Guest UID is already in use. Choose PRoot." }
+    return (entries+"luminux:x:$uid:$uid:Luminux:/home/luminux:/bin/sh").joinToString("\n",postfix="\n")
+}
+
 internal fun holdSession(dir:File):FileOutputStream {
     val handle=FileOutputStream(File(dir,"lease"))
     try {
@@ -124,6 +131,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=checkNotNull(tmp)
         try {
             val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
+            val passwd=File(root,"etc/passwd").toPath()
+            check(Files.isRegularFile(passwd,NOFOLLOW_LINKS) && Files.size(passwd)<1024*1024-128) { "Invalid guest account file. Choose PRoot." }
+            val account=mappedAccount(passwd.toFile().readText(),android.os.Process.myUid())
+            File(dir,"passwd").writeText(account)
             File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id), listOf("PATH=$path","TERM=xterm-256color"),
                 dir,mode,resolution,holdSession(dir))
