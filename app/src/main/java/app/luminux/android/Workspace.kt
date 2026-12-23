@@ -43,6 +43,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val known=images.any { it.sha==item.digest }
     val prefs=remember(context){context.getSharedPreferences("desktops",Context.MODE_PRIVATE)}
     val keyName="resolution-"+item.folder.name
+    var driver by rememberSaveable(keyName){ mutableStateOf(savedDriver(context,item)) }
     var resolution by rememberSaveable(keyName) {
         mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
     }
@@ -50,7 +51,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var gpu by rememberSaveable(keyName){ mutableStateOf(false) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
     var names by remember { mutableStateOf("") }
-    var action by remember { mutableStateOf<Task?>(null) }
+    var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
     fun open(task:Task) {
         dismiss()
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
@@ -127,6 +128,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 if(selected==Task.SETUP) Text("Installs or updates LXQt, TigerVNC, PulseAudio and Mesa. Allow at least 1 GiB free.")
             } else {
                 Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
+                DriverPicker(driver,alpine){
+                    prefs.edit().putString(driverKey(item),it).apply()
+                    driver=it
+                }
                 if(session!=null) {
                     Text(if(session.exit==null) "Active · "+session.task.title else "Finished · Exit ${session.exit}")
                     Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth()){
@@ -188,8 +193,8 @@ private fun ExternalScreen(link:DesktopLink) {
     }
     if(mirror) {
         val panel=remember(ctx,screen){Presentation(ctx,screen)}
-        val view=remember(panel){GuestScreen(panel.context,link)}
-        LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.invalidate() } }
+        val view=remember(panel){GuestScreen(panel.context,link,true)}
+        LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.refresh() } }
         DisposableEffect(panel) {
         runCatching {
             panel.setContentView(view)
@@ -202,10 +207,14 @@ private fun ExternalScreen(link:DesktopLink) {
 }
 
 @Composable
-private fun MediaStatus(media:DesktopMedia,dismiss:()->Unit) {
+private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
     val gl=media.graphics
     AlertDialog(onDismissRequest=dismiss,title={Text("Session details")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text("Android display",style=MaterialTheme.typography.titleMedium)
+            Text(link?.presentation ?: "Waiting for display…")
+            link?.monitor?.let { Text("Monitor · $it") }
+            HorizontalDivider()
             Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
             Text(gl?.renderer ?: "Checking the guest renderer…")
             if(gl!=null) Text(gl.detail,style=MaterialTheme.typography.bodyMedium)
@@ -255,7 +264,7 @@ fun Workspace(console:Console) {
             if(link.frame==null) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
             } else AndroidView(factory={ GuestScreen(it,link).apply {requestFocus()} },
-                modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.invalidate()})
+                modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.refresh()})
         } else {
             DisposableEffect(console) { onDispose {console.terminal=null} }
             AndroidView(factory={ console.attach(it) },modifier=Modifier.fillMaxWidth().weight(1f).background(Color.Black))
@@ -269,7 +278,7 @@ fun Workspace(console:Console) {
             }
         }
     }
-    if(details && !ended) console.media?.let { MediaStatus(it) { details=false } }
+    if(details && !ended) console.media?.let { MediaStatus(it,link) { details=false } }
     if(askStop) AlertDialog(onDismissRequest={askStop=false},title={Text("Stop session?")},
         text={Text("Unsaved work may be lost. Interrupting a package installation may require repair. Use Back to leave it running.")},
         confirmButton={TextButton({askStop=false;console.stop()}){Text("Stop")}},

@@ -79,16 +79,17 @@ private fun Forward() = Icon(Icons.Rounded.ChevronRight, null,tint=colors.onSurf
 
 @Composable
 fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
-    var focused by remember { mutableStateOf<Installed?>(null) }
+    var focusId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val focused:Installed? = installer.installed.find { it.folder.name==focusId }
     focused?.let { item ->
-        SystemSheet(item, {focused=null}, {focused=null; installer.checkAgain(item)})
+        SystemSheet(item, {focusId=null}, {focusId=null; installer.checkAgain(item)})
         return
     }
     val all = installer.installed
     val first = all.firstOrNull()
     Split(wide, left = {
         Box(Modifier.fillMaxWidth().heightIn(min=if(wide) 330.dp else 264.dp)
-            .clip(RoundedCornerShape(32.dp)).clickable { if (first == null) add() else focused = first }) {
+            .clip(RoundedCornerShape(32.dp)).clickable { if (first == null) add() else focusId = first.folder.name }) {
             Landscape(Modifier.matchParentSize())
             Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(22.dp),
                 verticalAlignment=Alignment.CenterVertically) {
@@ -112,7 +113,7 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
         if (all.size>1) Section("Other systems") {
             all.drop(1).forEach { item ->
                 Item(item.name,item.mode.label+"  ·  "+item.folder.name.takeLast(6),
-                    Icons.Rounded.Computer,modifier=Modifier.clickable { focused = item }) { Forward() }
+                    Icons.Rounded.Computer,modifier=Modifier.clickable { focusId = item.folder.name }) { Forward() }
             }
         }
         if (first == null) Section("Choose a runtime") {
@@ -170,6 +171,7 @@ private fun Options(title:String, choices:List<Triple<String,String,ImageVector>
 fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, installer:Installer, wide:Boolean) {
     val known=images.getOrNull(id)
     val selected=Mode.entries[mode]
+    var driver by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableStateOf(CANVAS) }
     var sha by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var trusted by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
@@ -184,6 +186,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             Triple("PRoot","No root required",Icons.Rounded.Shield),
             Triple("chroot","Requires root access",Icons.Rounded.Key)
         ),mode,chooseMode)
+        DriverPicker(driver,known==images.first()){driver=it}
         if (known==null) {
             OutlinedTextField(value=sha,onValueChange={sha=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
                 label={ Text("SHA-256 (optional)") },isError=!valid)
@@ -209,7 +212,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             (if(selected==Mode.CHROOT) "Luminux will request root to enter the filesystem. " else "No Android root needed. ")+
             (if(known==null && spec.sha.isBlank()) "This archive is unverified. " else "")+
             "A shell check runs before the system is saved.") },
-        confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null)}){Text("Install")}},
+        confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null,driver)}){Text("Install")}},
         dismissButton={TextButton({confirm=false}){Text("Cancel")}})
 }
 

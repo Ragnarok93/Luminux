@@ -69,7 +69,9 @@ internal class FrameReader(private val input:DataInputStream,private val output:
     }
 }
 
-class DesktopLink(private val file:File,val size:Resolution) {
+class DesktopLink(private val file:File,val size:Resolution,val driver:String=CANVAS) {
+    var presentation by mutableStateOf(if(driver==CANVAS) "Android default" else "Waiting for display…")
+    var monitor by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
@@ -127,7 +129,29 @@ class DesktopLink(private val file:File,val size:Resolution) {
     }
 }
 
-class GuestScreen(context:Context,private val link:DesktopLink):View(context) {
+class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=false):android.widget.FrameLayout(context) {
+    private var presenting=false
+    private var submit:(()->Unit)?=null
+    init {
+        setWillNotDraw(false)
+        if(link.driver!=CANVAS && android.os.Build.VERSION.SDK_INT>=27) {
+            val texture=VulkanView(context,link,mirror) { active -> presenting=active;invalidate() }
+            addView(texture,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+            submit={texture.refresh()}
+        } else if(link.driver!=CANVAS) link.presentation="Android default · Vulkan needs Android 8.1"
+    }
+    fun refresh() {
+        submit?.invoke()
+        if(!presenting) invalidate()
+    }
+    override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {
+        super.onLayout(changed,left,top,right,bottom)
+        val scale=min(width/w.toFloat(),height/h.toFloat())
+        val dx=(width-w*scale)/2
+        val dy=(height-h*scale)/2
+        dest.set(dx,dy,width-dx,height-dy)
+        getChildAt(0)?.layout(dx.toInt(),dy.toInt(),dest.right.toInt(),dest.bottom.toInt())
+    }
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest=RectF()
     private val w=link.size.width
@@ -135,11 +159,7 @@ class GuestScreen(context:Context,private val link:DesktopLink):View(context) {
     init { isFocusableInTouchMode=true; isFocusable=true; contentDescription="Linux desktop" }
     override fun onDraw(canvas:Canvas) {
         canvas.drawColor(Color.BLACK)
-        val s=min(width/w.toFloat(),height/h.toFloat())
-        val l=(width-s*w)/2
-        val t=(height-s*h)/2
-        dest.set(l,t,width-l,height-t)
-        link.frame?.let { canvas.drawBitmap(it,null,dest,paint) }
+        if(!presenting) link.frame?.let { canvas.drawBitmap(it,null,dest,paint) }
     }
     private fun point(e:MotionEvent,mask:Int) {
         val x=((e.x-dest.left)*w/dest.width()).toInt().coerceIn(0,w-1)

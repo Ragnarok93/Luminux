@@ -13,7 +13,7 @@ import java.util.*
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
 
-data class Installed(val folder: File, val name: String, val mode: Mode, val bytes: Long, val digest: String)
+data class Installed(val folder: File, val name: String, val mode: Mode, val bytes: Long, val digest: String, val driver:String=CANVAS)
 data class Status(val title: String, val detail: String, val running: Boolean = true, val fraction: Float? = null)
 
 internal class Registry(val base: File) {
@@ -26,9 +26,9 @@ internal class Registry(val base: File) {
     }.sortedByDescending { it.lastModified() }.map { dir ->
         val p = Properties()
         File(dir,"image.properties").inputStream().use { p.load(it) }
-        Installed(dir,p.getProperty("name"),Mode.valueOf(p.getProperty("mode")),p.getProperty("bytes").toLong(),p.getProperty("digest"))
+        Installed(dir,p.getProperty("name"),Mode.valueOf(p.getProperty("mode")),p.getProperty("bytes").toLong(),p.getProperty("digest"),p.getProperty("driver",CANVAS))
     }
-    fun install(spec: ImageSpec, mode: Mode, work: (File)->Pair<Long,String>) {
+    fun install(spec: ImageSpec, mode: Mode, driver:String=CANVAS, work: (File)->Pair<Long,String>) {
         val id = UUID.randomUUID().toString()
         val dir = File(base,".stage-$id")
         check(dir.mkdir()) { "Cannot create installation folder." }
@@ -39,6 +39,7 @@ internal class Registry(val base: File) {
                 setProperty("mode",mode.name)
                 setProperty("bytes",size.toString())
                 setProperty("digest",digest)
+                setProperty("driver",driver)
             }
             File(dir,"image.properties").outputStream().use { meta.store(it,null); it.fd.sync() }
             Files.move(dir.toPath(),File(base,"linux-$id").toPath(),StandardCopyOption.ATOMIC_MOVE)
@@ -107,8 +108,8 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
         runtime.verify(item.mode,File(item.folder,"rootfs"),false) { task.ensureActive() }
     }
 
-    fun install(spec: ImageSpec, mode: Mode, uri: Uri?) = perform(mode,"Base system installed") { task ->
-        registry.install(spec,mode) { stage ->
+    fun install(spec: ImageSpec, mode: Mode, uri: Uri?, driver:String=CANVAS) = perform(mode,"Base system installed") { task ->
+        registry.install(spec,mode,driver) { stage ->
             runtime.verify(mode,stage,true) { task.ensureActive() }
             task.ensureActive()
             val file = File(stage,"source.tar")

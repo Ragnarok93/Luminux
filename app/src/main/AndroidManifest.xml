@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <application android:theme="@style/AppTheme" android:label="Luminux"
         android:icon="@drawable/ic_luminux" android:allowBackup="false" android:supportsRtl="true">
+        <service android:name=".DisplayService" android:exported="false" android:process=":graphics" />
         <service android:name=".SessionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Maintain user-started local Linux terminal and desktop sessions while switching apps" />

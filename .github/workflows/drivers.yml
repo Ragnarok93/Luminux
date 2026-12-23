@@ -1,0 +1,36 @@
+name: Android driver package compatibility
+on:
+  workflow_dispatch:
+  push:
+    paths: ['**/Drivers.kt','**/DriverTest.kt','.github/workflows/drivers.yml']
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - name: Fetch sample Android ZIPs as test data only
+        run: |
+          mkdir -p app/build/driver-samples
+          cd app/build/driver-samples
+          url=https://downloads.gamenative.app/drivers
+          curl -fsSL --max-filesize 134217728 --max-time 90 --retry 2 "$url/Turnip_v27.0.0-R4.zip" -o ADRENO.zip
+          curl -fsSL --max-filesize 134217728 --max-time 90 --retry 2 "$url/radv-xclipse-27.0.0-devel-1fb017b.zip" -o XCLIPSE.zip
+          sha256sum *.zip
+      - name: Test imports without loading or distributing any driver
+        run: |
+          bash tools/terminal.sh
+          gradle --console=plain -PbuildNumber=1 :app:testDebugUnitTest --tests app.luminux.android.DriverTest
+          grep 'Imported and verified' app/build/test-results/testDebugUnitTest/*.xml

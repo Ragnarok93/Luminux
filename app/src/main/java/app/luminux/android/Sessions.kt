@@ -82,8 +82,9 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     var exit by mutableStateOf<Int?>(null)
     var terminal:TerminalView?=null
     val mode=cmd.mode
+    val driver=savedDriver(app,item)
     internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu) }
-    val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution) }
+    val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver) }
     var showDesktop by mutableStateOf(desktop!=null)
     fun start() {
         session.updateSize(88,26,9,18)
