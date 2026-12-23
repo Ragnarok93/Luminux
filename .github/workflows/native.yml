@@ -21,6 +21,8 @@ jobs:
           echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
           mkdir proot
           tar xzf proot.tar.gz --strip-components=1 -C proot
+          mkdir -p proot/src/linux
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
           make -C proot/src -j2 CC=clang PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           bash tools/fixtures.sh
