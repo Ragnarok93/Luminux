@@ -61,7 +61,13 @@ jobs:
             kill -0 "$desktop"
             sleep 1
           done
-          sleep 25
+          for i in {1..90}; do
+            if pgrep -x xfdesktop && pgrep -x xfce4-panel; then break; fi
+            kill -0 "$desktop"
+            sleep 1
+          done
+          sleep 8
+          ps -eo comm,state | grep -E 'xf|xterm|Xvnc' || true
           kill -0 "$desktop"
           python3 tools/read-frame.py /tmp/screen-dir/screen
           pgrep -a -x xfce4-session

@@ -20,7 +20,8 @@ static void fail(const char *step) {
 int main(int argc, char **argv) {
     if (argc != 3 || geteuid() != 0) return 125;
     int probe = !strcmp(argv[1], "probe");
-    if (!probe && strcmp(argv[1], "check")) return 125;
+    int shell = !strcmp(argv[1], "shell");
+    if (!probe && !shell && strcmp(argv[1], "check")) return 125;
     const char *path = argv[2];
     if (strncmp(path, "/data/user/", 11) != 0 && strncmp(path, "/data/data/", 11) != 0) return 125;
     if (!strstr(path, "/app.luminux.android/no_backup/systems/") || strstr(path, "/../")) return 125;
@@ -41,7 +42,14 @@ int main(int argc, char **argv) {
     long max = sysconf(_SC_OPEN_MAX);
     if (max < 0) return 125;
     for (long i=3; i<max; ++i) close((int)i);
-    char *env[] = {"HOME=/tmp","PATH=/usr/bin:/bin","LC_ALL=C",NULL};
+    char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL};
+    if (shell) {
+        if (chdir("/home/luminux") != 0) fail("open guest home");
+        char *tty[] = {"/bin/sh","-i",NULL};
+        execve(tty[0],tty,env);
+        fail("start interactive shell");
+    }
     char *args[] = {"/bin/sh","-c","[ -r /etc/os-release ] && printf 'LUMINUX_READY\\n'",NULL};
     execve(args[0],args,env);
     fail("start guest shell");

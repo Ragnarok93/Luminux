@@ -12,9 +12,13 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = providers.gradleProperty("buildNumber").get().toInt()
-        versionName = "0.2." + versionCode + "-alpha"
+        versionName = "0.3." + versionCode + "-alpha"
     }
     packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/lib*.so" } }
+    sourceSets.getByName("main") {
+        java.srcDirs("../build/terminal/terminal-emulator/src/main/java", "../build/terminal/terminal-view/src/main/java")
+        res.srcDir("../build/terminal/terminal-view/src/main/res")
+    }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

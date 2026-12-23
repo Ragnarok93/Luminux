@@ -18,9 +18,13 @@ internal class GuestRuntime(private val libs: File, private val temp: File) {
             return listOf(proot.path,"--kill-on-exit","-r",if (probe) "/" else root.path,
                 "-w","/",shell,"-c",check)
         }
+        return chroot(root, if (probe) "probe" else "check")
+    }
+
+    internal fun chroot(root: File, action: String): List<String> {
+        require(action in setOf("probe","check","shell"))
         val safe = Regex("[a-zA-Z0-9/_.=+~-]+")
         require(listOf(helper.path,root.path).all { safe.matches(it) && ".." !in it })
-        val action = if (probe) "probe" else "check"
         return listOf("su","-c","exec '${helper.path}' $action '${root.path}'")
     }
 

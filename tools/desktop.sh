@@ -20,4 +20,9 @@ for tick in $(seq 1 40); do
   sleep .25
 done
 test -S /tmp/screen
-dbus-run-session -- xfce4-session
+mkdir -p /tmp/.ICE-unix
+export XDG_CURRENT_DESKTOP=XFCE
+dbus-run-session -- /bin/sh -ec '
+  xterm -geometry 80x24+64+72 -bg "#171624" -fg white -title Luminux &
+  exec xfce4-session
+'

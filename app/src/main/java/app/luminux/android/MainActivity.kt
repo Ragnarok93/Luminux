@@ -101,6 +101,14 @@ fun Luminux(installer: Installer = viewModel()) {
         if (selected >= 0) selected = -1 else navigate(0)
     }
     MaterialTheme(colorScheme = palette, motionScheme = MotionScheme.expressive()) {
+        Sessions.visible?.let { console ->
+            key(console) { Workspace(console) }
+            return@MaterialTheme
+        }
+        Sessions.failure?.let { reason ->
+            AlertDialog(onDismissRequest={Sessions.failure=null},title={Text("Unable to start")},
+                text={Text(reason)},confirmButton={TextButton({Sessions.failure=null}){Text("Close")}})
+        }
         BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
             val wide = maxWidth >= 740.dp
             Row {
@@ -180,7 +188,7 @@ fun Luminux(installer: Installer = viewModel()) {
         if (info) AlertDialog(
             onDismissRequest = { info = false },
             title = { Text("Luminux installer") },
-            text = { Text("Install ARM64 base systems and test their Linux shell. Graphical desktops, interactive terminals and external storage are still in development. Uninstalling Luminux removes its internal systems.") },
+            text = { Text("Select a system for its terminal and package tools. Alpine supports an experimental Xfce desktop through PRoot. Uninstalling Luminux removes its internal systems.") },
             confirmButton = { TextButton({ info = false }) { Text("Got it") } }
         )
     }

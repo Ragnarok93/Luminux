@@ -1,0 +1,143 @@
+package app.luminux.android
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.graphics.Typeface
+import android.os.IBinder
+import android.view.*
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.*
+import com.termux.terminal.*
+import com.termux.view.*
+import kotlinx.coroutines.*
+import java.io.File
+
+class SessionService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("linux","Linux sessions",NotificationManager.IMPORTANCE_LOW))
+        val show=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
+        startForeground(7,Notification.Builder(this,"linux")
+            .setSmallIcon(R.drawable.ic_luminux).setContentTitle("Luminux session active")
+            .setContentText("Open Luminux to resume or stop Linux.").setContentIntent(show)
+            .setOngoing(true).build())
+        if (Sessions.live.values.none { it.exit==null }) stopSelf()
+        return START_NOT_STICKY
+    }
+    override fun onDestroy() {
+        Sessions.live.values.filter { it.exit==null }.forEach { it.stop() }
+        super.onDestroy()
+    }
+}
+
+object Sessions {
+    val live=mutableStateMapOf<File,Console>()
+    var visible by mutableStateOf<Console?>(null)
+    var opening by mutableStateOf(false)
+    var failure by mutableStateOf<String?>(null)
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    fun open(context:Context,item:Installed,task:Task,names:String="") {
+        if(opening) return
+        live[item.folder]?.let { visible=it; return }
+        val app=context.applicationContext
+        opening=true
+        scope.launch {
+            try {
+                val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names) }
+                val console=Console(app,item,task,cmd)
+                live[item.folder]=console
+                try {
+                    app.startForegroundService(Intent(app,SessionService::class.java))
+                    console.start()
+                    visible=console
+                } catch (e: Exception) {
+                    live.remove(item.folder)
+                    console.stop()
+                    idle(app)
+                    throw e
+                }
+            } catch(e: Exception) {
+                failure=if(e is IllegalArgumentException || e is IllegalStateException) e.message ?: "Invalid setup."
+                    else "Could not start this session (${e.javaClass.simpleName}). Check the installation."
+            } finally { opening=false }
+        }
+    }
+    fun idle(context:Context) {
+        if(live.values.none { it.exit==null }) context.stopService(Intent(context,SessionService::class.java))
+    }
+}
+
+class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command):
+    TerminalSessionClient,TerminalViewClient {
+    private val session=TerminalSession(cmd.args.first(),app.filesDir.path,cmd.args.toTypedArray(),
+        cmd.env.toTypedArray(),4000,this)
+    var exit by mutableStateOf<Int?>(null)
+    var terminal:TerminalView?=null
+    var desktop=cmd.screen?.let { DesktopLink(File(it,"screen")) }
+    var showDesktop by mutableStateOf(desktop!=null)
+    fun start() {
+        session.updateSize(88,26,9,18)
+        desktop?.start()
+    }
+    fun stop() {
+        desktop?.stop()
+        if(session.pid>0) session.finishIfRunning()
+    }
+    fun attach(context:Context):TerminalView {
+        val view=TerminalView(context,null)
+        view.setTerminalViewClient(this)
+        view.setTextSize((14*context.resources.displayMetrics.density).toInt())
+        view.setTypeface(Typeface.MONOSPACE)
+        view.isFocusableInTouchMode=true
+        view.isFocusable=true
+        terminal=view
+        view.attachSession(session)
+        view.requestFocus()
+        return view
+    }
+    fun send(text:String) { if(exit==null) session.write(text) }
+    override fun onSessionFinished(finishedSession:TerminalSession) {
+        exit=finishedSession.exitStatus
+        showDesktop=false
+        desktop?.stop()
+        cmd.screen?.let { dir -> CoroutineScope(Dispatchers.IO).launch { runCatching { removeTree(dir) } } }
+        Sessions.idle(app)
+    }
+    override fun onTextChanged(changedSession:TerminalSession) { terminal?.onScreenUpdated() }
+    override fun onColorsChanged(session:TerminalSession) { terminal?.invalidate() }
+    override fun onSingleTapUp(e:MotionEvent) {
+        terminal?.let { it.requestFocus(); it.context.getSystemService(InputMethodManager::class.java).showSoftInput(it,0) }
+    }
+    override fun onScale(scale:Float)=1f
+    override fun isTerminalViewSelected()=terminal!=null
+    override fun shouldEnforceCharBasedInput()=true
+    override fun shouldBackButtonBeMappedToEscape()=false
+    override fun shouldUseCtrlSpaceWorkaround()=false
+    override fun onKeyDown(keyCode:Int,e:KeyEvent,session:TerminalSession)=false
+    override fun onKeyUp(keyCode:Int,e:KeyEvent)=false
+    override fun onCodePoint(codePoint:Int,ctrlDown:Boolean,session:TerminalSession)=false
+    override fun onLongPress(event:MotionEvent)=false
+    override fun readControlKey()=false
+    override fun readAltKey()=false
+    override fun readFnKey()=false
+    override fun readShiftKey()=false
+    override fun copyModeChanged(copyMode:Boolean) {}
+    override fun onEmulatorSet() {}
+    override fun getTerminalCursorStyle():Int=0
+    override fun onTerminalCursorStateChange(state:Boolean) {}
+    override fun onTitleChanged(session:TerminalSession) {}
+    override fun onBell(session:TerminalSession) {}
+    // Guest escape sequences must never read or overwrite Android's clipboard.
+    override fun onCopyTextToClipboard(session:TerminalSession,text:String?) {}
+    override fun onPasteTextFromClipboard(session:TerminalSession) {}
+    override fun logError(tag:String?,message:String?) {}
+    override fun logWarn(tag:String?,message:String?) {}
+    override fun logInfo(tag:String?,message:String?) {}
+    override fun logDebug(tag:String?,message:String?) {}
+    override fun logVerbose(tag:String?,message:String?) {}
+    override fun logStackTraceWithMessage(tag:String?,message:String?,e:Exception?) {}
+    override fun logStackTrace(tag:String?,e:Exception?) {}
+}

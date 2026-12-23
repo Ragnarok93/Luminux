@@ -1,0 +1,158 @@
+package app.luminux.android
+
+import android.app.Presentation
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+
+@Composable
+fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
+    val context=LocalContext.current
+    val session=Sessions.live[item.folder]
+    val alpine=item.digest==images.first().sha
+    val known=images.any { it.sha==item.digest }
+    var names by remember { mutableStateOf("") }
+    var action by remember { mutableStateOf<Task?>(null) }
+    fun open(task:Task) {
+        dismiss()
+        Sessions.open(context,item,task,names)
+    }
+    val selected=action
+    if(selected!=null) {
+        val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
+        AlertDialog(onDismissRequest={action=null},title={Text(selected.title)},
+            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                Text(if(selected==Task.DESKTOP) "Start an Xfce session on this filesystem using PRoot. Display access stays inside Luminux."
+                    else "Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
+                if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
+                if(selected==Task.INSTALL) OutlinedTextField(names,{names=it},label={Text("Package names")},placeholder={Text("e.g. nano git")},singleLine=true,
+                    isError=names.isNotEmpty()&&!valid)
+                if(selected==Task.SETUP) Text("Downloads Xfce, TigerVNC and dependencies. Allow at least 1 GiB free.")
+            }},
+            confirmButton={TextButton({open(selected)},enabled=valid){Text("Continue")}},
+            dismissButton={TextButton({action=null}){Text("Back")}})
+        return
+    }
+    AlertDialog(onDismissRequest=dismiss,title={Text(item.name)},
+        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
+            if(session!=null) {
+                Text(if(session.exit==null) "Active · "+session.task.title else "Finished · Exit ${session.exit}")
+                Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth()){
+                    Text(if(session.exit==null) "Resume session" else "View result")
+                }
+            } else {
+                if(item.mode==Mode.CHROOT) Text("Opening the shell requests root to enter the filesystem, then runs as the app user.")
+                Button({open(Task.SHELL)},Modifier.fillMaxWidth()){Text("Open terminal")}
+                if(known){
+                    OutlinedButton({action=Task.REFRESH},Modifier.fillMaxWidth()){Text("Refresh packages")}
+                    OutlinedButton({action=Task.INSTALL},Modifier.fillMaxWidth()){Text("Install packages")}
+                }
+                if(alpine){
+                    HorizontalDivider()
+                    Text("Xfce desktop · Experimental",fontWeight=FontWeight.SemiBold)
+                    OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text("Install Xfce")}
+                    Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start Xfce")}
+                }
+            }
+        }},
+        confirmButton={ TextButton(dismiss) { Text("Close") } },
+        dismissButton={if(session==null) TextButton(check) { Text("Run check") }})
+}
+
+@Composable
+private fun ExternalScreen(link:DesktopLink) {
+    val ctx=LocalContext.current
+    val manager=remember(ctx){ctx.getSystemService(DisplayManager::class.java)}
+    var display by remember { mutableStateOf<Display?>(null) }
+    var mirror by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    DisposableEffect(manager) {
+        val listener=object:DisplayManager.DisplayListener {
+            fun sync(){ display=manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull() }
+            override fun onDisplayAdded(id:Int)=sync()
+            override fun onDisplayRemoved(id:Int)=sync()
+            override fun onDisplayChanged(id:Int)=sync()
+        }
+        listener.sync()
+        manager.registerDisplayListener(listener,null)
+        onDispose { manager.unregisterDisplayListener(listener) }
+    }
+    val screen=display ?: return
+    IconButton({mirror=!mirror;failed=false}) {
+        Icon(Icons.Rounded.Cast,if(mirror) "Disconnect monitor" else "Show on monitor",
+            tint=if(mirror)colors.primary else colors.onSurface)
+    }
+    if(mirror) DisposableEffect(ctx,screen) {
+        val panel=Presentation(ctx,screen)
+        runCatching {
+            panel.setContentView(GuestScreen(panel.context,link))
+            panel.show()
+        }.onFailure { mirror=false;failed=true }
+        onDispose { panel.dismiss() }
+    }
+    if(failed) Text("Unavailable")
+}
+
+@Composable
+fun Workspace(console:Console) {
+    var askStop by remember {mutableStateOf(false)}
+    val link=console.desktop
+    val ended=console.exit!=null
+    fun leave() {
+        if(ended) Sessions.live.remove(console.item.folder)
+        Sessions.visible=null
+    }
+    BackHandler { leave() }
+    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically){
+            IconButton({leave()}) {Icon(Icons.Rounded.ArrowBack,"Minimize session",tint=colors.onSurface)}
+            Column(Modifier.weight(1f)){
+                Text(console.item.name, maxLines=1, overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
+                Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+if(console.task==Task.SHELL) console.item.mode.label else "PRoot",
+                    style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
+            }
+            if(link!=null&&!ended) {
+                if(link.frame!=null) ExternalScreen(link)
+                TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
+            }
+            TextButton({if(ended) leave() else askStop=true}){Text(if(ended)"Done" else "Stop")}
+        }
+        if(link!=null && console.showDesktop) {
+            if(link.frame==null) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
+            } else AndroidView(factory={ GuestScreen(it,link).apply {requestFocus()} },
+                modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.invalidate()})
+        } else {
+            DisposableEffect(console) { onDispose {console.terminal=null} }
+            AndroidView(factory={ console.attach(it) },modifier=Modifier.fillMaxWidth().weight(1f).background(Color.Black))
+            if (!ended) Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp),
+                horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                listOf("Esc" to "\u001b","Tab" to "\t","Ctrl+C" to "\u0003","Ctrl+D" to "\u0004",
+                    "↑" to "\u001b[A","↓" to "\u001b[B","←" to "\u001b[D","→" to "\u001b[C").forEach { (label,code)->
+                    FilledTonalButton({console.send(code)},contentPadding=PaddingValues(horizontal=12.dp),
+                        shape=RoundedCornerShape(15.dp)){Text(label)}
+                }
+            }
+        }
+    }
+    if(askStop) AlertDialog(onDismissRequest={askStop=false},title={Text("Stop session?")},
+        text={Text("Unsaved work may be lost. Interrupting a package installation may require repair. Use Back to leave it running.")},
+        confirmButton={TextButton({askStop=false;console.stop()}){Text("Stop")}},
+        dismissButton={TextButton({askStop=false}){Text("Cancel")}})
+}

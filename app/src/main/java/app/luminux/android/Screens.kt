@@ -115,15 +115,17 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
             Item("PRoot","Runs without Android root access",Icons.Rounded.Shield)
             Item("chroot","Uses your existing root manager",Icons.Rounded.Key)
         }
-        Note("This alpha installs Linux base systems and checks their shell. Graphical desktops are coming later.")
+        if(Sessions.opening) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(Sessions.live.isNotEmpty()) Section("Sessions") {
+            Sessions.live.values.forEach { console ->
+                Item(console.item.name,console.task.title+" · "+(console.exit?.let { "Exit $it" } ?: "Resume"),
+                    Icons.Rounded.Terminal,modifier=Modifier.clickable { Sessions.visible=console }) { Forward() }
+            }
+        }
+        Note(if(first==null) "Install Alpine Linux for the experimental Xfce desktop." else "Select a system to open a terminal or manage packages.")
     })
     focused?.let { item ->
-        AlertDialog(onDismissRequest={ focused=null },title={ Text(item.name) },
-            text={ Text(item.mode.label+"  ·  Internal storage\n"+item.bytes/MIB+" MiB of files  ·  "+item.folder.name.takeLast(6)+
-                "\n\nRun /bin/sh again to verify this installation."+
-                if(item.mode==Mode.CHROOT) " This requests Android root." else "") },
-            confirmButton={ TextButton({ focused=null; installer.checkAgain(item) }) { Text("Run check") } },
-            dismissButton={ TextButton({focused=null}) {Text("Close")} })
+        SystemSheet(item, {focused=null}, {focused=null; installer.checkAgain(item)})
     }
 }
 
@@ -196,7 +198,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
                 formatSize(spec.bytes)+" download · about "+formatSize(spec.installed)+" installed", Icons.Rounded.PhoneAndroid)
         }
         if (known!=null) Note(java.net.URL(known.url).host+" · SHA-256 checked before extraction")
-        Note("Base system only. Keep Luminux open during installation. Each installation uses separate storage.")
+        Note("Desktop packages install separately. Keep Luminux open during installation. Each installation uses separate storage.")
         Button({confirm=true},Modifier.fillMaxWidth().heightIn(min=56.dp),
             enabled=known!=null || (uri!=null && trusted && valid)) { Text("Install with "+selected.label) }
     })

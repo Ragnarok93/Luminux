@@ -83,7 +83,7 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
                         registry.list()
                     }
                 }
-                status = Status(result,"The ARM64 shell ran in ${mode.label}. Graphical sessions are not available yet.",false)
+                status = Status(result,"The ARM64 shell ran in ${mode.label}. Select the system to open its terminal.",false)
             } catch (_: CancellationException) {
                 withContext(NonCancellable) {
                     installed = withContext(Dispatchers.IO) { synchronized(lock) { registry.list() } }

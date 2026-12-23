@@ -33,6 +33,6 @@ for i in range(int.from_bytes(read(2),"big")):
     rect=read(rw*rh*4)
     pixels += rect
     frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
-assert len(pixels) and len(set(pixels)) > 4
 frame.save("desktop.png")
+assert len(pixels) and len(set(pixels)) > 4
 print("ARM64 desktop frame received",w,h,len(pixels))

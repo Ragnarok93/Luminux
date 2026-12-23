@@ -25,6 +25,7 @@ jobs:
       - name: Compile ARM64 runtimes and get checksum-pinned test images
         run: |
           bash tools/native.sh
+          bash tools/terminal.sh
           bash tools/fixtures.sh
       - name: Save native dependency sources
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -46,7 +47,7 @@ jobs:
       - name: Check packaged executables
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          for bin in libproot.so libproot-loader.so libluminux-chroot.so; do
+          for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so; do
             unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
           done
       - name: Stop Gradle before signing
@@ -72,7 +73,7 @@ jobs:
           keytool -certreq -alias luminux -keystore "$store" -storepass:env STORE_PASS | openssl req -verify -noout
           echo "Verified Luminux certificate $actual"
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          apk="Luminux-0.2.$GITHUB_RUN_NUMBER-alpha.apk"
+          apk="Luminux-0.3.$GITHUB_RUN_NUMBER-alpha.apk"
           "$tools/apksigner" sign --ks "$store" --ks-key-alias luminux --ks-pass env:STORE_PASS \
             --key-pass env:STORE_PASS --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset STORE_PASS
@@ -85,7 +86,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Luminux-0.2.${{ github.run_number }}-alpha
+          name: Luminux-0.3.${{ github.run_number }}-alpha
           path: |
             Luminux-*.apk
             Luminux-*.apk.sha256
