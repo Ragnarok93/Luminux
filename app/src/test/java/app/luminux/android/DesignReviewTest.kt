@@ -42,10 +42,10 @@ class DesignReviewTest {
                 androidx.compose.material3.MaterialTheme { SystemSheet(alpine, {}, {}) }
             }
         }
-        ui.onNodeWithText("Open terminal").assertIsDisplayed()
+        ui.onNodeWithText("Open terminal").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Install LXQt").assertExists()
         ui.onNodeWithText("Start LXQt").assertExists()
-        // Use accessibility actions in the dialog's separate Android window.
+        screen("08-system-actions")
         ui.onNodeWithText("Install packages").performScrollTo().assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.OnClick)
         ui.onNodeWithText("Your normal terminal stays in chroot.",substring=true).assertExists()
@@ -54,7 +54,8 @@ class DesignReviewTest {
             it(AnnotatedString("nano git"))
         }
         ui.onNodeWithText("Continue").assertIsEnabled()
-        ui.onNodeWithText("Back").performSemanticsAction(SemanticsActions.OnClick)
+        screen("09-package-install")
+        ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithText("Open terminal").assertIsDisplayed()
     }
 

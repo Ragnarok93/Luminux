@@ -34,10 +34,19 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
-    AlertDialog(onDismissRequest={if(selected==null) dismiss() else action=null},
-        title={Text(selected?.title ?: item.name)},
-        text={key(selected) {
-          Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    fun back() { if(selected==null) dismiss() else action=null }
+    BackHandler { back() }
+    Box(Modifier.fillMaxSize().imePadding().padding(horizontal=18.dp,vertical=8.dp),
+        contentAlignment=Alignment.TopCenter) {
+      Surface(Modifier.widthIn(max=520.dp).fillMaxWidth(),shape=RoundedCornerShape(28.dp),
+          color=colors.surfaceContainer) {
+        Column(Modifier.padding(20.dp), verticalArrangement=Arrangement.spacedBy(14.dp)) {
+          Row(verticalAlignment=Alignment.CenterVertically) {
+              IconButton({back()}) { Icon(Icons.Rounded.ArrowBack,"Back") }
+              Text(selected?.title ?: item.name,style=MaterialTheme.typography.titleLarge)
+          }
+          key(selected) {
+          Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
             if(selected!=null) {
                 Text(if(selected==Task.DESKTOP) "Start an LXQt session on this filesystem using PRoot. Display access stays inside Luminux."
                     else "Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
@@ -83,15 +92,19 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
             }
           }
-        }},
-        confirmButton={
-            if(selected==null) TextButton(dismiss) { Text("Close") }
-            else TextButton({open(selected)},enabled=valid){Text("Continue")}
-        },
-        dismissButton={
-            if(selected!=null) TextButton({action=null}){Text("Back")}
-            else if(session==null) TextButton(check) { Text("Run check") }
-        })
+          }
+          Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+              if(selected==null) {
+                  if(session==null) TextButton(check) { Text("Run check") }
+                  TextButton(dismiss) { Text("Close") }
+              } else {
+                  TextButton({back()}) { Text("Cancel") }
+                  Button({open(selected)},enabled=valid){Text("Continue")}
+              }
+          }
+        }
+      }
+    }
 }
 
 @Composable

@@ -80,6 +80,10 @@ private fun Forward() = Icon(Icons.Rounded.ChevronRight, null,tint=colors.onSurf
 @Composable
 fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
     var focused by remember { mutableStateOf<Installed?>(null) }
+    focused?.let { item ->
+        SystemSheet(item, {focused=null}, {focused=null; installer.checkAgain(item)})
+        return
+    }
     val all = installer.installed
     val first = all.firstOrNull()
     Split(wide, left = {
@@ -124,9 +128,6 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
         }
         Note(if(first==null) "Install Alpine Linux for the experimental LXQt desktop." else "Select a system to open a terminal or manage packages.")
     })
-    focused?.let { item ->
-        SystemSheet(item, {focused=null}, {focused=null; installer.checkAgain(item)})
-    }
 }
 
 @Composable
