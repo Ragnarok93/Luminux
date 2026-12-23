@@ -26,6 +26,40 @@ meson setup out --prefix=/usr --buildtype=release -Doptimization=1 -Db_ndebug=tr
   -Dllvm=disabled -Dzstd=disabled -Dlmsensors=disabled -Dperfetto=false -Dvalgrind=disabled \
   -Dlibunwind=disabled -Dxmlconfig=enabled -Dglx=disabled -Dgbm=disabled -Degl=disabled \
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled "$@"
+if [ "$GPU" = xclipse ]; then
+  # This static libdrm is private to RADV. The guest has no host sysfs. Recognize
+  # only the two supported Linux DRM render minors. Mesa still probes amdgpu via
+  # drmGetVersion and validates the GPU. Do not create or chmod any device node.
+  python3 - <<'PY'
+from pathlib import Path
+file = Path("subprojects/libdrm-2.4.133/xf86drm.c")
+text = file.read_text()
+def prepend(signature, body):
+    global text
+    anchor = "static " + signature + "\n{\n"
+    assert text.count(anchor) == 1, signature
+    text = text.replace(anchor, anchor + body)
+prepend("bool drmNodeIsDRM(int maj, int min)", """
+    if (maj == DRM_MAJOR && (min == 128 || min == 129))
+        return true;
+""")
+prepend("int drmParseSubsystemType(int maj, int min)", """
+    if (maj == DRM_MAJOR && (min == 128 || min == 129))
+        return DRM_BUS_PLATFORM;
+""")
+anchor = "    ret = drmParseOFBusInfo(maj, min, dev->businfo.platform->fullname);"
+assert text.count(anchor) == 1
+text = text.replace(anchor, """
+    if (maj == DRM_MAJOR && (min == 128 || min == 129) && node_type == DRM_NODE_RENDER) {
+        snprintf(dev->businfo.platform->fullname, DRM_PLATFORM_DEVICE_NAME_LEN, "%s", node);
+        dev->deviceinfo.platform = (drmPlatformDeviceInfoPtr)(ptr + sizeof(drmPlatformBusInfo));
+        *device = dev;
+        return 0;
+    }
+""" + anchor)
+file.write_text(text)
+PY
+fi
 ninja -C out -j4 -k5 "$target"
 lib="/out/guest/$GPU.so"
 strip -o "$lib" "out/$target"
