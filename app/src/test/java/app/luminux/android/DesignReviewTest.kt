@@ -41,7 +41,7 @@ class DesignReviewTest {
         ui.onNodeWithText("Ubuntu").performClick()
         ui.onNodeWithText("PRoot").assertIsSelected()
         ui.onNodeWithText("chroot").performClick().assertIsSelected()
-        ui.onNodeWithText("microSD").performClick().assertIsSelected()
+        ui.onNode(hasText("microSD") and hasClickAction()).performClick().assertIsSelected()
         screen("03-setup")
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithText("Settings").performClick()

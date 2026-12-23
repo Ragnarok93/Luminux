@@ -132,6 +132,20 @@ Review against [Material 3 Expressive in Compose](https://developer.android.com/
 and [Samsung One UI layout guidance](https://developer.samsung.com/one-ui/layout/basic.html).
 Check version-specific behavior on One UI 9 and record any unverified details.
 
+## Development phase and builds
+
+- Keep this phase limited to Android UI and design until the owner approves the
+  preview. Use clearly identified sample data. Do not install images, invoke
+  root, allocate storage, start Linux or simulate successful operations.
+- Use GitHub Actions for all builds and tests. Keep the workflow usable from
+  GitHub on a phone. No local machine, Android SDK or local signing step should
+  be required. See [the review instructions](README.md).
+- Preserve the application ID `app.luminux.android`, alias `luminux`, certificate
+  pin and increasing Android version codes across previews and releases.
+  Never generate a fallback key or publish an unsigned or debug APK. Do not
+  expose signing secrets to pull requests. Check the verified artifact before
+  reporting a build as installable.
+
 ## Engineering rules
 
 - Keep Android UI, session orchestration, privileged operations and distribution
