@@ -28,7 +28,12 @@ static void drop(const struct stat *st) {
 int main(int argc, char **argv) {
     if (argc < 3 || geteuid()!=0) return 125;
     int desktop = !strcmp(argv[1],"desktop");
-    if (argc != (desktop ? 4 : 3)) return 125;
+    const char *render=NULL;
+    if (desktop && argc==5) {
+        if (strcmp(argv[4],"128")==0) render="renderD128";
+        else if (strcmp(argv[4],"129")==0) render="renderD129";
+        else return 125;
+    } else if (argc != (desktop ? 4 : 3)) return 125;
     int probe = !strcmp(argv[1], "probe");
     int shell = !strcmp(argv[1], "shell");
     if (!desktop && !probe && !shell && strcmp(argv[1], "check")) return 125;
@@ -50,7 +55,7 @@ int main(int argc, char **argv) {
             while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
             return result(status);
         }
-        private_mounts(fd,temp);
+        private_mounts(fd,temp,render);
     }
     if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);

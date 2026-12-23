@@ -100,6 +100,13 @@ set-default-sink luminux
 PA
   pulseaudio -n --file=/tmp/luminux.pa --daemonize=no --exit-idle-time=-1 \
     --disable-shm=yes --use-pid-file=no --log-target=stderr &
+  if command -v paplay >/dev/null && mkfifo /tmp/test-audio; then
+    (while true; do
+      if read -r request < /tmp/test-audio && [ "$request" = play ]; then
+        paplay /tmp/test.wav || echo "Audio test failed"
+      fi
+    done) &
+  fi
 fi
 mkdir -p /tmp/.ICE-unix
 export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb

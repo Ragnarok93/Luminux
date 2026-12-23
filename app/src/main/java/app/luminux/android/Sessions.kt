@@ -82,13 +82,16 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     var exit by mutableStateOf<Int?>(null)
     var terminal:TerminalView?=null
     val mode=cmd.mode
+    internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu) }
     val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution) }
     var showDesktop by mutableStateOf(desktop!=null)
     fun start() {
         session.updateSize(88,26,9,18)
+        media?.start()
         desktop?.start()
     }
     fun stop() {
+        media?.stop()
         desktop?.stop()
         if(cmd.lease!=null) {
             cmd.lease.close()
@@ -124,6 +127,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         cmd.lease?.close()
         exit=finishedSession.exitStatus
         showDesktop=false
+        media?.stop()
         desktop?.stop()
         cmd.screen?.let { dir -> CoroutineScope(Dispatchers.IO).launch { runCatching { removeTree(dir) } } }
         Sessions.idle(app)

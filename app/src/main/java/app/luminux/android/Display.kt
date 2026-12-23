@@ -79,7 +79,9 @@ class DesktopLink(private val file:File,val size:Resolution) {
     fun start() {
         scope.launch {
             try {
-                withTimeout(45000) { while (!file.exists()) delay(250) }
+                // A failed GPU probe can restart Xvnc. Wait for the final server.
+                val ready=File(file.parentFile,"graphics")
+                withTimeout(90000) { while (!ready.exists() || !file.exists()) delay(250) }
                 socket.connect(LocalSocketAddress(file.path, LocalSocketAddress.Namespace.FILESYSTEM))
                 val output=DataOutputStream(socket.outputStream)
                 val reader=FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)

@@ -20,7 +20,25 @@ enum class Resolution(val width:Int,val height:Int) {
     val geometry get()="${width}x$height"
 }
 
-data class LaunchOptions(val mode:Mode,val resolution:Resolution=Resolution.HD)
+data class LaunchOptions(val mode:Mode,val resolution:Resolution=Resolution.HD,
+                         val audio:Boolean=true,val gpu:Boolean=false)
+
+enum class RenderNode(val number:Int) {
+    FIRST(128), SECOND(129);
+    val path get()="/dev/dri/renderD$number"
+}
+
+internal fun chooseNode(enabled:Boolean, accessible:(RenderNode)->Boolean):RenderNode? =
+    if(enabled) RenderNode.entries.firstOrNull(accessible) else null
+
+private fun openable(node:RenderNode):Boolean = runCatching {
+    val fd=android.system.Os.open(node.path, android.system.OsConstants.O_RDWR or
+        android.system.OsConstants.O_CLOEXEC or android.system.OsConstants.O_NOFOLLOW or
+        android.system.OsConstants.O_NONBLOCK,0)
+    try { android.system.OsConstants.S_ISCHR(android.system.Os.fstat(fd).st_mode) }
+    finally { android.system.Os.close(fd) }
+}.getOrDefault(false)
+
 
 internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
     if(task==Task.SHELL) return item.mode
@@ -32,7 +50,7 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
                    val mode:Mode=Mode.PROOT,val resolution:Resolution=Resolution.HD,
-                   val lease:FileOutputStream?=null)
+                   val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -96,6 +114,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val manager=GuestRuntime(libs,context.cacheDir)
     val shell=task==Task.SHELL
     val desktop=task==Task.DESKTOP
+    val audio=desktop && options?.audio!=false
+    val gpu=desktop && options?.gpu==true
+    val node=chooseNode(gpu,::openable)
     val alpine=item.digest==images.first().sha
     if(!shell) require(images.any {it.sha==item.digest}) { "Use the terminal for this custom image." }
     if(task==Task.SETUP || desktop) require(alpine)
@@ -119,7 +140,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
         Task.DESKTOP -> {
             check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            "geometry=${resolution.geometry}\n"+script("desktop")
+            "geometry=${resolution.geometry}\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -127,6 +148,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
+    if(audio && tmp!=null) {
+        try { File(tmp,"test.wav").writeBytes(stereoChime()) }
+        catch(e:Exception) { removeTree(tmp); throw e }
+    }
     if(desktop && mode==Mode.CHROOT) {
         val dir=checkNotNull(tmp)
         try {
@@ -136,8 +161,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             val account=mappedAccount(passwd.toFile().readText(),android.os.Process.myUid())
             File(dir,"passwd").writeText(account)
             File(dir,"desktop.sh").writeText(checkNotNull(command))
-            return Command(manager.chroot(root,"desktop",id), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir))
+            return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
+                dir,mode,resolution,holdSession(dir),audio,gpu)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -146,11 +171,12 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     if(!shell && !desktop) argv.add("-0")
     if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
+    if(node!=null) argv.addAll(listOf("-b",node.path))
     for(path in listOf("/proc","/dev/null","/dev/zero","/dev/random","/dev/urandom","/dev/ptmx","/dev/pts")) {
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
     argv.addAll(if(command==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",command))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu)
 }

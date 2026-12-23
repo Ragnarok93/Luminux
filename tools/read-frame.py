@@ -61,9 +61,8 @@ with wave.open(str(tmp/"test.wav"),"wb") as wav:
     wav.setparams((2,2,48000,0,"NONE","NONE"))
     wav.writeframes(b"".join(struct.pack("<hh",a,-a) for a in samples))
 fd=os.open(tmp/"audio.pcm", os.O_RDONLY|os.O_NONBLOCK)
-for char in "paplay /tmp/test.wav\n":
-    for pressed in (1,0):
-        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
+with (tmp/"test-audio").open("w") as test:
+    test.write("play\n")
 deadline=time.monotonic()+15
 active=0
 while time.monotonic()<deadline and active<12000:

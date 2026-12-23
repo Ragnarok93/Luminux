@@ -55,7 +55,26 @@ static void fd_path(int fd, char buf[64]) {
     snprintf(buf,64,"/proc/self/fd/%d",fd);
 }
 
-static void private_mounts(int root, int temp) {
+// Only an explicitly selected DRM render device. Preserve existing permissions.
+// Missing driver support or a denied bind leaves the software desktop available.
+static void render_device(const char *name) {
+    char path[64], source[64];
+    snprintf(path,sizeof(path),"/dev/dri/%s",name);
+    int fd=open(path,O_PATH|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return;
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISCHR(st.st_mode) || mkdir("dri",0755)) { close(fd); return; }
+    fd_path(fd,source);
+    snprintf(path,sizeof(path),"dri/%s",name);
+    int target=open(path,O_CREAT|O_EXCL|O_CLOEXEC|O_WRONLY,0600);
+    if (target>=0) {
+        if (mount(source,path,NULL,MS_BIND,NULL)) perror("DRM unavailable");
+        close(target);
+    }
+    close(fd);
+}
+
+static void private_mounts(int root, int temp, const char *render) {
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
@@ -80,7 +99,8 @@ static void private_mounts(int root, int temp) {
     int dev = directory(root,"dev");
     struct stat st;
     if (fstat(dev,&st) || st.st_uid != 0 || (st.st_mode & 0022) || fchdir(dev)) _exit(125);
-    // Create nodes only on the new, root-owned tmpfs. No host /dev tree or GPU.
+    // Create nodes only on the new, root-owned tmpfs. Never bind the host /dev tree.
+    if (render) render_device(render);
     const char *nodes[] = {"null","zero","random","urandom"};
     for (size_t i=0; i<sizeof(nodes)/sizeof(*nodes); i++) {
         snprintf(source,sizeof(source),"/dev/%s",nodes[i]);

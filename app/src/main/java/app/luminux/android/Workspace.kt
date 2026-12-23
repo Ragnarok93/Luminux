@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -23,6 +24,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+
+@Composable
+private fun SettingSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+        .toggleable(checked,role=Role.Switch,onValueChange=onChange),
+        verticalAlignment=Alignment.CenterVertically) {
+        Text(title,Modifier.weight(1f),fontWeight=FontWeight.Medium)
+        Switch(checked,null)
+    }
+}
 
 @Composable
 fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
@@ -35,13 +46,16 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var resolution by rememberSaveable(keyName) {
         mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
     }
+    var audio by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("audio-"+item.folder.name,true)) }
+    var gpu by rememberSaveable(keyName){ mutableStateOf(false) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
     var names by remember { mutableStateOf("") }
     var action by remember { mutableStateOf<Task?>(null) }
     fun open(task:Task) {
         dismiss()
-        if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name).apply()
-        Sessions.open(context,item,task,names,LaunchOptions(mode,resolution))
+        if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
+            .putBoolean("audio-"+item.folder.name,audio).apply()
+        Sessions.open(context,item,task,names,LaunchOptions(mode,resolution,audio,gpu))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -82,8 +96,13 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             FilterChip(resolution==size,{resolution=size},label={Text("${size.height}p")})
                         }
                     }
-                    Text("${resolution.width} × ${resolution.height}  ·  Software rendering")
+                    Text("${resolution.width} × ${resolution.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
                     Text("Higher resolutions use more memory. Choose 720p for smoother interaction.",style=MaterialTheme.typography.bodyMedium)
+                    HorizontalDivider()
+                    SettingSwitch("Desktop audio",audio){audio=it}
+                    SettingSwitch("Try GPU acceleration",gpu){gpu=it}
+                    if(gpu) Text("Shares one accessible DRM render node with this session. Linux will use software if its driver cannot accelerate OpenGL.",style=MaterialTheme.typography.bodyMedium)
+                    Text("Upgrading an existing desktop? Run Install LXQt once to add sound and graphics tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                     if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
@@ -105,7 +124,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         })
                     if(names.isNotEmpty()&&!valid) Text("Enter up to 20 package names separated by spaces.",color=colors.error)
                 }
-                if(selected==Task.SETUP) Text("Downloads LXQt, TigerVNC and dependencies. Allow at least 1 GiB free.")
+                if(selected==Task.SETUP) Text("Installs or updates LXQt, TigerVNC, PulseAudio and Mesa. Allow at least 1 GiB free.")
             } else {
                 Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
                 if(session!=null) {
@@ -183,8 +202,29 @@ private fun ExternalScreen(link:DesktopLink) {
 }
 
 @Composable
+private fun MediaStatus(media:DesktopMedia,dismiss:()->Unit) {
+    val gl=media.graphics
+    AlertDialog(onDismissRequest=dismiss,title={Text("Session details")},
+        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
+            Text(gl?.renderer ?: "Checking the guest renderer…")
+            if(gl!=null) Text(gl.detail,style=MaterialTheme.typography.bodyMedium)
+            HorizontalDivider()
+            Text("Desktop audio",style=MaterialTheme.typography.titleMedium)
+            Text(if(media.muted) "Muted" else media.audioState)
+            if(media.audioEnabled) {
+                SettingSwitch("Mute audio",media.muted){media.muted=it}
+                OutlinedButton(media::playTest,enabled=media.ready && !media.muted) { Text("Play test sound") }
+                if(media.testError) Text("Test unavailable. Check Log or update LXQt.")
+            }
+        }},
+        confirmButton={ TextButton(dismiss){Text("Done")} })
+}
+
+@Composable
 fun Workspace(console:Console) {
     var askStop by remember {mutableStateOf(false)}
+    var details by remember { mutableStateOf(false) }
     val link=console.desktop
     val ended=console.exit!=null
     fun leave() {
@@ -201,6 +241,7 @@ fun Workspace(console:Console) {
                     style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
             }
             if(link!=null&&!ended) {
+                IconButton({details=true}) { Icon(Icons.Rounded.Tune,"Session details",tint=colors.onSurface) }
                 if(link.frame!=null) ExternalScreen(link)
                 TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
             }
@@ -228,6 +269,7 @@ fun Workspace(console:Console) {
             }
         }
     }
+    if(details && !ended) console.media?.let { MediaStatus(it) { details=false } }
     if(askStop) AlertDialog(onDismissRequest={askStop=false},title={Text("Stop session?")},
         text={Text("Unsaved work may be lost. Interrupting a package installation may require repair. Use Back to leave it running.")},
         confirmButton={TextButton({askStop=false;console.stop()}){Text("Stop")}},
