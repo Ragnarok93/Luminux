@@ -10,7 +10,7 @@ import java.util.UUID
 
 enum class Task(val title:String) {
     SHELL("Terminal"), REFRESH("Refresh packages"), INSTALL("Install packages"),
-    SETUP("Install Xfce"), DESKTOP("Start Xfce")
+    SETUP("Install LXQt"), DESKTOP("Start LXQt")
 }
 
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null)
@@ -74,11 +74,11 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String):Command
         Task.REFRESH -> if(alpine) "apk update" else "apt-get update"
         Task.INSTALL -> packages(alpine,names)
         Task.SETUP -> {
-            check(root.usableSpace>1024*MIB) { "Free at least 1 GiB before installing Xfce." }
+            check(root.usableSpace>1024*MIB) { "Free at least 1 GiB before installing LXQt." }
             script("provision")
         }
         Task.DESKTOP -> {
-            check(File(root,"usr/bin/Xvnc").exists()) { "Install Xfce first." }
+            check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
             script("desktop")
         }
     }

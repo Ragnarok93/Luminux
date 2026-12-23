@@ -37,12 +37,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
         AlertDialog(onDismissRequest={action=null},title={Text(selected.title)},
             text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){
-                Text(if(selected==Task.DESKTOP) "Start an Xfce session on this filesystem using PRoot. Display access stays inside Luminux."
+                Text(if(selected==Task.DESKTOP) "Start an LXQt session on this filesystem using PRoot. Display access stays inside Luminux."
                     else "Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                 if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
                 if(selected==Task.INSTALL) OutlinedTextField(names,{names=it},label={Text("Package names")},placeholder={Text("e.g. nano git")},singleLine=true,
                     isError=names.isNotEmpty()&&!valid)
-                if(selected==Task.SETUP) Text("Downloads Xfce, TigerVNC and dependencies. Allow at least 1 GiB free.")
+                if(selected==Task.SETUP) Text("Downloads LXQt, TigerVNC and dependencies. Allow at least 1 GiB free.")
             }},
             confirmButton={TextButton({open(selected)},enabled=valid){Text("Continue")}},
             dismissButton={TextButton({action=null}){Text("Back")}})
@@ -65,9 +65,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
                 if(alpine){
                     HorizontalDivider()
-                    Text("Xfce desktop · Experimental",fontWeight=FontWeight.SemiBold)
-                    OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text("Install Xfce")}
-                    Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start Xfce")}
+                    Text("LXQt desktop · Experimental",fontWeight=FontWeight.SemiBold)
+                    OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text("Install LXQt")}
+                    Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start LXQt")}
                 }
             }
         }},

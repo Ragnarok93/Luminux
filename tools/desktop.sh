@@ -21,8 +21,11 @@ for tick in $(seq 1 40); do
 done
 test -S /tmp/screen
 mkdir -p /tmp/.ICE-unix
-export XDG_CURRENT_DESKTOP=XFCE
+export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
+export QT_X11_NO_MITSHM=1 QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=lxqt
 dbus-run-session -- /bin/sh -ec '
-  xterm -geometry 80x24+64+72 -bg "#171624" -fg white -title Luminux &
-  exec xfce4-session
+  openbox &
+  pcmanfm-qt --desktop --profile=lxqt &
+  qterminal &
+  exec lxqt-panel
 '

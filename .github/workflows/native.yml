@@ -38,7 +38,12 @@ jobs:
             tar --no-same-owner -xzf "$archive" -C "$root"
             grep '^PRETTY_NAME=' "$root/etc/os-release"
             proot/src/proot --kill-on-exit -r "$root" -w / /bin/sh -c '[ -r /etc/os-release ] && echo PROOT_READY' | grep -x PROOT_READY || failed=1
-            sudo chown 11001:11001 "$root"
+            mkdir -p "$root/home/luminux"
+            printf 'pwd\nexit\n' | proot/src/proot --kill-on-exit -r "$root" -w /home/luminux /bin/sh -i | grep -x /home/luminux
+            sudo chown 11001:11001 "$root" "$root/home/luminux"
+            printf 'pwd\nid -u\nexit\n' | sudo "$RUNNER_TEMP/chroot-helper" shell "$root" > "$RUNNER_TEMP/shell.txt"
+            grep -x /home/luminux "$RUNNER_TEMP/shell.txt"
+            grep -x 11001 "$RUNNER_TEMP/shell.txt"
             sudo "$RUNNER_TEMP/chroot-helper" probe "$root" | grep -x LUMINUX_READY || failed=1
             sudo "$RUNNER_TEMP/chroot-helper" check "$root" | grep -x LUMINUX_READY || failed=1
           done
@@ -49,6 +54,7 @@ jobs:
           mkdir /tmp/lx
           tar --no-same-owner -xzf app/build/fixtures/4b14* -C /tmp/lx
           cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
+          mkdir -p /tmp/lx/home/luminux
           cat /tmp/lx/etc/apk/repositories
           mkdir -m700 /tmp/screen-dir
           guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts)
@@ -62,17 +68,17 @@ jobs:
             sleep 1
           done
           for i in {1..90}; do
-            if pgrep -x xfdesktop && pgrep -x xfce4-panel; then break; fi
+            if pgrep -x pcmanfm-qt && pgrep -x lxqt-panel; then break; fi
             kill -0 "$desktop"
             sleep 1
           done
           sleep 8
-          ps -eo comm,state | grep -E 'xf|xterm|Xvnc' || true
+          ps -eo comm,state | grep -E 'lxqt|openbox|pcmanfm|qterminal|Xvnc' || true
           kill -0 "$desktop"
           python3 tools/read-frame.py /tmp/screen-dir/screen
-          pgrep -a -x xfce4-session
-          pgrep -a -x xfce4-panel
-          pgrep -a -x xfdesktop
+          pgrep -a -x openbox
+          pgrep -a -x lxqt-panel
+          pgrep -a -x pcmanfm-qt
       - name: Save desktop evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
