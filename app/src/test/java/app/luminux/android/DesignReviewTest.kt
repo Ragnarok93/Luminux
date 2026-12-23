@@ -43,11 +43,19 @@ class DesignReviewTest {
         ui.onNodeWithText("Open terminal").assertIsDisplayed()
         ui.onNodeWithText("Install LXQt").assertExists()
         ui.onNodeWithText("Start LXQt").assertExists()
+        // Drive the input field and its cursor animation with a bounded test clock.
+        ui.mainClock.autoAdvance=false
         ui.onNodeWithText("Install packages").performClick()
+        ui.mainClock.advanceTimeBy(500)
         ui.onNodeWithText("Your normal terminal stays in chroot.",substring=true).assertExists()
         ui.onNodeWithText("Continue").assertIsNotEnabled()
         ui.onNode(hasSetTextAction()).performTextInput("nano git")
+        ui.mainClock.advanceTimeBy(500)
         ui.onNodeWithText("Continue").assertIsEnabled()
+        ui.onNodeWithText("Back").performClick()
+        ui.mainClock.advanceTimeBy(500)
+        ui.mainClock.autoAdvance=true
+        ui.onNodeWithText("Open terminal").assertIsDisplayed()
     }
 
     @Test fun previewFlow() {

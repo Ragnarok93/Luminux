@@ -42,30 +42,45 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 Text(if(selected==Task.DESKTOP) "Start an LXQt session on this filesystem using PRoot. Display access stays inside Luminux."
                     else "Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                 if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
-                if(selected==Task.INSTALL) OutlinedTextField(names,{names=it},label={Text("Package names")},placeholder={Text("e.g. nano git")},singleLine=true,
-                    isError=names.isNotEmpty()&&!valid)
+                if(selected==Task.INSTALL) {
+                    Text("Package names",style=MaterialTheme.typography.labelLarge)
+                    androidx.compose.foundation.text.BasicTextField(
+                        value=names,onValueChange={names=it},singleLine=true,
+                        modifier=Modifier.fillMaxWidth()
+                            .border(1.dp,if(names.isNotEmpty()&&!valid) colors.error else colors.outline,RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        textStyle=MaterialTheme.typography.bodyLarge.copy(color=colors.onSurface),
+                        cursorBrush=androidx.compose.ui.graphics.SolidColor(colors.primary),
+                        decorationBox={ field ->
+                            Box {
+                                if(names.isEmpty()) Text("e.g. nano git", color=colors.onSurfaceVariant)
+                                field()
+                            }
+                        })
+                    if(names.isNotEmpty()&&!valid) Text("Enter up to 20 package names separated by spaces.",color=colors.error)
+                }
                 if(selected==Task.SETUP) Text("Downloads LXQt, TigerVNC and dependencies. Allow at least 1 GiB free.")
             } else {
-            Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
-            if(session!=null) {
-                Text(if(session.exit==null) "Active · "+session.task.title else "Finished · Exit ${session.exit}")
-                Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth()){
-                    Text(if(session.exit==null) "Resume session" else "View result")
+                Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
+                if(session!=null) {
+                    Text(if(session.exit==null) "Active · "+session.task.title else "Finished · Exit ${session.exit}")
+                    Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth()){
+                        Text(if(session.exit==null) "Resume session" else "View result")
+                    }
+                } else {
+                    if(item.mode==Mode.CHROOT) Text("Opening the shell requests root to enter the filesystem, then runs as the app user.")
+                    Button({open(Task.SHELL)},Modifier.fillMaxWidth()){Text("Open terminal")}
+                    if(known){
+                        OutlinedButton({action=Task.REFRESH},Modifier.fillMaxWidth()){Text("Refresh packages")}
+                        OutlinedButton({action=Task.INSTALL},Modifier.fillMaxWidth()){Text("Install packages")}
+                    }
+                    if(alpine){
+                        HorizontalDivider()
+                        Text("LXQt desktop · Experimental",fontWeight=FontWeight.SemiBold)
+                        OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text("Install LXQt")}
+                        Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start LXQt")}
+                    }
                 }
-            } else {
-                if(item.mode==Mode.CHROOT) Text("Opening the shell requests root to enter the filesystem, then runs as the app user.")
-                Button({open(Task.SHELL)},Modifier.fillMaxWidth()){Text("Open terminal")}
-                if(known){
-                    OutlinedButton({action=Task.REFRESH},Modifier.fillMaxWidth()){Text("Refresh packages")}
-                    OutlinedButton({action=Task.INSTALL},Modifier.fillMaxWidth()){Text("Install packages")}
-                }
-                if(alpine){
-                    HorizontalDivider()
-                    Text("LXQt desktop · Experimental",fontWeight=FontWeight.SemiBold)
-                    OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text("Install LXQt")}
-                    Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start LXQt")}
-                }
-            }
             }
           }
         }},
