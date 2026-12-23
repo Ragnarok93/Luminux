@@ -179,6 +179,15 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
+    if(tmp!=null) {
+        val stack=File(tmp,"luminux-stack.so")
+        runCatching {
+            context.assets.open("guest/luminux-stack.so").use { input ->
+                stack.outputStream().use { input.copyTo(it) }
+            }
+            check(stack.setReadOnly())
+        }.onFailure { stack.delete() }
+    }
     if(gpu && tmp!=null) {
         if(icd!="none") stageIcd(context,tmp,icd)
         val server=File(tmp,"Xvnc")

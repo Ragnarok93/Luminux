@@ -31,16 +31,19 @@ for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid
     for pressed in (1,0):
         s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
 time.sleep(3)
-s.sendall(struct.pack(">BBHHHH",3,0,0,0,w,h))
-assert read(2) == bytes(2)
-frame=Image.new("RGB",(w,h))
-pixels = bytearray()
-for i in range(int.from_bytes(read(2),"big")):
-    x,y,rw,rh,encoding = struct.unpack(">HHHHi",read(12))
-    assert encoding == 0 and rw <= w and rh <= h
-    rect=read(rw*rh*4)
-    pixels += rect
-    frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
+def capture():
+    s.sendall(struct.pack(">BBHHHH",3,0,0,0,w,h))
+    assert read(2) == bytes(2)
+    frame=Image.new("RGB",(w,h))
+    pixels = bytearray()
+    for i in range(int.from_bytes(read(2),"big")):
+        x,y,rw,rh,encoding = struct.unpack(">HHHHi",read(12))
+        assert encoding == 0 and rw <= w and rh <= h
+        rect=read(rw*rh*4)
+        pixels += rect
+        frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
+    return frame,pixels
+frame,pixels=capture()
 frame.save(sys.argv[4])
 assert len(pixels) and len(set(pixels)) > 4
 assert (root/"home/luminux/inputcheck").read_text().strip() == "luminux"
@@ -89,4 +92,9 @@ os.write(tester,b"draw\n")
 os.close(tester)
 time.sleep(2)
 assert subprocess.run(["pgrep","-x","vkcube"]).returncode==0
-print("Session details launched the Vulkan cube")
+from PIL import ImageChops
+cube,_=capture()
+delta=ImageChops.difference(frame,cube).convert("L")
+assert sum(delta.histogram()[15:])>10000, "Vulkan window did not change desktop pixels"
+cube.save(Path(sys.argv[4]).with_suffix(".cube.png"))
+print("Session details launched the Vulkan cube and changed desktop pixels")

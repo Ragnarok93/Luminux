@@ -14,6 +14,8 @@ subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/ru
 token = str(uuid.uuid4())
 tmp = Path(base)/"files"/("display-"+token)
 tmp.mkdir(mode=0o700,parents=True)
+(tmp/"luminux-stack.so").write_bytes(Path("guest/luminux-stack.so").read_bytes())
+(tmp/"luminux-stack.so").chmod(0o400)
 (tmp/"desktop.sh").write_bytes(b"geometry=1920x1080\n"+Path("tools/desktop.sh").read_bytes())
 original = (root/"etc/passwd").read_bytes()
 assert b"luminux:x:1000:" in original
@@ -42,6 +44,7 @@ try:
     # Connect as the simulated app user.
     subprocess.run(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","/tmp/read-frame.py",tmp/"screen",root,"11001",tmp/"desktop-chroot.png"],check=True)
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.png","desktop-chroot.png"],check=True)
+    subprocess.run(["sudo","cp",tmp/"desktop-chroot.cube.png","desktop-chroot.cube.png"],check=True)
 finally:
     lease.close()
     status=job.wait(timeout=12)

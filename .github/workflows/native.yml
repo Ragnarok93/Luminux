@@ -2,28 +2,10 @@ name: ARM64 guest smoke tests
 on:
   workflow_dispatch:
   push:
-    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt']
+    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt','ci/guest-stack.sh']
 permissions:
   contents: read
 jobs:
-  probe:
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - name: Test Alpine Vulkan Tools under Xvfb
-        run: |
-          docker run --rm alpine:3.24 /bin/sh -ec '
-            apk add --no-cache xvfb gdb vulkan-loader vulkan-tools mesa-vulkan-swrast libxcb libx11 so:libX11-xcb.so.1 libxshmfence gcc musl-dev
-            export DISPLAY=:85 XDG_RUNTIME_DIR=/tmp SHELL=/bin/sh
-            Xvfb :85 -screen 0 640x480x24 -extension MIT-SHM -nolisten tcp &
-            sleep 1
-            ldd /usr/lib/libvulkan_lvp.so
-            timeout 30 gdb -batch -ex "set startup-with-shell off" -ex run -ex "bt 20" -ex "info sharedlibrary" --args /usr/bin/vkcube --wsi xcb --c 3 || true
-            echo "const int luminux_stack = 1;" | gcc -Wl,-z,stack-size=2097152 -shared -fPIC -x c - -o /tmp/stack.so
-            for mode in "LD_PRELOAD=/tmp/stack.so" "LP_NUM_THREADS=0" "GALLIUM_DRIVER=softpipe" "VK_LOADER_DEBUG=warn" "MESA_SHADER_CACHE_DISABLE=true"; do
-              echo "$mode"
-              env "$mode" timeout 10 vkcube --c 3 --wsi xcb && echo success || echo failed
-            done
-          '
   vulkan:
     uses: ./.github/workflows/vulkan.yml
   display:
@@ -99,6 +81,8 @@ jobs:
           cat /tmp/lx/etc/apk/repositories
           display="$RUNNER_TEMP/display-$(cat /proc/sys/kernel/random/uuid)"
           mkdir -m700 "$display"
+          bash ci/guest-stack.sh guest
+          install -m400 guest/luminux-stack.so "$display/"
           install -m700 guest/Xvnc "$display/Xvnc"
           export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
           guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts)
@@ -128,31 +112,6 @@ jobs:
           sleep 10
           ps -eo comm,state | grep -E 'lxqt|openbox|pcmanfm|qterminal|Xvnc' || true
           kill -0 "$desktop"
-          if grep -qx unavailable "$display/graphics"; then
-            echo "const int luminux_stack = 1;" | clang --target=aarch64-linux-musl -fuse-ld=lld -fPIC -shared -nostdlib -Wl,-z,stack-size=2097152,-z,noexecstack -x c - -o "$display/stack.so"
-            readelf -l "$display/stack.so" | grep -A1 STACK
-            export DISPLAY=:81 XAUTHORITY=/tmp/auth XDG_RUNTIME_DIR=/tmp/runtime
-            export VK_DRIVER_FILES=$(cd /tmp/lx; echo /usr/share/vulkan/icd.d/$(basename usr/share/vulkan/icd.d/lvp*.json))
-            probe=("${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -c)
-            "${probe[@]}" 'vulkaninfo --summary; ldd /usr/bin/vkcube' || true
-            for wsi in xcb xlib; do
-              for knobs in 'LD_PRELOAD=/tmp/stack.so' ''; do
-                echo "Trial $wsi $knobs"
-                "${probe[@]}" "$knobs timeout 10 vkcube --wsi $wsi --c 3; rc=\$?; echo cube=\$rc; exit \$rc" && echo PASSED || echo "exit $?"
-              done
-            done
-            "${guest[@]}" -0 /sbin/apk add gdb || true
-            sudo unshare --mount --propagation private bash -ec '
-              mount --bind "$1" /tmp/lx/tmp
-              mount -t proc proc /tmp/lx/proc
-              for dev in null zero urandom random; do
-                touch "/tmp/lx/dev/$dev"
-                mount --bind "/dev/$dev" "/tmp/lx/dev/$dev"
-              done
-              export SHELL=/bin/sh HOME=/home/luminux DISPLAY=:81 XAUTHORITY=/tmp/auth XDG_RUNTIME_DIR=/tmp/runtime VK_DRIVER_FILES="$3"
-              timeout 35 chroot --userspec="$2:$2" /tmp/lx /usr/bin/gdb -q -batch -ex "set startup-with-shell off" -ex run -ex "bt 24" -ex "info sharedlibrary" --args /usr/bin/vkcube --wsi xcb --c 3
-            ' _ "$display" "$(id -u)" "$VK_DRIVER_FILES" || true
-          fi
           python3 tools/read-frame.py "$display/screen" /tmp/lx 1000 desktop-proot.png
           pgrep -a -x openbox
           pgrep -a -x lxqt-panel

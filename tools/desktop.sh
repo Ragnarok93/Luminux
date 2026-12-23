@@ -139,6 +139,9 @@ if command -v vkcube >/dev/null; then
   if [ "$vk_status" != adreno ] && [ "$vk_status" != xclipse ]; then
     unset MESA_VK_WSI_DEBUG
     vk_device=
+    # LLVM's shader compiler can exceed the musl default thread stack. This
+    # data-only ELF requests 2 MiB stacks at startup for software sessions.
+    if [ -f /tmp/luminux-stack.so ]; then export LD_PRELOAD=/tmp/luminux-stack.so; fi
     # Restrict discovery to Lavapipe even if other ICDs were installed by the user.
     set -- /usr/share/vulkan/icd.d/lvp*.json
     if [ -f "$1" ] && probe_vk "$1" && echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|type: .*cpu'; then
@@ -146,7 +149,7 @@ if command -v vkcube >/dev/null; then
     else
       vk_status=unavailable
       vk_device=
-      unset VK_DRIVER_FILES VK_ICD_FILENAMES
+      unset VK_DRIVER_FILES VK_ICD_FILENAMES LD_PRELOAD
     fi
   fi
 fi

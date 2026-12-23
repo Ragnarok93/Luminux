@@ -47,12 +47,36 @@ The Vulkan swapchain, Android service and frame exchange are Luminux code.
 The APK includes licenses/DroidDeck.txt, AdrenoTools.txt, Loader.txt and
 Components.md. Retain these notices, the matching Luminux source revision and
 the native sources artifact with its original loader code, patches and build
-scripts for redistribution. No vendor driver packages ship with the APK.
+scripts for redistribution. No imported Android driver packages ship with the APK.
 
 [GameNative's driver catalog](https://github.com/utkarshdalal/GameNative/blob/d063c65b1a29a79d5164ab9bb84ad588338baf83/manifest.json)
 provides the sample URLs for the separate import tests. Its Vulkan JNI and
 AdrenotoolsManager informed the Android loader configuration. Sample archives
 are test inputs only. They are never installed on the runner or republished.
+
+## Alpine Vulkan drivers
+
+[The Vulkan workflow](.github/workflows/vulkan.yml) uses a pinned Alpine
+3.24.4 ARM64 filesystem to compile two musl shared libraries for Linux.
+[The Mesa build script](ci/mesa.sh) records the build packages. Keep both
+driver source artifacts, this revision and all notices with redistributions.
+
+- **Turnip** comes from [Mesa 26.1.6](https://archive.mesa3d.org/mesa-26.1.6.tar.xz)
+  with the KGSL backend and X11 support. The archive hash comes from
+  [Alpine 3.24](https://github.com/alpinelinux/aports/blob/3.24-stable/main/mesa/APKBUILD).
+  See the upstream Mesa copyright and license notices and the individual
+  source files in `Alpine-adreno-sources`.
+- **RADV Xclipse** comes from [JimVulkan's Mesa fork](https://github.com/JimVulkan/radv-xclipse/tree/1fb017bd6fd0509b82f08463b89b53d05409b35f)
+  with X11 support. The build adapts the upstream Linux recipe for musl
+  and uses libdrm 2.4.133 with the fork's patches. The statically linked
+  libdrm recognizes render minors 128 and 129 on DRM major 226 without a
+  sysfs mount. RADV still checks the actual kernel driver. See the MIT
+  and third-party notices in `assets/guest/xclipse-NOTICE.txt` and the
+  `Alpine-xclipse-sources` artifact.
+- Both builds use Mesa's MIT-licensed core and retain component-specific
+  licenses. Alpine provides Vulkan-Loader, Khronos Vulkan Tools (including
+  vkcube) and Lavapipe on request. No glibc, Wayland or Android binary is
+  substituted for a Linux musl driver.
 
 ## Bundled guest display server
 

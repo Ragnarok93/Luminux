@@ -90,16 +90,16 @@ and a compatible GPU, OS and package. No root access is needed for the picker.
 **Session details → Android display** shows the presenter after a frame is
 submitted or the reason for reverting to Android default. The same presenter
 is requested on the external monitor. This changes how Android displays RFB
-frames. It does not install a Vulkan ICD inside Linux or accelerate Linux
-applications by itself. **Try GPU acceleration** separately controls the
-Linux OpenGL probe. Graphical sessions currently use Alpine LXQt. Other
-systems save the choice for future graphical support.
+frames. The Android package is used only by Android. Alpine Linux needs its own musl
+builds, selected by the GPU device it can open. Graphical sessions currently
+use Alpine LXQt. Other systems save the choice for future graphical support.
 
 ### Audio and graphics
 
-After upgrading from 0.4, stop the old desktop and run **Install LXQt** once
-on each existing Alpine system. This adds PulseAudio, Mesa and the renderer
-probe to that system. Keep the app installed to preserve your files.
+After upgrading from 0.6 or earlier, save your work, stop the old desktop
+and run **Install LXQt** once on each existing Alpine system. Wait for
+**Exit 0**, then tap **Done**. This adds the Vulkan loader, tools and
+Lavapipe to that system. Keep the app installed to preserve your files.
 
 **Desktop audio** defaults to on and is saved per installation. A private
 PulseAudio server sends 48 kHz signed 16-bit stereo PCM through a session FIFO
@@ -109,20 +109,37 @@ Use the sliders icon in the desktop toolbar to open **Session details**.
 playback route used by Linux applications. Mute is immediate for that session.
 If Android takes audio focus, unmute when ready to resume.
 
-**Try GPU acceleration** is opt-in per launch. Luminux checks whether the
-Android app can already open renderD128 or renderD129. Only the first usable
-render node is shared. The helper does not change device permissions or mount
-the whole host device tree. An ARM64 build of TigerVNC with DRI3 enabled
-attempts direct rendering. **Session details** reports the guest OpenGL
-renderer and the fallback reason. Acceleration requires direct rendering,
-an affirmative acceleration report from glxinfo and a non-software renderer.
-A compatible device driver and Android policy are required. A failed probe
-keeps the desktop on software rendering. If startup itself fails, try again
-with the GPU switch off. RFB frame transport still uses the CPU.
+### Vulkan inside Linux applications
+
+1. In **Start LXQt**, turn on **Try GPU acceleration**. This is opt-in
+   for each launch. The Android display driver can stay on **Android default**.
+2. Luminux checks for one device already accessible to the Android app.
+   Turnip uses the Adreno KGSL device. RADV Xclipse uses a DRM render node
+   (renderD128 or renderD129). PRoot binds just that device. Native chroot
+   uses a private mount and runs applications under the app UID. Neither
+   path changes permissions or exposes the host device tree.
+3. A private Vulkan driver manifest selects the matching Linux build.
+   A short vkcube run must present frames through X11 before desktop apps
+   inherit this driver. Missing hardware, a failed probe or an unchecked
+   GPU switch selects Mesa Lavapipe for CPU rendering when available.
+   For this fallback, a data-only library sets a 2 MiB default thread stack
+   for musl desktop processes so that LLVM has space to compile shaders.
+4. Open **Session details → Linux Vulkan** and tap **Show Vulkan cube**
+   to see a ten-second demo. Read the device name and status. A moving
+   cube alone can also mean software rendering. Applications launched
+   inside LXQt inherit the session's Vulkan driver settings. A standalone
+   shell outside this desktop has no display or GPU mount.
+
+Android presentation, Linux Vulkan and Linux OpenGL are reported separately.
+GLX uses the DRI3-capable X server on compatible DRM devices. When GLX cannot
+confirm direct acceleration it falls back to software independently. Vulkan
+can still use GPU rendering with CPU copies to the X11 display. RFB transport
+still uses the CPU. Device policy and kernel support vary. If startup fails,
+try again with the GPU switch off.
 
 For device testing, record the phone model, Android version, runtime, resolution,
-renderer and audio test result. Check the phone speaker and the dock separately.
-Avoid inferring Linux acceleration from the Android driver name.
+all three renderer results and audio test result. Check the phone and dock
+separately. Physical Adreno and Xclipse rendering needs device confirmation.
 
 ### Custom images and storage
 
@@ -154,8 +171,8 @@ Android ZIPs as data without executing their libraries or using signing secrets.
 The separate ARM64 Linux job exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
-PRoot and 1080p in chroot, checks for stereo audio at the FIFO, inspects
-the GLX renderer and checks shutdown. The runner has no phone GPU or speakers.
+PRoot and 1080p in chroot, checks for stereo audio at the FIFO, checks the GLX renderer,
+Vulkan driver selection, the cube command and shutdown. The runner has no phone GPU or speakers.
 These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,

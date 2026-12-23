@@ -32,6 +32,17 @@ jobs:
         with:
           name: Alpine-xclipse
           path: app/src/main/assets/guest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Alpine-adreno-sources
+          path: build/mesa-source
+      - name: Include Mesa license texts and contributor notices
+        run: |
+          mkdir -p app/src/main/assets/licenses
+          tar -xJf build/mesa-source/mesa.tar.xz -C build/mesa-source mesa-26.1.6/{licenses,src/freedreno,src/compiler/nir,src/vulkan,src/util}
+          src=build/mesa-source/mesa-26.1.6
+          cp -r "$src/licenses" app/src/main/assets/licenses/Mesa
+          grep -rhI -Ei '^.{0,10}Copyright (\(c\)|©|[12][09][0-9][0-9])' "$src/src" | LC_ALL=C sort -u > app/src/main/assets/licenses/Mesa/Credits.txt
       - name: Verify Linux Vulkan drivers
         working-directory: app/src/main/assets/guest
         run: sha256sum -c adreno.sha256 xclipse.sha256
@@ -50,6 +61,8 @@ jobs:
           bash tools/native.sh
           bash tools/terminal.sh
           bash ci/graphics.sh
+          bash ci/guest-stack.sh app/src/main/assets/guest
+          cp ci/guest-stack.sh build/sources/
           bash tools/fixtures.sh
       - name: Save native dependency sources
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -77,7 +90,7 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
-          for icd in adreno xclipse; do
+          for icd in adreno xclipse luminux-stack; do
             unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
           done
           for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libhook_impl.so libmain_hook.so; do
