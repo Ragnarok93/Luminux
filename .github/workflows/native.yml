@@ -16,7 +16,7 @@ jobs:
       - name: Prepare pinned Termux PRoot for Linux, chroot helper and trusted fixtures
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libtalloc-dev gawk clang
+          sudo apt-get install -y libtalloc-dev gawk clang lld
           curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
           echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
           mkdir proot
@@ -24,7 +24,7 @@ jobs:
           mkdir -p proot/src/linux
           curl -fsSL --retry 3 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
-          make -C proot/src -j2 CC=clang CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
+          make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           bash tools/fixtures.sh
       - name: Check ARM64 guest execution under both runtimes
