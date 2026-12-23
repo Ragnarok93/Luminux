@@ -1,5 +1,5 @@
 set -eu
-apk update
+if [ -z "${cached:-}" ]; then apk update; fi
 set -- tigervnc xauth xkeyboard-config xkbcomp font-dejavu dbus dbus-x11 openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icons pulseaudio pulseaudio-utils mesa-utils mesa-dri-gallium vulkan-loader vulkan-tools mesa-vulkan-swrast libxshmfence libxxf86vm libelf
 if apk search -x lxqt-qtplugin | grep -q '^lxqt-qtplugin-'; then set -- "$@" lxqt-qtplugin; fi
 apk add "$@"

@@ -50,8 +50,8 @@ public final class AlpineMirror implements Runnable {
         Set<String> result = new LinkedHashSet<>();
         for (int i=0; i<list.length(); i++) {
             JSONObject pkg = list.getJSONObject(i);
-            JSONArray status = pkg.optJSONArray("status");
-            if (status != null && "installed".equals(status.optString(0))) continue;
+            JSONArray repos = pkg.optJSONArray("repositories");
+            if (repos != null && repos.optString(0).endsWith("/installed")) continue;
             String url = pkg.getString("download-url");
             if (url.startsWith("file:")) url = url.substring(5);
             if (!url.startsWith("/tmp/") || !PACKAGE.matcher(url.substring(5)).matches())

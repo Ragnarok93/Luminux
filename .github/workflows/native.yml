@@ -93,13 +93,23 @@ jobs:
           worker=$!
           trap 'touch "$stage/stop"; for f in plan packages.request failed; do if test -f "$stage/$f"; then head -c 1000 "$stage/$f"; fi; done' EXIT
           "${guest[@]}" -0 /bin/sh -c 'apk --version'
-          timeout 300 "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -exc "$(cat tools/alpine.sh tools/provision.sh)"
+          timeout 300 "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh tools/provision.sh)"
           touch "$stage/stop"
           wait "$worker"
           test -f "$stage/packages.ready"
           "${guest[@]}" -0 /bin/sh -ec 'apk --no-network search -x nano | grep "^nano-"'
           echo 'Verified stock apk cache and LXQt installation with guest downloads disabled'
           cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
+          # A second setup must resolve the installed world without downloading it again.
+          rm -f "$stage/packages.ready" "$stage/packages.request" "$stage/progress"
+          "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh)
+          local_apk query --world --format json --fields name,repositories,download-url lxqt-panel vulkan-tools > /tmp/repeat"
+          java -cp "$RUNNER_TEMP:$jar" app.luminux.android.CheckMirror --repeat "$stage/repeat"
+          # A corrupt signed index must abort before any package changes.
+          printf bad > "$stage/main/aarch64/APKINDEX.tar.gz"
+          if "${guest[@]}" -0 -b "$stage:/tmp" /bin/sh -ec "$(cat tools/alpine.sh)
+          apk update"; then echo "Accepted invalid package index"; exit 1; fi
+          echo "Verified corrupt index rejection"
           trap - EXIT
           rm -rf "$stage"
           for icd in adreno xclipse; do
