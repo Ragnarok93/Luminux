@@ -1,0 +1,48 @@
+name: Initialize Android signing
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/initialize-signing.yml']
+permissions:
+  contents: write
+concurrency: luminux-key-initialization
+
+jobs:
+  initialize:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Ragnarok93/Luminux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Create the encrypted keystore once
+        env:
+          PASSWORD: ${{ secrets.LUMINUX_SIGNING_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ ! "$PASSWORD" =~ ^[a-zA-Z0-9]{40,}$ ]]; then
+            echo "::error::Add LUMINUX_SIGNING_PASSWORD (40+ random alphanumeric characters) in Actions secrets, then re-run."
+            exit 1
+          fi
+          tag=luminux-signing-v1
+          if [[ "$(gh api "repos/$GH_REPO" --jq .private)" != true ]]; then
+            echo "::error::Initialize only inside the private repository."
+            exit 1
+          fi
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if [[ -n "$refs" ]]; then
+            echo "Signing tag already exists. Refusing to create another key."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP"
+          trap 'rm -f luminux.p12' EXIT
+          keytool -genkeypair -alias luminux -storetype PKCS12 -keystore luminux.p12 \
+            -storepass:env PASSWORD -keyalg RSA -keysize 4096 -validity 18000 -dname "CN=Luminux Android"
+          keytool -exportcert -alias luminux -keystore luminux.p12 -storepass:env PASSWORD \
+            | sha256sum | cut -d ' ' -f1 > certificate.sha256
+          gh release create "$tag" luminux.p12 certificate.sha256 --target "$GITHUB_SHA" \
+            --title 'Luminux signing identity • keep private, do not delete' --prerelease \
+            --notes 'Encrypted APK signing backup. Preserve this release and its tag for all upgrades. Move to private storage before making this repository public.'
+          echo "Certificate SHA-256: $(cat certificate.sha256)" >> "$GITHUB_STEP_SUMMARY"
