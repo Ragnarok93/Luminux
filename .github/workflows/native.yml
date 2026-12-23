@@ -43,3 +43,27 @@ jobs:
             sudo "$RUNNER_TEMP/chroot-helper" check "$root" | grep -x LUMINUX_READY || failed=1
           done
           exit "$failed"
+      - name: Provision a private X11 session inside Alpine
+        run: |
+          set -euo pipefail
+          mkdir /tmp/lx
+          tar --no-same-owner -xzf app/build/fixtures/4b14* -C /tmp/lx
+          cp -L /etc/resolv.conf /tmp/lx/etc/resolv.conf
+          cat /tmp/lx/etc/apk/repositories
+          guest=(proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero)
+          "${guest[@]}" -0 /bin/sh -ec 'apk update && apk add --no-cache tigervnc xauth xterm xkeyboard-config xkbcomp font-dejavu dbus dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-terminal'
+          "${guest[@]}" -i 1000:1000 /bin/sh -ec '
+            export HOME=/tmp/user DISPLAY=:81
+            mkdir -p "$HOME"
+            export XAUTHORITY=$HOME/.Xauthority
+            xauth add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
+            Xvnc :81 -auth "$XAUTHORITY" -geometry 1280x720 -depth 24 -nolisten tcp -rfbport -1 -rfbunixpath /tmp/lx -rfbunixmode 0600 -SecurityTypes None &
+            pid=$!
+            sleep 5
+            test -S /tmp/lx
+            xterm &
+            client=$!
+            sleep 3
+            kill -0 "$client"
+            kill "$pid"
+          '
