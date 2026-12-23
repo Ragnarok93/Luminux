@@ -1,0 +1,66 @@
+name: Alpine Vulkan drivers
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    paths: ['ci/mesa.sh', '.github/workflows/vulkan.yml']
+permissions:
+  contents: read
+jobs:
+  driver:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [xclipse, adreno]
+    env:
+      GPU: ${{ matrix.gpu }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: cache
+        with:
+          path: mesa-out
+          key: alpine-vulkan-${{ matrix.gpu }}-${{ hashFiles('ci/mesa.sh', '.github/workflows/vulkan.yml') }}
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: cc
+          key: mesa-cc-${{ matrix.gpu }}-${{ github.run_id }}
+          restore-keys: mesa-cc-${{ matrix.gpu }}-
+          save-always: true
+      - name: Build a native ARM64 Vulkan ICD
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p mesa-out/{guest,sources} cc
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/alpinelinux/docker-alpine/0c9af76133a2dd9a31dedf3600e423087b29a879/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz -o alpine.tar.gz
+          echo '4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de  alpine.tar.gz' | sha256sum -c -
+          docker import alpine.tar.gz alpine-builder
+          cp ci/mesa.sh .github/workflows/vulkan.yml mesa-out/sources/
+          if [ "$GPU" = xclipse ]; then
+            rev=1fb017bd6fd0509b82f08463b89b53d05409b35f
+            git init -q radv
+            git -C radv fetch --depth=1 https://github.com/JimVulkan/radv-xclipse.git "$rev"
+            test "$(git -C radv rev-parse FETCH_HEAD)" = "$rev"
+            git -C radv archive --format=tar.gz --prefix=mesa/ FETCH_HEAD > mesa-out/sources/xclipse.tar.gz
+            curl -fsSL --retry 3 https://dri.freedesktop.org/libdrm/libdrm-2.4.133.tar.xz -o mesa-out/sources/libdrm-2.4.133.tar.xz
+            echo 'fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5  mesa-out/sources/libdrm-2.4.133.tar.xz' | sha256sum -c -
+          else
+            curl -fsSL --retry 3 https://archive.mesa3d.org/mesa-26.1.6.tar.xz -o mesa-out/sources/mesa.tar.xz
+            echo '6746b73f5b87e8ff3723eee586b4b5f033dbe6d13cd0309d743b7fa484c350268859ec8ff21aadcbca7a04070cdaa7828146dd28dde4b1935bb879891d687f0b  mesa-out/sources/mesa.tar.xz' | sha512sum -c -
+          fi
+          docker run --rm -e GPU -v "$PWD/mesa-out:/out" -v "$PWD/cc:/cc" alpine-builder /bin/sh /out/sources/mesa.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Alpine-${{ matrix.gpu }}
+          path: mesa-out/guest/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Alpine-${{ matrix.gpu }}-sources
+          path: mesa-out/sources/
+          if-no-files-found: error
