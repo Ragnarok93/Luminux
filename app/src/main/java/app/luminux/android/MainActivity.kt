@@ -29,10 +29,21 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
+    private val keyboards by lazy { KeyboardMonitor(window) }
+    override fun onStart() {
+        super.onStart()
+        keyboards.start()
+    }
+    override fun onStop() {
+        keyboards.stop()
+        super.onStop()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { Luminux() }
+        setContent {
+            CompositionLocalProvider(LocalPhysicalKeyboard provides keyboards.connected) { Luminux() }
+        }
     }
 }
 

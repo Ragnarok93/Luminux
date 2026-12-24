@@ -7,7 +7,6 @@ import android.net.LocalSocketAddress
 import android.view.*
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -237,11 +236,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
         return DesktopInput(this,info,link::type).also { editor=it }
     }
     fun showKeyboard() {
-        if(mirror || !isAttachedToWindow || !requestFocus()) return
-        post {
-            if(isAttachedToWindow && hasWindowFocus() && isFocused)
-                context.getSystemService(InputMethodManager::class.java).showSoftInput(this,0)
-        }
+        if(!mirror) showSessionKeyboard()
     }
     private val checkCursor=Runnable {
         if(isFocused && hasWindowFocus() && link.cursor?.text==true) showKeyboard()

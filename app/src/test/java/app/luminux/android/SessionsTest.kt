@@ -219,6 +219,18 @@ class SessionsTest {
         assertEquals(123,pixels.single())
     }
 
+    @Test fun onlyPhysicalTypingKeyboardsSuppressTouchInput() {
+        val keyboard=android.view.InputDevice.SOURCE_KEYBOARD
+        val alpha=android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        val mouse=android.view.InputDevice.SOURCE_MOUSE
+        assertTrue(typingKeyboard(false,true,keyboard,alpha))
+        assertTrue(typingKeyboard(false,true,keyboard or mouse,alpha))
+        assertFalse(typingKeyboard(true,true,keyboard,alpha))
+        assertFalse(typingKeyboard(false,false,keyboard,alpha))
+        assertFalse(typingKeyboard(false,true,mouse,alpha))
+        assertFalse(typingKeyboard(false,true,keyboard,android.view.InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC))
+    }
+
     @Test fun softKeyboardProducesPairedRfbPressAndRelease() {
         val data=DataInputStream(ByteArrayInputStream(keyStrokes(intArrayOf(65,0xff0d,desktopSymbol(0x1f642)))))
         for(symbol in listOf(65,0xff0d,0x0101f642)) {

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.os.IBinder
 import android.view.*
-import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.*
 import com.termux.terminal.*
 import com.termux.view.*
@@ -150,7 +149,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     override fun onTextChanged(changedSession:TerminalSession) { terminal?.onScreenUpdated() }
     override fun onColorsChanged(session:TerminalSession) { terminal?.invalidate() }
     override fun onSingleTapUp(e:MotionEvent) {
-        terminal?.let { it.requestFocus(); it.context.getSystemService(InputMethodManager::class.java).showSoftInput(it,0) }
+        terminal?.showSessionKeyboard()
     }
     override fun onScale(scale:Float)=1f
     override fun isTerminalViewSelected()=terminal!=null

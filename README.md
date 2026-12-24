@@ -27,7 +27,7 @@ catalog version of Alpine Linux. No companion application is required.
 
 Tap an installed system on **Desktops**. Select **Open terminal** for an
 interactive shell in its original runtime. Tap the terminal to show the
-keyboard. Back minimizes the session. Select it again to resume, or type
+on-screen keyboard when no physical keyboard is connected. Back minimizes the session. Select it again to resume, or type
 `exit` and tap **Done** to finish. Each system can run one session at a time.
 Android may end the process in the background. Save your work regularly.
 
@@ -84,7 +84,13 @@ and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
 private session directory and waits for the server to signal readiness. If
 a previous version stopped at `xauth: error in locking authority file`, tap
 **Done** and **Start LXQt** after updating. Existing desktops need no reinstall.
-Use a physical keyboard, touch or a mouse. Tap a Linux text field or QTerminal
+Luminux hides the on-screen keyboard and its toolbar button when Android detects
+an active physical typing keyboard, including USB and Bluetooth keyboards.
+Connect or disconnect one during a session. After disconnecting the last one,
+tap a text field to type on screen again. A mouse alone keeps touch typing available.
+This applies only inside Luminux and leaves Android's keyboard preferences unchanged.
+
+Tap a Linux text field or QTerminal
 to bring up Android's keyboard. Luminux looks for the text cursor sent by
 Xvnc after a finger tap. Apps with custom cursors or a slow response may
 need the keyboard button on the toolbar (press **Back** in landscape first).

@@ -39,6 +39,9 @@ class DesignReviewTest {
     @Config(sdk=[35], qualifiers="w892dp-h412dp-land-xhdpi")
     fun landscapeWorkspaceUsesWholeWindowAndBackRevealsControls() {
         val activity=ui.activity
+        var devices=0
+        val monitor=KeyboardMonitor(activity.window) { devices>0 }
+        val flag=android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         val folder=File(activity.filesDir,"linux-landscape")
         val item=Installed(folder,"Alpine Linux",Mode.CHROOT,0,images.first().sha)
         ui.runOnIdle {
@@ -47,7 +50,11 @@ class DesignReviewTest {
             val image=Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
             image.eraseColor(android.graphics.Color.BLUE)
             checkNotNull(console.desktop).frame=image
-            activity.setContent { androidx.compose.material3.MaterialTheme { Workspace(console) } }
+            activity.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(LocalPhysicalKeyboard provides monitor.connected) {
+                    androidx.compose.material3.MaterialTheme { Workspace(console) }
+                }
+            }
         }
         ui.onNodeWithText("Stop").assertDoesNotExist()
         fun verifyBounds() {
@@ -70,7 +77,28 @@ class DesignReviewTest {
         verifyBounds()
         ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Stop").assertIsDisplayed()
-        ui.onNodeWithContentDescription("Show keyboard").assertIsDisplayed().performClick()
+        val keyboard=ui.onNodeWithContentDescription("Show keyboard")
+        keyboard.assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            devices=1
+            monitor.onInputDeviceAdded(7)
+            check((activity.window.attributes.flags and flag)!=0)
+        }
+        keyboard.assertDoesNotExist()
+        ui.runOnIdle {
+            devices=2
+            monitor.onInputDeviceAdded(8)
+            devices=1
+            monitor.onInputDeviceRemoved(7)
+            check(monitor.connected)
+        }
+        keyboard.assertDoesNotExist()
+        ui.runOnIdle {
+            devices=0
+            monitor.onInputDeviceChanged(8)
+            check((activity.window.attributes.flags and flag)==0)
+        }
+        keyboard.assertIsDisplayed().performClick()
         ui.onNodeWithContentDescription("Full screen").performClick()
         ui.onNodeWithText("Stop").assertDoesNotExist()
         verifyBounds()

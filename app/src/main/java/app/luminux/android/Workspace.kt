@@ -304,7 +304,7 @@ fun Workspace(console:Console) {
                     Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                 }
-                if(!ended && console.showDesktop && link?.frame!=null) {
+                if(!ended && console.showDesktop && link?.frame!=null && !LocalPhysicalKeyboard.current) {
                     IconButton({screen?.showKeyboard()}) { Icon(Icons.Rounded.Keyboard,"Show keyboard",tint=colors.onSurface) }
                 }
                 if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
