@@ -31,10 +31,11 @@ static struct zwp_virtual_keyboard_v1 *keyboard;
 static struct xkb_keymap *map;
 static struct xkb_state *keys;
 static struct wl_buffer *buffer;
-static int client, memory, pending, initial=1;
+static int client, memory, pending, initial=1, probe, dmabuf;
 static unsigned width,height,format,flipped;
 static void global(void *data, struct wl_registry *r,uint32_t id,const char *name,uint32_t version) {
 #define BIND(var,type,v) if (!var && !strcmp(name,#type) && version>=v) var=wl_registry_bind(r,id,&type##_interface,v)
+    if (!strcmp(name,"zwp_linux_dmabuf_v1")) dmabuf=1;
     BIND(output,wl_output,1);
     BIND(shm,wl_shm,1);
     BIND(seat,wl_seat,1);
@@ -64,6 +65,10 @@ static void flags(void *data,Frame *f,uint32_t value) { flipped=value&1; }
 static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
     zwlr_screencopy_frame_v1_destroy(f);
     unsigned char reply=0x40 | flipped | (format==WL_SHM_FORMAT_XBGR8888 || format==WL_SHM_FORMAT_ABGR8888 ? 2:0);
+    if (probe) {
+        puts(dmabuf ? "dmabuf" : "shm");
+        exit(0);
+    }
     CHECK(write(client,&reply,1)==1);
     pending=initial=0;
 }
@@ -143,7 +148,8 @@ static void input(void) {
 }
 
 int main(int argc,char **argv) {
-    CHECK(argc==2 && sscanf(argv[1],"%ux%u",&width,&height)==2);
+    probe=argc==3 && !strcmp(argv[2],"--probe");
+    CHECK((argc==2 || probe) && sscanf(argv[1],"%ux%u",&width,&height)==2);
     CHECK(width>=1 && width<=1920 && height>=1 && height<=1080);
     struct wl_display *d=wl_display_connect(NULL);
     CHECK(d);
@@ -151,6 +157,15 @@ int main(int argc,char **argv) {
     wl_registry_add_listener(r,&registry_events,NULL);
     CHECK(wl_display_roundtrip(d)>=0);
     CHECK(capture && output && seat && keyboards && pointers && shm);
+    // Preflight the exact output size and wl_shm capture before publishing
+    // the socket. A GPU compositor may advertise DMA-BUF yet reject readback.
+    if (probe) {
+        memory=memfd_create("luminux-probe",MFD_CLOEXEC);
+        CHECK(memory>=0 && ftruncate(memory,width*height*4)==0);
+        Frame *f=zwlr_screencopy_manager_v1_capture_output(capture,1,output);
+        CHECK(f && zwlr_screencopy_frame_v1_add_listener(f,&callbacks,NULL)==0);
+        for (;;) CHECK(wl_display_dispatch(d)>=0);
+    }
     pointer=zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pointers,seat);
     keyboard=zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboards,seat);
     init_keyboard();

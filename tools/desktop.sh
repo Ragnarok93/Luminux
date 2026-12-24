@@ -11,7 +11,66 @@ export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runt
 # Keep Qt, the panel and PulseAudio on the installed user's paths even
 # when the calling environment supplies its own XDG directories.
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+gpu=${gpu:-off}
+audio=${audio:-on}
+reason=disabled
+node=
+case "$gpu" in
+  off) ;;
+  auto)
+    reason=no-node
+    for candidate in /dev/dri/renderD128 /dev/dri/renderD129; do
+      if [ -c "$candidate" ] && [ -r "$candidate" ] && [ -w "$candidate" ]; then
+        node=$candidate
+        break
+      fi
+    done
+    ;;
+  *) exit 64 ;;
+esac
 wayland=${wayland:-off}
+vk_choice=${vk_choice:-none}
+vk_wsi=xcb
+vk_buffer=unknown
+composition=${LUMINUX_COMPOSITION:-pixman}
+# Isolate the probe to one backend. A Wayland probe can never open X.
+probe_vk() {
+  export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1"
+  vk_device=
+  vk_buffer=unknown
+  if [ "$2" = wayland ]; then
+    # Trace only this short, app-launched cube, never the desktop or user apps.
+    if ! (unset DISPLAY; export WAYLAND_DEBUG=client
+      exec timeout -k 1 8 vkcube --wsi wayland --width 128 --height 128 --c 4 --suppress_popups
+    ) >/tmp/cube.log 2>/tmp/wsi.trace; then
+      echo "Native Wayland Vulkan presentation failed"
+      rm -f /tmp/wsi.trace
+      return 1
+    fi
+    if grep -Eq 'zwp_linux_buffer_params_v1.*[.]create(_immed)?[(]' /tmp/wsi.trace; then
+      vk_buffer=dmabuf
+    elif grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' /tmp/wsi.trace; then
+      vk_buffer=shm
+    fi
+    # Some Vulkan Tools versions write the device name to stderr.
+    grep '^Selected GPU ' /tmp/wsi.trace >>/tmp/cube.log || true
+    rm -f /tmp/wsi.trace
+  elif ! timeout -k 1 8 vkcube --wsi xcb --width 128 --height 128 --c 4 --suppress_popups > /tmp/cube.log 2>&1; then
+    head -c 1024 /tmp/cube.log
+    return 1
+  fi
+  vk_device=$(sed -n 's/^Selected GPU [0-9]*: //p' /tmp/cube.log | head -n1 | cut -c1-150)
+  [ -n "$vk_device" ] || return 1
+  vk_wsi=$2
+}
+hardware_vk() {
+  echo "$vk_device" | grep -Eqi 'type: .*(integrated|discrete)' &&
+    ! echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|softpipe|swiftshader|software'
+}
+probe_platform() {
+  if [ "$wayland" = on ] && probe_vk "$1" wayland; then return 0; fi
+  probe_vk "$1" xcb
+}
 if [ "$wayland" = on ]; then
   # Keep the socket path short enough in Android's private PRoot bind.
   export XDG_RUNTIME_DIR=/tmp/w
@@ -20,6 +79,24 @@ if [ "$wayland" = on ]; then
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt:labwc
     export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman
     export WLR_LIBINPUT_NO_DEVICES=1
+    if [ "${vk_compositor:-off}" = on ] && [ "$gpu" = auto ]; then
+      export LUMINUX_COMPOSITION=no-drm
+      if [ -n "$node" ] && [ "$vk_choice" = xclipse ] &&
+          [ -s /tmp/guest-vk.json ] && [ -s /tmp/guest-vk.so ]; then
+        echo "Trying labwc Vulkan composition on the selected DRM render node"
+        rc=0
+        (
+          export WLR_RENDERER=vulkan WLR_RENDER_DRM_DEVICE="$node" LUMINUX_COMPOSITION=vulkan
+          export VK_DRIVER_FILES=/tmp/guest-vk.json VK_ICD_FILENAMES=/tmp/guest-vk.json
+          unset MESA_VK_WSI_DEBUG
+          exec dbus-run-session -- labwc -C /tmp/labwc -S "/bin/sh /tmp/desktop.sh"
+        ) || rc=$?
+        # Never restart a desktop after it was made available to the user.
+        if [ -f /tmp/wl-accepted ]; then exit "$rc"; fi
+        export LUMINUX_COMPOSITION=fallback
+        echo "Vulkan compositor preflight failed. Starting Pixman."
+      fi
+    fi
     echo "Starting labwc with a private headless Wayland output"
     exec dbus-run-session -- labwc -C /tmp/labwc -S "/bin/sh /tmp/desktop.sh"
   fi
@@ -54,23 +131,6 @@ if [ "$wayland" != on ] && ! write_authority; then
 fi
 # Use private local sockets only. Android supplies either a fixed render node
 # name or a software request, never guest-provided command line options.
-gpu=${gpu:-off}
-audio=${audio:-on}
-reason=disabled
-node=
-case "$gpu" in
-  off) ;;
-  auto)
-    reason=no-node
-    for candidate in /dev/dri/renderD128 /dev/dri/renderD129; do
-      if [ -c "$candidate" ] && [ -r "$candidate" ] && [ -w "$candidate" ]; then
-        node=$candidate
-        break
-      fi
-    done
-    ;;
-  *) exit 64 ;;
-esac
 xserver=Xvnc
 if [ "$wayland" != on ] && [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
   xserver=/tmp/Xvnc
@@ -118,10 +178,19 @@ probe_gl() {
 trap 'stop_server' EXIT
 if [ "$wayland" = on ]; then
   xserver=labwc
-  wl_output=$(wlr-randr | awk '/^HEADLESS-/ {print $1; exit}')
+  wl_output=$(timeout -k 1 4 wlr-randr | awk '/^HEADLESS-/ {print $1; exit}')
   [ -n "$wl_output" ] || { echo "No Wayland output"; exit 1; }
-  wlr-randr --output "$wl_output" --custom-mode "${geometry}@${refresh}Hz"
+  timeout -k 1 4 wlr-randr --output "$wl_output" --custom-mode "${geometry}@${refresh}Hz"
   echo "Wayland output $wl_output $geometry at $refresh Hz"
+  if [ "$composition" = vulkan ]; then
+    # Require actual native GPU presentation, DMA-BUF creation by the cube
+    # and successful capture through our Android-facing image format.
+    probe_vk /tmp/guest-vk.json wayland || exit 1
+    hardware_vk || exit 1
+    [ "$vk_buffer" = dmabuf ] || exit 1
+    [ "$(timeout -k 1 4 /tmp/luminux-wl "$geometry" --probe)" = dmabuf ] || exit 1
+    : > /tmp/wl-accepted
+  fi
   /tmp/luminux-wl "$geometry" &
   server=$!
   for tick in $(seq 1 60); do
@@ -130,8 +199,7 @@ if [ "$wayland" = on ]; then
     sleep .2
   done
   [ -S /tmp/screen ] || exit 1
-  # The packaged Vulkan ICDs use XCB WSI. Test them against Xwayland
-  # only. The compositor and Qt desktop use native Wayland.
+  # GLX and gears still use Xwayland, independent of the cube's WSI.
   export LIBGL_ALWAYS_SOFTWARE=1
   reason=driver
   probe_gl
@@ -165,22 +233,14 @@ if [ "$wayland" != on ] && [ -z "$node" ]; then
   fi
   probe_gl
 fi
-# A driver must create a device, draw and present through this exact X server.
-# Select only a session-private Linux ICD, never a Bionic library from an Android ZIP.
+# Keep the exact GPU and WSI proven by the compositor preflight.
 vk_status=missing
-vk_device=
-vk_choice=${vk_choice:-none}
-unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
-probe_vk() {
-  export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1"
-  if ! timeout -k 2 12 vkcube --wsi xcb --width 128 --height 128 --c 4 --suppress_popups > /tmp/cube.log 2>&1; then
-    head -c 1024 /tmp/cube.log
-    return 1
-  fi
-  vk_device=$(sed -n 's/^Selected GPU [0-9]*: //p' /tmp/cube.log | head -n1 | cut -c1-150)
-  [ -n "$vk_device" ]
-}
-if command -v vkcube >/dev/null; then
+vk_device=${vk_device:-}
+if [ "$wayland" = on ] && [ "$composition" = vulkan ]; then
+  vk_status=$vk_choice
+elif command -v vkcube >/dev/null; then
+  vk_device=
+  unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
   vk_status=disabled
   if [ "$gpu" = auto ]; then
     vk_status=no-node
@@ -188,11 +248,10 @@ if command -v vkcube >/dev/null; then
       adreno|xclipse)
         vk_status=driver
         if [ -s /tmp/guest-vk.json ] && [ -s /tmp/guest-vk.so ]; then
-          # GPU rendering with X11 image copies works even when GLX fell back.
+          # Pixman and Xvnc need CPU-visible swapchain images. Rendering
+          # remains on the requested Vulkan device if the probe verifies it.
           export MESA_VK_WSI_DEBUG=sw
-          if probe_vk /tmp/guest-vk.json &&
-              echo "$vk_device" | grep -Eqi 'type: .*(integrated|discrete)' &&
-              ! echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|softpipe|swiftshader|software'; then
+          if probe_platform /tmp/guest-vk.json && hardware_vk; then
             vk_status=$vk_choice
           fi
         fi
@@ -209,7 +268,7 @@ if command -v vkcube >/dev/null; then
     if [ -f /tmp/luminux-stack.so ]; then export LD_PRELOAD=/tmp/luminux-stack.so; fi
     # Restrict discovery to Lavapipe even if other ICDs were installed by the user.
     set -- /usr/share/vulkan/icd.d/lvp*.json
-    if [ -f "$1" ] && probe_vk "$1" && echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|type: .*cpu'; then
+    if [ -f "$1" ] && probe_platform "$1" && echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|type: .*cpu'; then
       vk_status=software-$vk_status
     else
       vk_status=unavailable
@@ -249,7 +308,12 @@ if [ "$reason" != accelerated ] && { [ "$vk_status" = xclipse ] || [ "$vk_status
 fi
 echo "Luminux Vulkan: $vk_status $vk_device"
 printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" "${LUMINUX_PIDS:-proot}" > /tmp/graphics.tmp
-if command -v glxgears >/dev/null; then echo gears >> /tmp/graphics.tmp; fi
+if command -v glxgears >/dev/null; then echo gears; else echo none; fi >> /tmp/graphics.tmp
+if [ "$wayland" = on ]; then
+  if [ -z "$vk_device" ]; then vk_wsi=unavailable; vk_buffer=unknown; fi
+  printf '%s\n' "$composition" "$vk_wsi" "$vk_buffer" >> /tmp/graphics.tmp
+  echo "Wayland compositor: $composition, Vulkan platform: $vk_wsi, buffers: $vk_buffer"
+fi
 mv /tmp/graphics.tmp /tmp/graphics
 echo "Luminux renderer: $reason $renderer"
 
@@ -284,7 +348,8 @@ test_request() (
         set -- glxgears -geometry 400x400
       else
         if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
-        set -- vkcube --wsi xcb --width 400 --height 400 --suppress_popups
+        if [ "$vk_wsi" = wayland ]; then unset DISPLAY; fi
+        set -- vkcube --wsi "$vk_wsi" --width 400 --height 400 --suppress_popups
       fi
       timeout -k 2 10 "$@" &
       demo=$!

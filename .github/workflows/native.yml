@@ -13,7 +13,7 @@ jobs:
   arm64:
     needs: [display, vulkan]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -169,7 +169,7 @@ jobs:
           mkdir -m700 /tmp/wl /tmp/wl/shm
           install -m700 guest/luminux-wl /tmp/wl/
           install -m400 guest/luminux-stack.so /tmp/wl/
-          { echo wayland=on; cat tools/desktop.sh; } >/tmp/wl/desktop.sh
+          { echo wayland=on; echo vk_compositor=on; echo gpu=auto; cat tools/desktop.sh; } >/tmp/wl/desktop.sh
           export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
           proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts -i 1000:1000 -b /tmp/wl:/tmp -b /tmp/wl/shm:/dev/shm /usr/bin/env -i HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color PATH=/usr/local/bin:/usr/bin:/bin /bin/sh /tmp/desktop.sh &
           desktop=$!

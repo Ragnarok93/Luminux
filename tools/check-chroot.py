@@ -131,6 +131,7 @@ if shared:
             assert subprocess.run(["pgrep","-x","Xvnc"]).returncode==1
         finally:
             subprocess.run(["sudo","cp",wl/"wayland-after.png","wayland-chroot.png"])
+            subprocess.run(["sudo","cp",wl/"wayland-cube.png","wayland-chroot-cube.png"])
             guard.close()
             job.wait(timeout=15)
     assert subprocess.run(["pgrep","-x","labwc|luminux-wl|qterminal|lxqt-panel"]).returncode==1

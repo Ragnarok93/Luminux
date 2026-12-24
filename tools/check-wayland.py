@@ -7,7 +7,11 @@ tmp=Path(sys.argv[1])
 for tick in range(300):
     if (tmp/"graphics").is_file() and (tmp/"screen").is_socket(): break
     time.sleep(.2)
-assert (tmp/"graphics").read_text().splitlines()[2]=="labwc"
+report=(tmp/"graphics").read_text().splitlines()
+print("Wayland report",report,flush=True)
+assert report[2]=="labwc" and report[3].startswith("software-"), report
+assert report[7:]==["no-drm" if report[5]=="proot" else "pixman","wayland","shm"], report
+assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
 s=socket.socket(socket.AF_UNIX)
 s.settimeout(8)
 s.connect(str(tmp/"screen"))
@@ -64,3 +68,27 @@ for i in range(70):
     time.sleep(.1)
 assert (tmp/"test-refresh-90-1.done").is_file()
 print("Verified Wayland live refresh change",flush=True)
+
+type_command("/tmp/luminux-wl 1280x720 --probe > /tmp/capturecheck")
+for _ in range(60):
+    if (tmp/"capturecheck").exists() and (tmp/"capturecheck").stat().st_size: break
+    time.sleep(.1)
+assert (tmp/"capturecheck").read_text().strip()=="shm"
+print("Verified compositor capture preflight on Pixman",flush=True)
+demo=tmp/"test-vulkan-2"
+demo.with_suffix(".request").touch()
+for _ in range(70):
+    if demo.with_suffix(".running").is_file(): break
+    time.sleep(.1)
+assert demo.with_suffix(".running").is_file()
+time.sleep(.35)
+cube=frame()
+cube.save(tmp/"wayland-cube.png")
+time.sleep(.28)
+animated=frame()
+assert sum(ImageChops.difference(cube,animated).convert("L").histogram()[15:])>1000, "Static Wayland cube"
+for _ in range(130):
+    if demo.with_suffix(".done").is_file(): break
+    time.sleep(.1)
+assert demo.with_suffix(".done").is_file()
+print("Verified animated native Wayland Vulkan cube without DISPLAY",flush=True)
