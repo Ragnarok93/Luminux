@@ -52,13 +52,18 @@ assert (w,h) == ((int(sys.argv[5]),1080) if sys.argv[3] == "11001" else (1560,72
 read(16)
 read(int.from_bytes(read(4),"big"))
 s.sendall(bytes([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]))
-s.sendall(struct.pack(">BBHi",2,0,1,0))
+s.sendall(struct.pack(">BBHii",2,0,2,0,-239))
+def move(x,y):
+    s.sendall(struct.pack(">BBHH",5,0,x,y))
+    time.sleep(.25)
+move(40,40)
 # Send real key events to the focused guest terminal and verify persistent guest writes.
 root = Path(sys.argv[2])
 for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid\ncat runuid\nprintenv VK_DRIVER_FILES > /tmp/chosen-vk\n":
     for pressed in (1,0):
         s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
 time.sleep(3)
+cursors=[]
 def capture():
     s.sendall(struct.pack(">BBHHHH",3,0,0,0,w,h))
     assert read(2) == bytes(2)
@@ -66,6 +71,18 @@ def capture():
     pixels = bytearray()
     for i in range(int.from_bytes(read(2),"big")):
         x,y,rw,rh,encoding = struct.unpack(">HHHHi",read(12))
+        if encoding == -239:
+            assert rw<=256 and rh<=256
+            read(rw*rh*4)
+            stride=(rw+7)//8
+            mask=read(stride*rh)
+            spans=[]
+            for row in range(rh):
+                xs=[col for col in range(rw) if mask[row*stride+col//8] & (128>>(col%8))]
+                if xs: spans.append((min(xs),max(xs)))
+            print("Cursor mask",rw,rh,x,y,spans)
+            if spans: cursors.append((x,y,spans))
+            continue
         assert encoding == 0 and rw <= w and rh <= h
         rect=read(rw*rh*4)
         pixels += rect
@@ -73,6 +90,10 @@ def capture():
     return frame,pixels
 frame,pixels=capture()
 frame.save(sys.argv[4])
+# A pointer transition into QTerminal must reach the in-app keyboard detector.
+move(w//2,h//2)
+capture()
+assert len(cursors)>=2 and cursors[-1]!=cursors[0], "No terminal cursor transition"
 assert len(pixels) and len(set(pixels)) > 4
 assert (root/"home/luminux/inputcheck").read_text().strip() == "luminux"
 assert (root/"home/luminux/runuid").read_text().strip() == sys.argv[3]
