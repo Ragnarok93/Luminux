@@ -2,7 +2,7 @@ name: ARM64 guest smoke tests
 on:
   workflow_dispatch:
   push:
-    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh', 'ci/wayland.*', '.github/workflows/xvnc.yml']
+    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh', 'ci/wayland.*', 'ci/graphics/*', '.github/workflows/xvnc.yml']
 permissions:
   contents: read
 jobs:
@@ -54,6 +54,10 @@ jobs:
                 -Wl,--wrap=unshare -o "$RUNNER_TEMP/chroot-helper-$err"
           done
           bash tools/fixtures.sh
+      - name: Check the Android pixel converter on ARM64
+        run: |
+          clang++ -std=c++20 -O3 -Wall -Werror ci/graphics/check_pixels.cpp -o "$RUNNER_TEMP/check-pixels"
+          "$RUNNER_TEMP/check-pixels"
       - name: Check ARM64 guest execution under both runtimes
         run: |
           set -euo pipefail

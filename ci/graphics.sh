@@ -33,8 +33,8 @@ ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
 cmake -S . -B out -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
   -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build out --target luminux-display main_hook
-for lib in libluminux-display.so libmain_hook.so libhook_impl.so; do
+cmake --build out --target luminux-display luminux-wayland main_hook
+for lib in libluminux-display.so libluminux-wayland.so libmain_hook.so libhook_impl.so; do
   install -m755 "$(find out -name "$lib" -print -quit)" "$out/$lib"
   "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$out/$lib"
 done

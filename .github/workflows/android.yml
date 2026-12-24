@@ -90,10 +90,11 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
+          unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl
           for icd in adreno xclipse luminux-stack; do
             unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
           done
-          for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libhook_impl.so libmain_hook.so; do
+          for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do
             unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
           done
       - name: Stop Gradle before signing
