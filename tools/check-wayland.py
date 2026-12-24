@@ -87,6 +87,29 @@ def frame():
     assert error is None,(frames,slot,error,masks)
     frames+=1
     return image
+# Wait for three substantial changes while the demo is running. The first
+# Xwayland client may still be initializing when Linux acknowledges it.
+def animated_demo(base,label):
+    time.sleep(.4)
+    end=time.monotonic()+6
+    previous=frame()
+    previous.save(tmp/f"wayland-{label}.png")
+    changes=[]
+    for _ in range(18):
+        if time.monotonic()>=end or not base.with_suffix(".running").exists(): break
+        time.sleep(.24)
+        current=frame()
+        if not base.with_suffix(".running").exists(): break
+        diff=sum(ImageChops.difference(previous,current).convert("L").histogram()[15:])
+        changes.append(diff)
+        if diff>1000:
+            previous=current
+            if sum(n>1000 for n in changes)>=3:
+                current.save(tmp/f"wayland-{label}.png")
+                print("Observed motion",label,changes,flush=True)
+                return
+    raise AssertionError(("Insufficient motion",label,changes))
+
 # A working terminal alone can mask missing layer-shell surfaces.
 # Wait for the bundled wallpaper and LXQt launcher outside the terminal.
 time.sleep(4)
@@ -183,12 +206,7 @@ for _ in range(70):
     if demo.with_suffix(".running").is_file(): break
     time.sleep(.1)
 assert demo.with_suffix(".running").is_file()
-time.sleep(.35)
-cube=frame()
-cube.save(tmp/"wayland-cube.png")
-time.sleep(.28)
-animated=frame()
-assert sum(ImageChops.difference(cube,animated).convert("L").histogram()[15:])>1000, "Static Wayland cube"
+animated_demo(demo,"cube")
 for _ in range(130):
     if demo.with_suffix(".done").is_file(): break
     time.sleep(.1)
@@ -204,14 +222,7 @@ for _ in range(70):
     if gears.with_suffix(".running").exists() or gears.with_suffix(".failed").exists(): break
     time.sleep(.1)
 assert gears.with_suffix(".running").is_file(),list(tmp.glob("test-opengl-4.*"))
-time.sleep(.8)
-previous=frame()
-previous.save(tmp/"wayland-gears.png")
-for _ in range(3):
-    time.sleep(.3)
-    current=frame()
-    assert sum(ImageChops.difference(previous,current).convert("L").histogram()[15:])>1000,"Static Xwayland gears"
-    previous=current
+animated_demo(gears,"gears")
 for _ in range(130):
     if gears.with_suffix(".done").exists() or gears.with_suffix(".failed").exists(): break
     time.sleep(.1)
@@ -260,11 +271,7 @@ if report[5]=="shared":
             if test.with_suffix(".running").exists() or test.with_suffix(".failed").exists(): break
             time.sleep(.1)
         assert test.with_suffix(".running").exists(),list(tmp.glob(test.name+".*"))
-        time.sleep(.5)
-        first=frame()
-        time.sleep(.3)
-        second=frame()
-        assert sum(ImageChops.difference(first,second).convert("L").histogram()[15:])>1000,mode
+        animated_demo(test,mode)
         for _ in range(135):
             if test.with_suffix(".done").exists(): break
             time.sleep(.1)
@@ -278,12 +285,7 @@ if report[5]=="shared":
         time.sleep(.1)
     assert retry.with_suffix(".wayland-41").exists(),list(tmp.glob("test-vulkan-3.*"))
     assert retry.with_suffix(".running").exists()
-    time.sleep(.5)
-    first=frame()
-    time.sleep(.35)
-    second=frame()
-    assert sum(ImageChops.difference(first,second).convert("L").histogram()[15:])>1000,"Static retry"
-    second.save(tmp/"wayland-retry.png")
+    animated_demo(retry,"retry")
     for _ in range(130):
         if retry.with_suffix(".done").is_file(): break
         time.sleep(.1)

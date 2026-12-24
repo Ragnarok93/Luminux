@@ -159,6 +159,8 @@ exec /usr/bin/vkcube "$@"
             subprocess.run(["sudo","cp",wl/"wayland-cube.png","wayland-chroot-cube.png"])
             subprocess.run(["sudo","cp",wl/"wayland-gears.png","wayland-chroot-gears.png"])
             subprocess.run(["sudo","cp",wl/"wayland-retry.png","wayland-retry.png"])
+            for mode in ("fifo","mailbox"):
+                subprocess.run(["sudo","cp",wl/f"wayland-{mode}.png",f"wayland-{mode}.png"])
             guard.close()
             job.wait(timeout=15)
     assert subprocess.run(["pgrep","-x","labwc|luminux-wl|qterminal|lxqt-panel"]).returncode==1
