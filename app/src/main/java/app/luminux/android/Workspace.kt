@@ -15,6 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -107,7 +109,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                     }
                     Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
-                    Text("The desktop stays at 16∶9 to keep its corners visible. Press Back for controls or tap the power button to end the session.",style=MaterialTheme.typography.bodyMedium)
+                    Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
@@ -236,27 +238,33 @@ private fun GraphicsStatus(report:GraphicsReport) {
 }
 
 @Composable
-private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
+private fun GraphicsButton(open:()->Unit) {
+    FilledTonalIconButton(open,Modifier.size(48.dp).semantics { contentDescription="Session details and graphics test" }) {
+        Text("GPU",style=MaterialTheme.typography.labelMedium,fontWeight=FontWeight.Bold,maxLines=1)
+    }
+}
+
+@Composable
+private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Unit,dismiss:()->Unit) {
     val gl=media.graphics
+    val vk=media.vulkan
     AlertDialog(onDismissRequest=dismiss,title={Text("Session details")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-            media.runtime?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
-            Text("Android display",style=MaterialTheme.typography.titleMedium)
-            Text(link?.presentation ?: "Waiting for display…")
-            link?.monitor?.let { Text("Monitor · $it") }
-            HorizontalDivider()
             Text("Linux Vulkan",style=MaterialTheme.typography.titleMedium)
-            val vk=media.vulkan
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {
                 Text("The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
                     style=MaterialTheme.typography.bodySmall)
-                OutlinedButton({media.playCube();dismiss()},enabled=media.demoReady){Text("Show Vulkan cube")}
                 if(media.demoError) Text("Demo unavailable. Check the session log.")
             }
             HorizontalDivider()
             Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
             if(gl!=null) GraphicsStatus(gl) else Text("Checking the guest renderer…")
+            HorizontalDivider()
+            Text("Android display",style=MaterialTheme.typography.titleMedium)
+            Text(link?.presentation ?: "Waiting for display…")
+            link?.monitor?.let { Text("Monitor · $it") }
+            media.runtime?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             HorizontalDivider()
             Text("Desktop audio",style=MaterialTheme.typography.titleMedium)
             Text(if(media.muted) "Muted" else media.audioState)
@@ -266,7 +274,16 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
                 if(media.testError) Text("Test unavailable. Check Log or update LXQt.")
             }
         }},
-        confirmButton={ TextButton(dismiss){Text("Done")} })
+        confirmButton={
+            Button({
+                showDesktop()
+                media.playCube()
+                dismiss()
+            },enabled=link?.frame!=null && vk!=null && vk.renderer!="Unavailable" && media.demoReady) {
+                Text("Show Vulkan cube")
+            }
+        },
+        dismissButton={ TextButton(dismiss){Text("Done")} })
 }
 
 @Composable
@@ -347,7 +364,7 @@ fun Workspace(console:Console) {
                     IconButton({screen?.showKeyboard()}) { Icon(Icons.Rounded.Keyboard,"Show keyboard",tint=colors.onSurface) }
                 }
                 if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
-                if(link!=null&&!ended) IconButton({details=true}) { Icon(Icons.Rounded.Tune,"Session details",tint=colors.onSurface) }
+                if(link!=null&&!ended) GraphicsButton { details=true }
             }
             // Keep an active monitor presentation alive while the phone toolbar is hidden.
             if(!ended && link!=null && link.frame!=null) ExternalScreen(link,!immersive)
@@ -380,12 +397,19 @@ fun Workspace(console:Console) {
         }
     }
         if(immersive) {
-            Box(Modifier.align(Alignment.CenterEnd).width(margin),contentAlignment=Alignment.Center) {
+            Column(Modifier.align(Alignment.CenterEnd).width(margin).verticalScroll(rememberScrollState()),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                FilledTonalIconButton({controls=true},Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.ArrowBack,"Show session controls")
+                }
+                GraphicsButton { details=true }
                 FilledTonalIconButton({console.confirmEnd=true},Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.PowerSettingsNew,"End session")
                 }
             }
         }
     }
-    if(details && !ended && !console.confirmEnd) console.media?.let { MediaStatus(it,link) { details=false } }
+    if(details && !ended && !console.confirmEnd) console.media?.let {
+        MediaStatus(it,link,showDesktop={console.showDesktop=true},dismiss={details=false})
+    }
 }

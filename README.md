@@ -50,9 +50,11 @@ to match the phone. Start a fresh session to apply the change. On a 2340 ×
 1080 screen the centered desktop leaves 210 pixels on either side. The
 monitor and portrait views also fit the entire desktop without stretching.
 
-On wide screens the power button sits in the right margin. Press **Back** for
-the toolbar, then tap **Full screen** to hide it again. Narrower windows
-keep the toolbar visible. Minimize with the back arrow or Back from the toolbar.
+On wide screens, tap **GPU** in the right margin for session details and the
+Vulkan test. The arrow above **GPU** reveals the toolbar. Tap **Full screen**
+to hide it again. The power button below **GPU** ends the session after
+confirmation. Narrower windows keep the toolbar visible. Use the toolbar's
+back arrow to minimize without stopping Linux.
 
 ### End a Linux session
 
@@ -102,7 +104,7 @@ This applies only inside Luminux and leaves Android's keyboard preferences uncha
 Tap a Linux text field or QTerminal
 to bring up Android's keyboard. Luminux looks for the text cursor sent by
 Xvnc after a finger tap. Apps with custom cursors or a slow response may
-need the keyboard button on the toolbar (press **Back** in landscape first).
+need the keyboard button on the toolbar. Tap the side arrow to reveal it.
 Android's Back gesture dismisses the keyboard. The desktop fits above it.
 Linux owns the selection and cursor. Suggestions and fullscreen text editing
 are disabled and some input methods or complex scripts may have limitations.
@@ -153,7 +155,7 @@ Lavapipe to that system. Keep the app installed to preserve your files.
 **Desktop audio** defaults to on and is saved per installation. A private
 PulseAudio server sends 48 kHz signed 16-bit stereo PCM through a session FIFO
 to Android AudioTrack. There is no network audio listener or microphone input.
-Use the sliders icon in the desktop toolbar to open **Session details**.
+Tap **GPU** in the side margin or toolbar to open **Session details**.
 **Play test sound** sends a two-note WAV through the guest and the same
 playback route used by Linux applications. Mute is immediate for that session.
 If Android takes audio focus, unmute when ready to resume.
@@ -173,7 +175,7 @@ If Android takes audio focus, unmute when ready to resume.
    GPU switch selects Mesa Lavapipe for CPU rendering when available.
    For this fallback, a data-only library sets a 2 MiB default thread stack
    for musl desktop processes so that LLVM has space to compile shaders.
-4. Open **Session details → Linux Vulkan** and tap **Show Vulkan cube**
+4. Tap **GPU**, check **Linux Vulkan**, then tap **Show Vulkan cube**
    to see a ten-second demo. Read the device name and status. A moving
    cube alone can also mean software rendering. Applications launched
    inside LXQt inherit the session's Vulkan driver settings. A standalone

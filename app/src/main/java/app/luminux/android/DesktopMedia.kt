@@ -138,6 +138,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     private val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
 
+    internal fun applyGraphicsReport(raw:String,cubeAvailable:Boolean) {
+        runtime=runtimeReport(raw)
+        graphics=graphicsReport(raw,gpu)
+        vulkan=vulkanReport(raw,gpu)
+        demoReady=cubeAvailable
+    }
+
     fun start() {
         scope.launch {
             try {
@@ -150,10 +157,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     val n=Os.read(fd,bytes,0,bytes.size)
                     String(bytes,0,n,Charsets.US_ASCII)
                 } finally { Os.close(fd) }
-                runtime=runtimeReport(raw)
-                graphics=graphicsReport(raw,gpu)
-                vulkan=vulkanReport(raw,gpu)
-                demoReady=File(dir,"test-vulkan").exists()
+                applyGraphicsReport(raw,File(dir,"test-vulkan").exists())
             } catch(e:Exception) {
                 if(isActive) { graphics=graphicsReport("",gpu);vulkan=vulkanReport("",gpu) }
             }

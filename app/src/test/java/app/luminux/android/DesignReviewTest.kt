@@ -77,11 +77,37 @@ class DesignReviewTest {
             }
         }
         verifyBounds()
-        screen("12-landscape-power")
+        screen("12-landscape-controls")
         val power=ui.onNodeWithContentDescription("End session")
-        val bounds=power.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val root=ui.onRoot().fetchSemanticsNode().boundsInRoot
-        check(bounds.left>=(root.width+root.height*16f/9)/2)
+        val imageRight=(root.width+root.height*16f/9)/2
+        val toolbar=ui.onNodeWithContentDescription("Show session controls")
+        val gpu=ui.onNodeWithText("GPU")
+        for(button in listOf(toolbar,gpu,power)) {
+            check(button.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left>=imageRight)
+        }
+        // The test must be accessible from a running desktop with no Back event.
+        gpu.performClick()
+        ui.onNodeWithText("Linux Vulkan").assertIsDisplayed()
+        ui.onNodeWithText("Show Vulkan cube").assertIsDisplayed().assertIsNotEnabled()
+        ui.runOnIdle {
+            checkNotNull(console.media).applyGraphicsReport(
+                "disabled\nllvmpipe\nXvnc\nsoftware-disabled\nllvmpipe, type: Cpu\nprivate",true)
+        }
+        ui.onNodeWithText("Show Vulkan cube").assertIsDisplayed().assertIsEnabled().performClick()
+        ui.onNodeWithText("Session details").assertDoesNotExist()
+        ui.onNodeWithText("Stop").assertDoesNotExist()
+        ui.runOnIdle {
+            check(console.showDesktop && !console.ending && lease.channel.isOpen)
+            check(!checkNotNull(console.media).demoReady)
+        }
+        toolbar.performClick()
+        ui.onNodeWithText("Stop").assertIsDisplayed()
+        gpu.assertIsDisplayed().performClick()
+        ui.onNodeWithText("Session details").assertIsDisplayed()
+        ui.onNodeWithText("Done").performClick()
+        ui.onNodeWithContentDescription("Full screen").performClick()
+        verifyBounds()
         power.performClick()
         ui.onNodeWithText("End session?").assertIsDisplayed()
         ui.onNodeWithText("Cancel").performClick()
