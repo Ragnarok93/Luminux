@@ -191,6 +191,28 @@ class DesignReviewTest {
         ui.runOnIdle { check(console.ending && !lease.channel.isOpen) }
     }
 
+    @Test fun pacingComparisonNeedsVerifiedNativeComposition() {
+        val activity=ui.activity
+        val folder=File(activity.filesDir,"linux-pacing").apply { mkdirs() }
+        val item=Installed(folder,"Alpine Linux",Mode.CHROOT,0,images.first().sha)
+        val report="zink\nMesa Zink\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\n"
+        lateinit var console:Console
+        ui.runOnIdle {
+            console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,
+                Mode.CHROOT,lease=holdSession(folder),gpu=true,wayland=true))
+            checkNotNull(console.desktop).frame=Bitmap.createBitmap(128,72,Bitmap.Config.ARGB_8888)
+            checkNotNull(console.media).applyGraphicsReport(report+"pixman\nwayland\nshm",true)
+            activity.setContent { androidx.compose.material3.MaterialTheme { Workspace(console) } }
+        }
+        ui.onNodeWithText("GPU").performClick()
+        ui.onNodeWithText("Compare cube pacing").assertDoesNotExist()
+        ui.runOnIdle { checkNotNull(console.media).applyGraphicsReport(report+"vulkan\nwayland\ndmabuf",true) }
+        ui.onNodeWithText("Compare cube pacing").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        ui.onNodeWithText("Show Vulkan cube").assertIsEnabled()
+        ui.onNodeWithText("Done").performClick()
+        ui.runOnIdle { console.stop() }
+    }
+
     @Test fun desktopImeTransmitsCompositionAndEditsOnce() {
         val strokes=mutableListOf<Int>()
         ui.runOnIdle {

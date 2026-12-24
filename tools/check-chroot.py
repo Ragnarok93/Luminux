@@ -123,6 +123,13 @@ if shared:
     shim=wl/"bin"/"vkcube"
     shim.write_text("""#!/bin/sh
 set -eu
+if [ -e /tmp/test-vulkan-fifo-6.busy ]; then
+    test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = fifo || exit 43
+elif [ -e /tmp/test-vulkan-mailbox-7.busy ]; then
+    test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = mailbox || exit 44
+else
+    test -z "${MESA_VK_WSI_PRESENT_MODE:-}" || exit 45
+fi
 if [ "$2" = wayland ]; then
     test -z "${DISPLAY:-}"
     test "$4" = 384 && test "$6" = 384 || exit 42

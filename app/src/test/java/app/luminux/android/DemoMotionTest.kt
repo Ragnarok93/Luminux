@@ -72,7 +72,7 @@ class DemoMotionTest {
             }
             var started=false
             val outcome=withTimeout(5000) {
-                requests.retryGears {
+                requests.copyGears {
                     started=true
                     assertTrue(active.renameTo(done))
                 }

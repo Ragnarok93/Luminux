@@ -64,6 +64,9 @@ internal class DemoMetrics(
                 if(completed>0 || skipped>0) {
                     append(String.format(Locale.ROOT,"\n%s · %d completed · %.1f/s · %d skipped",
                         label,completed,completed*1e9/duration,skipped))
+                    val buffers=last.buffers-first.buffers
+                    if(buffers>0) append(String.format(Locale.ROOT," · %.2f ms ready to send",
+                        (last.queueNs-first.queueNs)/1e6/buffers))
                 }
             }
             replies("Phone",firstPhone,phone.counts())

@@ -1,6 +1,23 @@
 package app.luminux.android
 
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+// One UI task per burst. The receiver reads the newest published slot.
+// Register and remove views only on the UI thread, including during resize.
+internal class FrameWakeups(private val post:(Runnable)->Unit) {
+    private val queued=AtomicBoolean()
+    private val listeners=java.util.concurrent.CopyOnWriteArraySet<()->Unit>()
+    fun attach(listener:()->Unit) { listeners.add(listener) }
+    fun detach(listener:()->Unit) { listeners.remove(listener) }
+    private val notifyViews=Runnable {
+        queued.set(false)
+        for(listener in listeners) listener()
+    }
+    fun published() {
+        if(listeners.isNotEmpty() && queued.compareAndSet(false,true)) post(notifyViews)
+    }
+}
 
 internal fun useHardwareFrames(api:Int,wayland:Boolean,driver:String,enabled:Boolean)=
     api>=33 && wayland && driver.isNotEmpty() && enabled
@@ -97,10 +114,16 @@ internal class PresentationStats {
     private var path=""
     private val times=LongArray(120)
     private val rate=DesktopRate()
-    internal data class Counts(val completed:Long,val skipped:Long)
-    @Synchronized fun counts()=Counts(completed,skipped)
+    private var buffers=0L
+    private var queueNs=0L
+    internal data class Counts(val completed:Long,val skipped:Long,val buffers:Long,val queueNs:Long)
+    @Synchronized fun counts()=Counts(completed,skipped,buffers,queueNs)
     @Synchronized fun reconnect() { last=0L }
-    @Synchronized fun submit(sequence:Long) {
+    @Synchronized fun submit(sequence:Long,readyToSendNs:Long?=null) {
+        if(readyToSendNs!=null && readyToSendNs>=0) {
+            buffers++
+            queueNs+=readyToSendNs
+        }
         if(last!=0L && sequence>last) skipped+=sequence-last-1
         last=sequence
     }

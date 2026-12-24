@@ -17,7 +17,7 @@ private const val ERROR=4
 private const val BUFFER=5
 
 @TargetApi(27)
-internal class BufferTicket(val buffer:HardwareBuffer,val index:Int,val sequence:Long,val release:()->Unit)
+internal class BufferTicket(val buffer:HardwareBuffer,val index:Int,val sequence:Long,val publishedNs:Long,val release:()->Unit)
 
 // A driver crash must not take the manager, RFB reader or Linux session down.
 // This process still has the application's UID. Only import trusted code.
@@ -166,6 +166,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         private var memory:SharedMemory?=null
         private var mapped:ByteBuffer?=null
         private val timeout=Runnable { fail("Graphics driver timed out") }
+        private val frameReady:()->Unit={ drawLatest() }
         private val responses=Messenger(Handler(Looper.getMainLooper()) { m ->
             if(m.what==BUFFER || m.what==ERROR) {
                 // CLOSE is queued behind this frame. A stopped view still
@@ -190,6 +191,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         })
         fun start() {
             delivery.reconnect()
+            link.frameWakeups.attach(frameReady)
             report("Starting Vulkan…")
             main.postDelayed(timeout,15000)
             bound=runCatching {
@@ -232,7 +234,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
                         generation=ticket.sequence
                         inFlight=ticket
                         sentAt=System.nanoTime()
-                        delivery.submit(generation)
+                        delivery.submit(generation,sentAt-ticket.publishedNs)
                         main.postDelayed(timeout,5000)
                         remote!!.send(Message.obtain(null,BUFFER,ticket.index,0).apply {
                             replyTo=responses
@@ -267,6 +269,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         fun stop() {
             if(closed) return
             closed=true
+            link.frameWakeups.detach(frameReady)
             main.removeCallbacks(timeout)
             alpha=0f
             changed(false)

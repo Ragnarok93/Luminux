@@ -58,7 +58,7 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
 
 // Keep the verified Vulkan WSI separate from the desktop compositor.
 // Only allowlisted diagnostic labels can be included in copied results.
-internal data class WaylandReport(val api:String,val compositor:String,val buffers:String)
+internal data class WaylandReport(val api:String,val compositor:String,val buffers:String,val gpuCompositor:Boolean=false)
 internal fun waylandReport(raw:String,requested:Boolean):WaylandReport? {
     val lines=raw.lines()
     if(lines.getOrNull(2)!="labwc") return null
@@ -74,6 +74,8 @@ internal fun waylandReport(raw:String,requested:Boolean):WaylandReport? {
         lines.getOrNull(9)=="shm" -> "Shared memory"
         else -> "Unverified"
     }
+    val verified=lines.getOrNull(7)=="vulkan" && buffers=="DMA-BUF" && lines.getOrNull(3)=="xclipse" &&
+        vulkanReport(raw,requested).hardware
     val composition=when(lines.getOrNull(7)) {
         "pixman" -> "Pixman · CPU"
         "no-drm" -> "Pixman · No compatible DRM device"
@@ -84,11 +86,10 @@ internal fun waylandReport(raw:String,requested:Boolean):WaylandReport? {
         "fallback-dmabuf" -> "Pixman · Cube did not confirm DMA-BUF"
         "fallback-capture" -> "Pixman · DMA-BUF capture check failed"
         "fallback" -> "Pixman · Vulkan startup check failed"
-        "vulkan" -> if(buffers=="DMA-BUF" && lines.getOrNull(3)=="xclipse" &&
-            vulkanReport(raw,requested).hardware) "Vulkan · GPU" else "Unverified"
+        "vulkan" -> if(verified) "Vulkan · GPU" else "Unverified"
         else -> "Unverified"
     }
-    return WaylandReport(api,composition,buffers)
+    return WaylandReport(api,composition,buffers,verified)
 }
 
 internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
@@ -171,6 +172,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     private var gearsCopyAvailable=false
     @Volatile private var gearsMetrics:String?=null
     @Volatile private var cubeMetrics:String?=null
+    var cubeComparison by mutableStateOf<String?>(null)
+        private set
     @Volatile private var playback:PlaybackCheck?=null
     @Volatile private var pcm:LocalSocket?=null
     var cubeReady by mutableStateOf(false)
@@ -214,14 +217,16 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         report(if(wl!=null) "Xwayland OpenGL" else "Linux OpenGL",graphics)
         appendLine("Cube · ${demoStatus ?: "Not run"}")
         cubeMetrics?.let { appendLine(it) }
+        cubeComparison?.let { appendLine(it) }
         appendLine("Gears · ${gearsStatus ?: "Not run"}")
         gearsMetrics?.let { appendLine(it) }
         appendLine("Audio · $audioState")
         if(audioEnabled) append("Sound · ${soundStatus ?: "Not run"}")
     }.trimEnd()
 
-    fun playDemo(link:DesktopLink,action:MediaAction) {
+    fun playDemo(link:DesktopLink,action:MediaAction,compare:Boolean=false) {
         if(!demoReady || !link.ready) return
+        if(compare && (action!=MediaAction.CUBE || !link.wayland || wayland?.gpuCompositor!=true)) return
         val gears=action==MediaAction.GEARS
         if(action==MediaAction.SOUND || (if(gears) !gearsReady else !cubeReady)) return
         val tool=if(gears) "glxgears" else "vkcube"
@@ -231,13 +236,20 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         }
         demoReady=false
         activeDemo=action
-        if(gears) gearsMetrics=null else cubeMetrics=null
+        if(gears) gearsMetrics=null else {
+            cubeMetrics=null
+            cubeComparison=null
+        }
         status("Starting $api test…")
         scope.launch {
-            suspend fun attempt(copy:Boolean):DemoOutcome {
+            suspend fun attempt(copy:Boolean=false,mode:CubeMode?=null):DemoOutcome {
                 val motion=DesktopMotion()
                 var watch:Job?=null
-                val prefix=if(copy) "Xwayland copy retry. " else ""
+                val prefix=when {
+                    copy -> "Xwayland copy. "
+                    mode!=null -> "${mode.label} requested. "
+                    else -> ""
+                }
                 fun onStarted() {
                     status("${prefix}Linux started $tool. Checking for desktop motion…")
                     link.beginDemoMetrics()
@@ -250,7 +262,11 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 }
                 var metrics:String?=null
                 val result=try {
-                    if(copy) requests.retryGears(::onStarted) else requests.submit(action,onStarted=::onStarted)
+                    when {
+                        copy -> requests.copyGears(::onStarted)
+                        mode!=null -> requests.timedCube(mode,::onStarted)
+                        else -> requests.submit(action,onStarted=::onStarted)
+                    }
                 } finally {
                     link.demoMotion=null
                     metrics=link.endDemoMetrics()
@@ -259,18 +275,37 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 return DemoOutcome(result,motion,metrics)
             }
             try {
-                val first=attempt(false)
+                if(compare) {
+                    val rows=mutableListOf<String>()
+                    for(mode in CubeMode.entries) {
+                        demoRunning=false
+                        status("Starting native Wayland cube · ${mode.label} requested…")
+                        val outcome=attempt(mode=mode)
+                        val backend=requests.cubeAttempts?.describe(true).orEmpty()
+                        rows+="Cube · ${mode.label} requested · "+listOfNotNull(
+                            backend.takeIf { it.isNotEmpty() },outcome.describe(api,tool,link.ready),
+                            outcome.metrics
+                        ).joinToString(" · ")
+                        cubeComparison=rows.joinToString("\n")
+                        if(!link.ready || outcome.result !in listOf(MediaResult.COMPLETE,MediaResult.FAILED)) break
+                    }
+                    status(if(rows.size==2) "Cube pacing results" else "Cube comparison interrupted")
+                    return@launch
+                }
+                val preferCopy=gears && gearsCopyAvailable
+                val first=attempt(copy=preferCopy)
                 val message=first.describe(api,tool,link.ready)
-                if(gears && first.retryGears(gearsCopyAvailable,link.ready)) {
-                    val initial=listOfNotNull("Gears first attempt · $message",first.metrics?.let { "Gears first attempt · $it" })
+                if(first.retryGears(preferCopy,link.ready)) {
+                    val initial=listOfNotNull("Gears Xwayland copy · $message",first.metrics?.let { "Gears Xwayland copy · $it" })
                     gearsMetrics=initial.joinToString("\n")
-                    status("Retrying OpenGL with Xwayland copy presentation…")
-                    val retry=attempt(true)
-                    gearsMetrics=(initial+listOfNotNull(retry.metrics?.let { "Gears Xwayland copy · $it" })).joinToString("\n")
-                    status("Xwayland copy retry. "+retry.describe(api,tool,link.ready))
+                    status("Retrying OpenGL with default Xwayland presentation…")
+                    val retry=attempt()
+                    gearsMetrics=(initial+listOfNotNull(retry.metrics?.let { "Gears default retry · $it" })).joinToString("\n")
+                    status("Default Xwayland retry. "+retry.describe(api,tool,link.ready))
                 } else if(gears) {
-                    gearsMetrics=first.metrics?.let { "Gears · $it" }
-                    status(message)
+                    val path=if(preferCopy) "Xwayland copy · " else ""
+                    gearsMetrics=first.metrics?.let { if(preferCopy) "Gears Xwayland copy · $it" else "Gears · $it" }
+                    status(path+message)
                 } else {
                     cubeMetrics=first.metrics?.let { "Cube · $it" }
                     val backend=requests.cubeAttempts?.describe(wayland!=null).orEmpty()
@@ -315,7 +350,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         vulkan=vulkanReport(raw,gpu)
         cubeReady=cubeAvailable
         gearsReady=raw.lineSequence().elementAtOrNull(6)=="gears"
-        gearsCopyAvailable=graphics?.hardware==true && wayland?.compositor=="Vulkan · GPU" &&
+        gearsCopyAvailable=graphics?.hardware==true && wayland?.gpuCompositor==true &&
             raw.lineSequence().firstOrNull()=="zink" &&
             raw.lineSequence().elementAtOrNull(10)=="gears-xcb-copy"
         demoReady=cubeReady || gearsReady

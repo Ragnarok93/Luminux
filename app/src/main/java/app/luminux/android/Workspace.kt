@@ -303,6 +303,17 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     else "The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
                     style=MaterialTheme.typography.bodySmall)
                 media.demoStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
+                if(link?.wayland==true && media.wayland?.gpuCompositor==true) {
+                    OutlinedButton({
+                        launching=true
+                        media.playDemo(link,MediaAction.CUBE,compare=true)
+                    },enabled=link.ready && media.cubeReady && media.demoReady) {
+                        Text("Compare cube pacing")
+                    }
+                    Text("Runs the native cube twice for 10 seconds each, requesting FIFO then Mailbox. Other apps keep their settings.",
+                        style=MaterialTheme.typography.bodySmall)
+                    media.cubeComparison?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
+                }
             }
             HorizontalDivider()
             Text(if(link?.wayland==true) "Xwayland OpenGL" else "Linux OpenGL",style=MaterialTheme.typography.titleMedium)

@@ -544,6 +544,24 @@ test_request() (
   case "$number" in ''|*[!0-9]*) exit 0 ;; esac
   mv "$1" "$base.busy" || exit 0
   case "${base%-*}" in
+    /tmp/test-vulkan-fifo|/tmp/test-vulkan-mailbox)
+      # Compare native Wayland pacing without leaking a Mesa override to
+      # the desktop, compositor, startup probe or normal cube request.
+      if [ "$wayland" != on ] || [ "$vk_wsi" != wayland ] || [ -z "$vk_device" ]; then
+        mv "$base.busy" "$base.failed"
+        exit 0
+      fi
+      case "${base%-*}" in
+        /tmp/test-vulkan-fifo) export MESA_VK_WSI_PRESENT_MODE=fifo ;;
+        /tmp/test-vulkan-mailbox) export MESA_VK_WSI_PRESENT_MODE=mailbox ;;
+      esac
+      state=busy
+      if cube_attempt wayland; then
+        mv "$base.$state" "$base.done"
+      else
+        mv "$base.$state" "$base.failed"
+      fi
+      ;;
     /tmp/test-vulkan)
       if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
       state=busy
@@ -565,7 +583,7 @@ test_request() (
         # Vulkan ICD, Zink, labwc and other Wayland clients unchanged.
         unset WAYLAND_DISPLAY
         export MESA_VK_WSI_DEBUG=sw
-        echo "Luminux: retrying glxgears with Xwayland copy presentation"
+        echo "Luminux: running glxgears with Xwayland copy presentation"
       fi
       set -- glxgears -geometry 400x400
       timeout -k 2 10 "$@" &

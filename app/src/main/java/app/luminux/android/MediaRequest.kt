@@ -8,6 +8,9 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.concurrent.atomic.AtomicLong
 
 internal enum class MediaAction(val token:String) { CUBE("vulkan"), GEARS("opengl"), SOUND("audio") }
+internal enum class CubeMode(val label:String,val token:String) {
+    FIFO("FIFO","vulkan-fifo"), MAILBOX("Mailbox","vulkan-mailbox")
+}
 internal enum class MediaResult { COMPLETE, FAILED, NO_REPLY, TIMEOUT, UNWRITABLE }
 
 internal data class CubeAttempts(val native:String?,val xcb:String?) {
@@ -56,13 +59,15 @@ internal class MediaRequests(private val dir:File) {
     suspend fun submit(action:MediaAction,timeoutMs:Long=if(action==MediaAction.CUBE) 28000 else 16000,onStarted:()->Unit):MediaResult=
         submitToken(action.token,timeoutMs,onStarted)
 
-    suspend fun retryGears(onStarted:()->Unit):MediaResult=submitToken("opengl-copy",16000,onStarted)
+    suspend fun copyGears(onStarted:()->Unit):MediaResult=submitToken("opengl-copy",16000,onStarted)
+
+    suspend fun timedCube(mode:CubeMode,onStarted:()->Unit):MediaResult=submitToken(mode.token,16000,onStarted)
 
     private suspend fun submitToken(token:String,timeoutMs:Long,onStarted:()->Unit):MediaResult {
         val name="test-$token-${sequence.incrementAndGet()}"
         fun path(state:String)=File(dir,"$name.$state").toPath()
         fun seen(state:String)=Files.isRegularFile(path(state),NOFOLLOW_LINKS)
-        val cube=token==MediaAction.CUBE.token
+        val cube=token==MediaAction.CUBE.token || CubeMode.entries.any { it.token==token }
         if(cube) cubeAttempts=null
         var started=false
         try {

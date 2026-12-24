@@ -23,7 +23,7 @@ class SessionsTest {
 
     @Test fun vulkanCompositionNeedsCompleteMatchingEvidence() {
         val good="driver\nllvmpipe\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\nvulkan\nwayland\ndmabuf"
-        assertEquals(WaylandReport("Native Wayland","Vulkan · GPU","DMA-BUF"),waylandReport(good,true))
+        assertEquals(WaylandReport("Native Wayland","Vulkan · GPU","DMA-BUF",true),waylandReport(good,true))
         for(invalid in listOf(good.replace("dmabuf","shm"),good.replace("wayland","xcb"),
             good.replace("IntegratedGpu","Cpu"),good.replace("RADV Xclipse","llvmpipe"),
             good.replace("dmabuf","private text"),good.replace("xclipse","adreno"))) {

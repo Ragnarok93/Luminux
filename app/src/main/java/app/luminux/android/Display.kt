@@ -205,6 +205,10 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal val controls=DesktopControls(checkNotNull(file.parentFile),scope)
     internal val phoneDelivery=PresentationStats()
     internal val monitorDelivery=PresentationStats()
+    internal val frameWakeups by lazy {
+        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        FrameWakeups { main.post(it) }
+    }
     @Volatile private var demoMetrics:DemoMetrics?=null
     internal fun beginDemoMetrics() {
         demoMetrics=DemoMetrics(System.nanoTime(),size,targetRate,phoneDelivery,monitorDelivery)
@@ -316,8 +320,9 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                                 if(hardware!==active && active.failure==null) {
                                     hardware=active
                                     if(driver==CANVAS) presentation="HardwareBuffer · SurfaceControl"
+                                    else revision++
                                 }
-                                if(driver!=CANVAS) revision++
+                                if(driver!=CANVAS) frameWakeups.published()
                                 rate.record(System.nanoTime(),targetRate)
                             } else {
                                 presentation="${active.failure} failed · Using bitmap"

@@ -8,6 +8,30 @@ class DemoMetricsTest {
     private val full=Resolution.FULL_HD.standard
     private val ms=1_000_000L
 
+    @Test fun publishedFramesCoalesceAndDetachedOutputsReceiveNoCallback() {
+        val tasks=mutableListOf<Runnable>()
+        val wake=FrameWakeups { tasks.add(it) }
+        var phone=0
+        var monitor=0
+        val a:()->Unit={ phone++ }
+        val b:()->Unit={ monitor++ }
+        wake.published()
+        assertTrue(tasks.isEmpty())
+        wake.attach(a)
+        wake.attach(b)
+        repeat(5) { wake.published() }
+        assertEquals(1,tasks.size)
+        tasks.removeAt(0).run()
+        wake.published()
+        wake.detach(a)
+        tasks.removeAt(0).run()
+        assertEquals(1,phone)
+        assertEquals(2,monitor)
+        wake.detach(b)
+        wake.published()
+        assertTrue(tasks.isEmpty())
+    }
+
     @Test fun aBlinkingCaretCannotTurnAnAnimationIntoOneFps() {
         val meter=DesktopRate()
         repeat(121) { meter.record(it*18*ms,120) }
@@ -32,12 +56,13 @@ class DemoMetricsTest {
         run.record(110*ms,full,120,ms,5000,1000000,true)
         run.record(130*ms,full,120,2*ms,100,15000,true)
         run.record(150*ms,full,120,4*ms,300,13000,true)
-        phone.submit(3)
+        phone.submit(3,2*ms)
         phone.ack(140*ms,130*ms,"Vulkan")
         val summary=run.summary(1100*ms)
         assertTrue(summary.contains("3 updates in 1.00 s · 3.0 FPS · 950.0 ms longest gap"))
         assertTrue(summary.contains("0.20 ms setup · 14.00 ms wait for frame · 3.00 ms Android transfer"))
         assertTrue(summary.contains("Phone · 1 completed · 1.0/s · 1 skipped"))
+        assertTrue(summary.contains("2.00 ms ready to send"))
         assertFalse(summary.contains("Monitor"))
         assertFalse(summary.contains("Mode changed"))
     }

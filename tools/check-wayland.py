@@ -253,6 +253,24 @@ print("Verified Wayland text clipboard, persistent file exchange and invalid pat
 assert demo.with_suffix(".wayland-ok").exists()
 assert not demo.with_suffix(".xcb-ok").exists()
 if report[5]=="shared":
+    for number,mode in enumerate(("fifo","mailbox"),6):
+        test=tmp/f"test-vulkan-{mode}-{number}"
+        test.with_suffix(".request").touch()
+        for _ in range(70):
+            if test.with_suffix(".running").exists() or test.with_suffix(".failed").exists(): break
+            time.sleep(.1)
+        assert test.with_suffix(".running").exists(),list(tmp.glob(test.name+".*"))
+        time.sleep(.5)
+        first=frame()
+        time.sleep(.3)
+        second=frame()
+        assert sum(ImageChops.difference(first,second).convert("L").histogram()[15:])>1000,mode
+        for _ in range(135):
+            if test.with_suffix(".done").exists(): break
+            time.sleep(.1)
+        assert test.with_suffix(".done").exists() and test.with_suffix(".wayland-ok").exists()
+        assert not test.with_suffix(".xcb-ok").exists()
+        print("Verified animated native Wayland cube with isolated pacing request",mode,flush=True)
     retry=tmp/"test-vulkan-3"
     retry.with_suffix(".request").touch()
     for _ in range(80):

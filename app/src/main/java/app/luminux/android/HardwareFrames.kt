@@ -52,11 +52,12 @@ internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Bo
     // Binder copies the native handle. Hold a lease on the pixels until the
     // service confirms its GPU fence has signalled, even across hot unplug.
     private var generation=0L
+    private var publishedNs=0L
     @Synchronized fun ticket(after:Long):BufferTicket? {
         val slot=latest ?: return null
         if(closed || generation==after) return null
         slot.lease.retain()
-        return BufferTicket(slot.buffer,slot.index,generation) { slot.lease.release() }
+        return BufferTicket(slot.buffer,slot.index,generation,publishedNs) { slot.lease.release() }
     }
 
     private external fun write(target:HardwareBuffer,source:ByteBuffer,width:Int,height:Int,tag:Int,dirty:LongArray?):Boolean
@@ -109,6 +110,7 @@ internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Bo
                 }
                 latest?.lease?.release()
                 latest=slot
+                publishedNs=System.nanoTime()
                 generation++
             }
             true
