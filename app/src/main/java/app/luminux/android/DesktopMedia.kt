@@ -199,7 +199,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     while(isActive) {
                         if(File(dir,"audio-disabled").exists()) {
                             audioState="PulseAudio missing. Run Install LXQt to update the desktop."
-                            return@launch
+                            return@withTimeout
                         }
                         if(file.exists()) {
                             val socket=LocalSocket()
@@ -212,7 +212,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                         delay(200)
                     }
                 }
-                val socket=checkNotNull(pcm)
+                val socket=pcm ?: return@launch
                 ready=true
                 stream(socket.inputStream)
             } catch(_:TimeoutCancellationException) {
@@ -243,7 +243,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     }
 
     private suspend fun stream(input:InputStream) {
-        // Consume in 10 ms blocks. Keep the pipe moving at real time when muted
+        // Consume in 10 ms blocks. Drain the socket even when muted
         // so unmuting cannot replay stale audio or stall the guest sound server.
         val buffer=ByteArray(1920)
         var count=0
