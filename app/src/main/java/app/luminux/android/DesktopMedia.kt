@@ -36,8 +36,16 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
     val reason=lines.firstOrNull()
     val name=lines.getOrNull(1).orEmpty().filter { it in ' '..'~' }.take(150).trim()
     val software=softwareRenderer(name)
-    val hardware=requested && reason=="accelerated" && name.isNotEmpty() && !software
+    val zink=name.contains("zink",true)
+    val hardware=requested && name.isNotEmpty() && !software && when {
+        zink -> reason=="zink" && vulkanReport(raw,requested).hardware
+        else -> reason=="accelerated"
+    }
     val detail=when {
+        hardware && zink -> "Mesa Zink · OpenGL over hardware Vulkan"
+        reason=="zink-off" -> "Software fallback · Zink disabled"
+        reason=="zink-failed" -> "Software fallback · Zink could not confirm acceleration"
+        zink -> "Zink hardware rendering unverified"
         hardware -> "Direct rendering confirmed by guest GLX"
         name.isEmpty() -> "OpenGL unverified. Run Install LXQt again to update the guest tools."
         !requested -> "Software rendering selected"
@@ -106,6 +114,14 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     private val requests=MediaRequests(dir)
     @Volatile private var playback:PlaybackCheck?=null
     @Volatile private var pcm:LocalSocket?=null
+    var cubeReady by mutableStateOf(false)
+        private set
+    var gearsReady by mutableStateOf(false)
+        private set
+    var activeDemo by mutableStateOf<MediaAction?>(null)
+        private set
+    var gearsStatus by mutableStateOf<String?>(null)
+        private set
     var demoReady by mutableStateOf(false)
         private set
     var demoRunning by mutableStateOf(false)
@@ -133,37 +149,47 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         report("Linux Vulkan",vulkan)
         report("Linux OpenGL",graphics)
         appendLine("Cube · ${demoStatus ?: "Not run"}")
+        appendLine("Gears · ${gearsStatus ?: "Not run"}")
         appendLine("Audio · $audioState")
         if(audioEnabled) append("Sound · ${soundStatus ?: "Not run"}")
     }.trimEnd()
 
-    fun playCube(link:DesktopLink) {
+    fun playDemo(link:DesktopLink,action:MediaAction) {
         if(!demoReady || link.frame==null) return
+        val gears=action==MediaAction.GEARS
+        if(action==MediaAction.SOUND || (if(gears) !gearsReady else !cubeReady)) return
+        val tool=if(gears) "glxgears" else "vkcube"
+        val api=if(gears) "OpenGL" else "Vulkan"
+        fun status(value:String) {
+            if(gears) gearsStatus=value else demoStatus=value
+        }
         demoReady=false
-        demoStatus="Starting Vulkan cube…"
+        activeDemo=action
+        status("Starting $api test…")
         scope.launch {
             val motion=DesktopMotion()
             var watch:Job?=null
             try {
-                val result=requests.submit(MediaAction.CUBE) {
-                    demoStatus="Linux started vkcube. Checking for desktop motion…"
+                val result=requests.submit(action) {
+                    status("Linux started $tool. Checking for desktop motion…")
                     link.demoMotion=motion
                     watch=launch {
                         while(!motion.moving) delay(50)
-                        demoStatus="Desktop motion detected during the Vulkan test."
+                        status("Desktop motion detected during the $api test.")
                         demoRunning=true
                     }
                 }
                 watch?.cancelAndJoin()
-                demoStatus=result.problem("vkcube") ?: when {
-                    motion.moving -> "Vulkan test finished. Android received changing desktop frames."
+                status(result.problem(tool) ?: when {
+                    motion.moving -> "$api test finished. Android received changing desktop frames."
                     link.frame==null -> "The desktop disconnected during the test. Check the session log."
                     else -> "No sustained desktop motion detected. Check the display and retry with GPU acceleration off."
-                }
+                })
             } finally {
                 watch?.cancel()
                 link.demoMotion=null
                 demoRunning=false
+                activeDemo=null
                 demoReady=true
             }
         }
@@ -197,7 +223,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         runtime=runtimeReport(raw)
         graphics=graphicsReport(raw,gpu)
         vulkan=vulkanReport(raw,gpu)
-        demoReady=cubeAvailable
+        cubeReady=cubeAvailable
+        gearsReady=raw.lineSequence().elementAtOrNull(6)=="gears"
+        demoReady=cubeReady || gearsReady
     }
 
     fun start() {

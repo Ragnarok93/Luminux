@@ -18,6 +18,8 @@ internal class FrameReader(private val input:DataInputStream,private val output:
                            private val size:DesktopSize=Resolution.HD.standard) {
     var cursor:GuestCursor?=null
         private set
+    var pixelUpdate=false
+        private set
     var hasFrame=false
         private set
     fun handshake() {
@@ -47,6 +49,7 @@ internal class FrameReader(private val input:DataInputStream,private val output:
     }
     private val bytes=ByteArray(size.width*size.height*4)
     fun receive(pixels:IntArray):Boolean {
+        pixelUpdate=false
         when(input.readUnsignedByte()) {
             2 -> return false
             0 -> input.readUnsignedByte()
@@ -74,7 +77,7 @@ internal class FrameReader(private val input:DataInputStream,private val output:
             }
             require(encoding==0 && w+x<=size.width && h+y<=size.height && w*h<=remaining)
             remaining-=w*h
-            if(w>0 && h>0) hasFrame=true
+            if(w>0 && h>0) { hasFrame=true; pixelUpdate=true }
             input.readFully(bytes,0,w*h*4)
             var p=0
             repeat(h) { row ->
@@ -87,6 +90,37 @@ internal class FrameReader(private val input:DataInputStream,private val output:
             }
         }
         return true
+    }
+}
+
+// The display requests incremental updates at most once every 32 ms.
+// Measure delivery to the phone, including transfer and main thread delay.
+internal class DesktopRate {
+    private val times=LongArray(64)
+    private var next=0
+    private var count=0
+
+    @Synchronized fun record(now:Long) {
+        times[next]=now
+        next=(next+1)%times.size
+        count=minOf(count+1,times.size)
+    }
+
+    @Synchronized fun label(now:Long):String {
+        if(count==0) return "Waiting for frames"
+        val last=times[(next+times.size-1)%times.size]
+        if(now-last>=1_000_000_000L) return "0 FPS · Idle"
+        var intervals=0
+        var span=0L
+        for(i in 1 until count) {
+            val delta=last-times[(next+times.size-1-i)%times.size]
+            if(delta>1_000_000_000L) break
+            intervals=i
+            span=delta
+        }
+        if(span<=0) return "Sampling…"
+        val ms=span/1_000_000.0/intervals
+        return String.format(java.util.Locale.ROOT,"%.1f FPS · %.1f ms",1000.0/ms,ms)
     }
 }
 
@@ -109,6 +143,8 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
     var message by mutableStateOf("Waiting for the X server…")
     var frame by mutableStateOf<Bitmap?>(null)
     @Volatile internal var demoMotion:DesktopMotion?=null
+    internal val rate=DesktopRate()
+    internal var showRate by mutableStateOf(false)
     var revision by mutableIntStateOf(0)
     fun start() {
         scope.launch {
@@ -138,6 +174,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                         val b=frame ?: Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
                         b.setPixels(pixels,0,size.width,0,0,size.width,size.height)
                         frame=b
+                        if(reader.pixelUpdate) rate.record(System.nanoTime())
                         revision++
                     }
                     delay(32)

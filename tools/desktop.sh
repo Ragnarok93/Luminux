@@ -176,8 +176,38 @@ if command -v vkcube >/dev/null; then
     fi
   fi
 fi
+# Keep the original GLX renderer until the replacement passes. Zink uses
+# the same single Vulkan ICD as the presentation probe above. Xvnc may
+# lack DRM format modifiers, so permit Kopper's X11 copy path.
+enable_zink() {
+  unset LIBGL_ALWAYS_SOFTWARE
+  export MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink LIBGL_KOPPER_DRI2=true
+}
+probe_zink() (
+  enable_zink
+  timeout -k 2 10 glxinfo -B >/tmp/zink.txt 2>&1 || exit 1
+  grep -qi '^OpenGL renderer string: .*zink' /tmp/zink.txt &&
+    grep -q '^direct rendering: Yes' /tmp/zink.txt &&
+    grep -qi 'Accelerated: yes' /tmp/zink.txt &&
+    ! grep -Eqi '^OpenGL renderer string: .*(llvmpipe|lavapipe|swiftshader|softpipe|swrast|software)' /tmp/zink.txt
+)
+# End Zink helpers
+if [ "$reason" != accelerated ] && { [ "$vk_status" = xclipse ] || [ "$vk_status" = adreno ]; }; then
+  if [ "${zink:-on}" = off ]; then
+    reason=zink-off
+  elif probe_zink; then
+    enable_zink
+    renderer=$(sed -n 's/^OpenGL renderer string: //p' /tmp/zink.txt | head -n1 | cut -c1-150)
+    reason=zink
+  else
+    reason=zink-failed
+    echo "Zink did not confirm accelerated GLX. Keeping the software renderer."
+    head -c 1000 /tmp/zink.txt || true
+  fi
+fi
 echo "Luminux Vulkan: $vk_status $vk_device"
 printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" "${LUMINUX_PIDS:-proot}" > /tmp/graphics.tmp
+if command -v glxgears >/dev/null; then echo gears >> /tmp/graphics.tmp; fi
 mv /tmp/graphics.tmp /tmp/graphics
 echo "Luminux renderer: $reason $renderer"
 
@@ -207,22 +237,27 @@ test_request() (
   case "$number" in ''|*[!0-9]*) exit 0 ;; esac
   mv "$1" "$base.busy" || exit 0
   case "${base%-*}" in
-    /tmp/test-vulkan)
-      if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
-      timeout -k 2 10 vkcube --wsi xcb --width 400 --height 400 --suppress_popups &
-      cube=$!
+    /tmp/test-vulkan|/tmp/test-opengl)
+      if [ "${base%-*}" = /tmp/test-opengl ]; then
+        set -- glxgears -geometry 400x400
+      else
+        if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
+        set -- vkcube --wsi xcb --width 400 --height 400 --suppress_popups
+      fi
+      timeout -k 2 10 "$@" &
+      demo=$!
       sleep .6
-      if ! kill -0 "$cube" 2>/dev/null; then
-        echo "Luminux: vkcube exited during launch" >&2
+      if ! kill -0 "$demo" 2>/dev/null; then
+        echo "Luminux: $1 exited during launch" >&2
         mv "$base.busy" "$base.failed"
         exit 0
       fi
       mv "$base.busy" "$base.running"
       rc=0
-      wait "$cube" || rc=$?
+      wait "$demo" || rc=$?
       case "$rc" in
         0|124|143) mv "$base.running" "$base.done" ;;
-        *) echo "Luminux: vkcube exited $rc" >&2; mv "$base.running" "$base.failed" ;;
+        *) echo "Luminux: $1 exited $rc" >&2; mv "$base.running" "$base.failed" ;;
       esac
       ;;
     /tmp/test-audio)
@@ -238,7 +273,7 @@ test_request() (
 )
 (
   while true; do
-    for request in /tmp/test-vulkan-*.request /tmp/test-audio-*.request; do
+    for request in /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
       if [ -f "$request" ]; then test_request "$request" & fi
     done
     sleep .5

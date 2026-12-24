@@ -29,7 +29,7 @@ data class DesktopSize(val width:Int,val height:Int) {
 }
 
 data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.standard,
-                         val audio:Boolean=true,val gpu:Boolean=false)
+                         val audio:Boolean=true,val gpu:Boolean=false,val zink:Boolean=true)
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -186,7 +186,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
         Task.DESKTOP -> {
             check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            "geometry=${resolution.geometry}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            "geometry=${resolution.geometry}\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()

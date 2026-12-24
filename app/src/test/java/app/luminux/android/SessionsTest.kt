@@ -103,6 +103,32 @@ class SessionsTest {
         assertTrue(nonzero>23000)
     }
 
+    @Test fun zinkNeedsBothAnAcceleratedGlProbeAndHardwareVulkan() {
+        val gl="zink\nzink Vulkan 1.4 (RADV)\nXvnc\n"
+        val gpu="xclipse\nAMD Radeon, type: IntegratedGpu"
+        assertTrue(graphicsReport(gl+gpu,true).hardware)
+        assertTrue(graphicsReport(gl+"adreno\nTurnip, type: IntegratedGpu",true).hardware)
+        assertFalse(graphicsReport(gl+gpu,false).hardware)
+        assertFalse(graphicsReport(gl+"software-disabled\nllvmpipe, type: Cpu",true).hardware)
+        assertFalse(graphicsReport(gl.replace("RADV","llvmpipe")+gpu,true).hardware)
+        assertFalse(graphicsReport("zink\nMesa\nXvnc\n"+gpu,true).hardware)
+        val fallback="zink-failed\nllvmpipe\nXvnc\n"+gpu
+        assertEquals("CPU rendering",graphicsReport(fallback,true).verdict)
+        assertTrue(vulkanReport(fallback,true).hardware)
+    }
+
+    @Test fun desktopRateCountsIntervalsAndResetsOnIdle() {
+        val meter=DesktopRate()
+        assertEquals("Waiting for frames",meter.label(0))
+        repeat(100) { meter.record(it*40_000_000L) }
+        assertEquals("25.0 FPS · 40.0 ms",meter.label(4_000_000_000))
+        assertEquals("0 FPS · Idle",meter.label(5_000_000_000))
+        meter.record(5_200_000_000)
+        assertEquals("Sampling…",meter.label(5_200_000_000))
+        meter.record(5_250_000_000)
+        assertEquals("20.0 FPS · 50.0 ms",meter.label(5_250_000_000))
+    }
+
     @Test fun accelerationRequiresMeasurement() {
         assertFalse(graphicsReport("accelerated\nllvmpipe (LLVM)",true).hardware)
         assertFalse(graphicsReport("accelerated\n",true).hardware)
@@ -284,6 +310,7 @@ class SessionsTest {
         val reader=FrameReader(DataInputStream(payload.toByteArray().inputStream()),DataOutputStream(ByteArrayOutputStream()))
         val pixels=intArrayOf(123)
         reader.receive(pixels)
+        assertFalse(reader.pixelUpdate)
         assertFalse(reader.cursor!!.text)
         reader.receive(pixels)
         assertTrue(reader.cursor!!.text)

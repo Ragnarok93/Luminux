@@ -94,6 +94,7 @@ try:
     # Connect as the simulated app user.
     subprocess.run(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","/tmp/read-frame.py",tmp/"screen",root,"11001",tmp/"desktop-chroot.png"],check=True)
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.png","desktop-chroot.png"],check=True)
+    subprocess.run(["sudo","cp",tmp/"desktop-chroot.gears.png","desktop-chroot.gears.png"],check=True)
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.cube.png","desktop-chroot.cube.png"],check=True)
 finally:
     lease.close()

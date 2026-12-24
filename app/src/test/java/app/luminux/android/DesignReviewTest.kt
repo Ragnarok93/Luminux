@@ -92,7 +92,7 @@ class DesignReviewTest {
         ui.onNodeWithText("Show Vulkan cube").assertIsDisplayed().assertIsNotEnabled()
         ui.runOnIdle {
             checkNotNull(console.media).applyGraphicsReport(
-                "disabled\nllvmpipe\nXvnc\nsoftware-disabled\nllvmpipe, type: Cpu\nprivate",true)
+                "disabled\nllvmpipe\nXvnc\nsoftware-disabled\nllvmpipe, type: Cpu\nprivate\ngears",true)
         }
         ui.onNodeWithText("Show Vulkan cube").assertIsDisplayed().assertIsEnabled().performClick()
         val request=File(folder,"test-vulkan-1.request")
@@ -131,10 +131,21 @@ class DesignReviewTest {
             check(console.showDesktop && !console.ending && lease.channel.isOpen)
             check(!checkNotNull(console.media).demoReady)
         }
+        ui.onNodeWithText("Desktop · ",substring=true).assertIsDisplayed()
+        check(File(folder,"test-vulkan-2.running").renameTo(File(folder,"test-vulkan-2.done")))
+        ui.waitUntil(5000) { checkNotNull(console.media).demoReady }
         toolbar.performClick()
         ui.onNodeWithText("Stop").assertIsDisplayed()
         gpu.assertIsDisplayed().performClick()
         ui.onNodeWithText("Session details").assertIsDisplayed()
+        ui.onNodeWithText("Show desktop FPS").performScrollTo().performClick().assertIsOn()
+        ui.onNodeWithText("Show OpenGL gears").performScrollTo().assertIsEnabled().performClick()
+        val gears=File(folder,"test-opengl-3.request")
+        ui.waitUntil(5000) { gears.exists() }
+        ui.onNodeWithText("Show Vulkan cube").assertIsNotEnabled()
+        check(gears.renameTo(File(folder,"test-opengl-3.failed")))
+        ui.waitUntil(5000) { checkNotNull(console.media).demoReady }
+        ui.onNodeWithText("glxgears failed in Linux. Check the session log.").assertExists()
         ui.onNodeWithText("Done").performClick()
         ui.onNodeWithContentDescription("Full screen").performClick()
         verifyBounds()
@@ -243,6 +254,8 @@ class DesignReviewTest {
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()
         ui.onNodeWithText("Match landscape screen").assertDoesNotExist()
         ui.onNodeWithText("1280 × 720  ·  GPU requested").assertExists()
+        ui.onNodeWithText("Use Zink for OpenGL").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.onNodeWithText("Use Zink for OpenGL").performClick().assertIsOn()
         ui.onNodeWithText("Shares one accessible",substring=true).performScrollTo()
         screen("11-rootless-desktop")
     }

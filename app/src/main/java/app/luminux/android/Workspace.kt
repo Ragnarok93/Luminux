@@ -59,15 +59,18 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     }
     val size=resolution.standard
     var audio by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("audio-"+item.folder.name,true)) }
-    var gpu by rememberSaveable(keyName){ mutableStateOf(false) }
+    var gpu by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,false)) }
+    var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
     var names by remember { mutableStateOf("") }
     var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
     fun open(task:Task) {
         dismiss()
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
-            .putBoolean("audio-"+item.folder.name,audio).apply()
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu))
+            .putBoolean("audio-"+item.folder.name,audio)
+            .putBoolean("gpu-"+item.folder.name,gpu)
+            .putBoolean("zink-"+item.folder.name,zink).apply()
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -113,7 +116,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    if(gpu) Text("Shares one accessible GPU device with Linux. Luminux tests Turnip on Adreno or RADV on Xclipse. Vulkan and OpenGL can fall back to software separately.",style=MaterialTheme.typography.bodyMedium)
+                    if(gpu) {
+                        Text("Shares one accessible GPU device with Linux. This choice is saved for this installation.",style=MaterialTheme.typography.bodyMedium)
+                        SettingSwitch("Use Zink for OpenGL",zink){zink=it}
+                        Text("If direct OpenGL fails, try OpenGL over hardware Vulkan. Software rendering stays available.",style=MaterialTheme.typography.bodyMedium)
+                    }
                     Text("Upgrading an existing desktop? Run Install LXQt once to add Vulkan tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
@@ -284,9 +291,28 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             HorizontalDivider()
             Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
             if(gl!=null) GraphicsStatus(gl) else Text("Checking the guest renderer…")
+            media.gearsStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
+            if(media.gearsReady) {
+                OutlinedButton({
+                    if(link!=null) {
+                        launching=true
+                        media.playDemo(link,MediaAction.GEARS)
+                    }
+                },enabled=link?.frame!=null && media.demoReady) {
+                    Text(when {
+                        media.activeDemo!=MediaAction.GEARS -> "Show OpenGL gears"
+                        media.demoRunning -> "Gears running"
+                        else -> "Starting gears…"
+                    })
+                }
+            } else if(gl!=null) Text("Run Install LXQt to add the OpenGL test.",style=MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             Text("Android display",style=MaterialTheme.typography.titleMedium)
             Text(link?.presentation ?: "Waiting for display…")
+            if(link!=null) {
+                SettingSwitch("Show desktop FPS",link.showRate){link.showRate=it}
+                Text("Shows desktop updates and average time between them. Appears automatically during tests.",style=MaterialTheme.typography.bodySmall)
+            }
             link?.monitor?.let { Text("Monitor · $it") }
             media.runtime?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             HorizontalDivider()
@@ -303,11 +329,11 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
         confirmButton={
             Button({
                 launching=true
-                if(link!=null) media.playCube(link)
-            },enabled=link?.frame!=null && vk!=null && vk.renderer!="Unavailable" && media.demoReady) {
+                if(link!=null) media.playDemo(link,MediaAction.CUBE)
+            },enabled=link?.frame!=null && vk!=null && vk.renderer!="Unavailable" && media.cubeReady && media.demoReady) {
                 Text(when {
-                    media.demoRunning -> "Cube running"
-                    launching -> "Starting cube…"
+                    media.activeDemo==MediaAction.CUBE && media.demoRunning -> "Cube running"
+                    media.activeDemo==MediaAction.CUBE -> "Starting cube…"
                     else -> "Show Vulkan cube"
                 })
             }
@@ -425,6 +451,20 @@ fun Workspace(console:Console) {
             }
         }
     }
+        if(link!=null && console.showDesktop && link.frame!=null &&
+            (link.showRate || console.media?.demoRunning==true)) {
+            val rate by produceState("Sampling…",link) {
+                while(true) {
+                    value=link.rate.label(System.nanoTime())
+                    kotlinx.coroutines.delay(400)
+                }
+            }
+            Surface(Modifier.align(Alignment.TopCenter).padding(top=if(immersive) 10.dp else 62.dp),
+                shape=RoundedCornerShape(20.dp),color=Color.Black.copy(alpha=.8f)) {
+                Text("Desktop · $rate",Modifier.padding(horizontal=14.dp,vertical=6.dp),
+                    color=Color.White,style=MaterialTheme.typography.labelMedium)
+            }
+        }
         if(immersive) {
             Column(Modifier.align(Alignment.CenterEnd).width(margin).verticalScroll(rememberScrollState()),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {

@@ -136,6 +136,30 @@ assert "llvmpipe" in vk_name.lower(), vk_name
 icd=(tmp/"chosen-vk").read_text().strip()
 assert icd.startswith("/usr/share/vulkan/icd.d/lvp") and icd.endswith(".json"), icd
 print("Verified Vulkan X11 presentation with",vk_name,icd)
+assert (tmp/"graphics").read_text().splitlines()[6]=="gears"
+if sys.argv[3]=="1000":
+    # Use the actual launcher helpers on the CPU-only runner. Zink over
+    # Lavapipe must render but must never be accepted as hardware.
+    launcher=Path("tools/desktop.sh").read_text()
+    helpers=launcher[launcher.index("enable_zink()"):launcher.index("# End Zink helpers")]
+    (tmp/"test-zink.sh").write_text(helpers+"""
+if probe_zink; then exit 1; fi
+test "$LIBGL_ALWAYS_SOFTWARE" = 1 || exit 1
+test -z "$MESA_LOADER_DRIVER_OVERRIDE" || exit 1
+touch /tmp/zink-rejected
+""")
+    for char in "sh /tmp/test-zink.sh\n":
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
+    for _ in range(150):
+        if (tmp/"zink-rejected").exists(): break
+        time.sleep(.1)
+    output=(tmp/"zink.txt").read_text()
+    print("Zink probe on CPU:",output[:1400])
+    assert (tmp/"zink-rejected").exists()
+    assert any("zink" in line.lower() and "llvmpipe" in line.lower()
+               for line in output.splitlines() if line.startswith("OpenGL renderer string:"))
+    print("Verified Zink on Lavapipe rejected as hardware, GL settings retained")
 def request_test(action, number):
     base=tmp/f"test-{action}-{number}"
     base.with_suffix(".request").touch(exist_ok=False)
@@ -199,3 +223,18 @@ check_sound(4)
 pcm.close()
 await_status(demo,("done",),14)
 print("Verified animated Vulkan frames, concurrent sound and demo completion")
+
+time.sleep(.5)
+before,_=capture()
+gears=request_test("opengl",5)
+await_status(gears,("running",),5)
+time.sleep(1)
+assert subprocess.run(["pgrep","-x","glxgears"]).returncode==0
+first,_=capture()
+assert sum(ImageChops.difference(before,first).convert("L").histogram()[15:])>10000
+first.save(Path(sys.argv[4]).with_suffix(".gears.png"))
+time.sleep(.4)
+second,_=capture()
+assert sum(ImageChops.difference(first,second).convert("L").histogram()[15:])>1000, "Gears were static"
+await_status(gears,("done",),14)
+print("Verified animated OpenGL gears and demo completion")

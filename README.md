@@ -167,8 +167,9 @@ If Android takes audio focus, unmute when ready to resume.
 
 ### Vulkan inside Linux applications
 
-1. In **Start LXQt**, turn on **Try GPU acceleration**. This is opt-in
-   for each launch. The Android display driver can stay on **Android default**.
+1. In **Start LXQt**, turn on **Try GPU acceleration**. This is off until
+   enabled. Luminux saves both GPU and Zink preferences per installation
+   when you launch the desktop. The Android display driver can stay on **Android default**.
 2. Luminux checks for one device already accessible to the Android app.
    Turnip uses the Adreno KGSL device. RADV Xclipse uses a DRM render node
    (renderD128 or renderD129). PRoot binds just that device. Native chroot
@@ -200,11 +201,23 @@ If Android takes audio focus, unmute when ready to resume.
    renderer, so also check its graphics diagnostics.
 
 Android presentation, Linux Vulkan and Linux OpenGL are reported separately.
-GLX uses the DRI3-capable X server on compatible DRM devices. When GLX cannot
-confirm direct acceleration it falls back to software independently. Vulkan
+Direct GLX takes priority. With **Use Zink for OpenGL** enabled, Luminux
+tries Mesa Zink when direct GPU rendering fails and Linux Vulkan has verified
+a hardware device. Only a successful, direct, accelerated GLX probe reporting
+Zink on that Vulkan driver enables it for desktop applications. Otherwise
+OpenGL stays on the CPU. Disable Zink at launch to retain hardware Vulkan
+without the translation layer. Vulkan
 can still use GPU rendering with CPU copies to the X11 display. RFB transport
 still uses the CPU. Device policy and kernel support vary. If startup fails,
 try again with the GPU switch off.
+
+In **GPU**, scroll to **Linux OpenGL** and tap **Show OpenGL gears** for
+a ten-second test on the selected GLX renderer. Run one graphics demo at a
+time. The overlay shows desktop updates received on Android and the mean
+interval between them over the latest second. Cursor-only updates are excluded.
+Incremental display requests are spaced at least 32 ms apart, so this measures
+desktop delivery, not application rendering speed. Use **Show desktop FPS**
+to keep the overlay visible outside tests for the current session.
 
 To share results, open **GPU** and tap **Copy test results** beside the title.
 Only app-generated test information is copied. Raw guest renderer strings,
@@ -212,7 +225,10 @@ device names, screen contents and session logs are excluded.
 
 For device testing, record the phone model, Android version, runtime, resolution,
 all three renderer results and audio test result. Check the phone and dock
-separately. Physical Adreno and Xclipse rendering needs device confirmation.
+separately. On 0.7.47, a Galaxy S25 FE user confirmed a visible cube and audible sound
+under native chroot with shared process IDs, Android API 37, 1920×1080 and
+Xclipse renderD128. The guest reported RADV hardware Vulkan and software GLX.
+Zink hardware rendering and physical Adreno results remain unverified.
 
 ### Custom images and storage
 

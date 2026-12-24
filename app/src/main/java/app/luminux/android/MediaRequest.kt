@@ -7,7 +7,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.concurrent.atomic.AtomicLong
 
-internal enum class MediaAction(val token:String) { CUBE("vulkan"), SOUND("audio") }
+internal enum class MediaAction(val token:String) { CUBE("vulkan"), GEARS("opengl"), SOUND("audio") }
 internal enum class MediaResult { COMPLETE, FAILED, NO_REPLY, TIMEOUT, UNWRITABLE }
 
 // Each launch has its own private directory. Each tap gets a fresh name.
