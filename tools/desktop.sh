@@ -176,14 +176,6 @@ if command -v vkcube >/dev/null; then
     fi
   fi
 fi
-if [ -n "$vk_device" ] && mkfifo /tmp/test-vulkan; then
-  (while true; do
-    if read -r request < /tmp/test-vulkan && [ "$request" = draw ]; then
-      # One demo at a time. A slow or disconnected viewer cannot leave it running.
-      timeout -k 2 10 vkcube --wsi xcb --width 400 --height 400 --suppress_popups || true
-    fi
-  done) &
-fi
 echo "Luminux Vulkan: $vk_status $vk_device"
 printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" "${LUMINUX_PIDS:-proot}" > /tmp/graphics.tmp
 mv /tmp/graphics.tmp /tmp/graphics
@@ -195,19 +187,61 @@ if [ "$audio" = on ] && command -v pulseaudio >/dev/null; then
   cat > /tmp/luminux.pa <<'PA'
 .fail
 load-module module-native-protocol-unix socket=/tmp/pulse/native
-load-module module-pipe-sink sink_name=luminux file=/tmp/audio.pcm format=s16le rate=48000 channels=2
+load-module module-null-sink sink_name=luminux format=s16le rate=48000 channels=2
+load-module module-simple-protocol-unix socket=/tmp/audio.pcm source=luminux.monitor record=true playback=false format=s16le rate=48000 channels=2
 set-default-sink luminux
 PA
   pulseaudio -n --file=/tmp/luminux.pa --daemonize=no --exit-idle-time=-1 \
     --disable-shm=yes --use-pid-file=no --log-target=stderr &
-  if command -v paplay >/dev/null && mkfifo /tmp/test-audio; then
-    (while true; do
-      if read -r request < /tmp/test-audio && [ "$request" = play ]; then
-        paplay /tmp/test.wav || echo "Audio test failed"
-      fi
-    done) &
-  fi
+else
+  : > /tmp/audio-disabled
 fi
+
+# Requests are empty files published atomically inside this session. Only the
+# two fixed actions below are accepted. Never execute a request as shell text.
+test_request() (
+  base=${1%.request}
+  number=${base##*-}
+  case "$number" in ''|*[!0-9]*) exit 0 ;; esac
+  mv "$1" "$base.busy" || exit 0
+  case "${base%-*}" in
+    /tmp/test-vulkan)
+      if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
+      timeout -k 2 10 vkcube --wsi xcb --width 400 --height 400 --suppress_popups &
+      cube=$!
+      sleep .6
+      if ! kill -0 "$cube" 2>/dev/null; then
+        echo "Luminux: vkcube exited during launch" >&2
+        mv "$base.busy" "$base.failed"
+        exit 0
+      fi
+      mv "$base.busy" "$base.running"
+      rc=0
+      wait "$cube" || rc=$?
+      case "$rc" in
+        0|124|143) mv "$base.running" "$base.done" ;;
+        *) echo "Luminux: vkcube exited $rc" >&2; mv "$base.running" "$base.failed" ;;
+      esac
+      ;;
+    /tmp/test-audio)
+      mv "$base.busy" "$base.running"
+      if [ "$audio" = on ] && timeout -k 1 8 paplay --device=luminux /tmp/test.wav; then
+        mv "$base.running" "$base.done"
+      else
+        echo "Luminux: paplay failed" >&2
+        mv "$base.running" "$base.failed"
+      fi
+      ;;
+  esac
+)
+(
+  while true; do
+    for request in /tmp/test-vulkan-*.request /tmp/test-audio-*.request; do
+      if [ -f "$request" ]; then test_request "$request" & fi
+    done
+    sleep .5
+  done
+) &
 mkdir -p /tmp/.ICE-unix
 export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 export QT_X11_NO_MITSHM=1 QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=lxqt

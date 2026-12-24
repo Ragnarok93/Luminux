@@ -10,6 +10,31 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun testRequestsWaitForTheirOwnLinuxResponse() {
+        kotlinx.coroutines.runBlocking {
+            val requests=MediaRequests(temp.root)
+            File(temp.root,"test-audio-0.done").createNewFile()
+            assertEquals(MediaResult.NO_REPLY,requests.submit(MediaAction.SOUND,250) { error("stale result") })
+            assertFalse(File(temp.root,"test-audio-1.request").exists())
+            val active=File(temp.root,"test-audio-2.running")
+            val guest=kotlin.concurrent.thread {
+                val request=File(temp.root,"test-audio-2.request")
+                for(i in 1..100) {
+                    if(request.renameTo(active)) break
+                    Thread.sleep(10)
+                }
+            }
+            var started=false
+            assertEquals(MediaResult.COMPLETE,requests.submit(MediaAction.SOUND,3000) {
+                started=true
+                assertTrue(active.renameTo(File(temp.root,"test-audio-2.done")))
+            })
+            guest.join()
+            assertTrue(started)
+            assertFalse(File(temp.root,"test-audio-2.done").exists())
+        }
+    }
+
     @Test fun audioTestContainsStereoPcmAt48kHz() {
         val data=java.nio.ByteBuffer.wrap(stereoChime()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         assertEquals(96044,data.capacity())

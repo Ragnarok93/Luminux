@@ -95,6 +95,19 @@ class DesignReviewTest {
                 "disabled\nllvmpipe\nXvnc\nsoftware-disabled\nllvmpipe, type: Cpu\nprivate",true)
         }
         ui.onNodeWithText("Show Vulkan cube").assertIsDisplayed().assertIsEnabled().performClick()
+        val request=File(folder,"test-vulkan-1.request")
+        ui.waitUntil(5000) { request.exists() }
+        ui.onNodeWithText("Session details").assertIsDisplayed()
+        ui.onNodeWithText("Starting cube…").assertIsDisplayed()
+        check(request.renameTo(File(folder,"test-vulkan-1.failed")))
+        ui.waitUntil(5000) { checkNotNull(console.media).demoReady }
+        ui.onNodeWithText("vkcube failed in Linux. Check the session log.").assertExists()
+        ui.onNodeWithText("Show Vulkan cube").performClick()
+        val retry=File(folder,"test-vulkan-2.request")
+        ui.waitUntil(5000) { retry.exists() }
+        check(retry.renameTo(File(folder,"test-vulkan-2.running")))
+        ui.waitUntil(5000) { checkNotNull(console.media).demoRunning }
+        ui.waitForIdle()
         ui.onNodeWithText("Session details").assertDoesNotExist()
         ui.onNodeWithText("Stop").assertDoesNotExist()
         ui.runOnIdle {

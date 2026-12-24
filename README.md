@@ -153,11 +153,14 @@ and run **Install LXQt** once on each existing Alpine system. Wait for
 Lavapipe to that system. Keep the app installed to preserve your files.
 
 **Desktop audio** defaults to on and is saved per installation. A private
-PulseAudio server sends 48 kHz signed 16-bit stereo PCM through a session FIFO
+PulseAudio server sends 48 kHz signed 16-bit stereo PCM over a session-private Unix socket
 to Android AudioTrack. There is no network audio listener or microphone input.
 Tap **GPU** in the side margin or toolbar to open **Session details**.
 **Play test sound** sends a two-note WAV through the guest and the same
-playback route used by Linux applications. Mute is immediate for that session.
+playback route used by Linux applications. The status separates a Linux playback
+failure from a missing audio stream, lost focus or zero Android volume. Android
+accepting samples does not establish that the speakers produced sound.
+Mute is immediate for that session.
 If Android takes audio focus, unmute when ready to resume.
 
 ### Vulkan inside Linux applications
@@ -176,7 +179,11 @@ If Android takes audio focus, unmute when ready to resume.
    For this fallback, a data-only library sets a 2 MiB default thread stack
    for musl desktop processes so that LLVM has space to compile shaders.
 4. Tap **GPU**, check **Linux Vulkan**, then tap **Show Vulkan cube**
-   to see a ten-second demo. Read the device name and status. A moving
+   to see a ten-second demo. Luminux waits for Linux to report that the cube
+   process is running before closing the dialog. A startup failure or timeout
+   stays visible. Both tests use numbered requests in the private session
+   directory, so an old result cannot complete a retry.
+   Read the device name and status. A moving
    cube alone can also mean software rendering. Applications launched
    inside LXQt inherit the session's Vulkan driver settings. A standalone
    shell outside this desktop has no display or GPU mount.
@@ -230,7 +237,7 @@ Android ZIPs as data without executing their libraries or using signing secrets.
 The separate ARM64 Linux job exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
-PRoot and 1080p in chroot, checks for stereo audio at the FIFO, checks the GLX renderer,
+PRoot and 1080p in chroot, checks for stereo audio on the private socket, checks the GLX renderer,
 Vulkan driver selection, the cube command and shutdown. It also simulates
 a kernel without PID namespaces and checks that a detached child stops while
 an unrelated process under the same UID survives. The runner has no phone GPU or speakers.

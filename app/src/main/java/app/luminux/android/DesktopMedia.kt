@@ -3,13 +3,15 @@ package app.luminux.android
 import android.content.Context
 import android.media.*
 import android.os.SystemClock
-import android.system.ErrnoException
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.system.Os
 import android.system.OsConstants.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import java.io.File
-import java.io.FileDescriptor
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicLong
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -102,39 +104,65 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         private set
     var vulkan by mutableStateOf<GraphicsReport?>(null)
         private set
+    private val requests=MediaRequests(dir)
+    private val packets=AtomicLong()
+    private val accepted=AtomicLong()
+    @Volatile private var pcm:LocalSocket?=null
     var demoReady by mutableStateOf(false)
         private set
-    var demoError by mutableStateOf(false)
+    var demoRunning by mutableStateOf(false)
+        private set
+    var demoStatus by mutableStateOf<String?>(null)
         private set
     var audioState by mutableStateOf(if(audioEnabled) "Waiting for PulseAudio" else "Disabled")
         private set
     var muted by mutableStateOf(false)
     var ready by mutableStateOf(false)
         private set
-    var testError by mutableStateOf(false)
+    var testing by mutableStateOf(false)
         private set
+    var soundStatus by mutableStateOf<String?>(null)
+        private set
+
     fun playCube() {
         if(!demoReady) return
         demoReady=false
+        demoStatus="Starting Vulkan cube…"
         scope.launch {
-            demoError=runCatching { signal("test-vulkan","draw\n") }.isFailure
-            delay(if(demoError) 1200L else 12000L)
+            val result=requests.submit(MediaAction.CUBE) {
+                demoRunning=true
+                demoStatus="Linux started the Vulkan cube."
+            }
+            demoStatus=result.problem("vkcube") ?: "Vulkan cube finished."
+            demoRunning=false
             demoReady=true
         }
     }
-    private fun signal(name:String,request:String) {
-        val fd=Os.open(File(dir,name).path,O_WRONLY or O_NOFOLLOW or O_NONBLOCK or closeOnExecFlag,0)
-        try {
-            require(S_ISFIFO(Os.fstat(fd).st_mode))
-            check(Os.write(fd,request.toByteArray(),0,request.length)==request.length)
-        } finally { Os.close(fd) }
-    }
+
     fun playTest() {
-        if(!ready || muted) return
+        if(!ready || muted || testing) return
+        testing=true
+        soundStatus="Requesting sound from Linux…"
         scope.launch {
-            testError=runCatching { signal("test-audio","play\n") }.isFailure
+            val before=packets.get()
+            val sent=accepted.get()
+            val result=requests.submit(MediaAction.SOUND) { soundStatus="Linux is playing the test sound…" }
+            val error=result.problem("paplay")
+            if(error==null) withTimeoutOrNull(3000) {
+                while(accepted.get()==sent && ready && !muted) delay(50)
+            }
+            soundStatus=when {
+                error!=null -> error
+                muted -> "Audio muted or focus lost. Unmute and retry."
+                packets.get()==before -> "Linux finished, but no sound reached Android."
+                accepted.get()==sent -> "Audio reached Android but playback did not start."
+                manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0 -> "Android media volume is zero."
+                else -> "Audio sent to Android. Check media volume and output if silent."
+            }
+            testing=false
         }
     }
+
     private val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
 
@@ -157,28 +185,53 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     val n=Os.read(fd,bytes,0,bytes.size)
                     String(bytes,0,n,Charsets.US_ASCII)
                 } finally { Os.close(fd) }
-                applyGraphicsReport(raw,File(dir,"test-vulkan").exists())
+                applyGraphicsReport(raw,raw.lineSequence().elementAtOrNull(4)?.isNotBlank()==true)
             } catch(e:Exception) {
                 if(isActive) { graphics=graphicsReport("",gpu);vulkan=vulkanReport("",gpu) }
             }
         }
         if(audioEnabled) scope.launch {
             try {
-                val fifo=File(dir,"audio.pcm")
-                withTimeout(90000) { while(!fifo.exists()) delay(250) }
-                val fd=Os.open(fifo.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
-                try {
-                    require(S_ISFIFO(Os.fstat(fd).st_mode))
-                    ready=true
-                    stream(fd)
-                } finally { Os.close(fd) }
+                val file=File(dir,"audio.pcm")
+                val graphics=File(dir,"graphics")
+                withTimeout(90000) { while(!graphics.exists()) delay(200) }
+                withTimeout(15000) {
+                    while(isActive) {
+                        if(File(dir,"audio-disabled").exists()) {
+                            audioState="PulseAudio missing. Run Install LXQt to update the desktop."
+                            return@launch
+                        }
+                        if(file.exists()) {
+                            val socket=LocalSocket()
+                            try {
+                                socket.connect(LocalSocketAddress(file.path,LocalSocketAddress.Namespace.FILESYSTEM))
+                                pcm=socket
+                                break
+                            } catch(_:java.io.IOException) { socket.close() }
+                        }
+                        delay(200)
+                    }
+                }
+                val socket=checkNotNull(pcm)
+                ready=true
+                stream(socket.inputStream)
+            } catch(_:TimeoutCancellationException) {
+                audioState="PulseAudio did not start. Check Log or run Install LXQt."
             } catch(e:Exception) {
-                if(isActive) audioState="Unavailable · Run Install LXQt again or check Log"
-            } finally { ready=false }
+                if(isActive) audioState="Audio unavailable (${e.javaClass.simpleName}). Restart LXQt."
+            } finally {
+                ready=false
+                runCatching { pcm?.close() }
+                pcm=null
+            }
         }
     }
 
-    fun stop() { scope.cancel() }
+    fun stop() {
+        scope.cancel()
+        runCatching { pcm?.shutdownInput() }
+        runCatching { pcm?.close() }
+    }
 
     private fun newTrack():AudioTrack {
         val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
@@ -189,7 +242,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,7680)).build()
     }
 
-    private suspend fun stream(fd:FileDescriptor) {
+    private suspend fun stream(input:InputStream) {
         // Consume in 10 ms blocks. Keep the pipe moving at real time when muted
         // so unmuting cannot replay stale audio or stall the guest sound server.
         val buffer=ByteArray(1920)
@@ -212,17 +265,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     release()
                     audioState="Ready · 48 kHz stereo"
                 }
-                val n=try { Os.read(fd,buffer,count,buffer.size-count) }
-                catch(e:ErrnoException) {
-                    if(e.errno!=EAGAIN && e.errno!=EINTR) throw e
-                    delay(6)
-                    continue
-                }
-                if(n==0) { audioState="PulseAudio disconnected"; return }
+                val n=input.read(buffer,count,buffer.size-count)
+                if(n<0) { audioState="PulseAudio disconnected"; return }
                 count+=n
                 if(count<buffer.size) continue
                 count=0
                 val audible=buffer.any { it.toInt()!=0 }
+                if(audible) packets.incrementAndGet()
                 if(audible && !muted) {
                     lastSound=SystemClock.elapsedRealtime()
                     if(track==null) {
@@ -244,15 +293,14 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     }
                 }
                 val output=track
-                if(output==null || muted) {
-                    delay(10)
-                } else {
+                if(output!=null && !muted) {
                     var sent=0
                     while(sent<buffer.size && currentCoroutineContext().isActive && !muted) {
                         val wrote=output.write(buffer,sent,buffer.size-sent,AudioTrack.WRITE_NON_BLOCKING)
                         check(wrote>=0)
                         if(wrote==0) delay(3) else sent+=wrote
                     }
+                    if(audible && sent==buffer.size) accepted.incrementAndGet()
                 }
             }
         } finally { release() }

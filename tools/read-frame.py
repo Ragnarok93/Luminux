@@ -121,7 +121,7 @@ for action in ("shutdown","logout","leave"):
     request.unlink()
     print("Verified session-only confirmation request from LXQt",action)
 
-# Test Linux application audio across the same FIFO used by AudioTrack.
+# Exercise the same private request files and audio socket as DesktopMedia.
 import os, select, stat, wave, math
 tmp = Path(sys.argv[1]).parent
 print("Graphics probe:", (tmp/"graphics").read_text())
@@ -136,35 +136,66 @@ assert "llvmpipe" in vk_name.lower(), vk_name
 icd=(tmp/"chosen-vk").read_text().strip()
 assert icd.startswith("/usr/share/vulkan/icd.d/lvp") and icd.endswith(".json"), icd
 print("Verified Vulkan X11 presentation with",vk_name,icd)
-assert stat.S_ISFIFO((tmp/"audio.pcm").stat().st_mode)
+def request_test(action, number):
+    base=tmp/f"test-{action}-{number}"
+    base.with_suffix(".request").touch(exist_ok=False)
+    return base
+
+def await_status(base, states, timeout):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        for state in (*states,"failed"):
+            if base.with_suffix("."+state).is_file():
+                assert state in states,(base.name,state)
+                return state
+        time.sleep(.05)
+    raise AssertionError(("missing acknowledgment",base,states))
+
+assert stat.S_ISSOCK((tmp/"audio.pcm").stat().st_mode)
 samples = [round(12000*math.sin(2*math.pi*i/48)) for i in range(24000)]
 with wave.open(str(tmp/"test.wav"),"wb") as wav:
     wav.setparams((2,2,48000,0,"NONE","NONE"))
     wav.writeframes(b"".join(struct.pack("<hh",a,-a) for a in samples))
-fd=os.open(tmp/"audio.pcm", os.O_RDONLY|os.O_NONBLOCK)
-tester=os.open(tmp/"test-audio",os.O_WRONLY|os.O_NONBLOCK)
-os.write(tester,b"play\n")
-os.close(tester)
-deadline=time.monotonic()+15
-active=0
-while time.monotonic()<deadline and active<12000:
-    if not select.select([fd],[],[],.5)[0]: continue
-    data=os.read(fd,8192)
-    if not data: break
-    active+=sum(1 for a,b in struct.iter_unpack("<hh",data) if abs(a)>2500 and abs(a+b)<12)
-os.close(fd)
-assert active>=12000, f"Insufficient stereo audio: {active}"
-print("Verified 48 kHz stereo PCM frames:",active)
+pcm=socket.socket(socket.AF_UNIX)
+pcm.settimeout(12)
+pcm.connect(str(tmp/"audio.pcm"))
+def check_sound(number):
+    sound=request_test("audio",number)
+    await_status(sound,("running","done"),4)
+    deadline=time.monotonic()+12
+    active=0
+    pending=b""
+    while time.monotonic()<deadline and active<12000:
+        data=pcm.recv(8192)
+        assert data, "PulseAudio disconnected"
+        pending+=data
+        n=len(pending)//4*4
+        active+=sum(1 for a,b in struct.iter_unpack("<hh",pending[:n]) if abs(a)>2500 and abs(a+b)<12)
+        pending=pending[n:]
+    assert active>=12000, f"Insufficient stereo audio: {active}"
+    await_status(sound,("done",),8)
+    print("Verified 48 kHz stereo PCM frames:",active)
+
+# Check a failure and a retry. Do not let a stale result satisfy a new request.
+(tmp/"test.wav").rename(tmp/"saved.wav")
+await_status(request_test("audio",1),("failed",),5)
+(tmp/"saved.wav").rename(tmp/"test.wav")
+check_sound(2)
 import subprocess
-assert stat.S_ISFIFO((tmp/"test-vulkan").stat().st_mode)
-tester=os.open(tmp/"test-vulkan",os.O_WRONLY|os.O_NONBLOCK)
-os.write(tester,b"draw\n")
-os.close(tester)
-time.sleep(2)
-assert subprocess.run(["pgrep","-x","vkcube"]).returncode==0
 from PIL import ImageChops
+before,_=capture()
+demo=request_test("vulkan",3)
+await_status(demo,("running",),5)
+time.sleep(1)
+assert subprocess.run(["pgrep","-x","vkcube"]).returncode==0
 cube,_=capture()
-delta=ImageChops.difference(frame,cube).convert("L")
+delta=ImageChops.difference(before,cube).convert("L")
 assert sum(delta.histogram()[15:])>10000, "Vulkan window did not change desktop pixels"
 cube.save(Path(sys.argv[4]).with_suffix(".cube.png"))
-print("Session details launched the Vulkan cube and changed desktop pixels")
+time.sleep(.4)
+animated,_=capture()
+assert sum(ImageChops.difference(cube,animated).convert("L").histogram()[15:])>1000, "Cube was static"
+check_sound(4)
+pcm.close()
+await_status(demo,("done",),14)
+print("Verified animated Vulkan frames, concurrent sound and demo completion")

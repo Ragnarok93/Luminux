@@ -248,6 +248,13 @@ private fun GraphicsButton(open:()->Unit) {
 private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Unit,dismiss:()->Unit) {
     val gl=media.graphics
     val vk=media.vulkan
+    var launching by remember(media) { mutableStateOf(false) }
+    LaunchedEffect(launching,media.demoRunning,media.demoReady) {
+        if(launching && media.demoRunning) {
+            showDesktop()
+            dismiss()
+        } else if(media.demoReady) launching=false
+    }
     AlertDialog(onDismissRequest=dismiss,title={Text("Session details")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text("Linux Vulkan",style=MaterialTheme.typography.titleMedium)
@@ -255,7 +262,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             if(vk!=null && vk.renderer!="Unavailable") {
                 Text("The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
                     style=MaterialTheme.typography.bodySmall)
-                if(media.demoError) Text("Demo unavailable. Check the session log.")
+                media.demoStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             }
             HorizontalDivider()
             Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
@@ -267,20 +274,25 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             media.runtime?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             HorizontalDivider()
             Text("Desktop audio",style=MaterialTheme.typography.titleMedium)
-            Text(if(media.muted) "Muted" else media.audioState)
+            Text(media.audioState)
             if(media.audioEnabled) {
                 SettingSwitch("Mute audio",media.muted){media.muted=it}
-                OutlinedButton(media::playTest,enabled=media.ready && !media.muted) { Text("Play test sound") }
-                if(media.testError) Text("Test unavailable. Check Log or update LXQt.")
+                media.soundStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
+                OutlinedButton(media::playTest,enabled=media.ready && !media.muted && !media.testing) {
+                    Text(if(media.testing) "Testing sound…" else "Play test sound")
+                }
             }
         }},
         confirmButton={
             Button({
-                showDesktop()
+                launching=true
                 media.playCube()
-                dismiss()
             },enabled=link?.frame!=null && vk!=null && vk.renderer!="Unavailable" && media.demoReady) {
-                Text("Show Vulkan cube")
+                Text(when {
+                    media.demoRunning -> "Cube running"
+                    launching -> "Starting cube…"
+                    else -> "Show Vulkan cube"
+                })
             }
         },
         dismissButton={ TextButton(dismiss){Text("Done")} })
