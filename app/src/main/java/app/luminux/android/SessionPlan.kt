@@ -30,7 +30,8 @@ data class DesktopSize(val width:Int,val height:Int) {
 
 data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.standard,
                          val audio:Boolean=true,val gpu:Boolean=false,val zink:Boolean=true,
-                         val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false)
+                         val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
+                         val vulkanCompositor:Boolean=false)
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -194,7 +195,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run Install LXQt once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            "wayland=${if(wayland) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(wayland && gpu && options?.vulkanCompositor==true) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()

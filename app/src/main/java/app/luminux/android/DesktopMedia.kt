@@ -56,6 +56,35 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
     return GraphicsReport(name.ifBlank { "Unknown renderer" },detail,hardware)
 }
 
+// Keep the verified Vulkan WSI separate from the desktop compositor.
+// Only allowlisted diagnostic labels can be included in copied results.
+internal data class WaylandReport(val api:String,val compositor:String,val buffers:String)
+internal fun waylandReport(raw:String,requested:Boolean):WaylandReport? {
+    val lines=raw.lines()
+    if(lines.getOrNull(2)!="labwc") return null
+    val api=when(lines.getOrNull(8)) {
+        "wayland" -> "Native Wayland"
+        "xcb" -> "Xwayland"
+        else -> "Unverified"
+    }
+    val buffers=when {
+        api=="Xwayland" -> "XCB fallback"
+        api!="Native Wayland" -> "Unverified"
+        lines.getOrNull(9)=="dmabuf" -> "DMA-BUF"
+        lines.getOrNull(9)=="shm" -> "Shared memory"
+        else -> "Unverified"
+    }
+    val composition=when(lines.getOrNull(7)) {
+        "pixman" -> "Pixman · CPU"
+        "no-drm" -> "Pixman · No compatible DRM device"
+        "fallback" -> "Pixman · Vulkan startup check failed"
+        "vulkan" -> if(buffers=="DMA-BUF" && lines.getOrNull(3)=="xclipse" &&
+            vulkanReport(raw,requested).hardware) "Vulkan · GPU" else "Unverified"
+        else -> "Unverified"
+    }
+    return WaylandReport(api,composition,buffers)
+}
+
 internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
     val lines=raw.lineSequence().drop(3).take(2).toList()
     val result=lines.firstOrNull()
@@ -63,11 +92,18 @@ internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
     val name=selected.substringBeforeLast(", type: ").trim()
     val type=selected.substringAfterLast(", type: ","").lowercase()
     val cpu=softwareRenderer(name)
-    val hardware=requested && result in setOf("adreno","xclipse") && name.isNotEmpty() && !cpu &&
+    val backend=if(raw.lineSequence().elementAtOrNull(2)=="labwc") {
+        when(raw.lineSequence().elementAtOrNull(8)) {
+            "wayland" -> "Wayland"
+            "xcb" -> "Xwayland"
+            else -> null
+        }
+    } else "X11"
+    val hardware=backend!=null && requested && result in setOf("adreno","xclipse") && name.isNotEmpty() && !cpu &&
         type in setOf("integratedgpu","discretegpu")
     val detail=when {
-        hardware && result=="adreno" -> "Turnip · KGSL · X11 presentation verified"
-        hardware -> "RADV Xclipse · X11 presentation verified"
+        hardware && result=="adreno" -> "Turnip · KGSL · $backend presentation verified"
+        hardware -> "RADV Xclipse · $backend presentation verified"
         result=="missing" || result==null -> "Run Install LXQt to add Vulkan tools and drivers."
         result=="software-disabled" && cpu -> "Lavapipe · Software rendering selected"
         result=="software-no-node" && cpu -> "Lavapipe · No compatible GPU device available"
@@ -109,6 +145,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         private set
     var graphics by mutableStateOf<GraphicsReport?>(null)
         private set
+    var wayland by mutableStateOf<WaylandReport?>(null)
+        private set
     var vulkan by mutableStateOf<GraphicsReport?>(null)
         private set
     private val requests=MediaRequests(dir)
@@ -146,8 +184,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         fun report(label:String,value:GraphicsReport?) {
             appendLine("$label · "+(value?.let { it.verdict+" · "+it.detail } ?: "Pending"))
         }
-        report("Linux Vulkan",vulkan)
-        report("Linux OpenGL",graphics)
+        val wl=wayland
+        if(wl!=null) {
+            appendLine("Compositor · ${wl.compositor}")
+            appendLine("Cube presentation · ${wl.api} · ${wl.buffers}")
+        }
+        report(if(wl!=null) "${wl.api} Vulkan" else "Linux Vulkan",vulkan)
+        report(if(wl!=null) "Xwayland OpenGL" else "Linux OpenGL",graphics)
         appendLine("Cube · ${demoStatus ?: "Not run"}")
         appendLine("Gears · ${gearsStatus ?: "Not run"}")
         appendLine("Audio · $audioState")
@@ -221,6 +264,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
 
     internal fun applyGraphicsReport(raw:String,cubeAvailable:Boolean) {
         runtime=runtimeReport(raw)
+        wayland=waylandReport(raw,gpu)
         graphics=graphicsReport(raw,gpu)
         vulkan=vulkanReport(raw,gpu)
         cubeReady=cubeAvailable

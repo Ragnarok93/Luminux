@@ -10,6 +10,28 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun nativeWaylandDoesNotImplyGpuComposition() {
+        val gpu="zink\nMesa Zink\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\n"
+        val software=gpu+"pixman\nwayland\nshm\n"
+        assertTrue(vulkanReport(software,true).hardware)
+        assertTrue(vulkanReport(software,true).detail.contains("Wayland presentation"))
+        assertEquals(WaylandReport("Native Wayland","Pixman · CPU","Shared memory"),waylandReport(software,true))
+        assertEquals("Xwayland",waylandReport(gpu+"fallback\nxcb\nunknown",true)?.api)
+        assertNull(waylandReport(gpu.replace("labwc","/tmp/Xvnc"),true))
+        assertFalse(vulkanReport(gpu,true).hardware)
+    }
+
+    @Test fun vulkanCompositionNeedsCompleteMatchingEvidence() {
+        val good="driver\nllvmpipe\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\nvulkan\nwayland\ndmabuf"
+        assertEquals(WaylandReport("Native Wayland","Vulkan · GPU","DMA-BUF"),waylandReport(good,true))
+        for(invalid in listOf(good.replace("dmabuf","shm"),good.replace("wayland","xcb"),
+            good.replace("IntegratedGpu","Cpu"),good.replace("RADV Xclipse","llvmpipe"),
+            good.replace("dmabuf","private text"),good.replace("xclipse","adreno"))) {
+            assertEquals("Unverified",waylandReport(invalid,true)?.compositor)
+        }
+        assertEquals("Unverified",waylandReport(good,false)?.compositor)
+    }
+
     @Test fun directFramesPreserveTheChosenPresenterAndRequireAndroid13() {
         assertTrue(useHardwareFrames(33,true,CANVAS,true))
         assertTrue(useHardwareFrames(37,true,CANVAS,true))

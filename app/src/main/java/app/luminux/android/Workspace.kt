@@ -67,6 +67,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var direct by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("hardwareFrames-"+item.folder.name,true))
     }
+    var compositor by rememberSaveable(keyName) {
+        mutableStateOf(prefs.getBoolean("vkCompositor-"+item.folder.name,false))
+    }
     var gpu by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,false)) }
     var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
@@ -78,10 +81,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("audio-"+item.folder.name,audio)
             .putBoolean("wayland-"+item.folder.name,wayland)
             .putBoolean("hardwareFrames-"+item.folder.name,direct)
+            .putBoolean("vkCompositor-"+item.folder.name,compositor)
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct))
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -122,7 +126,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         FilterChip(wayland,{wayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
                             label={Text("Wayland")})
                     }
-                    if(wayland) Text("Experimental · labwc uses shared memory and software composition. Run Install LXQt once to add Wayland. Graphics tests use Xwayland. For touch typing, open the keyboard from the toolbar.",style=MaterialTheme.typography.bodyMedium)
+                    if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
                     else if(android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     if(wayland && android.os.Build.VERSION.SDK_INT>=33) {
                         if(driver==CANVAS) {
@@ -144,6 +148,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
                     if(gpu) {
                         Text("Shares one accessible GPU device with Linux. This choice is saved for this installation.",style=MaterialTheme.typography.bodyMedium)
+                        if(wayland) {
+                            SettingSwitch("Try Vulkan compositor",compositor) { compositor=it }
+                            Text("Experimental on Xclipse. Uses Pixman if the DRM device, DMA-BUF or frame capture check fails. Adreno KGSL uses Pixman.",style=MaterialTheme.typography.bodySmall)
+                        }
                         SettingSwitch("Use Zink for OpenGL",zink){zink=it}
                         Text("If direct OpenGL fails, try OpenGL over hardware Vulkan. Software rendering stays available.",style=MaterialTheme.typography.bodyMedium)
                     }
@@ -308,7 +316,14 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
         }
     },
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-            Text(if(link?.wayland==true) "Xwayland Vulkan" else "Linux Vulkan",style=MaterialTheme.typography.titleMedium)
+            if(link?.wayland==true) {
+                Text("Wayland compositor",style=MaterialTheme.typography.titleMedium)
+                val wl=media.wayland
+                Text(wl?.compositor ?: "Checking compositor…")
+                if(wl!=null) Text("Cube connection · ${wl.api} · ${wl.buffers}",style=MaterialTheme.typography.bodyMedium)
+                HorizontalDivider()
+            }
+            Text(if(link?.wayland==true) (media.wayland?.api ?: "Linux")+" Vulkan" else "Linux Vulkan",style=MaterialTheme.typography.titleMedium)
             media.gpuPath?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {
