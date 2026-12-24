@@ -100,8 +100,10 @@ End the session before switching. Both choices use the existing Linux home direc
   launch. The session runs labwc with a headless output, native Qt Wayland
   clients and Xwayland for X11 apps. Luminux shares two image slots in a
   sealed memory region with the compositor. Android can process one image
-  while Wayland captures the other. Each request grants one write to the
-  next slot. The socket carries input, frame requests, timings and readiness
+  while Wayland captures the other. Linux requests the next capture as
+  soon as a slot is free. It waits if Android still holds both images.
+  Android releases each slot in order after reading it. The socket
+  carries input, slot releases, timings and readiness
   notifications. This path runs without Xvnc or a separate Android viewer.
   The compositor defaults to Pixman. Android can present frames through
   hardware buffers or use the bitmap viewer. The Vulkan cube tries native
@@ -128,13 +130,16 @@ An existing Alpine desktop with the Wayland packages can use the new drivers
 after updating the app and starting a fresh session.
 
 With verified Xclipse Vulkan composition, use **GPU → Compare cube pacing**
-to run two ten-second native Wayland tests in sequence. Keep the display,
-resolution and refresh settings fixed until both finish. Luminux requests
+to run three ten-second native Wayland tests in sequence. Keep the display,
+resolution and refresh settings fixed until all three finish. Luminux requests
 FIFO for the first cube and Mailbox for the second via Mesa's
-`MESA_VK_WSI_PRESENT_MODE`. The requests apply only to these clients.
+`MESA_VK_WSI_PRESENT_MODE`. The third keeps Mailbox and requests CPU-visible
+images with `MESA_VK_WSI_DEBUG=sw,noshm` between the cube and compositor.
+All three runs use the same selected Vulkan driver and the same capture
+path to Android. The requests apply only to the test clients.
 The report labels the requested modes because driver acceptance is not
-independently verified. Neither run retries on Xwayland. Compare both
-results before running the normal cube again, which replaces them.
+independently verified. No run retries on Xwayland. Copy the comparison
+before running the normal cube again, which replaces it.
 
 On Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
 test Vulkan composition. This option starts off and is saved per installation.
@@ -399,6 +404,10 @@ The report saves separate measurements for the cube, gears and any gears
 retry. They start when Linux acknowledges the running demo and end when
 Android receives its result. The FPS calculation includes stalls and idle
 time inside the test. The longest gap includes the start and end boundaries.
+**Update intervals** measures the gaps between consecutive updates within
+each test, including stalls. Compare p95 and p99 alongside average FPS.
+At a fixed 120 FPS target the late count includes intervals over 12.5 ms.
+This count is omitted if the target or resolution changes during the test.
 Phone and monitor completions count presenter replies during that time.
 The Vulkan viewer schedules delivery as soon as a hardware buffer is
 published. Each output keeps one submission in flight and sends the newest
@@ -408,8 +417,10 @@ These rates describe desktop delivery. They do not measure application FPS
 or physical scanout.
 
 Wayland averages exclude the first frame, which may have been requested
-before the test began. Setup measures the time from receiving a request in
-Linux to asking the compositor to copy. The wait for a frame includes
+before the test began. **Ready to next request** measures the time between
+a completed Linux capture and starting the next one. It includes time spent
+waiting for Android to release a slot. Setup measures the time from starting
+a capture to asking the compositor to copy. The wait for a frame includes
 waiting for damage, rendering and readback. Android transfer measures the
 work to publish the received image. Capture and transfer may overlap, so
 adding these times together can overstate the cost per frame.
@@ -435,7 +446,9 @@ On 0.7.72 at 1080p and 120 Hz, native Wayland cube delivery averaged
 64.9 updates/s, including a 13.68 ms average frame wait. Default Xwayland
 gears produced only 12 updates in 9.50 seconds. The Xwayland copy retry
 delivered 118.3 updates/s and 114.0 phone completions/s with 40 skipped
-updates. These are short demo measurements. Sustained 120 FPS on the
+updates. On 0.7.75 the same phone averaged 69.6 updates/s with FIFO
+requested and 85.6 with Mailbox requested. The longest gaps were 66.6 ms
+and 82.7 ms respectively. These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.
 
 For the new path, keep the driver, 1080p output, desktop and rate target fixed.
@@ -487,6 +500,8 @@ checks input and full updates after a resize. The tests round-trip clipboard
 text on both X11 and Wayland, exchange a file, check duplicate and invalid
 paths, exercise capture preflight and check for
 an animated Vulkan cube with the X display unset and Lavapipe selected.
+The streaming checks hold both images, verify that capture pauses, release
+them across a resize and check for missing damage during 1080p animation.
 The ARM64 pixel test checks orientation, channel
 order and stride at all desktop sizes. The runner has no phone GPU or speakers.
 These tests run on a Linux runner without
