@@ -33,6 +33,7 @@ static struct xkb_state *keys;
 static struct wl_buffer *buffer;
 static int client, memory, pending, initial=1, probe, dmabuf;
 static unsigned width,height,format,flipped;
+typedef struct zwlr_screencopy_frame_v1 Frame;
 // Request 6 appends one little-endian 64-bit mask per 32 scanlines.
 // A bit covers 32 columns. The negotiated bounds cap the payload at 272 B.
 static uint64_t tiles[34];
@@ -59,7 +60,6 @@ static void global(void *data, struct wl_registry *r,uint32_t id,const char *nam
 static void removed(void *data,struct wl_registry *r,uint32_t id) {}
 static const struct wl_registry_listener registry_events={global,removed};
 
-typedef struct zwlr_screencopy_frame_v1 Frame;
 static void configure(void *data,Frame *f,uint32_t fmt,uint32_t w,uint32_t h,uint32_t stride) {
     CHECK(w==width && h==height && stride==4*w);
     CHECK(fmt==WL_SHM_FORMAT_XRGB8888 || fmt==WL_SHM_FORMAT_ARGB8888 ||
