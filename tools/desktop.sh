@@ -8,6 +8,9 @@ refresh=${refresh:-60}
 valid_rate "$refresh" || exit 64
 case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
+# Keep Qt, the panel and PulseAudio on the installed user's paths even
+# when the calling environment supplies its own XDG directories.
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
 wayland=${wayland:-off}
 if [ "$wayland" = on ]; then
   # Keep the socket path short enough in Android's private PRoot bind.

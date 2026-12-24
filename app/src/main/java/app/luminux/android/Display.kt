@@ -196,8 +196,9 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                 socket.connect(LocalSocketAddress(file.path, LocalSocketAddress.Namespace.FILESYSTEM))
                 val output=DataOutputStream(socket.outputStream)
                 val reader:DesktopFrames=if(wayland) {
-                    check(android.os.Build.VERSION.SDK_INT>=30)
-                    WaylandFrames(socket,DataInputStream(socket.inputStream),output,size)
+                    if(android.os.Build.VERSION.SDK_INT>=30) {
+                        WaylandFrames(socket,DataInputStream(socket.inputStream),output,size)
+                    } else error("Wayland requires Android 11 or later.")
                 } else FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)
                 reader.handshake()
                 val pixels=IntArray(size.width*size.height)
