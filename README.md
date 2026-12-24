@@ -127,8 +127,10 @@ after updating the app and starting a fresh session.
 
 On Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
 test Vulkan composition. This option starts off and is saved per installation.
-Luminux requests Vulkan from labwc on the accessible DRM render node. Before
-opening a desktop it checks for a hardware Vulkan device, native Wayland
+Luminux requests Vulkan from labwc on the accessible DRM render node.
+The compositor gets a private libdrm build which resolves the selected
+render device even when the guest has no Android sysfs. This does not expose
+a new device or make Vulkan composition mandatory. Before opening a desktop it checks for a hardware Vulkan device, native Wayland
 presentation, creation of DMA-BUF buffers by the test client, and a successful
 frame capture at the selected resolution. A failed startup check falls back
 to Pixman. A running session is never restarted automatically. Adreno KGSL
@@ -144,15 +146,20 @@ stalls or a session becomes unstable, stop the session and turn off
 
 ### Wayland direct presentation
 
-On Android 13 and later choose **Android default** as the Android display driver,
-then **Start LXQt → Wayland → Direct presentation**. The switch starts on
+On Android 13 and later choose **Start LXQt → Wayland → Direct presentation**.
+This works with Android default, System Vulkan and imported drivers. The switch starts on
 and is saved per installation. **Try GPU acceleration** controls a separate
 Linux setting. The direct path works with either setting and both runtimes.
-An explicit Vulkan presenter keeps its existing rendering path.
+With Android default, the phone and monitor share hardware buffers through
+SurfaceControl. With a Vulkan presenter, the graphics service imports each
+buffer as a Vulkan image when the driver supports the format and required
+extensions. It copies the image on the GPU into each screen's swapchain. A
+driver without import support can use CPU staging from the hardware buffer.
+The service acknowledges a frame after its GPU fence signals. A timeout
+does not release a buffer that may still be in use.
 
 A worker converts the compositor's shared pixels directly into one of up to
-three Android hardware buffers. Android receives the same buffer for the phone
-and monitor through SurfaceControl. The worker waits for both outputs to release
+three Android hardware buffers. The worker waits for both outputs to release
 a buffer before reusing it. Each buffer tracks the union of changed 32×32
 tiles since its last update. New buffers, flipped frames, format changes,
 unusable damage reports and write-only buffers use a full copy. Pixman and
@@ -168,7 +175,17 @@ each run. SurfaceControl submissions count transactions carrying frames,
 including when a display attaches. This does not measure physical scanout.
 **Android transfer** summarizes the latest 120 transfers from frame notification
 to submission or bitmap update, including buffer waits. It excludes guest
-rendering, idle time and display scanout.
+rendering, idle time and display scanout. Read **Desktop updates** alongside
+the actual presenter. Interval statistics use the latest 120 active intervals,
+ignore gaps over 100 ms and flag intervals exceeding 1.5 frame periods.
+Vulkan completions measure submit-to-reply time, including the GPU wait.
+Skipped frames count intermediate updates superseded before that viewer
+could submit them. SurfaceControl tracks transaction commits. Neither metric
+identifies physical display drops. **Android pixel copy** excludes any later
+driver staging. Full end-to-end DMA-BUF presentation is still unverified.
+The capture path uses a sealed shared memory region. A temporary exported
+compositor image cannot safely be held for two asynchronous display consumers
+without an ownership and release protocol.
 
 **Android pixel copy** reports the fraction of pixels written over that same
 window compared with copying every frame in full. Move the pointer over an
@@ -179,7 +196,41 @@ copies the whole frame. Use **Show desktop FPS** to check
 the flow of guest updates. After rotating, minimizing or unplugging the
 monitor, check the desktop image and pointer alignment again.
 
+### Docking, files and clipboard
+
+To update an existing Alpine desktop, end the current session and run
+**Install LXQt** once to add wl-clipboard, xclip and xrandr. This keeps
+the installation and home directory in place.
+
+- **Start LXQt → Start on monitor connection** saves one dock default.
+  With Luminux open on Desktops, connecting a supported monitor launches
+  that desktop or resumes its active session. Native chroot asks before
+  requesting root. Auto-start doesn't bring a background app to the front.
+- **GPU → Desktop screens** routes the single Linux workspace to Phone,
+  Both or Monitor. Unplugging a monitor returns the desktop to the phone.
+  Reconnecting restores the selected route while the session is active.
+  Set each screen's preferred refresh rate independently when connected.
+- **GPU → Live resolution** switches the running Wayland output among 720p,
+  900p and 1080p. **Desktop scale** adjusts logical size separately.
+  X11 keeps its launch resolution and supports live DPI changes. Some X11
+  apps read DPI at startup. Live changes are scoped to the current session.
+- **GPU → Clipboard and files** copies text in either direction only when
+  you tap a transfer button (up to 256 KiB). Choose Android documents to
+  send to `~/Android` or browse that folder and pick an Android destination.
+  File transfers are limited to 256 MiB each. Existing filenames are preserved,
+  imports sanitize unsupported characters, and the browser lists up to 256
+  regular files with simple ASCII names.
+- Minimize a desktop to leave its foreground service running. Tap the session
+  notification to return. If notifications are off, open GPU and use
+  **Enable resume notification** or reopen the desktop from the installation.
+  Process termination and reboot end the session.
+
 ### Keyboard and displays
+
+Two-finger tap or long-press for right-click, slide two fingers to scroll,
+and pinch to send Ctrl+wheel. Enable **Capture mouse on click** to use a
+relative pointer. Esc or a screen tap releases it. Losing focus releases
+held keys. A physical typing keyboard suppresses the software keyboard.
 
 Luminux hides the on-screen keyboard and its toolbar button when Android detects
 an active physical typing keyboard, including USB and Bluetooth keyboards.
@@ -198,7 +249,7 @@ The monitor button appears when Android offers a presentation display.
 
 **GPU → Android display → Desktop FPS limit** defaults to **Auto** each session.
 Luminux asks Android for the highest refresh rate available at the current
-physical resolution of each active display. When using **Show on monitor**,
+physical resolution of each active display. When using **Both**,
 the shared stream targets the faster display. The phone and presentation
 window each request their own rate. Switching displays or choosing a
 60, 90 or 120 FPS ceiling updates the running session. The fallback is
@@ -228,7 +279,7 @@ running desktop after saving your work. Minimizing and resuming keeps its
 original driver. Existing installations retain **Android default**. Settings are
 independent even for two installations of the same distro.
 
-- **Android default** uses the original Android Canvas viewer.
+- **Android default** uses SurfaceControl on supported Wayland sessions and Canvas otherwise.
 - **System Vulkan** presents frames through the phone's built-in Vulkan driver.
 - **Import ZIP** adds an ARM64 Android driver package to app-private storage.
   Supported packages include Adreno Turnip and Samsung Xclipse RADV. Choose the
@@ -335,7 +386,20 @@ under native chroot with shared process IDs, Android API 37, 1920×1080 and
 Xclipse renderD128. The guest reported RADV hardware Vulkan and software GLX.
 On 0.7.49 the same setup reported verified hardware OpenGL through Zink,
 motion during the gears test, a completed Vulkan test and working audio.
-Physical Adreno and high-refresh delivery remain unverified.
+On 0.7.68 the same setup confirmed native Wayland Vulkan and Xwayland
+OpenGL with a moving cube and gears. The compositor fell back to Pixman.
+Custom Vulkan presentation still used full-frame bitmaps at that point.
+The reported 120 Hz display and 120 FPS target do not establish a sustained
+120 FPS desktop. Physical Adreno and high-refresh delivery remain unverified.
+
+For the new path, keep the driver, 1080p output, desktop and rate target fixed.
+Compare a moving window and both demos with direct presentation off and on.
+For each run, copy the results just after the demo finishes. Check for an
+actual Vulkan compositor separately from Vulkan hardware buffer import.
+At 120 Hz the frame budget is 8.33 ms, at 60 Hz it is 16.67 ms. Check the
+update intervals and skipped submissions alongside transfer time. Repeat on
+a dock, switch outputs and resolutions, then disconnect the monitor during
+an animation. Check for stale frames, misplaced clicks or a second session.
 
 ### Custom images and storage
 
@@ -372,7 +436,10 @@ Vulkan driver selection, the cube command and shutdown. It also simulates
 a kernel without PID namespaces and checks that a detached child stops while
 an unrelated process under the same UID survives. The Wayland checks capture the LXQt wallpaper,
 panel and terminal in PRoot and shared-PID chroot, type into the terminal and
-request a live mode change. They also exercise capture preflight and check for
+change scale and step through 720p, 900p, 1080p and back to 720p. Each change
+checks input and full updates after a resize. The tests round-trip clipboard
+text on both X11 and Wayland, exchange a file, check duplicate and invalid
+paths, exercise capture preflight and check for
 an animated Vulkan cube with the X display unset and Lavapipe selected.
 The ARM64 pixel test checks orientation, channel
 order and stride at all desktop sizes. The runner has no phone GPU or speakers.

@@ -138,3 +138,15 @@ See [the catalog](app/src/main/java/app/luminux/android/Rootfs.kt) and
 Update pins only after checking upstream provenance and exercising the archive
 through both runtimes. Never fetch a mutable checksum from the download server
 as a substitute for the digest pinned in the signed APK.
+
+### Session display and transfer tools
+
+The Alpine compositor helper build in `ci/wayland.sh` also builds a private
+libdrm.so.2 from [libdrm 2.4.133](https://dri.freedesktop.org/libdrm/libdrm-2.4.133.tar.xz)
+with SHA-256 fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5.
+The source archive and build script are in Alpine-Xvnc-sources. Retain
+`assets/guest/Compositor-DRM.txt` with the library. The render-node changes
+match the private RADV build and verify a reopened device against its file
+descriptor. The package does not replace libdrm on the installed system.
+The guest installs wl-clipboard, xclip and xrandr through the same Alpine
+package repositories as LXQt. They are not bundled in the APK.
