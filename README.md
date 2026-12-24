@@ -109,6 +109,24 @@ Android's Back gesture dismisses the keyboard. The desktop fits above it.
 Linux owns the selection and cursor. Suggestions and fullscreen text editing
 are disabled and some input methods or complex scripts may have limitations.
 The monitor button appears when Android offers a presentation display.
+
+**GPU → Android display → Desktop FPS limit** defaults to **Auto** each session.
+Luminux asks Android for the highest refresh rate available at the current
+physical resolution of each active display. When using **Show on monitor**,
+the shared stream targets the faster display. The phone and presentation
+window each request their own rate. Switching displays or choosing a
+60, 90 or 120 FPS ceiling updates the running session. The fallback is
+60 FPS if Android supplies no valid rate. Window preferences are restored
+when the desktop closes. Android can reduce the active refresh rate.
+
+The bundled Xvnc advertises a virtual mode based on the launch rate. Live
+changes adjust the Xvnc update timer without resizing the guest. Software
+that reads the virtual mode may still use the launch rate. The stock Xvnc
+fallback can report 60 Hz in RandR. Session details report the Android
+rates, stream target and Xvnc setting separately. **Show desktop FPS** measures
+delivered updates. Large redraws, battery saver, thermals and bandwidth
+can lower throughput. The 16∶9 guest resolution stays independent of refresh.
+
 Use **Log** for startup output. Stopping a native desktop or terminating the app releases
 the session lock. With private process IDs the kernel ends the namespace.
 With shared process IDs an unprivileged supervisor adopts orphaned descendants
@@ -215,8 +233,8 @@ In **GPU**, scroll to **Linux OpenGL** and tap **Show OpenGL gears** for
 a ten-second test on the selected GLX renderer. Run one graphics demo at a
 time. The overlay shows desktop updates received on Android and the mean
 interval between them over the latest second. Cursor-only updates are excluded.
-Incremental display requests are spaced at least 32 ms apart, so this measures
-desktop delivery, not application rendering speed. Use **Show desktop FPS**
+The client budgets decoding and bitmap updates within each frame interval.
+It measures desktop delivery independently of application rendering speed. Use **Show desktop FPS**
 to keep the overlay visible outside tests for the current session.
 
 To share results, open **GPU** and tap **Copy test results** beside the title.
@@ -228,7 +246,9 @@ all three renderer results and audio test result. Check the phone and dock
 separately. On 0.7.47, a Galaxy S25 FE user confirmed a visible cube and audible sound
 under native chroot with shared process IDs, Android API 37, 1920×1080 and
 Xclipse renderD128. The guest reported RADV hardware Vulkan and software GLX.
-Zink hardware rendering and physical Adreno results remain unverified.
+On 0.7.49 the same setup reported verified hardware OpenGL through Zink,
+motion during the gears test, a completed Vulkan test and working audio.
+Physical Adreno and high-refresh delivery remain unverified.
 
 ### Custom images and storage
 

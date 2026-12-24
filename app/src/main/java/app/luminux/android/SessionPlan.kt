@@ -29,7 +29,8 @@ data class DesktopSize(val width:Int,val height:Int) {
 }
 
 data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.standard,
-                         val audio:Boolean=true,val gpu:Boolean=false,val zink:Boolean=true)
+                         val audio:Boolean=true,val gpu:Boolean=false,val zink:Boolean=true,
+                         val refresh:Int=60)
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -88,7 +89,7 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
                    val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
-                   val downloads:AlpineMirror?=null,val gpuPath:String?=null)
+                   val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -153,6 +154,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val shell=task==Task.SHELL
     val desktop=task==Task.DESKTOP
     val audio=desktop && options?.audio!=false
+    val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val gpu=desktop && options?.gpu==true
     val family=if(gpu) hardwareFamily(rendererName()) else null
     val node=guestDevice(gpu,family,::openable)
@@ -186,7 +188,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
         Task.DESKTOP -> {
             check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            "geometry=${resolution.geometry}\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            "geometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -227,7 +229,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -255,5 +257,5 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh)
 }

@@ -47,6 +47,7 @@ private fun SettingSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit)
 @Composable
 fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val context=LocalContext.current
+    val launchView=LocalView.current
     val session=Sessions.live[item.folder]
     if(session!=null) EndSessionDialog(session)
     val alpine=item.digest==images.first().sha
@@ -70,7 +71,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("audio-"+item.folder.name,audio)
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply()
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink))
+        val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -112,6 +114,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                     }
                     Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
+                    Text("Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
                     Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
@@ -223,6 +226,7 @@ private fun ExternalScreen(link:DesktopLink,controls:Boolean) {
     if(mirror) {
         val panel=remember(ctx,screen){Presentation(ctx,screen)}
         val view=remember(panel){GuestScreen(panel.context,link,true)}
+        panel.window?.let { DesktopRefresh(it,view,link,true) }
         LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.refresh() } }
         LaunchedEffect(view,link) { snapshotFlow { link.motion }.collect { view.invalidate() } }
         DisposableEffect(panel) {
@@ -269,7 +273,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             if(link!=null) IconButton({
                 val copied=runCatching {
                     val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                    val clip=android.content.ClipData.newPlainText("Luminux tests",media.testSummary(link.size,version))
+                    val clip=android.content.ClipData.newPlainText("Luminux tests",media.testSummary(link.size,version)+"\n"+link.rateSummary())
                     context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
                 }.isSuccess
                 if(!copied || android.os.Build.VERSION.SDK_INT<33) {
@@ -310,6 +314,17 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             Text("Android display",style=MaterialTheme.typography.titleMedium)
             Text(link?.presentation ?: "Waiting for display…")
             if(link!=null) {
+                Text(link.rateSummary(),style=MaterialTheme.typography.bodyMedium)
+                Text("Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
+                val maximum=streamTarget(link.mainRates,link.externalRates,0)
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    for(fps in listOf(0,60,90,120)) {
+                        FilterChip(selected=link.fpsLimit==fps,onClick={link.fpsLimit=fps},
+                            enabled=fps<=maximum,label={Text(if(fps==0) "Auto" else "$fps")})
+                    }
+                }
+                Text("Auto uses the fastest active display. Android can reduce refresh to save power.",
+                    style=MaterialTheme.typography.bodySmall)
                 SettingSwitch("Show desktop FPS",link.showRate){link.showRate=it}
                 Text("Shows desktop updates and average time between them. Appears automatically during tests.",style=MaterialTheme.typography.bodySmall)
             }
@@ -389,6 +404,9 @@ fun Workspace(console:Console) {
     var details by remember { mutableStateOf(false) }
     val link=console.desktop
     val ended=console.exit!=null
+    if(!ended && link!=null && console.showDesktop) {
+        LocalActivity.current?.window?.let { DesktopRefresh(it,LocalView.current,link,false) }
+    }
     fun leave() {
         if(ended) Sessions.live.remove(console.item.folder)
         Sessions.visible=null

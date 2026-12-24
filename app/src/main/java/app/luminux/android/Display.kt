@@ -10,6 +10,9 @@ import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.conflate
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.io.*
 import kotlin.math.abs
 
@@ -48,8 +51,18 @@ internal class FrameReader(private val input:DataInputStream,private val output:
             (size.width shr 8).toByte(),size.width.toByte(),(size.height shr 8).toByte(),size.height.toByte()))
     }
     private val bytes=ByteArray(size.width*size.height*4)
+    private val words=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+    var left=0
+        private set
+    var top=0
+        private set
+    var right=0
+        private set
+    var bottom=0
+        private set
     fun receive(pixels:IntArray):Boolean {
         pixelUpdate=false
+        left=size.width;top=size.height;right=0;bottom=0
         when(input.readUnsignedByte()) {
             2 -> return false
             0 -> input.readUnsignedByte()
@@ -77,26 +90,26 @@ internal class FrameReader(private val input:DataInputStream,private val output:
             }
             require(encoding==0 && w+x<=size.width && h+y<=size.height && w*h<=remaining)
             remaining-=w*h
-            if(w>0 && h>0) { hasFrame=true; pixelUpdate=true }
+            if(w==0 || h==0) return@repeat
+            hasFrame=true
+            pixelUpdate=true
+            left=minOf(left,x);top=minOf(top,y)
+            right=maxOf(right,x+w);bottom=maxOf(bottom,y+h)
             input.readFully(bytes,0,w*h*4)
-            var p=0
+            words.rewind()
             repeat(h) { row ->
-                var dest=(row+y)*size.width+x
-                repeat(w) {
-                    pixels[dest++]=0xff000000.toInt() or ((bytes[p+2].toInt() and 255) shl 16) or
-                        ((bytes[p+1].toInt() and 255) shl 8) or (bytes[p].toInt() and 255)
-                    p+=4
-                }
+                val start=(row+y)*size.width+x
+                words.get(pixels,start,w)
+                for(i in start until start+w) pixels[i]=pixels[i] or 0xff000000.toInt()
             }
         }
         return true
     }
 }
 
-// The display requests incremental updates at most once every 32 ms.
 // Measure delivery to the phone, including transfer and main thread delay.
 internal class DesktopRate {
-    private val times=LongArray(64)
+    private val times=LongArray(512)
     private var next=0
     private var count=0
 
@@ -124,7 +137,33 @@ internal class DesktopRate {
     }
 }
 
-class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=CANVAS) {
+class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=CANVAS,
+                  private val launchRate:Int=60) {
+    internal var mainRates by mutableStateOf<OutputRates?>(null)
+    internal var externalRates by mutableStateOf<OutputRates?>(null)
+    internal var fpsLimit by mutableIntStateOf(0)
+    internal var serverRate by mutableIntStateOf(launchRate)
+        private set
+    internal var rateError by mutableStateOf(false)
+        private set
+    internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit)
+    internal fun rateSummary()=listOfNotNull(
+        mainRates?.describe("Main",fpsLimit),externalRates?.describe("Monitor",fpsLimit),
+        "Desktop target · $targetRate FPS · "+if(rateError) "Xvnc change unconfirmed" else "Xvnc $serverRate FPS"
+    ).joinToString("\n")
+
+    private suspend fun followDisplays() {
+        val control=MediaRequests(checkNotNull(file.parentFile))
+        snapshotFlow {
+            if(mainRates==null && externalRates==null) null else targetRate
+        }.conflate().collect { target ->
+            if(target==null || (target==serverRate && !rateError)) return@collect
+            val result=control.refresh(target)
+            rateError=result!=MediaResult.COMPLETE
+            if(!rateError) serverRate=target
+        }
+    }
+
     var presentation by mutableStateOf(if(driver==CANVAS) "Android default" else "Waiting for display…")
     var monitor by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -161,29 +200,40 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                     try { for(event in events) synchronized(output) { output.write(event) } }
                     catch (_:IOException) { socket.close() }
                 }
+                launch { followDisplays() }
+                val clock=RequestClock()
                 reader.request(false)
                 while(isActive) {
                     if(!reader.receive(pixels)) continue
-                    demoMotion?.observe(pixels,size.width)
+                    if(reader.pixelUpdate) demoMotion?.observe(pixels,size.width)
                     withContext(Dispatchers.Main) {
                         if(cursor!==reader.cursor) {
                             cursor=reader.cursor
                             cursorImage=cursor?.let { Bitmap.createBitmap(it.pixels,it.width,it.height,Bitmap.Config.ARGB_8888) }
                         }
-                        if(!reader.hasFrame) return@withContext
+                        if(!reader.pixelUpdate) {
+                            if(reader.hasFrame) revision++
+                            return@withContext
+                        }
                         val b=frame ?: Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
-                        b.setPixels(pixels,0,size.width,0,0,size.width,size.height)
+                        val x=reader.left
+                        val y=reader.top
+                        b.setPixels(pixels,y*size.width+x,size.width,x,y,reader.right-x,reader.bottom-y)
                         frame=b
-                        if(reader.pixelUpdate) rate.record(System.nanoTime())
+                        rate.record(System.nanoTime())
                         revision++
                     }
-                    delay(32)
+                    // Xvnc also paces Present. Charge decoding and the bitmap
+                    // update against the frame period instead of sleeping after it.
+                    val wait=clock.waitMillis(System.nanoTime(),targetRate)
+                    if(wait>0) delay(wait)
                     reader.request(true)
                 }
             } catch(e:Exception) {
                 message="Display disconnected. Open the session log for details."
                 frame=null
             } finally {
+                coroutineContext.cancelChildren()
                 events.close()
                 runCatching { socket.close() }
             }
@@ -235,6 +285,14 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     }
     private var lastCursor:GuestCursor?=null
     fun refresh() {
+        if(android.os.Build.VERSION.SDK_INT>=35) {
+            val rates=if(mirror) link.externalRates else link.mainRates
+            val hz=rates?.request(link.fpsLimit)
+            if(hz!=null && requestedFrameRate!=hz) {
+                requestedFrameRate=hz
+                getChildAt(0)?.requestedFrameRate=hz
+            }
+        }
         submit?.invoke()
         if(!presenting || lastCursor!==link.cursor) invalidate()
         lastCursor=link.cursor

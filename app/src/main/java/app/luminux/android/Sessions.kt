@@ -88,7 +88,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     val mode=cmd.mode
     val driver=savedDriver(app,item)
     internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu,cmd.gpuPath) }
-    val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver) }
+    val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver,cmd.refresh) }
     var showDesktop by mutableStateOf(desktop!=null)
     var confirmEnd by mutableStateOf(false)
     var ending by mutableStateOf(false)

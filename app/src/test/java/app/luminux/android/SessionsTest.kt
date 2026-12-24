@@ -117,6 +117,60 @@ class SessionsTest {
         assertTrue(vulkanReport(fallback,true).hardware)
     }
 
+    @Test fun autoRefreshTracksResolutionAndSimultaneousOutputs() {
+        val mode=OutputMode(1080,2340,60f)
+        val main=outputRates(mode,listOf(mode.copy(hz=90f),mode.copy(hz=119.88f),
+            mode.copy(width=720,hz=144f),mode.copy(hz=Float.NaN)),60f)
+        assertEquals(119.88f,main.request(0),.001f)
+        assertEquals(90f,main.request(90),.001f)
+        assertEquals(120,streamTarget(main,null,0))
+        val dock=outputRates(OutputMode(1920,1080,144f),emptyList(),144f)
+        assertEquals(144,streamTarget(main,dock,0))
+        assertEquals(90,streamTarget(main,dock,90))
+        assertEquals(120,streamTarget(main,dock,120))
+        assertEquals(144,streamTarget(null,dock,0))
+        assertEquals(120,streamTarget(main,null,0))
+        assertEquals(60,streamTarget(null,null,0))
+        val tv=outputRates(mode,emptyList(),60f)
+        assertEquals(60,streamTarget(tv,null,120))
+        assertEquals(60f,tv.request(90),0f)
+        assertEquals(120,streamTarget(main,tv,0))
+    }
+
+    @Test fun deadlinesIncludeWorkAndRecoverFromStallsAndRateChanges() {
+        for(hz in listOf(60,90,120,144,240)) {
+            val clock=RequestClock()
+            var now=0L
+            assertEquals(0L,clock.waitMillis(now,hz))
+            repeat(hz) {
+                now+=2_000_000L
+                now+=clock.waitMillis(now,hz)*1_000_000L
+            }
+            assertTrue("drift at $hz Hz: $now",now in 999_000_000L..1_000_000_000L)
+            assertEquals(0L,clock.waitMillis(3_000_000_000L,hz))
+            assertTrue(clock.waitMillis(3_001_000_000L,hz)>0)
+            assertEquals(0L,clock.waitMillis(3_002_000_000L,75))
+        }
+    }
+
+    @Test fun liveRateChangeChecksTheGuestResponse() {
+        kotlinx.coroutines.runBlocking {
+            val requests=MediaRequests(temp.root)
+            val ack=File(temp.root,"test-refresh-120-1.done")
+            val guest=kotlin.concurrent.thread {
+                val request=File(temp.root,"test-refresh-120-1.request")
+                for(i in 1..100) {
+                    if(request.renameTo(ack)) break
+                    Thread.sleep(10)
+                }
+            }
+            assertEquals(MediaResult.COMPLETE,requests.refresh(120))
+            guest.join()
+            assertFalse(ack.exists())
+            assertTrue(runCatching { requests.refresh(0) }.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
     @Test fun desktopRateCountsIntervalsAndResetsOnIdle() {
         val meter=DesktopRate()
         assertEquals("Waiting for frames",meter.label(0))
@@ -311,6 +365,7 @@ class SessionsTest {
         val pixels=intArrayOf(123)
         reader.receive(pixels)
         assertFalse(reader.pixelUpdate)
+        assertEquals(0,reader.right)
         assertFalse(reader.cursor!!.text)
         reader.receive(pixels)
         assertTrue(reader.cursor!!.text)
@@ -369,6 +424,7 @@ class SessionsTest {
         val pixels=IntArray(1280*720)
         assertTrue(reader.receive(pixels))
         assertEquals(0xff030201.toInt(),pixels[1290])
+        assertEquals(listOf(10,1,11,2),listOf(reader.left,reader.top,reader.right,reader.bottom))
         assertThrows(IllegalArgumentException::class.java){reader.receive(pixels)}
     }
 }

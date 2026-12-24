@@ -15,8 +15,16 @@ internal enum class MediaResult { COMPLETE, FAILED, NO_REPLY, TIMEOUT, UNWRITABL
 internal class MediaRequests(private val dir:File) {
     private val sequence=AtomicLong()
 
-    suspend fun submit(action:MediaAction,timeoutMs:Long=16000,onStarted:()->Unit):MediaResult {
-        val name="test-${action.token}-${sequence.incrementAndGet()}"
+    suspend fun refresh(rate:Int):MediaResult {
+        require(rate in 1..500)
+        return submitToken("refresh-$rate",8000) {}
+    }
+
+    suspend fun submit(action:MediaAction,timeoutMs:Long=16000,onStarted:()->Unit):MediaResult=
+        submitToken(action.token,timeoutMs,onStarted)
+
+    private suspend fun submitToken(token:String,timeoutMs:Long,onStarted:()->Unit):MediaResult {
+        val name="test-$token-${sequence.incrementAndGet()}"
         fun path(state:String)=File(dir,"$name.$state").toPath()
         fun seen(state:String)=Files.isRegularFile(path(state),NOFOLLOW_LINKS)
         var started=false
