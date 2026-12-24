@@ -159,6 +159,21 @@ jobs:
           trap - EXIT
           wait "$desktop" || true
           ! pgrep -a -x Xvnc || exit 1
+      - name: Verify Wayland in PRoot
+        run: |
+          set -euo pipefail
+          mkdir -m700 /tmp/wl
+          install -m700 guest/luminux-wl /tmp/wl/
+          install -m400 guest/luminux-stack.so /tmp/wl/
+          { echo wayland=on; cat tools/desktop.sh; } >/tmp/wl/desktop.sh
+          export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
+          proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts -i 1000:1000 -b /tmp/wl:/tmp /bin/sh /tmp/desktop.sh &
+          desktop=$!
+          trap 'kill -QUIT "$desktop" || true; cp /tmp/wl/wayland*.png . || true' EXIT
+          python3 tools/check-wayland.py /tmp/wl
+          ! pgrep -x Xvnc
+          kill -QUIT "$desktop"
+          wait "$desktop" || true
       - name: Run LXQt in a private native chroot after dropping privileges
         run: |
           set -euo pipefail
@@ -189,4 +204,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-desktop
-          path: desktop-*.png
+          path: |
+            desktop-*.png
+            wayland*.png

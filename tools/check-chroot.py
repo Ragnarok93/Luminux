@@ -110,3 +110,28 @@ assert subprocess.run(["pgrep","-x","Xvnc|lxqt-panel|qterminal|pcmanfm-qt"]).ret
 assert not os.path.ismount(root/"dev") and not os.path.ismount(root/"proc")
 assert (root/"etc/passwd").read_bytes()==original
 print("Chroot app-lock release stopped the desktop and removed private mounts")
+
+if shared:
+    # Launch a fresh Wayland session through the same private mount helper.
+    token=str(uuid.uuid4())
+    wl=tmp.with_name("display-"+token)
+    wl.mkdir(mode=0o700)
+    (wl/"passwd").write_bytes(original.replace(b"luminux:x:1000:1000:",b"luminux:x:11001:11001:"))
+    (wl/"desktop.sh").write_bytes(b"wayland=on\n"+Path("tools/desktop.sh").read_bytes())
+    for name in ["luminux-stack.so","luminux-wl"]:
+        (wl/name).write_bytes(Path("guest",name).read_bytes())
+        (wl/name).chmod(0o700)
+    subprocess.run(["sudo","cp","tools/check-wayland.py","/tmp/check-wayland.py"],check=True)
+    with open(wl/"lease","wb") as guard:
+        subprocess.run(["sudo","chown","-R","11001:11001",wl],check=True)
+        fcntl.lockf(guard,fcntl.LOCK_EX,1)
+        job=subprocess.Popen(["sudo",helper,"desktop",root,token])
+        try:
+            subprocess.run(["sudo","-u","#11001","-g","#11001","python3","/tmp/check-wayland.py",wl],check=True)
+            assert subprocess.run(["pgrep","-x","Xvnc"]).returncode==1
+        finally:
+            subprocess.run(["sudo","cp",wl/"wayland-after.png","wayland-chroot.png"])
+            guard.close()
+            job.wait(timeout=15)
+    assert subprocess.run(["pgrep","-x","labwc|luminux-wl|qterminal|lxqt-panel"]).returncode==1
+    print("Verified Wayland teardown under shared-PID chroot")

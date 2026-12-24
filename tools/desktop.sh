@@ -8,7 +8,21 @@ refresh=${refresh:-60}
 valid_rate "$refresh" || exit 64
 case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
-export DISPLAY=:81 XAUTHORITY=/tmp/auth
+wayland=${wayland:-off}
+if [ "$wayland" = on ]; then
+  # Keep the socket path short enough in Android's private PRoot bind.
+  export XDG_RUNTIME_DIR=/tmp/w
+  if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/labwc
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt
+    export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman
+    export WLR_LIBINPUT_NO_DEVICES=1
+    echo "Starting labwc with a private headless Wayland output"
+    exec dbus-run-session -- labwc -C /tmp/labwc -S "/bin/sh /tmp/desktop.sh"
+  fi
+else
+  export DISPLAY=:81 XAUTHORITY=/tmp/auth
+fi
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 umask 077
@@ -31,7 +45,7 @@ write_authority() (
   [ "$(wc -c < "$tmp")" -eq "$((46+length))" ] || exit 1
   mv "$tmp" "$XAUTHORITY"
 )
-if ! write_authority; then
+if [ "$wayland" != on ] && ! write_authority; then
   echo "Could not create private X11 credentials. Stop this session and retry." >&2
   exit 1
 fi
@@ -99,7 +113,26 @@ probe_gl() {
   fi
 }
 trap 'stop_server' EXIT
-if [ -n "$node" ]; then
+if [ "$wayland" = on ]; then
+  xserver=labwc
+  wl_output=$(wlr-randr | awk '/^HEADLESS-/ {print $1; exit}')
+  [ -n "$wl_output" ] || { echo "No Wayland output"; exit 1; }
+  wlr-randr --output "$wl_output" --custom-mode "${geometry}@${refresh}Hz"
+  echo "Wayland output $wl_output $geometry at $refresh Hz"
+  /tmp/luminux-wl "$geometry" &
+  server=$!
+  for tick in $(seq 1 60); do
+    if [ -S /tmp/screen ]; then break; fi
+    kill -0 "$server" 2>/dev/null || { echo "Wayland bridge stopped"; exit 1; }
+    sleep .2
+  done
+  [ -S /tmp/screen ] || exit 1
+  # The packaged Vulkan ICDs use XCB WSI. Test them against Xwayland
+  # only. The compositor and Qt desktop use native Wayland.
+  export LIBGL_ALWAYS_SOFTWARE=1
+  reason=driver
+  probe_gl
+elif [ -n "$node" ]; then
   reason=driver
   if start_server -rendernode "$node"; then
     probe_gl
@@ -115,7 +148,7 @@ if [ -n "$node" ]; then
     node=
   fi
 fi
-if [ -z "$node" ]; then
+if [ "$wayland" != on ] && [ -z "$node" ]; then
   export LIBGL_ALWAYS_SOFTWARE=1
   if [ "$xserver" = /tmp/Xvnc ]; then
     if ! start_server -rendernode ""; then
@@ -269,7 +302,13 @@ test_request() (
     /tmp/test-refresh-*)
       rate=${base%-*}
       rate=${rate##*-}
-      if valid_rate "$rate" && timeout -k 1 2 vncconfig -set "FrameRate=$rate" &&
+      if [ "$wayland" = on ]; then
+        if valid_rate "$rate" && timeout -k 1 3 wlr-randr --output "$wl_output" --custom-mode "${geometry}@${rate}Hz"; then
+          mv "$base.busy" "$base.done"
+        else
+          mv "$base.busy" "$base.failed"
+        fi
+      elif valid_rate "$rate" && timeout -k 1 2 vncconfig -set "FrameRate=$rate" &&
           [ "$(timeout -k 1 2 vncconfig -get FrameRate)" = "$rate" ]; then
         mv "$base.busy" "$base.done"
       else
@@ -346,6 +385,17 @@ for action in shutdown logout leave; do
       "/usr/share/applications/$entry" > "/tmp/luminux-share/applications/$entry"
   fi
 done
+if [ "$wayland" = on ]; then
+  export XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland
+  export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland,x11
+  unset QT_X11_NO_MITSHM
+  pcmanfm-qt --desktop --profile=lxqt &
+  lxqt-panel &
+  sleep 1
+  qterminal &
+  wait "$server"
+  exit $?
+fi
 dbus-run-session -- /bin/sh -ec '
   openbox &
   pcmanfm-qt --desktop --profile=lxqt &
