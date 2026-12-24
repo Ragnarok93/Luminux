@@ -167,7 +167,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal var rateError by mutableStateOf(false)
         private set
     internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit,phoneHz,monitorHz)
-    internal val transport get()=if(wayland) "Wayland · labwc · Shared memory" else "X11 · Xvnc"
+    internal val transport get()=if(wayland) "Wayland · labwc · Shared memory · Pipelined" else "X11 · Xvnc"
     internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
         if(wayland && (driver==CANVAS || includeSelection)) when(driver) {
@@ -280,21 +280,19 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                 }
                 launch { followDisplays() }
                 val clock=RequestClock()
-                val captures=CaptureSchedule()
                 reader.request(false)
                 while(isActive) {
                     var startNs=0L
                     var setupUs=0
                     var captureUs=0
+                    var rearmUs=0
                     var directFrame=false
                     var copied=size.width*size.height
                     if(android.os.Build.VERSION.SDK_INT>=30 && reader is WaylandFrames) {
                         reader.awaitFrame()
-                        // The bridge cannot write this slot again until we
-                        // finish consuming it and request a third frame.
-                        if(captures.requestOnArrival(System.nanoTime(),targetRate)) reader.request(true)
                         setupUs=reader.setupUs
                         captureUs=reader.captureUs
+                        rearmUs=reader.rearmUs
                         if(reader.size!=size) {
                             val old=presenter
                             presenter=null
@@ -356,10 +354,10 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     val now=System.nanoTime()
                     val transferNs=if(wayland) now-startNs else 0L
                     if(wayland) transfer.record(transferNs,copied)
-                    if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,captureUs,wayland)
-                    // Xvnc uses the original single-buffer request clock.
-                    val wait=if(wayland) captures.remainingMillis(now) ?: continue
-                             else clock.waitMillis(now,targetRate)
+                    if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,captureUs,wayland,rearmUs)
+                    // The compositor can already fill the other slot. Pace
+                    // releases so the server cannot outrun the selected cap.
+                    val wait=clock.waitMillis(now,targetRate)
                     if(wait>0) delay(wait)
                     reader.request(true)
                 }

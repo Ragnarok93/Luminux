@@ -70,7 +70,7 @@ class GearsRetryTest {
         }
     }
 
-    @Test fun successfulCopyRunsOnlyOnceAndTwoNativeModesKeepSeparateResults() {
+    @Test fun successfulCopyRunsOnlyOnceAndNativeModesKeepSeparateResults() {
         val dir=temp.root
         val link=DesktopLink(File(dir,"screen"),Resolution.HD.standard,wayland=true)
         link.frame=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888)
@@ -99,13 +99,14 @@ class GearsRetryTest {
                     media.playDemo(link,MediaAction.CUBE,compare=true)
                     runDemo("vulkan-fifo-2")
                     runDemo("vulkan-mailbox-3")
+                    runDemo("vulkan-mailbox-copy-4")
                     while(!media.demoReady) delay(10)
                 }
             }
             val text=media.testSummary(link.size,"test")
             assertTrue(text,text.contains("Gears · Xwayland copy · OpenGL test finished"))
             assertFalse(text.contains("retry"))
-            for(mode in listOf("FIFO","Mailbox")) {
+            for(mode in listOf("FIFO","Mailbox","Mailbox with shared memory")) {
                 assertTrue(text,text.contains("$mode requested · Native Wayland finished"))
             }
             assertFalse(dir.listFiles()!!.any { it.name.startsWith("test-") })

@@ -289,7 +289,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                         cubeComparison=rows.joinToString("\n")
                         if(!link.ready || outcome.result !in listOf(MediaResult.COMPLETE,MediaResult.FAILED)) break
                     }
-                    status(if(rows.size==2) "Cube pacing results" else "Cube comparison interrupted")
+                    status(if(rows.size==CubeMode.entries.size) "Cube pacing results" else "Cube comparison interrupted")
                     return@launch
                 }
                 val preferCopy=gears && gearsCopyAvailable

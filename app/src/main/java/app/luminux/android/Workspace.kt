@@ -310,7 +310,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     },enabled=link.ready && media.cubeReady && media.demoReady) {
                         Text("Compare cube pacing")
                     }
-                    Text("Runs the native cube twice for 10 seconds each, requesting FIFO then Mailbox. Other apps keep their settings.",
+                    Text("Runs three 10-second tests. The cube requests FIFO, Mailbox, then Mailbox with shared memory. Other apps keep their settings.",
                         style=MaterialTheme.typography.bodySmall)
                     media.cubeComparison?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
                 }

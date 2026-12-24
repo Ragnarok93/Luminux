@@ -127,8 +127,12 @@ if [ -e /tmp/test-vulkan-fifo-6.busy ]; then
     test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = fifo || exit 43
 elif [ -e /tmp/test-vulkan-mailbox-7.busy ]; then
     test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = mailbox || exit 44
+elif [ -e /tmp/test-vulkan-mailbox-copy-8.busy ]; then
+    test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = mailbox || exit 46
+    test "${MESA_VK_WSI_DEBUG:-}" = sw,noshm || exit 47
 else
     test -z "${MESA_VK_WSI_PRESENT_MODE:-}" || exit 45
+    test "${MESA_VK_WSI_DEBUG:-}" != sw,noshm || exit 48
 fi
 if [ "$2" = wayland ]; then
     test -z "${DISPLAY:-}"
@@ -159,7 +163,7 @@ exec /usr/bin/vkcube "$@"
             subprocess.run(["sudo","cp",wl/"wayland-cube.png","wayland-chroot-cube.png"])
             subprocess.run(["sudo","cp",wl/"wayland-gears.png","wayland-chroot-gears.png"])
             subprocess.run(["sudo","cp",wl/"wayland-retry.png","wayland-retry.png"])
-            for mode in ("fifo","mailbox"):
+            for mode in ("fifo","mailbox","mailbox-copy"):
                 subprocess.run(["sudo","cp",wl/f"wayland-{mode}.png",f"wayland-{mode}.png"])
             guard.close()
             job.wait(timeout=15)

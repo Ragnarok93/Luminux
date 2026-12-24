@@ -266,7 +266,7 @@ print("Verified Wayland text clipboard, persistent file exchange and invalid pat
 assert demo.with_suffix(".wayland-ok").exists()
 assert not demo.with_suffix(".xcb-ok").exists()
 if report[5]=="shared":
-    for number,mode in enumerate(("fifo","mailbox"),6):
+    for number,mode in enumerate(("fifo","mailbox","mailbox-copy"),6):
         test=tmp/f"test-vulkan-{mode}-{number}"
         test.with_suffix(".request").touch()
         for _ in range(70):
@@ -372,3 +372,87 @@ for request in (7,6,3):
         masks=struct.unpack("<"+"Q"*rows,packet_bytes(8*rows))
         assert any(masks) and max(masks)<=full
     assert pixels[slot_bytes:]==before[slot_bytes:]
+
+# The phone starts two credits, then returns a slot only after consumption.
+# Exercise the same connection after legacy requests to catch stale state.
+import select
+def read_stream(slot,mode):
+    tag,idx,which,setup,wait,rearm=struct.unpack("<BBBIII",packet_bytes(15))
+    assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
+    assert setup+wait>0 and max(setup,wait,rearm)<2**31
+    width,height=modes[mode]
+    n=(height+31)//32
+    masks=struct.unpack("<"+"Q"*n,packet_bytes(n*8))
+    assert any(masks) and max(masks)<(1<<(width//32))
+    data=pixels[slot*slot_bytes:slot*slot_bytes+width*height*4]
+    return data,rearm,masks
+def move_pointer(x):
+    s.sendall(struct.pack(">BBHH",5,0,x,90))
+
+s.sendall(b"\x09")
+a,initial_delay,initial_damage=read_stream(0,0)
+assert initial_delay==0 and min(initial_damage)==full
+move_pointer(720)
+b,delay_us,_=read_stream(1,0)
+assert pixels[:len(a)]==a
+# Both writes have completed. Further damage must leave both images alone.
+move_pointer(940)
+assert not select.select([s],[],[],.2)[0]
+assert pixels[:len(a)]==a and pixels[slot_bytes:slot_bytes+len(b)]==b
+s.sendall(b"\x0a")
+move_pointer(1100)
+c,blocked_us,_=read_stream(0,0)
+assert blocked_us>=150000 and pixels[slot_bytes:slot_bytes+len(b)]==b
+assert a!=c
+# A resize invalidates wl_buffers but cannot release either held slot.
+change_output("mode-1080",61)
+s.sendall(b"\x0b")
+move_pointer(550)
+d,_,resized=read_stream(1,2)
+assert min(resized)==(1<<60)-1 and pixels[:len(c)]==c
+# Return two credits back to back. Once pending, no second capture may
+# race the first, even when the second credit arrives before frame ready.
+s.sendall(b"\x0a\x0b")
+move_pointer(730)
+e,_,_=read_stream(0,2)
+move_pointer(830)
+f,_,_=read_stream(1,2)
+assert pixels[:len(e)]==e and len(f)==len(d)
+print("Verified pipelined Wayland capture, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
+
+# Verify the actual Android stream format under sustained animation.
+# Hold the other slot through each update and compare every unchanged tile
+# with the preceding frame so lost damage cannot pass a motion-only check.
+stream_demo=tmp/"test-vulkan-62"
+stream_demo.with_suffix(".request").touch()
+for _ in range(80):
+    if stream_demo.with_suffix(".running").exists(): break
+    time.sleep(.1)
+assert stream_demo.with_suffix(".running").exists()
+prior=f
+seen=0
+for i in range(20):
+    index=i%2
+    s.sendall(bytes([10+index]))
+    data,_,damage=read_stream(index,2)
+    other=slot_bytes*(1-index)
+    assert pixels[other:other+slot_bytes]==prior
+    old=Image.frombytes("RGB",modes[2],prior,"raw","RGBX")
+    new=Image.frombytes("RGB",modes[2],data,"raw","RGBX")
+    diff=ImageChops.difference(old,new)
+    if sum(diff.convert("L").histogram()[15:])>1000: seen+=1
+    for y,bits in enumerate(damage):
+        while bits:
+            x=(bits&-bits).bit_length()-1
+            diff.paste((0,0,0),(32*x,32*y,32*x+32,min(1080,32*y+32)))
+            bits&=bits-1
+    assert diff.getbbox() is None,("Missing streamed damage",i,diff.getbbox())
+    prior=data
+    if i>=9 and seen>=3: break
+    time.sleep(.05)
+assert seen>=3,seen
+for _ in range(135):
+    if stream_demo.with_suffix(".done").exists(): break
+    time.sleep(.1)
+assert stream_demo.with_suffix(".done").is_file() and stream_demo.with_suffix(".wayland-ok").is_file()
+print("Verified pipelined 1080p native Wayland animation, stable slots and complete damage",seen,flush=True)

@@ -78,19 +78,31 @@ class DemoMetricsTest {
         assertFalse(summary.contains("Wayland"))
     }
 
-    @Test fun exactlyOneCreditPerFrameWithOverlappedCaptureAndNoBursts() {
-        val clock=CaptureSchedule()
-        assertTrue(clock.requestOnArrival(0L,120))
-        assertNull(clock.remainingMillis(3*ms))
-        assertFalse(clock.requestOnArrival(5*ms,120))
-        assertEquals(1L,clock.remainingMillis(7*ms))
-        assertNull(clock.remainingMillis(8*ms))
-        assertFalse(clock.requestOnArrival(11*ms,120))
-        assertEquals(0L,clock.remainingMillis(19*ms))
-        assertTrue(clock.requestOnArrival(800*ms,120))
-        assertNull(clock.remainingMillis(803*ms))
-        assertTrue(clock.requestOnArrival(807*ms,60))
-        assertFalse(clock.requestOnArrival(815*ms,60))
-        assertEquals(6L,clock.remainingMillis(817*ms))
+    @Test fun wholeDemoReportsJitterIncludingStallsSeparatelyFromIdleBoundaries() {
+        val run=DemoMetrics(0,full,120,PresentationStats(),PresentationStats())
+        run.record(ms,full,120,ms,100,999999,true,500000)
+        var now=ms
+        repeat(100) { i ->
+            now+=when {
+                i==99 -> 200*ms
+                i>=94 -> 14*ms
+                else -> 8*ms
+            }
+            run.record(now,full,120,ms,200,(i+1)*1000,true,(i+1)*10)
+        }
+        val text=run.summary(now+300*ms)
+        assertTrue(text,text.contains("300.0 ms longest gap"))
+        assertTrue(text,text.contains("8.00 ms median · 14.00 ms p95 · 14.00 ms p99 · 200.00 ms max"))
+        assertTrue(text,text.contains("6/100 over 1.5 periods"))
+        assertTrue(text,text.contains("0.95 ms p95 · 95.00 ms frame wait p95"))
+    }
+
+    @Test fun aChangedRefreshTargetSuppressesTheFixedBudgetComparison() {
+        val run=DemoMetrics(0,full,120,PresentationStats(),PresentationStats())
+        run.record(ms,full,120,ms,0,0,true)
+        run.record(15*ms,full,60,ms,0,0,true)
+        val text=run.summary(20*ms)
+        assertTrue(text.contains("Mode changed"))
+        assertFalse(text.contains("over 1.5 periods"))
     }
 }

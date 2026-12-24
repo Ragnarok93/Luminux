@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Android owns the sealed wl_shm storage. Request 8 alternates two fixed
 // slots, allowing Android to consume one image while we capture the next.
-// Only one screencopy request may be outstanding at a time.
+// Request 9 starts a stream with two credits. Android returns each slot
+// explicitly (10/11). Only one screencopy may be outstanding at a time.
 #define _GNU_SOURCE
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -36,6 +37,10 @@ static struct xkb_state *keys;
 static struct wl_buffer *buffers[2];
 static unsigned paired, slot;
 static uint64_t request_time, copy_time;
+static int streaming;
+static unsigned held,release_slot;
+static uint64_t last_ready;
+static uint32_t rearm_us;
 static int client, memory, pending, initial=1, probe, dmabuf;
 static unsigned width,height,format,flipped;
 typedef struct zwlr_screencopy_frame_v1 Frame;
@@ -52,6 +57,17 @@ static uint64_t now_us(void) {
 static uint32_t elapsed_us(uint64_t start,uint64_t end) {
     // copy_with_damage may legitimately wait for hours on an idle desktop.
     return end-start>INT32_MAX ? INT32_MAX : (uint32_t)(end-start);
+}
+// Queue the next capture directly in the ready callback when possible.
+// Wait for a release if Android still holds both frames. No extra copy,
+// queue growth, or dependence on an Android-vs-Linux clock offset.
+static void schedule_capture(void) {
+    if (pending || (held & (1u<<slot))) return;
+    pending=1;
+    retries=0;
+    request_time=now_us();
+    rearm_us=last_ready ? elapsed_us(last_ready,request_time) : 0;
+    capture_next();
 }
 static void damage(void *data,Frame *f,uint32_t x,uint32_t y,uint32_t w,uint32_t h) {
     if (!w || !h || x>=width || y>=height || w>width-x || h>height-y) {
@@ -123,7 +139,7 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
         puts(dmabuf ? "dmabuf" : "shm");
         exit(0);
     }
-    unsigned char packet[11+sizeof(tiles)]={reply};
+    unsigned char packet[15+sizeof(tiles)]={reply};
     size_t length=1;
     if (dynamic) packet[length++]=height==720 ? 0 : height==900 ? 1 : 2;
     if (paired) {
@@ -131,6 +147,12 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
         uint32_t timing[]={elapsed_us(request_time,copy_time),elapsed_us(copy_time,ready_time)};
         memcpy(packet+length,timing,sizeof(timing)); // ARM64 little endian
         length+=sizeof(timing);
+        if (streaming) {
+            memcpy(packet+length,&rearm_us,sizeof(rearm_us));
+            length+=sizeof(rearm_us);
+            held|=1u<<slot;
+            last_ready=ready_time;
+        }
         slot^=1;
     }
     if (with_tiles) {
@@ -150,6 +172,7 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
     }
     previous=with_tiles ? reply : 0;
     pending=initial=0;
+    if (streaming) schedule_capture();
 }
 static void failed(void *data,Frame *f) {
     // A mode change can invalidate a copy already waiting for damage.
@@ -211,9 +234,23 @@ static void input(void) {
     static unsigned prev;
     unsigned char type,msg[7];
     if(read(client,&type,1)!=1) exit(0);
+    if(type==9) {
+        CHECK(!streaming && !pending);
+        reset_buffers();
+        streaming=paired=dynamic=with_tiles=1;
+        slot=release_slot=held=0;
+        schedule_capture();
+        return;
+    }
+    if(type==10 || type==11) {
+        CHECK(streaming && type==10+release_slot && (held & (1u<<release_slot)));
+        held&=~(1u<<release_slot);
+        release_slot^=1;
+        schedule_capture();
+        return;
+    }
     if(type==3 || type==6 || type==7 || type==8) {
-        CHECK(!pending);
-        if (type==8) request_time=now_us();
+        CHECK(!streaming && !pending);
         if (paired!=(type==8)) {
             reset_buffers();
             paired=type==8;
@@ -221,9 +258,7 @@ static void input(void) {
         }
         dynamic=type>=7;
         with_tiles=type!=3;
-        pending=1;
-        retries=0;
-        capture_next();
+        schedule_capture();
         return;
     }
     CHECK(type==4 || type==5);

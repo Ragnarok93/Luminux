@@ -544,7 +544,7 @@ test_request() (
   case "$number" in ''|*[!0-9]*) exit 0 ;; esac
   mv "$1" "$base.busy" || exit 0
   case "${base%-*}" in
-    /tmp/test-vulkan-fifo|/tmp/test-vulkan-mailbox)
+    /tmp/test-vulkan-fifo|/tmp/test-vulkan-mailbox|/tmp/test-vulkan-mailbox-copy)
       # Compare native Wayland pacing without leaking a Mesa override to
       # the desktop, compositor, startup probe or normal cube request.
       if [ "$wayland" != on ] || [ "$vk_wsi" != wayland ] || [ -z "$vk_device" ]; then
@@ -554,6 +554,11 @@ test_request() (
       case "${base%-*}" in
         /tmp/test-vulkan-fifo) export MESA_VK_WSI_PRESENT_MODE=fifo ;;
         /tmp/test-vulkan-mailbox) export MESA_VK_WSI_PRESENT_MODE=mailbox ;;
+        /tmp/test-vulkan-mailbox-copy)
+          # Keep the native client, window size, ICD and compositor fixed.
+          # Request the CPU-visible client images used with Pixman.
+          export MESA_VK_WSI_PRESENT_MODE=mailbox MESA_VK_WSI_DEBUG=sw,noshm
+          ;;
       esac
       state=busy
       if cube_attempt wayland; then

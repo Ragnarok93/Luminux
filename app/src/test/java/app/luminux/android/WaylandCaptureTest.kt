@@ -9,11 +9,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WaylandCaptureTest {
-    private fun packet(slot:Int,mode:Int=0,setup:Int=420,wait:Int=15600,tag:Int=64):ByteArray {
+    private fun packet(slot:Int,mode:Int=0,setup:Int=420,wait:Int=15600,tag:Int=64,rearm:Int=80):ByteArray {
         val rows=((Resolution.entries.getOrNull(mode)?.height ?: 720)+31)/32
-        val bytes=ByteBuffer.allocate(11+rows*8).order(ByteOrder.LITTLE_ENDIAN)
+        val bytes=ByteBuffer.allocate(15+rows*8).order(ByteOrder.LITTLE_ENDIAN)
         bytes.put(tag.toByte()).put(mode.toByte()).put(slot.toByte())
-        bytes.putInt(setup).putInt(wait)
+        bytes.putInt(setup).putInt(wait).putInt(rearm)
         bytes.putLong(1L)
         return bytes.array()
     }
@@ -31,19 +31,36 @@ class WaylandCaptureTest {
         assertEquals(0x123456,reader.words[0])
         assertEquals(420,reader.setupUs)
         assertEquals(15600,reader.captureUs)
+        assertEquals(80,reader.rearmUs)
+        assertEquals(10,reader.releaseCode())
         reader.read(input)
         assertEquals(1920*1080,reader.damage.area)
         assertEquals(1920*1080*4,reader.mapped.capacity())
         assertEquals(0xabcdee,reader.words[0])
         assertEquals(0x123456,first.getInt(0))
+        assertEquals(11,reader.releaseCode())
         reader.read(input)
         assertEquals(0x123456,reader.words[0])
         assertEquals(32*32,reader.damage.area)
+        assertEquals(10,reader.releaseCode())
         reader.read(input)
         assertEquals(0xabcdee,reader.words[0])
         assertEquals(1600*900,reader.damage.area)
         assertEquals(Int.MAX_VALUE,reader.captureUs)
+        assertEquals(11,reader.releaseCode())
         assertEquals(-1,input.read())
+    }
+
+    @Test fun eachSlotCanBeReturnedExactlyOnceAfterReceipt() {
+        val reader=WaylandCapture(Resolution.HD.standard,ByteBuffer.allocate(WaylandCapture.BYTES))
+        val input=DataInputStream((packet(0)+packet(1)).inputStream())
+        assertThrows(IllegalStateException::class.java) { reader.releaseCode() }
+        reader.read(input)
+        assertThrows(IllegalStateException::class.java) { reader.read(input) }
+        assertEquals(10,reader.releaseCode())
+        assertThrows(IllegalStateException::class.java) { reader.releaseCode() }
+        reader.read(input)
+        assertEquals(11,reader.releaseCode())
     }
 
     @Test fun rejectOutOfOrderFramesBadTimingsAndTruncatedDamage() {
@@ -52,9 +69,10 @@ class WaylandCaptureTest {
             val reader=WaylandCapture(Resolution.HD.standard,memory)
             val input=DataInputStream((packet(0)+bytes).inputStream())
             reader.read(input)
+            reader.releaseCode()
             reader.read(input)
         }
-        for(bad in listOf(packet(0),packet(2),packet(1,3),packet(1,setup=-1),packet(1,wait=-1),packet(1,tag=68))) {
+        for(bad in listOf(packet(0),packet(2),packet(1,3),packet(1,setup=-1),packet(1,wait=-1),packet(1,tag=68),packet(1,rearm=-1))) {
             assertThrows(IllegalArgumentException::class.java) { read(bad) }
         }
         assertThrows(EOFException::class.java) { read(packet(1).copyOf(12)) }

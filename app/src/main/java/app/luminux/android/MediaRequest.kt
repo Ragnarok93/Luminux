@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal enum class MediaAction(val token:String) { CUBE("vulkan"), GEARS("opengl"), SOUND("audio") }
 internal enum class CubeMode(val label:String,val token:String) {
-    FIFO("FIFO","vulkan-fifo"), MAILBOX("Mailbox","vulkan-mailbox")
+    FIFO("FIFO","vulkan-fifo"), MAILBOX("Mailbox","vulkan-mailbox"),
+    MAILBOX_COPY("Mailbox with shared memory","vulkan-mailbox-copy")
 }
 internal enum class MediaResult { COMPLETE, FAILED, NO_REPLY, TIMEOUT, UNWRITABLE }
 

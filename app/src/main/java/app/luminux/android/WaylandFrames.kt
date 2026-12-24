@@ -41,7 +41,7 @@ internal fun readSharedFrame(tag:Int,source:IntBuffer,pixels:IntArray,width:Int)
     }
 }
 
-// Type 8 carries a fixed header followed by the usual damage rows. Keep
+// Type 9 carries a fixed header followed by the usual damage rows. Keep
 // both offsets local. The slot byte only confirms the expected sequence.
 internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer) {
     companion object {
@@ -50,7 +50,7 @@ internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer
         private val sizes=Resolution.entries.map { it.standard }
     }
     init { require(storage.capacity()==BYTES) }
-    private val header=ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN)
+    private val header=ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN)
     var size=initial
         private set
     private var slot=1
@@ -68,12 +68,20 @@ internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer
     val tag get()=header.get(0).toInt()
     val setupUs get()=header.getInt(3)
     val captureUs get()=header.getInt(7)
+    val rearmUs get()=header.getInt(11)
+    private var reading=false
+    fun releaseCode():Int {
+        check(reading)
+        reading=false
+        return 10+slot
+    }
     private var changes=FrameDamage.Reader(size)
     val damage get()=changes.damage
     fun read(input:DataInputStream) {
+        check(!reading)
         input.readFully(header.array())
         require(tag in 64..67 && header.get(2).toInt()==(slot xor 1))
-        require(setupUs>=0 && captureUs>=0)
+        require(setupUs>=0 && captureUs>=0 && rearmUs>=0)
         val mode=requireNotNull(sizes.getOrNull(header.get(1).toInt()))
         if(mode!=size) {
             size=mode
@@ -84,6 +92,7 @@ internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer
         input.readFully(changes.packet)
         changes.accept(tag)
         slot=slot xor 1
+        reading=true
     }
 }
 
@@ -98,6 +107,7 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     val damage get()=capture.damage
     val setupUs get()=capture.setupUs
     val captureUs get()=capture.captureUs
+    val rearmUs get()=capture.rearmUs
     fun awaitFrame()=capture.read(input)
     fun decode(pixels:IntArray)=readSharedFrame(tag,words,pixels,size.width)
     override val cursor:GuestCursor?=null
@@ -126,8 +136,9 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
         } finally { if(fd.valid()) Os.close(fd) }
     }
     override fun request(incremental:Boolean)=synchronized(output) {
-        // One request grants the guest only the next alternating slot.
-        output.writeByte(8)
+        // Start with both slots. Return the exact slot only after the
+        // last CPU read, including bitmap fallback and motion sampling.
+        output.writeByte(if(incremental) capture.releaseCode() else 9)
     }
     override fun receive(pixels:IntArray):Boolean {
         awaitFrame()
