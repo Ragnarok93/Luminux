@@ -62,12 +62,12 @@ are test inputs only. They are never installed on the runner or republished.
 driver source artifacts, this revision and all notices with redistributions.
 
 - **Turnip** comes from [Mesa 26.1.6](https://archive.mesa3d.org/mesa-26.1.6.tar.xz)
-  with the KGSL backend and X11 support. The archive hash comes from
+  with the KGSL backend and X11 and Wayland support. The archive hash comes from
   [Alpine 3.24](https://github.com/alpinelinux/aports/blob/3.24-stable/main/mesa/APKBUILD).
   See the upstream Mesa copyright and license notices and the individual
   source files in `Alpine-adreno-sources`.
 - **RADV Xclipse** comes from [JimVulkan's Mesa fork](https://github.com/JimVulkan/radv-xclipse/tree/1fb017bd6fd0509b82f08463b89b53d05409b35f)
-  with X11 support. The build adapts the upstream Linux recipe for musl
+  with X11 and Wayland support. The build adapts the upstream Linux recipe for musl
   and uses libdrm 2.4.133 with the fork's patches. The statically linked
   libdrm recognizes render minors 128 and 129 on DRM major 226 without a
   sysfs mount. RADV still checks the actual kernel driver. See the MIT
@@ -75,8 +75,11 @@ driver source artifacts, this revision and all notices with redistributions.
   `Alpine-xclipse-sources` artifact.
 - Both builds use Mesa's MIT-licensed core and retain component-specific
   licenses. Alpine provides Vulkan-Loader, Khronos Vulkan Tools (including
-  vkcube) and Lavapipe on request. No glibc, Wayland or Android binary is
-  substituted for a Linux musl driver.
+  vkcube), libwayland-client and Lavapipe on request. Both ICDs use
+  wayland-dev and wayland-protocols during compilation. See the matching
+  Alpine package versions in each source artifact’s packages.txt. The
+  compositor uses Alpine’s labwc and wlroots Vulkan support. No Android
+  driver library is loaded into the musl guest.
 
 ## Bundled guest display server
 

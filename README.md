@@ -101,10 +101,9 @@ End the session before switching. Both choices use the existing Linux home direc
   clients and Xwayland for X11 apps. Luminux shares a private memory buffer
   with the compositor. The socket carries input, frame requests and readiness
   notifications. This path runs without Xvnc or a separate Android viewer.
-  The compositor uses Pixman. Android can present frames through hardware
-  buffers or use the bitmap viewer.
-  The cube and gears check Xwayland. Neither proves native Wayland GPU
-  acceleration or direct buffer presentation. Use the toolbar keyboard button
+  The compositor defaults to Pixman. Android can present frames through
+  hardware buffers or use the bitmap viewer. The Vulkan cube tries native
+  Wayland first. The OpenGL gears use Xwayland. Use the toolbar keyboard button
   for touch typing. The virtual keyboard currently uses a US layout.
   To return to X11, end the session and choose **X11** at launch.
 - **X11** (default). Both runtimes use TigerVNC through an app-private Unix socket with X11
@@ -112,6 +111,32 @@ and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
 private session directory and waits for the server to signal readiness. If
 a previous version stopped at `xauth: error in locking authority file`, tap
 **Done** and **Start LXQt** after updating. Existing X11 desktops need no reinstall.
+
+### Native Wayland Vulkan
+
+The bundled Turnip and RADV Xclipse drivers support both Wayland and XCB.
+When starting a Wayland desktop, Luminux launches a short Vulkan cube with
+the X display unset. If that fails, Luminux tries Xwayland. The visible
+**Show Vulkan cube** demo uses the same backend as the successful check.
+An existing Alpine desktop with the Wayland packages can use the new drivers
+after updating the app and starting a fresh session.
+
+On Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
+test Vulkan composition. This option starts off and is saved per installation.
+Luminux requests Vulkan from labwc on the accessible DRM render node. Before
+opening a desktop it checks for a hardware Vulkan device, native Wayland
+presentation, creation of DMA-BUF buffers by the test client, and a successful
+frame capture at the selected resolution. A failed startup check falls back
+to Pixman. A running session is never restarted automatically. Adreno KGSL
+uses Pixman and can still render Vulkan apps with Turnip.
+
+Read **GPU → Wayland compositor** separately from the Vulkan and OpenGL
+results. DMA-BUF here covers the cube-to-compositor connection. The Linux
+compositor still copies pixels into shared memory for the Android viewer.
+A faster desktop is not guaranteed. Compare **Show desktop FPS** and
+**Android transfer** at the same resolution and refresh target. If startup
+stalls or a session becomes unstable, stop the session and turn off
+**Try Vulkan compositor** before retrying.
 
 ### Wayland direct presentation
 
@@ -124,8 +149,8 @@ An explicit Vulkan presenter keeps its existing rendering path.
 A worker converts the compositor's shared pixels directly into one of up to
 three Android hardware buffers. Android receives the same buffer for the phone
 and monitor through SurfaceControl. The worker waits for both outputs to release
-a buffer before reusing it. The guest still uses software composition and the
-transfer to Android still costs one CPU copy. Allocation, write, layer or release
+a buffer before reusing it. Both Pixman and Vulkan composition still need
+a CPU copy from the shared frame into the Android hardware buffer. Allocation, write, layer or release
 failures can switch the session back to the bitmap viewer. If the image is
 blank, stop and restart with **Direct presentation** off.
 
@@ -242,12 +267,12 @@ If Android takes audio focus, unmute when ready to resume.
    uses a private mount and runs applications under the app UID. Neither
    path changes permissions or exposes the host device tree.
 3. A private Vulkan driver manifest selects the matching Linux build.
-   A short vkcube run must present frames through X11 before desktop apps
-   inherit this driver. Missing hardware, a failed probe or an unchecked
+   A short vkcube run must present frames through the selected backend
+   before desktop apps inherit this driver. Missing hardware, a failed probe or an unchecked
    GPU switch selects Mesa Lavapipe for CPU rendering when available.
    For this fallback, a data-only library sets a 2 MiB default thread stack
    for musl desktop processes so that LLVM has space to compile shaders.
-4. Tap **GPU**, check **Linux Vulkan**, then tap **Show Vulkan cube**
+4. Tap **GPU**, check the Vulkan renderer, then tap **Show Vulkan cube**
    to see a ten-second demo. Once Linux reports a running process, Luminux
    waits for three substantial desktop changes before closing the dialog.
    If the display stays still, the result remains visible. Movement in other
@@ -333,7 +358,9 @@ Vulkan driver selection, the cube command and shutdown. It also simulates
 a kernel without PID namespaces and checks that a detached child stops while
 an unrelated process under the same UID survives. The Wayland checks capture the LXQt wallpaper,
 panel and terminal in PRoot and shared-PID chroot, type into the terminal and
-request a live mode change. The ARM64 pixel test checks orientation, channel
+request a live mode change. They also exercise capture preflight and check for
+an animated Vulkan cube with the X display unset and Lavapipe selected.
+The ARM64 pixel test checks orientation, channel
 order and stride at all desktop sizes. The runner has no phone GPU or speakers.
 These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
