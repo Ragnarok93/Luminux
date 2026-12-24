@@ -187,7 +187,9 @@ if [ "$audio" = on ] && command -v pulseaudio >/dev/null; then
   cat > /tmp/luminux.pa <<'PA'
 .fail
 load-module module-native-protocol-unix socket=/tmp/pulse/native
-load-module module-null-sink sink_name=luminux format=s16le rate=48000 channels=2
+# Keep the monitor's output continuous across short streams. Android
+# cannot replay a portion of PCM that PulseAudio later rewinds.
+load-module module-null-sink sink_name=luminux format=s16le rate=48000 channels=2 norewinds=true
 load-module module-simple-protocol-unix socket=/tmp/audio.pcm source=luminux.monitor record=true playback=false format=s16le rate=48000 channels=2
 set-default-sink luminux
 PA
@@ -225,7 +227,7 @@ test_request() (
       ;;
     /tmp/test-audio)
       mv "$base.busy" "$base.running"
-      if [ "$audio" = on ] && timeout -k 1 8 paplay --device=luminux /tmp/test.wav; then
+      if [ "$audio" = on ] && timeout -k 1 8 paplay --device=luminux --latency-msec=40 /tmp/test.wav; then
         mv "$base.running" "$base.done"
       else
         echo "Luminux: paplay failed" >&2
