@@ -162,16 +162,16 @@ jobs:
       - name: Verify Wayland in PRoot
         run: |
           set -euo pipefail
-          mkdir -m700 /tmp/wl
+          mkdir -m700 /tmp/wl /tmp/wl/shm
           install -m700 guest/luminux-wl /tmp/wl/
           install -m400 guest/luminux-stack.so /tmp/wl/
           { echo wayland=on; cat tools/desktop.sh; } >/tmp/wl/desktop.sh
           export HOME=/home/luminux SHELL=/bin/sh LANG=C.UTF-8 TERM=xterm-256color
-          proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts -i 1000:1000 -b /tmp/wl:/tmp /bin/sh /tmp/desktop.sh &
+          proot/src/proot --kill-on-exit -r /tmp/lx -w / -b /proc -b /dev/null -b /dev/random -b /dev/urandom -b /dev/zero -b /dev/ptmx -b /dev/pts -i 1000:1000 -b /tmp/wl:/tmp -b /tmp/wl/shm:/dev/shm /bin/sh /tmp/desktop.sh &
           desktop=$!
           trap 'kill -QUIT "$desktop" || true; cp /tmp/wl/wayland*.png . || true' EXIT
           python3 tools/check-wayland.py /tmp/wl
-          ! pgrep -x Xvnc
+          ! pgrep -x Xvnc || exit 1
           kill -QUIT "$desktop"
           wait "$desktop" || true
       - name: Run LXQt in a private native chroot after dropping privileges

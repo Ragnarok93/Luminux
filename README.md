@@ -90,18 +90,37 @@ to finish before starting a new one.
   with explicit confirmation. The normal chroot terminal does not create
   mounts, so some shell tools require a graphical session or PRoot.
 
-Both desktop modes use TigerVNC through an app-private Unix socket with X11
+### Display server
+
+**Start LXQt** remembers the display server separately for each Alpine installation.
+End the session before switching. Both choices use the existing Linux home directory.
+
+- **Wayland** (experimental, Android 11 and later). On existing installs,
+  run **Install LXQt** again once to add the packages. Select **Wayland** at
+  launch. The session runs labwc with a headless output, native Qt Wayland
+  clients and Xwayland for X11 apps. Luminux shares a private memory buffer
+  with the compositor. The socket carries input, frame requests and readiness
+  notifications. This path runs without Xvnc or a separate Android viewer.
+  The compositor uses Pixman and frames are copied into an Android bitmap.
+  The cube and gears check Xwayland. Neither proves native Wayland GPU
+  acceleration or direct buffer presentation. Use the toolbar keyboard button
+  for touch typing. The virtual keyboard currently uses a US layout.
+  To return to X11, end the session and choose **X11** at launch.
+- **X11** (default). Both runtimes use TigerVNC through an app-private Unix socket with X11
 and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
 private session directory and waits for the server to signal readiness. If
 a previous version stopped at `xauth: error in locking authority file`, tap
-**Done** and **Start LXQt** after updating. Existing desktops need no reinstall.
+**Done** and **Start LXQt** after updating. Existing X11 desktops need no reinstall.
+
+### Keyboard and displays
+
 Luminux hides the on-screen keyboard and its toolbar button when Android detects
 an active physical typing keyboard, including USB and Bluetooth keyboards.
 Connect or disconnect one during a session. After disconnecting the last one,
 tap a text field to type on screen again. A mouse alone keeps touch typing available.
 This applies only inside Luminux and leaves Android's keyboard preferences unchanged.
 
-Tap a Linux text field or QTerminal
+On X11, tap a Linux text field or QTerminal
 to bring up Android's keyboard. Luminux looks for the text cursor sent by
 Xvnc after a finger tap. Apps with custom cursors or a slow response may
 need the keyboard button on the toolbar. Tap the side arrow to reveal it.
@@ -123,7 +142,8 @@ The bundled Xvnc advertises a virtual mode based on the launch rate. Live
 changes adjust the Xvnc update timer without resizing the guest. Software
 that reads the virtual mode may still use the launch rate. The stock Xvnc
 fallback can report 60 Hz in RandR. Session details report the Android
-rates, stream target and Xvnc setting separately. **Show desktop FPS** measures
+rates, stream target and guest setting separately. Wayland changes the virtual
+output mode through wlr-randr. **Show desktop FPS** measures
 delivered updates. Large redraws, battery saver, thermals and bandwidth
 can lower throughput. The 16∶9 guest resolution stays independent of refresh.
 
@@ -158,7 +178,7 @@ and a compatible GPU, OS and package. No root access is needed for the picker.
 
 **Session details → Android display** shows the presenter after a frame is
 submitted or the reason for reverting to Android default. The same presenter
-is requested on the external monitor. This changes how Android displays RFB
+is requested on the external monitor. This changes how Android displays guest
 frames. The Android package is used only by Android. Alpine Linux needs its own musl
 builds, selected by the GPU device it can open. Graphical sessions currently
 use Alpine LXQt. Other systems save the choice for future graphical support.
@@ -232,7 +252,7 @@ try again with the GPU switch off.
 In **GPU**, scroll to **Linux OpenGL** and tap **Show OpenGL gears** for
 a ten-second test on the selected GLX renderer. Run one graphics demo at a
 time. The overlay shows desktop updates received on Android and the mean
-interval between them over the latest second. Cursor-only updates are excluded.
+interval between them over the latest second. X11 cursor-only updates are excluded. Wayland includes the cursor in the frame.
 The client budgets decoding and bitmap updates within each frame interval.
 It measures desktop delivery independently of application rendering speed. Use **Show desktop FPS**
 to keep the overlay visible outside tests for the current session.

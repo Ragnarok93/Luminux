@@ -255,6 +255,13 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     if(!shell && !desktop) argv.add("-0")
     if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
+    if(wayland) {
+        // Alpine's wlroots and musl shm_open require /dev/shm. Share only
+        // this session's private directory, matching chroot's private tmpfs.
+        val shm=File(checkNotNull(tmp),"shm")
+        if(!shm.mkdir()) { removeTree(tmp); error("Could not prepare Wayland shared memory.") }
+        argv.addAll(listOf("-b","${shm.path}:/dev/shm"))
+    }
     if(node!=null) argv.addAll(listOf("-b",node.path))
     for(path in listOf("/proc","/dev/null","/dev/zero","/dev/random","/dev/urandom","/dev/ptmx","/dev/pts")) {
         if(File(path).exists()) argv.addAll(listOf("-b",path))

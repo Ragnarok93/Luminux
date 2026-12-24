@@ -25,7 +25,7 @@ build inputs. Preserve this artifact with any APK that is redistributed.
   applying the Android file descriptor, resource, JNI and session adaptations.
   Publish these sources, the matching Luminux revision and its build scripts
   together with the application.
-- The display client speaks RFB 3.8 over a private Unix socket. TigerVNC,
+- The X11 display client speaks RFB 3.8 over a private Unix socket. TigerVNC,
   Mesa, PulseAudio, LXQt, Openbox and QTerminal are installed on request from Alpine repositories
   by [the setup script](tools/provision.sh). The guest package manager verifies
   repository signatures. Installed versions depend on the repository date.
@@ -95,6 +95,24 @@ to enable DRI3. The build script also makes Xvnc generate the initial RandR
 mode from the requested frame rate. Preserve and distribute the matching `Alpine-Xvnc-sources`
 artifact alongside the APK and native sources. It contains both upstream
 archives, the workflow, script and build package list.
+
+## Wayland desktop
+
+The [ARM64 client](ci/wayland.c) is Luminux code under GPL-3.0-or-later.
+[The build](ci/wayland.sh) uses wayland-scanner on three protocol definitions
+from [wayvnc 0.10.0](https://github.com/any1/wayvnc/tree/v0.10.0/protocols).
+The display workflow checks the archive SHA-512. Keep the MIT-style notices for
+wlr-screencopy, wlr-virtual-pointer and virtual-keyboard in
+`assets/guest/Wayland-protocols.txt` with `luminux-wl`. No wayvnc server runs.
+Alpine supplies libwayland-client and libxkbcommon (MIT-style licenses) at
+runtime along with labwc, wlroots, Xwayland, wlr-randr and Qt Wayland through
+its signed package repositories. Preserve the protocol archive, client and
+build script with the matching guest source artifact.
+
+Architecture references include
+[DroidDeck's Android compositor](https://github.com/Droid-Deck/DroidDeck/blob/6673d5530ae9455d793975be0f06b33b9a633944/app/src/main/cpp/waylandcomp/CMakeLists.txt)
+and [GameNative's X server](https://github.com/utkarshdalal/GameNative/blob/dd22b79394f98fbf8a17b0f04b3985949c085d1f/app/src/main/java/com/winlator/xserver/XServer.java).
+The shared-memory path uses neither project's scanout implementation.
 
 ## On-demand images
 
