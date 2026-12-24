@@ -139,7 +139,7 @@ print("Verified Vulkan X11 presentation with",vk_name,icd)
 assert (tmp/"graphics").read_text().splitlines()[6]=="gears"
 if sys.argv[3]=="1000":
     # Use the actual launcher helpers on the CPU-only runner. Zink over
-    # Lavapipe must render but must never be accepted as hardware.
+    # Lavapipe must be rejected unless software is explicitly requested.
     launcher=Path("tools/desktop.sh").read_text()
     helpers=launcher[launcher.index("enable_zink()"):launcher.index("# End Zink helpers")]
     (tmp/"test-zink.sh").write_text(helpers+"""
@@ -147,16 +147,24 @@ if probe_zink; then exit 1; fi
 test "$LIBGL_ALWAYS_SOFTWARE" = 1 || exit 1
 test -z "$MESA_LOADER_DRIVER_OVERRIDE" || exit 1
 touch /tmp/zink-rejected
+enable_zink
+export LIBGL_ALWAYS_SOFTWARE=1
+timeout -k 2 10 glxinfo -B >/tmp/zink-software.txt 2>&1 || exit 1
+touch /tmp/zink-software-ready
 """)
     for char in "sh /tmp/test-zink.sh\n":
         for pressed in (1,0):
             s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
-    for _ in range(150):
-        if (tmp/"zink-rejected").exists(): break
+    for _ in range(260):
+        if (tmp/"zink-software-ready").exists(): break
         time.sleep(.1)
     output=(tmp/"zink.txt").read_text()
     print("Zink probe on CPU:",output[:1400])
     assert (tmp/"zink-rejected").exists()
+    assert "ZINK: failed to choose pdev" in output or "llvmpipe" in output.lower()
+    output=(tmp/"zink-software.txt").read_text()
+    print("Explicit software Zink:",output[:1400])
+    assert (tmp/"zink-software-ready").exists()
     assert any("zink" in line.lower() and "llvmpipe" in line.lower()
                for line in output.splitlines() if line.startswith("OpenGL renderer string:"))
     print("Verified Zink on Lavapipe rejected as hardware, GL settings retained")
