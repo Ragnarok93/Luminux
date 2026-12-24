@@ -108,6 +108,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
         private set
     var message by mutableStateOf("Waiting for the X server…")
     var frame by mutableStateOf<Bitmap?>(null)
+    @Volatile internal var demoMotion:DesktopMotion?=null
     var revision by mutableIntStateOf(0)
     fun start() {
         scope.launch {
@@ -127,6 +128,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                 reader.request(false)
                 while(isActive) {
                     if(!reader.receive(pixels)) continue
+                    demoMotion?.observe(pixels,size.width)
                     withContext(Dispatchers.Main) {
                         if(cursor!==reader.cursor) {
                             cursor=reader.cursor

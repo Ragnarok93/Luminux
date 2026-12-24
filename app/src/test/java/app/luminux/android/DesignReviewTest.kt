@@ -106,6 +106,23 @@ class DesignReviewTest {
         val retry=File(folder,"test-vulkan-2.request")
         ui.waitUntil(5000) { retry.exists() }
         check(retry.renameTo(File(folder,"test-vulkan-2.running")))
+        val link=checkNotNull(console.desktop)
+        ui.waitUntil(5000) { link.demoMotion!=null }
+        val motion=checkNotNull(link.demoMotion)
+        val pixels=IntArray(128*128)
+        repeat(4) { motion.observe(pixels,128) }
+        ui.onNodeWithText("Session details").assertIsDisplayed()
+        check(!checkNotNull(console.media).demoRunning)
+        ui.onNodeWithContentDescription("Copy test results").assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            val clipboard=activity.getSystemService(android.content.ClipboardManager::class.java)
+            val results=checkNotNull(clipboard.primaryClip).getItemAt(0).text.toString()
+            check("CPU rendering" in results && "1280x720" in results && "llvmpipe" !in results)
+        }
+        for(color in listOf(0xff0000,0x00ff00,0x0000ff)) {
+            pixels.fill(color)
+            motion.observe(pixels,128)
+        }
         ui.waitUntil(5000) { checkNotNull(console.media).demoRunning }
         ui.waitForIdle()
         ui.onNodeWithText("Session details").assertDoesNotExist()

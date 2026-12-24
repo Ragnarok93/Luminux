@@ -88,7 +88,7 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
                    val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
-                   val downloads:AlpineMirror?=null)
+                   val downloads:AlpineMirror?=null,val gpuPath:String?=null)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -157,6 +157,12 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val family=if(gpu) hardwareFamily(rendererName()) else null
     val node=guestDevice(gpu,family,::openable)
     val icd=guestIcd(node,family)
+    val gpuPath=when {
+        !gpu -> "Software selected"
+        node==null -> "No accessible GPU device"
+        node==RenderNode.KGSL -> "Adreno · KGSL"
+        else -> (family?.title ?: "Unknown GPU")+" · renderD"+node.token
+    }
     val alpine=item.digest==images.first().sha
     if(!shell) require(images.any {it.sha==item.digest}) { "Use the terminal for this custom image." }
     if(task==Task.SETUP || desktop) require(alpine)
@@ -221,7 +227,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -249,5 +255,5 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath)
 }

@@ -158,8 +158,10 @@ to Android AudioTrack. There is no network audio listener or microphone input.
 Tap **GPU** in the side margin or toolbar to open **Session details**.
 **Play test sound** sends a two-note WAV through the guest and the same
 playback route used by Linux applications. The status separates a Linux playback
-failure from a missing audio stream, lost focus or zero Android volume. Android
-accepting samples does not establish that the speakers produced sound.
+failure from a missing audio stream, lost focus or zero Android volume. The
+test checks whether Android's playback position passed a non-silent block and
+shows the output category and volume step. Other Linux audio shares this
+stream, so pause media before testing. Confirm audibility by listening.
 Mute is immediate for that session.
 If Android takes audio focus, unmute when ready to resume.
 
@@ -179,9 +181,10 @@ If Android takes audio focus, unmute when ready to resume.
    For this fallback, a data-only library sets a 2 MiB default thread stack
    for musl desktop processes so that LLVM has space to compile shaders.
 4. Tap **GPU**, check **Linux Vulkan**, then tap **Show Vulkan cube**
-   to see a ten-second demo. Luminux waits for Linux to report that the cube
-   process is running before closing the dialog. A startup failure or timeout
-   stays visible. Both tests use numbered requests in the private session
+   to see a ten-second demo. Once Linux reports a running process, Luminux
+   waits for three substantial desktop changes before closing the dialog.
+   If the display stays still, the result remains visible. Movement in other
+   windows can also trigger this check. Confirm that the cube itself rotates. Both tests use numbered requests in the private session
    directory, so an old result cannot complete a retry.
    Read the device name and status. A moving
    cube alone can also mean software rendering. Applications launched
@@ -202,6 +205,10 @@ confirm direct acceleration it falls back to software independently. Vulkan
 can still use GPU rendering with CPU copies to the X11 display. RFB transport
 still uses the CPU. Device policy and kernel support vary. If startup fails,
 try again with the GPU switch off.
+
+To share results, open **GPU** and tap **Copy test results** beside the title.
+Only app-generated test information is copied. Raw guest renderer strings,
+device names, screen contents and session logs are excluded.
 
 For device testing, record the phone model, Android version, runtime, resolution,
 all three renderer results and audio test result. Check the phone and dock

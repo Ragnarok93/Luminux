@@ -35,6 +35,57 @@ class SessionsTest {
         }
     }
 
+    @Test fun desktopMotionIgnoresSmallChangesAndRepeatedFrames() {
+        val motion=DesktopMotion()
+        val pixels=IntArray(1280*720)
+        motion.observe(pixels,1280)
+        repeat(12) {
+            pixels[0]=it*0x10101
+            motion.observe(pixels,1280)
+        }
+        assertEquals(0,motion.updates)
+        fun change(value:Int) {
+            for(y in 0 until 80) pixels.fill(value,y*1280,y*1280+80)
+            motion.observe(pixels,1280)
+        }
+        repeat(6) { change(0xff0000) }
+        assertEquals(1,motion.updates)
+        assertFalse(motion.moving)
+        change(0x00ff00)
+        change(0x0000ff)
+        assertTrue(motion.moving)
+        assertFalse(DesktopMotion().moving)
+    }
+
+    @Test fun playbackRequiresProgressThroughAnAudibleBlock() {
+        val test=PlaybackCheck()
+        test.observe(5000) { error("No audio submitted") }
+        assertTrue(test.result(null,false,5).contains("no sound"))
+        test.received=true
+        assertTrue(test.result(null,false,5).contains("did not start"))
+        test.written(5480)
+        test.written(5960)
+        test.observe(5479) { error("Still queued") }
+        assertTrue(test.result(null,false,5).contains("did not advance"))
+        test.observe(5480) { "Speaker" }
+        assertEquals("Speaker",test.playedOn)
+        assertTrue(test.result(null,false,5).contains("Speaker"))
+        assertTrue(test.result(null,false,0).contains("zero"))
+        assertTrue(test.result(null,true,5).contains("muted"))
+        assertEquals("Linux error",test.result("Linux error",false,5))
+    }
+
+    @Test fun playbackHandlesTrackReplacementAndFrameCounterWrap() {
+        val test=PlaybackCheck()
+        test.written(480)
+        test.released()
+        test.observe(1000) { error("Stale write") }
+        test.written(0x100000020L)
+        test.observe(-1) { error("Before wrap") }
+        test.observe(32) { "USB audio" }
+        assertEquals("USB audio",test.playedOn)
+    }
+
     @Test fun audioTestContainsStereoPcmAt48kHz() {
         val data=java.nio.ByteBuffer.wrap(stereoChime()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         assertEquals(96044,data.capacity())

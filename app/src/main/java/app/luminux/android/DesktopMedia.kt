@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.InputStream
-import java.util.concurrent.atomic.AtomicLong
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -95,7 +94,7 @@ internal fun stereoChime():ByteArray {
     return buffer.array()
 }
 
-internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean) {
+internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean,val gpuPath:String?) {
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     var runtime by mutableStateOf<String?>(null)
@@ -105,8 +104,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     var vulkan by mutableStateOf<GraphicsReport?>(null)
         private set
     private val requests=MediaRequests(dir)
-    private val packets=AtomicLong()
-    private val accepted=AtomicLong()
+    @Volatile private var playback:PlaybackCheck?=null
     @Volatile private var pcm:LocalSocket?=null
     var demoReady by mutableStateOf(false)
         private set
@@ -124,18 +122,50 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     var soundStatus by mutableStateOf<String?>(null)
         private set
 
-    fun playCube() {
-        if(!demoReady) return
+    // Only app-defined labels. Never copy guest strings, logs, device names or user paths.
+    fun testSummary(size:DesktopSize,version:String):String=buildString {
+        appendLine("Luminux $version · Android API ${android.os.Build.VERSION.SDK_INT}")
+        appendLine("${runtime ?: "Runtime pending"} · ${size.geometry}")
+        gpuPath?.let { appendLine("Graphics · $it") }
+        fun report(label:String,value:GraphicsReport?) {
+            appendLine("$label · "+(value?.let { it.verdict+" · "+it.detail } ?: "Pending"))
+        }
+        report("Linux Vulkan",vulkan)
+        report("Linux OpenGL",graphics)
+        appendLine("Cube · ${demoStatus ?: "Not run"}")
+        appendLine("Audio · $audioState")
+        if(audioEnabled) append("Sound · ${soundStatus ?: "Not run"}")
+    }.trimEnd()
+
+    fun playCube(link:DesktopLink) {
+        if(!demoReady || link.frame==null) return
         demoReady=false
         demoStatus="Starting Vulkan cube…"
         scope.launch {
-            val result=requests.submit(MediaAction.CUBE) {
-                demoRunning=true
-                demoStatus="Linux started the Vulkan cube."
+            val motion=DesktopMotion()
+            var watch:Job?=null
+            try {
+                val result=requests.submit(MediaAction.CUBE) {
+                    demoStatus="Linux started vkcube. Checking for desktop motion…"
+                    link.demoMotion=motion
+                    watch=launch {
+                        while(!motion.moving) delay(50)
+                        demoStatus="Desktop motion detected during the Vulkan test."
+                        demoRunning=true
+                    }
+                }
+                watch?.cancelAndJoin()
+                demoStatus=result.problem("vkcube") ?: when {
+                    motion.moving -> "Vulkan test finished. Android received changing desktop frames."
+                    link.frame==null -> "The desktop disconnected during the test. Check the session log."
+                    else -> "No sustained desktop motion detected. Check the display and retry with GPU acceleration off."
+                }
+            } finally {
+                watch?.cancel()
+                link.demoMotion=null
+                demoRunning=false
+                demoReady=true
             }
-            demoStatus=result.problem("vkcube") ?: "Vulkan cube finished."
-            demoRunning=false
-            demoReady=true
         }
     }
 
@@ -144,22 +174,19 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         testing=true
         soundStatus="Requesting sound from Linux…"
         scope.launch {
-            val before=packets.get()
-            val sent=accepted.get()
-            val result=requests.submit(MediaAction.SOUND) { soundStatus="Linux is playing the test sound…" }
-            val error=result.problem("paplay")
-            if(error==null) withTimeoutOrNull(3000) {
-                while(accepted.get()==sent && ready && !muted) delay(50)
+            val check=PlaybackCheck()
+            playback=check
+            try {
+                val result=requests.submit(MediaAction.SOUND) { soundStatus="Linux is playing the test sound…" }
+                val error=result.problem("paplay")
+                if(error==null) withTimeoutOrNull(3000) {
+                    while(check.playedOn==null && ready && !muted) delay(50)
+                }
+                soundStatus=check.result(error,muted,manager.getStreamVolume(AudioManager.STREAM_MUSIC))
+            } finally {
+                playback=null
+                testing=false
             }
-            soundStatus=when {
-                error!=null -> error
-                muted -> "Audio muted or focus lost. Unmute and retry."
-                packets.get()==before -> "Linux finished, but no sound reached Android."
-                accepted.get()==sent -> "Audio reached Android but playback did not start."
-                manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0 -> "Android media volume is zero."
-                else -> "Audio sent to Android. Check media volume and output if silent."
-            }
-            testing=false
         }
     }
 
@@ -249,9 +276,12 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         var count=0
         var track:AudioTrack?=null
         var lastSound=0L
+        var writtenFrames=0L
         var focus:AudioFocusRequest?=null
         val focused=java.util.concurrent.atomic.AtomicBoolean(false)
         fun release() {
+            playback?.released()
+            writtenFrames=0L
             track?.release()
             track=null
             focus?.let { manager.abandonAudioFocusRequest(it) }
@@ -271,7 +301,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 if(count<buffer.size) continue
                 count=0
                 val audible=buffer.any { it.toInt()!=0 }
-                if(audible) packets.incrementAndGet()
+                val test=playback
+                if(audible) test?.received=true
                 if(audible && !muted) {
                     lastSound=SystemClock.elapsedRealtime()
                     if(track==null) {
@@ -300,7 +331,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                         check(wrote>=0)
                         if(wrote==0) delay(3) else sent+=wrote
                     }
-                    if(audible && sent==buffer.size) accepted.incrementAndGet()
+                    writtenFrames+=sent/4
+                    if(test!=null) {
+                        if(audible && sent==buffer.size) test.written(writtenFrames)
+                        test.observe(output.playbackHeadPosition) {
+                            outputLabel(runCatching { output.routedDevice?.type }.getOrNull())
+                        }
+                    }
                 }
             }
         } finally { release() }

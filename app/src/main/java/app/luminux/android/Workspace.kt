@@ -255,9 +255,26 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             dismiss()
         } else if(media.demoReady) launching=false
     }
-    AlertDialog(onDismissRequest=dismiss,title={Text("Session details")},
+    val context=LocalContext.current
+    AlertDialog(onDismissRequest=dismiss,title={
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("Session details",Modifier.weight(1f))
+            if(link!=null) IconButton({
+                val copied=runCatching {
+                    val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
+                    val clip=android.content.ClipData.newPlainText("Luminux tests",media.testSummary(link.size,version))
+                    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                }.isSuccess
+                if(!copied || android.os.Build.VERSION.SDK_INT<33) {
+                    val message=if(copied) "Test results copied" else "Unable to copy results"
+                    android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }) { Icon(Icons.Rounded.ContentCopy,"Copy test results") }
+        }
+    },
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text("Linux Vulkan",style=MaterialTheme.typography.titleMedium)
+            media.gpuPath?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {
                 Text("The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
@@ -286,7 +303,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
         confirmButton={
             Button({
                 launching=true
-                media.playCube()
+                if(link!=null) media.playCube(link)
             },enabled=link?.frame!=null && vk!=null && vk.renderer!="Unavailable" && media.demoReady) {
                 Text(when {
                     media.demoRunning -> "Cube running"
