@@ -70,9 +70,28 @@ class DesignReviewTest {
         verifyBounds()
         ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Stop").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Show keyboard").assertIsDisplayed().performClick()
         ui.onNodeWithContentDescription("Full screen").performClick()
         ui.onNodeWithText("Stop").assertDoesNotExist()
         verifyBounds()
+    }
+
+    @Test fun desktopImeTransmitsCompositionAndEditsOnce() {
+        val strokes=mutableListOf<Int>()
+        ui.runOnIdle {
+            val info=android.view.inputmethod.EditorInfo()
+            val input=DesktopInput(ui.activity.window.decorView,info) { strokes.addAll(it.toList()) }
+            check(input.setComposingText("h",1))
+            check(input.setComposingText("he",1))
+            check(input.commitText("hi",1))
+            check(input.finishComposingText())
+            check(input.commitText(" éλ\t",1))
+            check(input.deleteSurroundingText(1,1))
+            check(input.performEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE))
+            check(strokes==listOf(104,101,0xff08,105,32,233,0x010003bb,0xff09,0xff08,0xffff,0xff0d))
+            input.closeConnection()
+            check(!input.commitText("after closing",1))
+        }
     }
 
     @Test fun installedSystemActions() {

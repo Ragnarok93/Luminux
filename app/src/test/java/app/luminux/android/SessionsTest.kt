@@ -62,6 +62,10 @@ class SessionsTest {
         val base="no-node\nllvmpipe\nXvnc\n"
         val radv=base+"xclipse\nAMD Radeon Graphics (RADV MAGELLAN), type: IntegratedGpu"
         assertTrue(vulkanReport(radv,true).hardware)
+        assertEquals("GPU verified",vulkanReport(radv,true).verdict)
+        assertEquals("CPU rendering",graphicsReport(radv,true).verdict)
+        assertEquals("Unverified",vulkanReport("",true).verdict)
+        assertEquals("CPU rendering",vulkanReport(base+"software-driver\nllvmpipe, type: Cpu",true).verdict)
         assertFalse(graphicsReport(radv,true).hardware)
         assertFalse(vulkanReport(radv,false).hardware)
         assertTrue(vulkanReport(base+"adreno\nTurnip Adreno 650, type: IntegratedGpu",true).hardware)
@@ -185,6 +189,45 @@ class SessionsTest {
         val backend=GuestRuntime(File("/lib"),temp.root)
         assertTrue(backend.chroot(temp.root,"shell").last().contains(" shell "))
         assertThrows(IllegalArgumentException::class.java){ backend.chroot(temp.root,"other") }
+    }
+
+    @Test fun cursorUpdatesDistinguishQTerminalFromDesktopAndKeepFrameIntact() {
+        // Hotspots and scanline spans captured by tools/read-frame.py on Alpine.
+        val payload=ByteArrayOutputStream()
+        DataOutputStream(payload).use { out ->
+            fun cursor(width:Int,x:Int,y:Int,spans:List<IntRange>) {
+                out.writeShort(0);out.writeShort(1)
+                out.writeShort(x);out.writeShort(y);out.writeShort(width);out.writeShort(spans.size)
+                out.writeInt(-239)
+                out.write(ByteArray(width*spans.size*4))
+                spans.forEach { range -> out.writeShort(range.sumOf { 0x8000 ushr it }) }
+            }
+            cursor(10,1,1,(1..9).map { 0..it } + listOf(0..9,0..6,0..7,0..7,5..8,5..8,6..7))
+            cursor(9,4,8,List(3){0..8}+listOf(2..6)+List(8){3..5}+listOf(2..6)+List(3){0..8})
+            cursor(0,0,0,emptyList())
+        }
+        val reader=FrameReader(DataInputStream(payload.toByteArray().inputStream()),DataOutputStream(ByteArrayOutputStream()))
+        val pixels=intArrayOf(123)
+        reader.receive(pixels)
+        assertFalse(reader.cursor!!.text)
+        reader.receive(pixels)
+        assertTrue(reader.cursor!!.text)
+        assertEquals(0xff000000.toInt(),reader.cursor!!.pixels[8])
+        assertEquals(0,reader.cursor!!.pixels[9*5])
+        reader.receive(pixels)
+        assertNull(reader.cursor)
+        assertEquals(123,pixels.single())
+    }
+
+    @Test fun softKeyboardProducesPairedRfbPressAndRelease() {
+        val data=DataInputStream(ByteArrayInputStream(keyStrokes(intArrayOf(65,0xff0d,desktopSymbol(0x1f642)))))
+        for(symbol in listOf(65,0xff0d,0x0101f642)) {
+            assertEquals(0x04010000,data.readInt())
+            assertEquals(symbol,data.readInt())
+            assertEquals(0x04000000,data.readInt())
+            assertEquals(symbol,data.readInt())
+        }
+        assertEquals(0,data.available())
     }
 
     @Test fun framebufferHandlesShortReadsAndRejectsInvalidRectangles() {

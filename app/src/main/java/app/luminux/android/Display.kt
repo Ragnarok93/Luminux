@@ -5,6 +5,9 @@ import android.graphics.*
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.view.*
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -14,6 +17,10 @@ import kotlin.math.abs
 /** Only a private filesystem socket is accepted. There is no host/port option. */
 internal class FrameReader(private val input:DataInputStream,private val output:DataOutputStream,
                            private val size:DesktopSize=Resolution.HD.standard) {
+    var cursor:GuestCursor?=null
+        private set
+    var hasFrame=false
+        private set
     fun handshake() {
         val banner=ByteArray(12)
         input.readFully(banner)
@@ -31,7 +38,9 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         require(n in 0..16384)
         input.readFully(ByteArray(n))
         output.write(byteArrayOf(0,0,0,0,32,24,0,1,0,-1,0,-1,0,-1,16,8,0,0,0,0))
-        output.write(byteArrayOf(2,0,0,1,0,0,0,0))
+        // RFC 6143 section 7.8.1. Keep Raw as the only framebuffer encoding.
+        output.write(byteArrayOf(2,0,0,2,0,0,0,0))
+        output.writeInt(-239)
     }
     fun request(incremental:Boolean) = synchronized(output) {
         output.write(byteArrayOf(3,if(incremental) 1 else 0,0,0,0,0,
@@ -52,8 +61,21 @@ internal class FrameReader(private val input:DataInputStream,private val output:
             val y=input.readUnsignedShort()
             val w=input.readUnsignedShort()
             val h=input.readUnsignedShort()
-            require(input.readInt()==0 && w+x<=size.width && h+y<=size.height && w*h<=remaining)
+            val encoding=input.readInt()
+            if(encoding==-239) {
+                require(w<=256 && h<=256 && w*h<=remaining)
+                remaining-=w*h
+                cursor=if(w==0 || h==0) null else {
+                    require(x<w && y<h)
+                    val image=ByteArray(w*h*4).also { input.readFully(it) }
+                    val mask=ByteArray(((w+7)/8)*h).also { input.readFully(it) }
+                    GuestCursor(w,h,x,y,image,mask)
+                }
+                return@repeat
+            }
+            require(encoding==0 && w+x<=size.width && h+y<=size.height && w*h<=remaining)
             remaining-=w*h
+            if(w>0 && h>0) hasFrame=true
             input.readFully(bytes,0,w*h*4)
             var p=0
             repeat(h) { row ->
@@ -75,6 +97,16 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
+    internal var cursor:GuestCursor?=null
+        private set
+    internal var cursorImage:Bitmap?=null
+        private set
+    internal var pointerX=0
+        private set
+    internal var pointerY=0
+        private set
+    internal var motion by mutableIntStateOf(0)
+        private set
     var message by mutableStateOf("Waiting for the X server…")
     var frame by mutableStateOf<Bitmap?>(null)
     var revision by mutableIntStateOf(0)
@@ -97,6 +129,11 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                 while(isActive) {
                     if(!reader.receive(pixels)) continue
                     withContext(Dispatchers.Main) {
+                        if(cursor!==reader.cursor) {
+                            cursor=reader.cursor
+                            cursorImage=cursor?.let { Bitmap.createBitmap(it.pixels,it.width,it.height,Bitmap.Config.ARGB_8888) }
+                        }
+                        if(!reader.hasFrame) return@withContext
                         val b=frame ?: Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
                         b.setPixels(pixels,0,size.width,0,0,size.width,size.height)
                         frame=b
@@ -120,7 +157,11 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
         runCatching { socket.close() }
         frame=null
     }
+    internal fun type(symbols:IntArray)=events.trySend(keyStrokes(symbols)).isSuccess
     fun pointer(mask:Int,x:Int,y:Int) {
+        pointerX=x
+        pointerY=y
+        motion++
         events.trySend(byteArrayOf(5,mask.toByte(),(x shr 8).toByte(),x.toByte(),(y shr 8).toByte(),y.toByte()))
     }
     fun key(code:Int,down:Boolean) {
@@ -144,7 +185,7 @@ internal fun desktopViewport(w:Int,h:Int,size:DesktopSize):Viewport {
     return Viewport((w-width)/2,(h-height)/2,width,height)
 }
 
-class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=false):android.widget.FrameLayout(context) {
+class GuestScreen(context:Context,private val link:DesktopLink,private val mirror:Boolean=false):android.widget.FrameLayout(context) {
     private var presenting=false
     private var submit:(()->Unit)?=null
     init {
@@ -155,9 +196,11 @@ class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=fa
             submit={texture.refresh()}
         } else if(link.driver!=CANVAS) link.presentation="Android default · Vulkan needs Android 8.1"
     }
+    private var lastCursor:GuestCursor?=null
     fun refresh() {
         submit?.invoke()
-        if(!presenting) invalidate()
+        if(!presenting || lastCursor!==link.cursor) invalidate()
+        lastCursor=link.cursor
     }
     override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {
         super.onLayout(changed,left,top,right,bottom)
@@ -174,12 +217,57 @@ class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=fa
         canvas.drawColor(Color.BLACK)
         if(!presenting) link.frame?.let { canvas.drawBitmap(it,null,dest,paint) }
     }
+    override fun dispatchDraw(canvas:Canvas) {
+        super.dispatchDraw(canvas)
+        val cursor=link.cursor ?: return
+        val image=link.cursorImage ?: return
+        if(link.motion==0) return
+        val checkpoint=canvas.save()
+        canvas.clipRect(dest)
+        canvas.translate(dest.left,dest.top)
+        canvas.scale(dest.width()/link.size.width,dest.height()/link.size.height)
+        canvas.drawBitmap(image,(link.pointerX-cursor.hotX).toFloat(),(link.pointerY-cursor.hotY).toFloat(),paint)
+        canvas.restoreToCount(checkpoint)
+    }
+    private var editor:DesktopInput?=null
+    override fun onCheckIsTextEditor()=!mirror
+    override fun onCreateInputConnection(info:EditorInfo):InputConnection? {
+        if(mirror) return null
+        editor?.closeConnection()
+        return DesktopInput(this,info,link::type).also { editor=it }
+    }
+    fun showKeyboard() {
+        if(mirror || !isAttachedToWindow || !requestFocus()) return
+        post {
+            if(isAttachedToWindow && hasWindowFocus() && isFocused)
+                context.getSystemService(InputMethodManager::class.java).showSoftInput(this,0)
+        }
+    }
+    private val checkCursor=Runnable {
+        if(isFocused && hasWindowFocus() && link.cursor?.text==true) showKeyboard()
+    }
+    override fun onDetachedFromWindow() {
+        removeCallbacks(checkCursor)
+        editor?.closeConnection()
+        editor=null
+        super.onDetachedFromWindow()
+    }
+    private val slop=ViewConfiguration.get(context).scaledTouchSlop
+    private var tap=false
+    private var downX=0f
+    private var downY=0f
     private fun point(e:MotionEvent,mask:Int) {
         link.pointer(mask,boundsInView.guestX(e.x,link.size),boundsInView.guestY(e.y,link.size))
+        invalidate()
     }
     override fun onTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {
+            removeCallbacks(checkCursor)
             if(!dest.contains(e.x,e.y)) return false
+            editor?.finishComposingText()
+            downX=e.x
+            downY=e.y
+            tap=!mirror && e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER
             requestFocus()
         }
         val mask=when(e.actionMasked) {
@@ -187,6 +275,10 @@ class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=fa
             else -> if(e.buttonState and MotionEvent.BUTTON_SECONDARY!=0 || e.pointerCount>1) 4 else 1
         }
         point(e,mask)
+        if(e.pointerCount!=1 || abs(e.x-downX)>slop || abs(e.y-downY)>slop ||
+            e.eventTime-e.downTime>=ViewConfiguration.getLongPressTimeout()) tap=false
+        // The new pointer shape arrives asynchronously after the guest click.
+        if(tap && e.actionMasked==MotionEvent.ACTION_UP) postDelayed(checkCursor,160)
         return true
     }
     override fun onHoverEvent(event:MotionEvent):Boolean { point(event,0);return true }
@@ -200,6 +292,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=fa
         val code=when(e.keyCode) {
             KeyEvent.KEYCODE_ENTER -> 0xff0d
             KeyEvent.KEYCODE_DEL -> 0xff08
+            KeyEvent.KEYCODE_FORWARD_DEL -> 0xffff
             KeyEvent.KEYCODE_TAB -> 0xff09
             KeyEvent.KEYCODE_ESCAPE -> 0xff1b
             KeyEvent.KEYCODE_CTRL_LEFT,KeyEvent.KEYCODE_CTRL_RIGHT -> 0xffe3
@@ -210,7 +303,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=fa
             KeyEvent.KEYCODE_DPAD_UP -> 0xff52
             KeyEvent.KEYCODE_DPAD_RIGHT -> 0xff53
             KeyEvent.KEYCODE_DPAD_DOWN -> 0xff54
-            else -> e.getUnicodeChar(if(e.isShiftPressed) KeyEvent.META_SHIFT_ON else 0)
+            else -> desktopSymbol(e.getUnicodeChar(if(e.isShiftPressed) KeyEvent.META_SHIFT_ON else 0))
         }
         if(code<=0) return false
         link.key(code,down)

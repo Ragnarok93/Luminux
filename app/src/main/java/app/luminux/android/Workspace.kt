@@ -205,6 +205,7 @@ private fun ExternalScreen(link:DesktopLink,controls:Boolean) {
         val panel=remember(ctx,screen){Presentation(ctx,screen)}
         val view=remember(panel){GuestScreen(panel.context,link,true)}
         LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.refresh() } }
+        LaunchedEffect(view,link) { snapshotFlow { link.motion }.collect { view.invalidate() } }
         DisposableEffect(panel) {
         runCatching {
             panel.setContentView(view)
@@ -214,6 +215,14 @@ private fun ExternalScreen(link:DesktopLink,controls:Boolean) {
         }
     }
     if(controls && failed) Text("Unavailable")
+}
+
+@Composable
+private fun GraphicsStatus(report:GraphicsReport) {
+    Text(report.verdict,style=MaterialTheme.typography.titleSmall,
+        color=if(report.hardware) colors.primary else colors.onSurfaceVariant)
+    Text(report.renderer)
+    Text(report.detail,style=MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -228,16 +237,16 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
             HorizontalDivider()
             Text("Linux Vulkan",style=MaterialTheme.typography.titleMedium)
             val vk=media.vulkan
-            Text(vk?.renderer ?: "Checking Vulkan presentation…")
-            if(vk!=null) Text(vk.detail,style=MaterialTheme.typography.bodyMedium)
+            if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {
+                Text("The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
+                    style=MaterialTheme.typography.bodySmall)
                 OutlinedButton({media.playCube();dismiss()},enabled=media.demoReady){Text("Show Vulkan cube")}
                 if(media.demoError) Text("Demo unavailable. Check the session log.")
             }
             HorizontalDivider()
             Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
-            Text(gl?.renderer ?: "Checking the guest renderer…")
-            if(gl!=null) Text(gl.detail,style=MaterialTheme.typography.bodyMedium)
+            if(gl!=null) GraphicsStatus(gl) else Text("Checking the guest renderer…")
             HorizontalDivider()
             Text("Desktop audio",style=MaterialTheme.typography.titleMedium)
             Text(if(media.muted) "Muted" else media.audioState)
@@ -283,7 +292,8 @@ fun Workspace(console:Console) {
     val immersive=canExpand && !controls
     BackHandler { if(immersive) controls=true else leave() }
     if(immersive) ImmersiveDesktop()
-    val padding=if(immersive) Modifier else Modifier.safeDrawingPadding().imePadding()
+    var screen by remember(console) { mutableStateOf<GuestScreen?>(null) }
+    val padding=if(immersive) Modifier.imePadding() else Modifier.safeDrawingPadding().imePadding()
     Column(Modifier.fillMaxSize().background(colors.background).then(padding)) {
         val bar=if(immersive) Modifier.height(0.dp) else Modifier.padding(4.dp)
         Row(Modifier.fillMaxWidth().then(bar),verticalAlignment=Alignment.CenterVertically){
@@ -293,6 +303,9 @@ fun Workspace(console:Console) {
                     Text(console.item.name,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
                     Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
+                }
+                if(!ended && console.showDesktop && link?.frame!=null) {
+                    IconButton({screen?.showKeyboard()}) { Icon(Icons.Rounded.Keyboard,"Show keyboard",tint=colors.onSurface) }
                 }
                 if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
                 if(link!=null&&!ended) IconButton({details=true}) { Icon(Icons.Rounded.Tune,"Session details",tint=colors.onSurface) }
@@ -311,7 +324,8 @@ fun Workspace(console:Console) {
         if(link!=null && console.showDesktop) {
             if(link.frame==null) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
-            } else AndroidView(factory={ GuestScreen(it,link).apply {requestFocus()} },
+            } else AndroidView(factory={ GuestScreen(it,link).apply {screen=this; requestFocus()} },
+                onReset=null,onRelease={if(screen===it) screen=null},
                 modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.refresh()})
         } else {
             DisposableEffect(console) { onDispose {console.terminal=null} }

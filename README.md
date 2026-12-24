@@ -84,7 +84,13 @@ and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
 private session directory and waits for the server to signal readiness. If
 a previous version stopped at `xauth: error in locking authority file`, tap
 **Done** and **Start LXQt** after updating. Existing desktops need no reinstall.
-Use a physical keyboard, touch or a mouse.
+Use a physical keyboard, touch or a mouse. Tap a Linux text field or QTerminal
+to bring up Android's keyboard. Luminux looks for the text cursor sent by
+Xvnc after a finger tap. Apps with custom cursors or a slow response may
+need the keyboard button on the toolbar (press **Back** in landscape first).
+Android's Back gesture dismisses the keyboard. The desktop fits above it.
+Linux owns the selection and cursor. Suggestions and fullscreen text editing
+are disabled and some input methods or complex scripts may have limitations.
 The monitor button appears when Android offers a presentation display.
 Use **Log** for startup output, or Back to minimize. Save your work before
 using **Stop**. Stopping a native desktop or terminating the app releases
@@ -158,6 +164,14 @@ If Android takes audio focus, unmute when ready to resume.
    cube alone can also mean software rendering. Applications launched
    inside LXQt inherit the session's Vulkan driver settings. A standalone
    shell outside this desktop has no display or GPU mount.
+5. Check **GPU verified** under each Linux API you use. Vulkan requires a
+   hardware device and a successful presentation test. OpenGL requires a
+   direct, accelerated GLX renderer. **CPU rendering** indicates a software
+   renderer such as llvmpipe. **Unverified** means the check could not
+   confirm a renderer. For comparison, stop the session, leave acceleration
+   off and run again at the same resolution. You should see CPU rendering
+   when software drivers are installed. A specific app can choose its own
+   renderer, so also check its graphics diagnostics.
 
 Android presentation, Linux Vulkan and Linux OpenGL are reported separately.
 GLX uses the DRI3-capable X server on compatible DRM devices. When GLX cannot

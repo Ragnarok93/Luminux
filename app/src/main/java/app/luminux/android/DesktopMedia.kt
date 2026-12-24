@@ -19,13 +19,22 @@ import kotlin.math.sin
 internal val closeOnExecFlag:Int
     get()=if(android.os.Build.VERSION.SDK_INT>=27) O_CLOEXEC else 0x80000
 
-internal data class GraphicsReport(val renderer:String,val detail:String,val hardware:Boolean)
+private fun softwareRenderer(name:String)=listOf("llvmpipe","lavapipe","softpipe","swrast","swiftshader","software")
+    .any { name.contains(it,true) }
+
+internal data class GraphicsReport(val renderer:String,val detail:String,val hardware:Boolean) {
+    val verdict get()=when {
+        hardware -> "GPU verified"
+        softwareRenderer(renderer) -> "CPU rendering"
+        else -> "Unverified"
+    }
+}
 
 internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
     val lines=raw.lineSequence().take(2).toList()
     val reason=lines.firstOrNull()
     val name=lines.getOrNull(1).orEmpty().filter { it in ' '..'~' }.take(150).trim()
-    val software=listOf("llvmpipe","softpipe","swrast","swiftshader","software").any { name.contains(it,true) }
+    val software=softwareRenderer(name)
     val hardware=requested && reason=="accelerated" && name.isNotEmpty() && !software
     val detail=when {
         hardware -> "Direct rendering confirmed by guest GLX"
@@ -44,7 +53,7 @@ internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
     val selected=lines.getOrNull(1).orEmpty().filter { it in ' '..'~' }.take(150).trim()
     val name=selected.substringBeforeLast(", type: ").trim()
     val type=selected.substringAfterLast(", type: ","").lowercase()
-    val cpu=listOf("llvmpipe","lavapipe","softpipe","swrast","swiftshader","software").any { name.contains(it,true) }
+    val cpu=softwareRenderer(name)
     val hardware=requested && result in setOf("adreno","xclipse") && name.isNotEmpty() && !cpu &&
         type in setOf("integratedgpu","discretegpu")
     val detail=when {
