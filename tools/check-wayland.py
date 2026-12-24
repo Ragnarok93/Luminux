@@ -22,9 +22,22 @@ def frame():
     tag=s.recv(1)
     assert tag and 64<=tag[0]<=67, tag
     return Image.frombytes("RGB",(w,h),pixels[:],"raw","RGBX" if tag[0]&2 else "BGRX",0,-1 if tag[0]&1 else 1)
+# A working terminal alone can mask missing layer-shell surfaces.
+# Wait for the bundled wallpaper and LXQt launcher outside the terminal.
 time.sleep(4)
-before=frame()
-before.save(tmp/"wayland.png")
+for tick in range(35):
+    s.sendall(struct.pack(">BBHH",5,0,160+tick*2,80))
+    time.sleep(.12)
+    before=frame()
+    before.save(tmp/"wayland.png")
+    sky=before.getpixel((24,24))
+    launcher=before.crop((0,h-30,32,h)).convert("L").getextrema()
+    if sky[2]>100 and sky[2]>sky[0]+30 and launcher[1]-launcher[0]>60:
+        print("Verified Wayland wallpaper and LXQt launcher",sky,launcher,tick,flush=True)
+        break
+    time.sleep(.9)
+else:
+    raise AssertionError(("Missing Wayland desktop surfaces",sky,launcher))
 def type_command(command):
     for char in command+"\n":
         for pressed in (1,0):

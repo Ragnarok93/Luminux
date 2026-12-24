@@ -2,7 +2,7 @@ name: ARM64 guest smoke tests
 on:
   workflow_dispatch:
   push:
-    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh']
+    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh', 'ci/wayland.*', '.github/workflows/xvnc.yml']
 permissions:
   contents: read
 jobs:
@@ -174,6 +174,8 @@ jobs:
           ! pgrep -x Xvnc || exit 1
           kill -QUIT "$desktop"
           wait "$desktop" || true
+          trap - EXIT
+          cp /tmp/wl/wayland*.png .
       - name: Run LXQt in a private native chroot after dropping privileges
         run: |
           set -euo pipefail
