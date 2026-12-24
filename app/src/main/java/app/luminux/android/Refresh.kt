@@ -44,7 +44,19 @@ internal fun OutputRates.describe(label:String,limit:Int)=
 @Composable
 internal fun DesktopRefresh(window:Window,view:View,link:DesktopLink,external:Boolean) {
     val limit=link.fpsLimit
-    DisposableEffect(window,view,link,limit) {
+    val selected=if(external) link.externalRates else link.mainRates
+    SideEffect {
+        if(selected!=null) {
+            val hz=selected.request(limit)
+            val attrs=window.attributes
+            if(attrs.preferredRefreshRate!=hz || attrs.preferredDisplayModeId!=0) {
+                attrs.preferredDisplayModeId=0
+                attrs.preferredRefreshRate=hz
+                window.attributes=attrs
+            }
+        }
+    }
+    DisposableEffect(window,view,link) {
         val manager=view.context.getSystemService(DisplayManager::class.java)
         val original=window.attributes.preferredRefreshRate
         val originalMode=window.attributes.preferredDisplayModeId
@@ -54,13 +66,6 @@ internal fun DesktopRefresh(window:Window,view:View,link:DesktopLink,external:Bo
                 if(!display.isValid) return
                 val rates=display.rates()
                 if(external) link.externalRates=rates else link.mainRates=rates
-                val hz=rates.request(limit)
-                val attrs=window.attributes
-                if(attrs.preferredRefreshRate!=hz || attrs.preferredDisplayModeId!=0) {
-                    attrs.preferredDisplayModeId=0
-                    attrs.preferredRefreshRate=hz
-                    window.attributes=attrs
-                }
             }
             override fun onDisplayChanged(id:Int)=update()
             override fun onDisplayAdded(id:Int)=update()

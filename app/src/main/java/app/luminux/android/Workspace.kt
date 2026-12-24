@@ -255,6 +255,7 @@ private fun GraphicsButton(open:()->Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Unit,dismiss:()->Unit) {
     val gl=media.graphics
@@ -317,7 +318,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
                 Text(link.rateSummary(),style=MaterialTheme.typography.bodyMedium)
                 Text("Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
                 val maximum=streamTarget(link.mainRates,link.externalRates,0)
-                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     for(fps in listOf(0,60,90,120)) {
                         FilterChip(selected=link.fpsLimit==fps,onClick={link.fpsLimit=fps},
                             enabled=fps<=maximum,label={Text(if(fps==0) "Auto" else "$fps")})

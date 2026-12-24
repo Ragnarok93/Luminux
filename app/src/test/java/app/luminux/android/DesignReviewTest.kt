@@ -139,9 +139,9 @@ class DesignReviewTest {
         gpu.assertIsDisplayed().performClick()
         ui.onNodeWithText("Session details").assertIsDisplayed()
         ui.onNodeWithText("Auto").performScrollTo().assertIsSelected()
-        ui.onNodeWithText("60").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("60").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick().assertIsSelected()
         ui.runOnIdle { check(link.fpsLimit==60) }
-        ui.onNodeWithText("Auto").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Auto").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         ui.onNodeWithText("Show desktop FPS").performScrollTo().performClick().assertIsOn()
         ui.onNodeWithText("Show OpenGL gears").performScrollTo().assertIsEnabled().performClick()
         val gears=File(folder,"test-opengl-3.request")
