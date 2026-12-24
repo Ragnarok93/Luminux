@@ -16,12 +16,14 @@ import kotlinx.coroutines.*
 import java.io.File
 
 class SessionService : Service() {
+    companion object { const val RESUME="app.luminux.android.RESUME" }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("linux","Linux sessions",NotificationManager.IMPORTANCE_LOW))
         val show=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
+            .setAction(RESUME)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE)
         startForeground(7,Notification.Builder(this,"linux")
             .setSmallIcon(R.drawable.ic_luminux).setContentTitle("Luminux session active")
             .setContentText("Open Luminux to resume or stop Linux.").setContentIntent(show)
@@ -41,6 +43,12 @@ object Sessions {
     var opening by mutableStateOf(false)
     var failure by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    fun resume() {
+        fun Console.running()=exit==null && !ending
+        if(visible?.running()==true) return
+        val running=live.values.filter { it.running() }
+        visible=running.firstOrNull { it.desktop!=null } ?: running.firstOrNull() ?: visible
+    }
     fun open(context:Context,item:Installed,task:Task,names:String="",options:LaunchOptions?=null) {
         if(opening) return
         live[item.folder]?.let { visible=it; return }
@@ -88,6 +96,9 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     val mode=cmd.mode
     val driver=savedDriver(app,item)
     internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu,cmd.gpuPath) }
+    internal val exchangeDir get()=cmd.screen
+    internal val dock=DockState(cmd.screen!=null &&
+        app.getSharedPreferences("desktops",Context.MODE_PRIVATE).getString(DOCK_SYSTEM,null)==item.folder.name)
     val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver,cmd.refresh,cmd.wayland,cmd.direct) }
     var showDesktop by mutableStateOf(desktop!=null)
     var confirmEnd by mutableStateOf(false)

@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 // A single receiver writes all frames. Surface callbacks only attach or
 // remove consumers. Android's release callbacks can arrive on Binder threads.
 @RequiresApi(33)
-internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
+internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Boolean=false):AutoCloseable {
     private val baseUsage=HardwareBuffer.USAGE_COMPOSER_OVERLAY or
         HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_CPU_WRITE_OFTEN
     private val preserve=baseUsage or HardwareBuffer.USAGE_CPU_READ_RARELY
@@ -27,7 +27,7 @@ internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
     var copiedPixels=0
         private set
     private val idle=ArrayBlockingQueue<Slot>(3)
-    private inner class Slot {
+    private inner class Slot(val index:Int) {
         val buffer=HardwareBuffer.create(size.width,size.height,HardwareBuffer.RGBA_8888,1,usage)
         val dirty=FrameDamage(size)
         val lease=FrameLease<SyncFence> { idle.offer(this) }
@@ -38,18 +38,31 @@ internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
     private var closed=false
     @Volatile var failure:String?=null
         private set
+    val committed=PresentationStats()
+    private val immediate=java.util.concurrent.Executor { it.run() }
     @Volatile var submitted=0L
         private set
 
     init {
+        check(!vulkan || partial)
         System.loadLibrary("luminux-wayland")
         check(HardwareBuffer.isSupported(size.width,size.height,HardwareBuffer.RGBA_8888,1,usage))
+    }
+
+    // Binder copies the native handle. Hold a lease on the pixels until the
+    // service confirms its GPU fence has signalled, even across hot unplug.
+    private var generation=0L
+    @Synchronized fun ticket(after:Long):BufferTicket? {
+        val slot=latest ?: return null
+        if(closed || generation==after) return null
+        slot.lease.retain()
+        return BufferTicket(slot.buffer,slot.index,generation) { slot.lease.release() }
     }
 
     private external fun write(target:HardwareBuffer,source:ByteBuffer,width:Int,height:Int,tag:Int,dirty:LongArray?):Boolean
 
     private fun checkout():Slot {
-        val slot=idle.poll() ?: if(slots.size<3) Slot().also { slots.add(it) }
+        val slot=idle.poll() ?: if(slots.size<3) Slot(slots.size).also { slots.add(it) }
             else checkNotNull(idle.poll(100,TimeUnit.MILLISECONDS))
         val fences=slot.lease.acquire()
         try {
@@ -86,12 +99,17 @@ internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
                 if(layers.isNotEmpty()) {
                     SurfaceControl.Transaction().use { tx ->
                         for(layer in layers) tx.queue(layer,slot)
+                        val start=System.nanoTime()
+                        tx.addTransactionCommittedListener(immediate) {
+                            committed.ack(System.nanoTime(),start,"SurfaceControl commit")
+                        }
                         tx.apply()
                     }
                     submitted++
                 }
                 latest?.lease?.release()
                 latest=slot
+                generation++
             }
             true
         } catch(_:Exception) {

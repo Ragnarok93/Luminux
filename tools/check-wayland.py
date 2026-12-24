@@ -102,6 +102,27 @@ for i in range(70):
 assert (tmp/"test-refresh-90-1.done").is_file()
 print("Verified Wayland live refresh change",flush=True)
 
+# A scale change must preserve the existing capture buffer, pixel mapping
+# and terminal. Read back the actual scale through the same guest session.
+for percent in (125,100):
+    prefix=tmp/f"test-scale-{percent}-9"
+    prefix.with_suffix(".request").touch()
+    for _ in range(75):
+        if prefix.with_suffix(".done").exists() or prefix.with_suffix(".failed").exists(): break
+        time.sleep(.1)
+    assert prefix.with_suffix(".done").is_file(),percent
+    type_command(f"wlr-randr > /tmp/scale{percent}")
+    result=tmp/f"scale{percent}"
+    for _ in range(60):
+        if result.exists() and result.stat().st_size: break
+        time.sleep(.1)
+    scales=[line.split()[-1] for line in result.read_text().splitlines() if line.strip().startswith("Scale:")]
+    assert len(scales)==1 and abs(float(scales[0])-percent/100)<.01,scales
+    s.sendall(struct.pack(">BBHH",5,0,percent,80))
+    time.sleep(.1)
+    assert frame().size==(w,h)
+print("Verified live Wayland scale, fixed capture and reset",flush=True)
+
 type_command("/tmp/luminux-wl 1280x720 --probe > /tmp/capturecheck")
 for _ in range(60):
     if (tmp/"capturecheck").exists() and (tmp/"capturecheck").stat().st_size: break
@@ -125,6 +146,31 @@ for _ in range(130):
     time.sleep(.1)
 assert demo.with_suffix(".done").is_file()
 print("Verified animated native Wayland Vulkan cube without DISPLAY",flush=True)
+
+# Test requests after preflight, with an actual compositor and Linux home.
+import uuid
+def exchange(action,data=None,name=None,expected="done"):
+    base=tmp/("share-"+action+"-"+uuid.uuid4().hex)
+    if data is not None: base.with_suffix(".data").write_bytes(data)
+    if name is not None: base.with_suffix(".name").write_text(name)
+    base.with_suffix(".request").touch()
+    for tick in range(100):
+        if any(base.with_suffix("."+ext).exists() for ext in ("done","failed","exists","missing","empty")): break
+        time.sleep(.1)
+    assert base.with_suffix("."+expected).is_file(), (action,list(tmp.glob(base.name+".*")))
+    if base.with_suffix(".result").is_file(): return base.with_suffix(".result").read_bytes()
+
+text="line one\nλ & $HOME\n".encode()
+exchange("copy",text)
+assert exchange("paste")==text
+payload=bytes(range(256))*307
+filename="Linux transfer (1) "+report[5]+".bin"
+exchange("import",payload,filename)
+exchange("import",b"replacement",filename,"exists")
+assert filename in exchange("list").decode().splitlines()
+assert exchange("export",name=filename)==payload
+exchange("export",name="../passwd",expected="failed")
+print("Verified Wayland text clipboard, persistent file exchange and invalid paths",flush=True)
 
 assert demo.with_suffix(".wayland-ok").exists()
 assert not demo.with_suffix(".xcb-ok").exists()

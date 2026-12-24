@@ -4,6 +4,7 @@ import android.annotation.TargetApi
 import android.app.Service
 import android.content.*
 import android.graphics.SurfaceTexture
+import android.hardware.HardwareBuffer
 import android.os.*
 import android.view.Surface
 import android.view.TextureView
@@ -13,6 +14,10 @@ private const val OPEN=1
 private const val FRAME=2
 private const val CLOSE=3
 private const val ERROR=4
+private const val BUFFER=5
+
+@TargetApi(27)
+internal class BufferTicket(val buffer:HardwareBuffer,val index:Int,val sequence:Long,val release:()->Unit)
 
 // A driver crash must not take the manager, RFB reader or Linux session down.
 // This process still has the application's UID. Only import trusted code.
@@ -20,6 +25,7 @@ private const val ERROR=4
 class DisplayService:Service() {
     private external fun create(surface:Surface,w:Int,h:Int,path:String,lib:String,hooks:String,family:Int):Long
     private external fun present(handle:Long,pixels:ByteBuffer):String?
+    private external fun presentBuffer(handle:Long,buffer:HardwareBuffer,id:Long,index:Int):Int
     private external fun release(handle:Long)
 
     private class Output(val ptr:Long,val bytes:ByteBuffer,val label:String)
@@ -79,6 +85,21 @@ class DisplayService:Service() {
                         data=Bundle().apply { putString("result","${output.label} · $gpu") }
                     })
                 }
+                BUFFER -> {
+                    val output=checkNotNull(outputs[key])
+                    val path=checkNotNull(m.data.getParcelable<HardwareBuffer>("buffer")).use { buffer ->
+                        // Each service output is tied to one immutable pool on a
+                        // single DesktopLink. Slots never replace their buffers.
+                        when(presentBuffer(output.ptr,buffer,m.arg1.toLong()+1,m.arg1)) {
+                            2 -> "Vulkan hardware buffer import"
+                            1 -> "Hardware buffer staging"
+                            else -> error("Vulkan buffer presentation stopped")
+                        }
+                    }
+                    reply.send(Message.obtain(null,BUFFER).apply {
+                        data=Bundle().apply { putString("result","${output.label} · $path"); putString("path",path) }
+                    })
+                }
                 CLOSE -> close(key)
             }
         } catch(t:Throwable) {
@@ -98,7 +119,7 @@ class DisplayService:Service() {
 // One frame in flight per view. Only the newest complete desktop is submitted on ACK.
 @TargetApi(27)
 internal class VulkanView(context:Context,private val link:DesktopLink,private val mirror:Boolean,
-                          private val changed:(Boolean)->Unit):TextureView(context),TextureView.SurfaceTextureListener {
+                          private val changed:(Boolean)->Unit,private val failed:()->Unit):TextureView(context),TextureView.SurfaceTextureListener {
     private val app=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
     private var current:Channel?=null
@@ -136,16 +157,27 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         private var bound=false
         private var closed=false
         private var busy=true
+        private var generation=0L
+        private var inFlight:BufferTicket?=null
+        private var sentAt=0L
+        private val delivery=if(mirror) link.monitorDelivery else link.phoneDelivery
         private var sent=-1
         private var memory:SharedMemory?=null
         private var mapped:ByteBuffer?=null
         private val timeout=Runnable { fail("Graphics driver timed out") }
         private val responses=Messenger(Handler(Looper.getMainLooper()) { m ->
+            if(m.what==BUFFER || m.what==ERROR) {
+                // CLOSE is queued behind this frame. A stopped view still
+                // releases its outstanding reference when the worker replies.
+                inFlight?.release?.invoke()
+                inFlight=null
+            }
             if(!closed) {
                 main.removeCallbacks(timeout)
                 if(m.what==ERROR) fail(m.data.getString("result") ?: "Graphics driver unavailable")
                 else {
-                    if(m.what==FRAME) {
+                    if(m.what==FRAME || m.what==BUFFER) {
+                        delivery.ack(System.nanoTime(),sentAt,m.data.getString("path") ?: "Bitmap staging")
                         report(m.data.getString("result") ?: "Vulkan")
                         if(alpha<1f) { alpha=1f;changed(true) }
                     }
@@ -156,6 +188,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
             true
         })
         fun start() {
+            delivery.reconnect()
             report("Starting Vulkan…")
             main.postDelayed(timeout,15000)
             bound=runCatching {
@@ -188,11 +221,33 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         override fun onServiceDisconnected(name:ComponentName)=fail("Graphics process stopped")
         override fun onBindingDied(name:ComponentName)=fail("Graphics connection lost")
         fun drawLatest() {
-            if(closed || busy || sent==link.revision) return
+            if(closed || busy) return
+            if(Build.VERSION.SDK_INT>=33) {
+                val source=link.hardware
+                if(source!=null) {
+                    val ticket=source.ticket(generation) ?: return
+                    try {
+                        busy=true
+                        generation=ticket.sequence
+                        inFlight=ticket
+                        sentAt=System.nanoTime()
+                        delivery.submit(generation)
+                        main.postDelayed(timeout,5000)
+                        remote!!.send(Message.obtain(null,BUFFER,ticket.index,0).apply {
+                            replyTo=responses
+                            data=Bundle().apply { putParcelable("buffer",ticket.buffer) }
+                        })
+                    } catch(_:Exception) { fail("Hardware buffer transfer failed") }
+                    return
+                }
+            }
+            if(sent==link.revision) return
             val bitmap=link.frame ?: return
             try {
                 busy=true
                 sent=link.revision
+                sentAt=System.nanoTime()
+                delivery.submit(sent.toLong())
                 val buffer=checkNotNull(mapped)
                 buffer.clear()
                 bitmap.copyPixelsToBuffer(buffer)
@@ -203,7 +258,10 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         private fun fail(reason:String) {
             if(closed) return
             report("$reason · Using Android default")
+            // Do not recycle a buffer on timeout. The compositor can
+            // switch to SurfaceControl using the other released slots.
             stop()
+            failed()
         }
         fun stop() {
             if(closed) return

@@ -38,8 +38,9 @@ class SessionsTest {
         assertFalse(useHardwareFrames(32,true,CANVAS,true))
         assertFalse(useHardwareFrames(37,false,CANVAS,true))
         assertFalse(useHardwareFrames(37,true,CANVAS,false))
-        assertFalse(useHardwareFrames(37,true,SYSTEM,true))
-        assertFalse(useHardwareFrames(37,true,"custom",true))
+        assertTrue(useHardwareFrames(37,true,SYSTEM,true))
+        assertTrue(useHardwareFrames(37,true,"custom",true))
+        assertFalse(useHardwareFrames(37,true,"custom",false))
     }
 
     @Test fun bufferReuseNeedsBothOutputsAndTheLastFrameReference() {
@@ -113,6 +114,21 @@ class SessionsTest {
         stats.record(55,1000)
         repeat(120) { stats.record(44,if(it%2==0) 50 else 1000) }
         assertTrue(stats.summary()!!.endsWith("52.5% of full frames · 60/120 partial"))
+    }
+
+    @Test fun intervalStatsExcludeIdleAndResetOnModeChange() {
+        val stats=UpdateCadence()
+        for(t in listOf(1L,9L,26L,1030L,1038L)) stats.record(t*1000000,120)
+        assertTrue(stats.summary()!!.contains("17.00 ms p95 · 1/3"))
+        stats.record(1046000000L,60)
+        assertNull(stats.summary())
+        val output=PresentationStats()
+        output.submit(15)
+        output.submit(18)
+        output.reconnect()
+        output.submit(30)
+        output.ack(2000000,1000000,"Vulkan")
+        assertTrue(output.describe("Main")!!.endsWith("1.00 ms p95 · 1 completed · 2 skipped"))
     }
 
     @Test fun transferTimeUsesTheLatest120Samples() {

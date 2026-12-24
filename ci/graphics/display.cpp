@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 // Android presentation only. No driver or Android loader is mapped into the guest.
 #include <android/native_window_jni.h>
+#include <android/hardware_buffer_jni.h>
 #include <cstring>
 #include <cstdlib>
 #include <memory>
@@ -39,9 +40,63 @@ struct Display {
     ANativeWindow *window{};
     uint32_t w{},h{};
     std::string renderer;
+    struct Source {
+        uint64_t id{};
+        VkImage image{};
+        VkDeviceMemory allocation{};
+    } sources[3]{};
+    PFN_vkCmdCopyImage copyImage{};
+    uint32_t familyIndex{};
+    bool imported=false;
+
+    void drop(Source& source) {
+        if (source.image) vk.DestroyImage(device,source.image,nullptr);
+        if (source.allocation) vk.FreeMemory(device,source.allocation,nullptr);
+        source={};
+    }
+
+    // The display process owns its VkDevice. Cache only the three buffers
+    // in this session, and never use private gralloc handle layouts or fds.
+    bool importSource(Source& source, AHardwareBuffer* ahb, uint64_t id) {
+        if (!copyImage || !vk.GetAndroidHardwareBufferPropertiesANDROID || !id) return false;
+        if (source.id==id) return source.image!=VK_NULL_HANDLE;
+        drop(source);
+        VkAndroidHardwareBufferFormatPropertiesANDROID fmt{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID};
+        VkAndroidHardwareBufferPropertiesANDROID props{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
+        props.pNext=&fmt;
+        OK(vk.GetAndroidHardwareBufferPropertiesANDROID(device,ahb,&props));
+        if (fmt.format!=VK_FORMAT_R8G8B8A8_UNORM ||
+            !props.allocationSize || !props.memoryTypeBits) return false;
+        VkExternalMemoryImageCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+        ext.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+        VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        image.pNext=&ext;
+        image.format=fmt.format;
+        image.imageType=VK_IMAGE_TYPE_2D;
+        image.extent={w,h,1};
+        image.mipLevels=image.arrayLayers=1;
+        image.samples=VK_SAMPLE_COUNT_1_BIT;
+        image.tiling=VK_IMAGE_TILING_OPTIMAL;
+        image.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        OK(vk.CreateImage(device,&image,nullptr,&source.image));
+        VkImportAndroidHardwareBufferInfoANDROID info{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
+        info.buffer=ahb;
+        VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        dedicated.image=source.image;
+        dedicated.pNext=&info;
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        alloc.pNext=&dedicated;
+        alloc.allocationSize=props.allocationSize;
+        alloc.memoryTypeIndex=__builtin_ctz(props.memoryTypeBits);
+        OK(vk.AllocateMemory(device,&alloc,nullptr,&source.allocation));
+        OK(vk.BindImageMemory(device,source.image,source.allocation,0));
+        source.id=id;
+        return true;
+    }
     ~Display() {
         if (device) {
             vk.DeviceWaitIdle(device);
+            for(auto &source:sources) drop(source);
             for (auto sem:ready) if (sem) vk.DestroySemaphore(device,sem,nullptr);
             if (pool) vk.DestroyCommandPool(device,pool,nullptr);
             if (fence) vk.DestroyFence(device,fence,nullptr);
@@ -62,6 +117,13 @@ struct Display {
         if (vk_loader_open(*dir ? dir : nullptr,lib,nativeDir)) return false;
         const char *ext[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        auto version=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+            vk_loader_gipa()(nullptr,"vkEnumerateInstanceVersion"));
+        uint32_t api=VK_API_VERSION_1_0;
+        if (version && version(&api)!=VK_SUCCESS) api=VK_API_VERSION_1_0;
+        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        app.apiVersion=std::min(api,uint32_t(VK_API_VERSION_1_1));
+        ci.pApplicationInfo=&app;
         ci.enabledExtensionCount=2;
         ci.ppEnabledExtensionNames=ext;
         OK(g_vk.CreateInstance(&ci,nullptr,&instance));
@@ -101,15 +163,51 @@ struct Display {
         qi.queueFamilyIndex=index;
         qi.queueCount=1;
         qi.pQueuePriorities=&priority;
-        const char *extension=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        familyIndex=index;
+        const char *extensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+            VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
+        OK(vk.EnumerateDeviceExtensionProperties(gpu,nullptr,&n,nullptr));
+        if (!n || n>4096) return false;
+        std::vector<VkExtensionProperties> features(n);
+        OK(vk.EnumerateDeviceExtensionProperties(gpu,nullptr,&n,features.data()));
+        auto supported=[&](const char *name) {
+            return std::any_of(features.begin(),features.end(),[name](auto &f) {
+                return !strcmp(f.extensionName,name);
+            });
+        };
+        bool allowImport=app.apiVersion>=VK_API_VERSION_1_1 && props.apiVersion>=VK_API_VERSION_1_1 &&
+            supported(extensions[1]) && supported(extensions[2]);
         VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         di.pQueueCreateInfos=&qi;
         di.queueCreateInfoCount=1;
-        di.enabledExtensionCount=1;
-        di.ppEnabledExtensionNames=&extension;
-        OK(vk.CreateDevice(gpu,&di,nullptr,&device));
+        if (allowImport && vk.GetPhysicalDeviceImageFormatProperties2) {
+            VkPhysicalDeviceExternalImageFormatInfo info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};
+            info.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+            VkPhysicalDeviceImageFormatInfo2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2};
+            query.pNext=&info;
+            query.format=VK_FORMAT_R8G8B8A8_UNORM;
+            query.type=VK_IMAGE_TYPE_2D;
+            query.tiling=VK_IMAGE_TILING_OPTIMAL;
+            query.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            VkExternalImageFormatProperties external{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+            VkImageFormatProperties2 result{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+            result.pNext=&external;
+            allowImport=vk.GetPhysicalDeviceImageFormatProperties2(gpu,&query,&result)==VK_SUCCESS &&
+                (external.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+        } else allowImport=false;
+        di.enabledExtensionCount=allowImport?3:1;
+        di.ppEnabledExtensionNames=extensions;
+        if (vk.CreateDevice(gpu,&di,nullptr,&device)!=VK_SUCCESS) {
+            if (!allowImport) return false;
+            di.enabledExtensionCount=1;
+            allowImport=false;
+            OK(vk.CreateDevice(gpu,&di,nullptr,&device));
+        }
         vk_loader_load_device(device);
         vk=g_vk; // Snapshot this driver's function table before another screen starts.
+        if (allowImport && vk.GetDeviceProcAddr)
+            copyImage=reinterpret_cast<PFN_vkCmdCopyImage>(vk.GetDeviceProcAddr(device,"vkCmdCopyImage"));
         vk.GetDeviceQueue(device,index,0,&queue);
         VkSurfaceCapabilitiesKHR caps{};
         OK(vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(gpu,surface,&caps));
@@ -175,14 +273,35 @@ struct Display {
         return true;
     }
 
-    bool draw(void *rgba) {
+    bool draw(void *rgba, AHardwareBuffer* ahb=nullptr, uint64_t id=0, int slot=0) {
+        if (slot<0 || slot>=3) return false;
+        Source& source=sources[slot];
+        imported=false;
+        if (ahb) {
+            AHardwareBuffer_Desc d{};
+            AHardwareBuffer_describe(ahb,&d);
+            if (d.width!=w || d.height!=h || d.layers!=1 || d.format!=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
+                    d.stride<w || !(d.usage&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE)) return false;
+            imported=importSource(source,ahb,id);
+            if (!imported) {
+                drop(source);
+                // Older HALs can still skip the Bitmap and Binder pixel copies.
+                if (!(d.usage&AHARDWAREBUFFER_USAGE_CPU_READ_MASK)) return false;
+                void *p=nullptr;
+                if (AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,nullptr,&p)) return false;
+                for (uint32_t y=0;y<h;y++)
+                    memcpy(static_cast<uint8_t*>(mapped)+size_t(y)*w*4,
+                           static_cast<uint8_t*>(p)+size_t(y)*d.stride*4,w*4);
+                if (AHardwareBuffer_unlock(ahb,nullptr)) return false;
+            }
+        } else if (rgba) memcpy(mapped,rgba,w*h*4);
+        else return false;
         uint32_t idx;
         constexpr uint64_t timeout=1500000000ULL;
         auto acquired=vk.AcquireNextImageKHR(device,swap,timeout,VK_NULL_HANDLE,fence,&idx);
         if (acquired!=VK_SUCCESS && acquired!=VK_SUBOPTIMAL_KHR) return false;
         OK(vk.WaitForFences(device,1,&fence,VK_TRUE,timeout));
         OK(vk.ResetFences(device,1,&fence));
-        memcpy(mapped,rgba,w*h*4);
         OK(vk.ResetCommandBuffer(cmd,0));
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -195,10 +314,34 @@ struct Display {
         barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         vk.CmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,
                               0,nullptr,0,nullptr,1,&barrier);
-        VkBufferImageCopy copy{};
-        copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-        copy.imageExtent={w,h,1};
-        vk.CmdCopyBufferToImage(cmd,buffer,images[idx],barrier.newLayout,1,&copy);
+        if (imported) {
+            // CPU unlock has completed. Acquire from the foreign owner, then
+            // return ownership before acknowledging the shared buffer lease.
+            VkImageMemoryBarrier src{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            src.image=source.image;
+            src.subresourceRange=barrier.subresourceRange;
+            src.srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT;
+            src.dstQueueFamilyIndex=familyIndex;
+            src.oldLayout=VK_IMAGE_LAYOUT_GENERAL;
+            src.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            src.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vk.CmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,
+                                  0,nullptr,0,nullptr,1,&src);
+            VkImageCopy copy{};
+            copy.srcSubresource=copy.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            copy.extent={w,h,1};
+            copyImage(cmd,source.image,src.newLayout,images[idx],barrier.newLayout,1,&copy);
+            std::swap(src.srcQueueFamilyIndex,src.dstQueueFamilyIndex);
+            std::swap(src.oldLayout,src.newLayout);
+            std::swap(src.srcAccessMask,src.dstAccessMask);
+            vk.CmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,
+                                  0,nullptr,0,nullptr,1,&src);
+        } else {
+            VkBufferImageCopy copy{};
+            copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            copy.imageExtent={w,h,1};
+            vk.CmdCopyBufferToImage(cmd,buffer,images[idx],barrier.newLayout,1,&copy);
+        }
         barrier.srcAccessMask=barrier.dstAccessMask;
         barrier.dstAccessMask=0;
         barrier.oldLayout=barrier.newLayout;
@@ -243,4 +386,12 @@ JNI_FN(jstring) Java_app_luminux_android_DisplayService_present(JNIEnv *e,jobjec
 }
 JNI_FN(void) Java_app_luminux_android_DisplayService_release(JNIEnv *,jobject,jlong ptr) {
     delete reinterpret_cast<Display *>(ptr);
+}
+
+JNI_FN(jint) Java_app_luminux_android_DisplayService_presentBuffer(JNIEnv *e,jobject,jlong ptr,
+        jobject data,jlong id,jint slot) {
+    auto d=reinterpret_cast<Display *>(ptr);
+    auto ahb=AHardwareBuffer_fromHardwareBuffer(e,data);
+    if (!d || !ahb || !d->draw(nullptr,ahb,uint64_t(id),slot)) return 0;
+    return d->imported ? 2 : 1;
 }

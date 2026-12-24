@@ -15,7 +15,7 @@ replace(loader, '"%stemp", driver_path', '"%s/../.scratch", driver_path')
 replace(loader, '"DroidDeckWayland"', '"LuminuxDisplay"')
 # A successful Vulkan loader handle alone does not confirm that a custom HAL loaded.
 # The renderer service serializes opens and checks this marker after instance creation.
-replace(loader, 'if (!g_handle) {', 'if (!g_handle && !driver_path) {')
+replace(loader, 'if (!g_handle) {', 'if (!driver_path) {')
 hook = 'adrenotools/src/hook/hook_impl.cpp'
 replace(hook, '        return handle;\n    } else {',
         '        setenv("LUMINUX_LOADED_HAL", hook_params->customDriverDir.c_str(), 1);\n'

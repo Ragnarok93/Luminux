@@ -112,8 +112,11 @@ internal class DesktopRate {
     private val times=LongArray(512)
     private var next=0
     private var count=0
+    private val cadence=UpdateCadence()
+    fun pacing()=cadence.summary()
 
-    @Synchronized fun record(now:Long) {
+    @Synchronized fun record(now:Long,target:Int=60) {
+        cadence.record(now,target)
         times[next]=now
         next=(next+1)%times.size
         count=minOf(count+1,times.size)
@@ -152,10 +155,16 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
         transport,
         if(wayland && (driver==CANVAS || includeSelection)) when(driver) {
             CANVAS -> presentation
-            SYSTEM -> "Android display · System Vulkan selected · Full-frame bitmap"
-            else -> "Android display · Custom Vulkan selected · Full-frame bitmap"
+            else -> "Android display · "+(if(driver==SYSTEM) "System" else "Custom")+" Vulkan selected · "+
+                (if(hardware!=null) "Hardware buffers" else "Bitmap")
         } else null,
-        if(android.os.Build.VERSION.SDK_INT>=33) hardware?.let { "SurfaceControl · ${it.submitted} frame submissions" } else null,
+        if(android.os.Build.VERSION.SDK_INT>=33) hardware?.takeIf { it.submitted>0 }?.let { "SurfaceControl · ${it.submitted} frame submissions" } else null,
+        if(android.os.Build.VERSION.SDK_INT>=33) hardware?.committed?.describe("Android") else null,
+        "Desktop updates · "+rate.label(System.nanoTime()),
+        rate.pacing(),
+        if(mainRates!=null) phoneDelivery.describe("Phone") else null,
+        if(externalRates!=null) monitorDelivery.describe("Monitor") else null,
+        if(wayland) "Workspace · "+scaledWorkspace(size,controls.scale)+" · "+controls.scale+"%" else null,
         if(wayland) transfer.summary() else null,
         mainRates?.describe("Main",fpsLimit),externalRates?.describe("Monitor",fpsLimit),
         "Desktop target · $targetRate FPS · "+if(rateError) "Server change unconfirmed" else "Server $serverRate FPS"
@@ -176,6 +185,9 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
     var presentation by mutableStateOf(if(driver==CANVAS) "Android default" else "Waiting for display…")
     var monitor by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    internal val controls=DesktopControls(checkNotNull(file.parentFile),scope)
+    internal val phoneDelivery=PresentationStats()
+    internal val monitorDelivery=PresentationStats()
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
     internal var cursor:GuestCursor?=null
@@ -223,7 +235,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                 val backing by lazy(LazyThreadSafetyMode.NONE) { IntArray(size.width*size.height) }
                 if(android.os.Build.VERSION.SDK_INT>=33 &&
                     useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct)) {
-                    try { presenter=HardwareFrames(size) }
+                    try { presenter=HardwareFrames(size,driver!=CANVAS) }
                     catch(_:Exception) { presentation="Hardware buffers unsupported · Using bitmap" }
                     catch(_:LinkageError) { presentation="Native presenter unavailable · Using bitmap" }
                 } else if(wayland && driver==CANVAS) presentation="Android default · Bitmap"
@@ -249,9 +261,10 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                                 copied=active.copiedPixels
                                 if(hardware!==active && active.failure==null) {
                                     hardware=active
-                                    presentation="HardwareBuffer · SurfaceControl"
+                                    if(driver==CANVAS) presentation="HardwareBuffer · SurfaceControl"
                                 }
-                                rate.record(System.nanoTime())
+                                if(driver!=CANVAS) revision++
+                                rate.record(System.nanoTime(),targetRate)
                             } else {
                                 presentation="${active.failure} failed · Using bitmap"
                                 active.close()
@@ -278,7 +291,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                         b.setPixels(backing,y*size.width+x,size.width,x,y,reader.right-x,reader.bottom-y)
                         frame=b
                         hardware=null
-                        rate.record(System.nanoTime())
+                        rate.record(System.nanoTime(),targetRate)
                         revision++
                     }
                     if(startNs!=0L) transfer.record(System.nanoTime()-startNs,copied)
@@ -336,11 +349,15 @@ internal fun desktopViewport(w:Int,h:Int,size:DesktopSize):Viewport {
 
 class GuestScreen(context:Context,private val link:DesktopLink,private val mirror:Boolean=false):android.widget.FrameLayout(context) {
     private var presenting=false
+    private var driverFailed=false
     private var submit:(()->Unit)?=null
     init {
         setWillNotDraw(false)
         if(link.driver!=CANVAS && android.os.Build.VERSION.SDK_INT>=27) {
-            val texture=VulkanView(context,link,mirror) { active -> presenting=active;invalidate() }
+            val texture=VulkanView(context,link,mirror,{ active -> presenting=active;invalidate() }) {
+                driverFailed=true
+                post { refresh() }
+            }
             addView(texture,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
             submit={texture.refresh()}
         } else if(link.driver!=CANVAS) link.presentation="Android default · Vulkan needs Android 8.1"
@@ -348,7 +365,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     private var directView:SurfaceView?=null
     private var lastCursor:GuestCursor?=null
     fun refresh() {
-        val hardware=link.hardware
+        val hardware=if(link.driver==CANVAS || driverFailed) link.hardware else null
         if(android.os.Build.VERSION.SDK_INT>=33 && hardware!=null && directView==null) {
             val output=hardware.view(context) { last ->
                 post { link.layerFailed(hardware,last) }
@@ -378,7 +395,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
         val area=desktopViewport(width,height,link.size)
         boundsInView=area
         dest.set(area.left.toFloat(),area.top.toFloat(),(area.left+area.width).toFloat(),(area.top+area.height).toFloat())
-        getChildAt(0)?.layout(area.left,area.top,area.left+area.width,area.top+area.height)
+        for(i in 0 until childCount) getChildAt(i).layout(area.left,area.top,area.left+area.width,area.top+area.height)
     }
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest=RectF()
@@ -414,68 +431,37 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
         if(isFocused && hasWindowFocus() && link.cursor?.text==true) showKeyboard()
     }
     override fun onDetachedFromWindow() {
+        input.release()
         removeCallbacks(checkCursor)
         editor?.closeConnection()
         editor=null
         super.onDetachedFromWindow()
     }
-    private val slop=ViewConfiguration.get(context).scaledTouchSlop
-    private var tap=false
-    private var downX=0f
-    private var downY=0f
-    private fun point(e:MotionEvent,mask:Int) {
-        link.pointer(mask,boundsInView.guestX(e.x,link.size),boundsInView.guestY(e.y,link.size))
-        invalidate()
+    private val input=GuestInput(this,link,{boundsInView}) {
+        if(!mirror) postDelayed(checkCursor,160)
     }
+    override fun onWindowFocusChanged(hasWindowFocus:Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if(!hasWindowFocus) {
+            removeCallbacks(checkCursor)
+            input.release()
+        }
+    }
+    override fun onPointerCaptureChange(hasCapture:Boolean) {
+        super.onPointerCaptureChange(hasCapture)
+        input.captureChanged(hasCapture)
+    }
+    override fun onCapturedPointerEvent(event:MotionEvent)=input.captured(event)
     override fun onTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {
             removeCallbacks(checkCursor)
             if(!dest.contains(e.x,e.y)) return false
             editor?.finishComposingText()
-            downX=e.x
-            downY=e.y
-            tap=!mirror && e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER
-            requestFocus()
         }
-        val mask=when(e.actionMasked) {
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0
-            else -> if(e.buttonState and MotionEvent.BUTTON_SECONDARY!=0 || e.pointerCount>1) 4 else 1
-        }
-        point(e,mask)
-        if(e.pointerCount!=1 || abs(e.x-downX)>slop || abs(e.y-downY)>slop ||
-            e.eventTime-e.downTime>=ViewConfiguration.getLongPressTimeout()) tap=false
-        // The new pointer shape arrives asynchronously after the guest click.
-        if(tap && e.actionMasked==MotionEvent.ACTION_UP) postDelayed(checkCursor,160)
-        return true
+        return input.touch(e)
     }
-    override fun onHoverEvent(event:MotionEvent):Boolean { point(event,0);return true }
-    override fun onGenericMotionEvent(event:MotionEvent):Boolean {
-        if(event.action!=MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
-        point(event,if(event.getAxisValue(MotionEvent.AXIS_VSCROLL)>0) 8 else 16)
-        point(event,0)
-        return true
-    }
-    private fun key(e:KeyEvent,down:Boolean):Boolean {
-        val code=when(e.keyCode) {
-            KeyEvent.KEYCODE_ENTER -> 0xff0d
-            KeyEvent.KEYCODE_DEL -> 0xff08
-            KeyEvent.KEYCODE_FORWARD_DEL -> 0xffff
-            KeyEvent.KEYCODE_TAB -> 0xff09
-            KeyEvent.KEYCODE_ESCAPE -> 0xff1b
-            KeyEvent.KEYCODE_CTRL_LEFT,KeyEvent.KEYCODE_CTRL_RIGHT -> 0xffe3
-            KeyEvent.KEYCODE_ALT_LEFT,KeyEvent.KEYCODE_ALT_RIGHT -> 0xffe9
-            KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> 0xffe1
-            in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0xffbe+e.keyCode-KeyEvent.KEYCODE_F1
-            KeyEvent.KEYCODE_DPAD_LEFT -> 0xff51
-            KeyEvent.KEYCODE_DPAD_UP -> 0xff52
-            KeyEvent.KEYCODE_DPAD_RIGHT -> 0xff53
-            KeyEvent.KEYCODE_DPAD_DOWN -> 0xff54
-            else -> desktopSymbol(e.getUnicodeChar(if(e.isShiftPressed) KeyEvent.META_SHIFT_ON else 0))
-        }
-        if(code<=0) return false
-        link.key(code,down)
-        return true
-    }
-    override fun onKeyDown(keyCode:Int,event:KeyEvent)=key(event,true)||super.onKeyDown(keyCode,event)
-    override fun onKeyUp(keyCode:Int,event:KeyEvent)=key(event,false)||super.onKeyUp(keyCode,event)
+    override fun onHoverEvent(event:MotionEvent)=input.generic(event)||super.onHoverEvent(event)
+    override fun onGenericMotionEvent(event:MotionEvent)=input.generic(event)||super.onGenericMotionEvent(event)
+    override fun onKeyDown(keyCode:Int,event:KeyEvent)=input.key(event,true)||super.onKeyDown(keyCode,event)
+    override fun onKeyUp(keyCode:Int,event:KeyEvent)=input.key(event,false)||super.onKeyUp(keyCode,event)
 }

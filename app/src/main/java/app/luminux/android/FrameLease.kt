@@ -3,7 +3,7 @@ package app.luminux.android
 import java.util.Locale
 
 internal fun useHardwareFrames(api:Int,wayland:Boolean,driver:String,enabled:Boolean)=
-    api>=33 && wayland && driver==CANVAS && enabled
+    api>=33 && wayland && driver.isNotEmpty() && enabled
 
 // The publisher owns one reference to the last complete frame even while
 // the view is absent. Each screen takes another until Android releases it.
@@ -59,5 +59,59 @@ internal class TransferStats(private val full:Int=0) {
         val partial=(0 until count).count { pixels[it]<full }
         return time+String.format(Locale.ROOT,"\nAndroid pixel copy · %.1f%% of full frames · %d/%d partial",
             pixels.sum()*100.0/full/count,partial,count)
+    }
+}
+
+// A static desktop may legitimately stop sending frames. Exclude gaps over
+// 100 ms from the active cadence and never convert idle time to lost frames.
+internal class UpdateCadence {
+    private var previous=0L
+    private var target=0
+    private val intervals=LongArray(120)
+    private var count=0
+    private var next=0
+    @Synchronized fun record(now:Long,hz:Int) {
+        val elapsed=now-previous
+        previous=now
+        if(target!=hz) { target=hz; count=0; next=0; return }
+        if(elapsed !in 1L..100_000_000L) return
+        intervals[next]=elapsed
+        count=minOf(count+1,intervals.size)
+        next=(next+1)%intervals.size
+    }
+    @Synchronized fun summary():String? {
+        if(count==0) return null
+        val sorted=intervals.copyOf(count).apply { sort() }
+        val late=sorted.count { it*target>1_500_000_000L }
+        return String.format(Locale.ROOT,"Update intervals · %.2f ms median · %.2f ms p95 · %d/%d over 1.5 periods",
+            sorted[(count-1)/2]/1e6,sorted[(95*count-1)/100]/1e6,late,count)
+    }
+}
+
+// Count frames superseded between actual submissions. Neither a completed
+// queue operation nor a committed transaction is proof of physical scanout.
+internal class PresentationStats {
+    private var last=0L
+    private var completed=0L
+    private var skipped=0L
+    private var path=""
+    private val times=LongArray(120)
+    private val rate=DesktopRate()
+    @Synchronized fun reconnect() { last=0L }
+    @Synchronized fun submit(sequence:Long) {
+        if(last!=0L && sequence>last) skipped+=sequence-last-1
+        last=sequence
+    }
+    @Synchronized fun ack(now:Long,started:Long,backend:String) {
+        path=backend
+        rate.record(now)
+        times[(completed++%times.size).toInt()]=(now-started).coerceAtLeast(0)
+    }
+    @Synchronized fun describe(display:String):String? {
+        if(completed==0L) return null
+        val n=minOf(completed,times.size.toLong()).toInt()
+        val sorted=times.copyOf(n).apply { sort() }
+        return String.format(Locale.ROOT,"%s · %s · %s · %.2f ms p95 · %d completed · %d skipped",
+            display,path,rate.label(System.nanoTime()),sorted[(95*n-1)/100]/1e6,completed,skipped)
     }
 }

@@ -18,19 +18,37 @@ def check_x11(directory):
     assert raw[4+host_len:-16] == b"\x00\x0281\x00\x12" + protocol + b"\x00\x10"
     cookie = raw[-16:]
     assert len(cookie)==16 and any(cookie)
-    def setup(name, data):
+    def setup(name, data, screen=False):
         with socket.socket(socket.AF_UNIX) as x:
             x.settimeout(5)
             x.connect(str(directory/".X11-unix"/"X81"))
             x.sendall(struct.pack("<BBHHHHH",ord("l"),0,11,0,len(name),len(data),0)
                       + name + bytes(-len(name)%4) + data + bytes(-len(data)%4))
-            return x.recv(1)
+            if not screen: return x.recv(1)
+            # The X11 setup reply describes the current root screen as
+            # pixels and millimetres after the vendor and pixmap formats.
+            def exact(length):
+                data=bytearray()
+                while len(data)<length:
+                    chunk=x.recv(length-len(data))
+                    assert chunk
+                    data.extend(chunk)
+                return data
+            header=exact(8)
+            assert header[0]==1
+            length=struct.unpack_from("<H",header,6)[0]*4
+            reply=exact(length)
+            assert reply[20]>0
+            vendor=struct.unpack_from("<H",reply,16)[0]
+            offset=32+((vendor+3)//4)*4+reply[21]*8
+            return struct.unpack_from("<4H",reply,offset+20)
     assert setup(b"",b"")==b"\x00", "missing cookie was accepted"
     assert setup(protocol,bytes(16))==b"\x00", "invalid cookie was accepted"
     assert setup(protocol,cookie)==b"\x01", "session cookie was rejected"
     print("Verified private X11 authentication with blocked lock paths")
+    return lambda: setup(protocol,cookie,screen=True)
 
-check_x11(Path(sys.argv[1]).parent)
+screen_geometry=check_x11(Path(sys.argv[1]).parent)
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(15)
 s.connect(sys.argv[1])
@@ -189,6 +207,15 @@ for serial,hz in enumerate((90,120,60,144,120),10):
 for serial,hz in enumerate(("0","501","bad"),20):
     await_status(request_test(f"refresh-{hz}",serial),("failed",),5)
 print("Verified live Xvnc rates 90/120/60/144/120 and invalid rate rejection")
+for serial,percent in enumerate((125,100),40):
+    await_status(request_test(f"scale-{percent}",serial),("done",),8)
+    px,py,mm_x,mm_y=screen_geometry()
+    assert (px,py)==(w,h)
+    assert abs(px*25.4/mm_x-96*percent/100)<2, (percent,px,mm_x)
+    assert abs(py*25.4/mm_y-96*percent/100)<2, (percent,py,mm_y)
+await_status(request_test("scale-999",42),("failed",),5)
+assert capture()[0].size==(w,h)
+print("Verified live X11 DPI, reset, invalid scale rejection and unchanged framebuffer dimensions")
 assert stat.S_ISSOCK((tmp/"audio.pcm").stat().st_mode)
 samples = [round(12000*math.sin(2*math.pi*i/48)) for i in range(24000)]
 with wave.open(str(tmp/"test.wav"),"wb") as wav:
@@ -265,3 +292,13 @@ for number,hz in enumerate((60,120),30):
     print(f"Incremental Xvnc {w}x{h}, gears, target {hz}: {measured:.1f} updates/s")
 await_status(gears,("done",),14)
 print("Verified animated OpenGL gears and demo completion")
+
+import uuid
+selection="Desktop clipboard\nλ\n".encode()
+for action in ("copy","paste"):
+    base=tmp/("share-"+action+"-"+uuid.uuid4().hex)
+    if action=="copy": base.with_suffix(".data").write_bytes(selection)
+    base.with_suffix(".request").touch()
+    await_status(base,("done",),9)
+assert base.with_suffix(".result").read_bytes()==selection
+print("Verified X11 text clipboard round trip")

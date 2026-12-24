@@ -29,6 +29,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
+    internal var resumed by mutableStateOf(false)
+        private set
+    override fun onResume() {
+        super.onResume()
+        resumed=true
+    }
+    override fun onPause() {
+        resumed=false
+        super.onPause()
+    }
+    override fun onNewIntent(intent:android.content.Intent) {
+        super.onNewIntent(intent)
+        if(intent.action==SessionService.RESUME) Sessions.resume()
+    }
     private val keyboards by lazy { KeyboardMonitor(window) }
     override fun onStart() {
         super.onStart()
@@ -41,8 +55,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if(savedInstanceState==null && intent.action==SessionService.RESUME) Sessions.resume()
         setContent {
-            CompositionLocalProvider(LocalPhysicalKeyboard provides keyboards.connected) { Luminux() }
+            val monitor=rememberMonitor()
+            CompositionLocalProvider(LocalPhysicalKeyboard provides keyboards.connected, LocalMonitor provides monitor) { Luminux() }
         }
     }
 }
@@ -112,6 +128,7 @@ fun Luminux(installer: Installer = viewModel()) {
         if (selected >= 0) selected = -1 else navigate(0)
     }
     MaterialTheme(colorScheme = palette, motionScheme = MotionScheme.expressive()) {
+        DockLaunch(installer,page==0 && selected<0 && !info)
         Sessions.visible?.let { console ->
             key(console) { Workspace(console) }
             return@MaterialTheme

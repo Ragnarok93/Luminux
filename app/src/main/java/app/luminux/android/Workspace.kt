@@ -1,9 +1,6 @@
 package app.luminux.android
 
-import android.app.Presentation
 import android.content.Context
-import android.hardware.display.DisplayManager
-import android.view.Display
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
@@ -73,6 +70,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var gpu by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,false)) }
     var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
+    var dock by rememberSaveable(keyName) { mutableStateOf(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) }
     var names by remember { mutableStateOf("") }
     var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
     fun open(task:Task) {
@@ -83,7 +81,15 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("hardwareFrames-"+item.folder.name,direct)
             .putBoolean("vkCompositor-"+item.folder.name,compositor)
             .putBoolean("gpu-"+item.folder.name,gpu)
-            .putBoolean("zink-"+item.folder.name,zink).apply()
+            .putBoolean("zink-"+item.folder.name,zink).apply {
+                if(dock) {
+                    putString(DOCK_SYSTEM,item.folder.name)
+                    putString(DOCK_MODE,mode.name)
+                } else if(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) {
+                    remove(DOCK_SYSTEM)
+                    remove(DOCK_MODE)
+                }
+            }.apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor))
     }
@@ -129,10 +135,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
                     else if(android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     if(wayland && android.os.Build.VERSION.SDK_INT>=33) {
-                        if(driver==CANVAS) {
-                            SettingSwitch("Direct presentation",direct) { direct=it }
-                            Text("Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer.",style=MaterialTheme.typography.bodySmall)
-                        } else Text("Select Android default as the display driver to try direct presentation.",style=MaterialTheme.typography.bodySmall)
+                        SettingSwitch("Direct presentation",direct) { direct=it }
+                        Text(if(driver==CANVAS) "Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer."
+                            else "Share hardware buffers with the Vulkan display driver. Turn off to use the bitmap viewer.",
+                            style=MaterialTheme.typography.bodySmall)
                     }
                     Text("Resolution",style=MaterialTheme.typography.titleMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -155,6 +161,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         SettingSwitch("Use Zink for OpenGL",zink){zink=it}
                         Text("If direct OpenGL fails, try OpenGL over hardware Vulkan. Software rendering stays available.",style=MaterialTheme.typography.bodyMedium)
                     }
+                    HorizontalDivider()
+                    SettingSwitch("Start on monitor connection",dock) { dock=it }
+                    Text("Use this system on both screens when Luminux is open. Saves these launch settings and replaces any previous monitor default."+
+                        if(mode==Mode.CHROOT) " Confirm before requesting root." else "",
+                        style=MaterialTheme.typography.bodySmall)
                     Text("Upgrading an existing desktop? Run Install LXQt once to add Vulkan tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
@@ -232,46 +243,6 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
 }
 
 @Composable
-private fun ExternalScreen(link:DesktopLink,controls:Boolean) {
-    val ctx=LocalContext.current
-    val manager=remember(ctx){ctx.getSystemService(DisplayManager::class.java)}
-    var display by remember { mutableStateOf<Display?>(null) }
-    var mirror by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    DisposableEffect(manager) {
-        val listener=object:DisplayManager.DisplayListener {
-            fun sync(){ display=manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull() }
-            override fun onDisplayAdded(id:Int)=sync()
-            override fun onDisplayRemoved(id:Int)=sync()
-            override fun onDisplayChanged(id:Int)=sync()
-        }
-        listener.sync()
-        manager.registerDisplayListener(listener,null)
-        onDispose { manager.unregisterDisplayListener(listener) }
-    }
-    val screen=display ?: return
-    if(controls) IconButton({mirror=!mirror;failed=false}) {
-        Icon(Icons.Rounded.Cast,if(mirror) "Disconnect monitor" else "Show on monitor",
-            tint=if(mirror)colors.primary else colors.onSurface)
-    }
-    if(mirror) {
-        val panel=remember(ctx,screen){Presentation(ctx,screen)}
-        val view=remember(panel){GuestScreen(panel.context,link,true)}
-        panel.window?.let { DesktopRefresh(it,view,link,true) }
-        LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.refresh() } }
-        LaunchedEffect(view,link) { snapshotFlow { link.motion }.collect { view.invalidate() } }
-        DisposableEffect(panel) {
-        runCatching {
-            panel.setContentView(view)
-            panel.show()
-        }.onFailure { mirror=false;failed=true }
-        onDispose { panel.dismiss() }
-        }
-    }
-    if(controls && failed) Text("Unavailable")
-}
-
-@Composable
 private fun GraphicsStatus(report:GraphicsReport) {
     Text(report.verdict,style=MaterialTheme.typography.titleSmall,
         color=if(report.hardware) colors.primary else colors.onSurfaceVariant)
@@ -288,7 +259,7 @@ private fun GraphicsButton(open:()->Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Unit,dismiss:()->Unit) {
+private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,showDesktop:()->Unit,dismiss:()->Unit) {
     val gl=media.graphics
     val vk=media.vulkan
     var launching by remember(media) { mutableStateOf(false) }
@@ -375,6 +346,12 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
                 SettingSwitch("Show desktop FPS",link.showRate){link.showRate=it}
                 Text("Shows desktop updates and average time between them. Appears automatically during tests.",style=MaterialTheme.typography.bodySmall)
             }
+            if(link!=null) {
+                DesktopControlsPanel(link)
+                DockControls(console)
+                DesktopSharing(console)
+                NotificationControl()
+            }
             link?.monitor?.let { Text("Monitor · $it") }
             media.runtime?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             HorizontalDivider()
@@ -448,10 +425,12 @@ fun Workspace(console:Console) {
         }
         return
     }
-    var details by remember { mutableStateOf(false) }
+    var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
     val ended=console.exit!=null
-    if(!ended && link!=null && console.showDesktop) {
+    val external=MonitorPresentation(console)
+    val phone=phoneRequired(console.dock.route,external!=null)
+    if(!ended && link!=null && console.showDesktop && phone) {
         LocalActivity.current?.window?.let { DesktopRefresh(it,LocalView.current,link,false) }
     }
     fun leave() {
@@ -462,7 +441,7 @@ fun Workspace(console:Console) {
     // Reserve a 48dp control outside the image. Keep the toolbar on
     // narrower windows where the side margin cannot fit a touch target.
     val margin=with(LocalDensity.current) { ((window.width-window.height*16/9)/2).toDp() }
-    val canExpand=margin>=56.dp && !ended && console.showDesktop && link?.ready==true
+    val canExpand=phone && margin>=56.dp && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand) { mutableStateOf(false) }
     val immersive=canExpand && !controls
     BackHandler { if(immersive) controls=true else leave() }
@@ -480,14 +459,19 @@ fun Workspace(console:Console) {
                     Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                 }
-                if(!ended && console.showDesktop && link?.ready==true && !LocalPhysicalKeyboard.current) {
+                if(phone && !ended && console.showDesktop && link?.ready==true && !LocalPhysicalKeyboard.current) {
                     IconButton({screen?.showKeyboard()}) { Icon(Icons.Rounded.Keyboard,"Show keyboard",tint=colors.onSurface) }
                 }
                 if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
                 if(link!=null&&!ended) GraphicsButton { details=true }
             }
-            // Keep an active monitor presentation alive while the phone toolbar is hidden.
-            if(!ended && link!=null && link.ready) ExternalScreen(link,!immersive)
+            if(!immersive && !ended && link?.ready==true && LocalMonitor.current!=null) {
+                val attached=external!=null
+                IconButton({console.dock.choose(if(attached) OutputRoute.PHONE else OutputRoute.BOTH)}) {
+                    Icon(Icons.Rounded.Cast,if(attached) "Disconnect monitor" else "Show on monitor",
+                        tint=if(attached) colors.primary else colors.onSurface)
+                }
+            }
             if(!immersive) {
                 if(link!=null&&!ended) TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
                 TextButton({if(ended) leave() else console.confirmEnd=true}){Text(if(ended)"Done" else "Stop")}
@@ -498,7 +482,9 @@ fun Workspace(console:Console) {
                 Modifier.padding(12.dp),color=colors.onSurface)
         }
         if(link!=null && console.showDesktop) {
-            if(!link.ready) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+            if(!phone && external!=null) {
+                Box(Modifier.fillMaxWidth().weight(1f)) { MonitorConsole(console,external) }
+            } else if(!link.ready) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
             } else AndroidView(factory={ GuestScreen(it,link).apply {screen=this; requestFocus()} },
                 onReset=null,onRelease={if(screen===it) screen=null},
@@ -516,7 +502,7 @@ fun Workspace(console:Console) {
             }
         }
     }
-        if(link!=null && console.showDesktop && link.ready &&
+        if(phone && link!=null && console.showDesktop && link.ready &&
             (link.showRate || console.media?.demoRunning==true)) {
             val rate by produceState("Sampling…",link) {
                 while(true) {
@@ -544,6 +530,6 @@ fun Workspace(console:Console) {
         }
     }
     if(details && !ended && !console.confirmEnd) console.media?.let {
-        MediaStatus(it,link,showDesktop={console.showDesktop=true},dismiss={details=false})
+        MediaStatus(console,it,link,showDesktop={console.showDesktop=true},dismiss={details=false})
     }
 }
