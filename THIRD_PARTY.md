@@ -109,6 +109,13 @@ runtime along with labwc, wlroots, Xwayland, wlr-randr and Qt Wayland through
 its signed package repositories. Preserve the protocol archive, client and
 build script with the matching guest source artifact.
 
+The [Android hardware buffer writer](ci/graphics/wayland_output.cpp) and
+[ARM64 conversion routine](ci/graphics/wayland_pixels.h) are Luminux code
+under GPL-3.0-or-later. The Android workflow builds `libluminux-wayland.so`
+separately from the Vulkan driver loader. It links the Android NDK platform
+library and uses public hardware buffer and SurfaceControl APIs. Keep its
+sources, test and CMake recipe in the matching native source artifact.
+
 Architecture references include
 [DroidDeck's Android compositor](https://github.com/Droid-Deck/DroidDeck/blob/6673d5530ae9455d793975be0f06b33b9a633944/app/src/main/cpp/waylandcomp/CMakeLists.txt)
 and [GameNative's X server](https://github.com/utkarshdalal/GameNative/blob/dd22b79394f98fbf8a17b0f04b3985949c085d1f/app/src/main/java/com/winlator/xserver/XServer.java).

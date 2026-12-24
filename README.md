@@ -101,7 +101,8 @@ End the session before switching. Both choices use the existing Linux home direc
   clients and Xwayland for X11 apps. Luminux shares a private memory buffer
   with the compositor. The socket carries input, frame requests and readiness
   notifications. This path runs without Xvnc or a separate Android viewer.
-  The compositor uses Pixman and frames are copied into an Android bitmap.
+  The compositor uses Pixman. Android can present frames through hardware
+  buffers or use the bitmap viewer.
   The cube and gears check Xwayland. Neither proves native Wayland GPU
   acceleration or direct buffer presentation. Use the toolbar keyboard button
   for touch typing. The virtual keyboard currently uses a US layout.
@@ -111,6 +112,33 @@ and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
 private session directory and waits for the server to signal readiness. If
 a previous version stopped at `xauth: error in locking authority file`, tap
 **Done** and **Start LXQt** after updating. Existing X11 desktops need no reinstall.
+
+### Wayland direct presentation
+
+On Android 13 and later choose **Android default** as the Android display driver,
+then **Start LXQt → Wayland → Direct presentation**. The switch starts on
+and is saved per installation. **Try GPU acceleration** controls a separate
+Linux setting. The direct path works with either setting and both runtimes.
+An explicit Vulkan presenter keeps its existing rendering path.
+
+A worker converts the compositor's shared pixels directly into one of up to
+three Android hardware buffers. Android receives the same buffer for the phone
+and monitor through SurfaceControl. The worker waits for both outputs to release
+a buffer before reusing it. The guest still uses software composition and the
+transfer to Android still costs one CPU copy. Allocation, write, layer or release
+failures can switch the session back to the bitmap viewer. If the image is
+blank, stop and restart with **Direct presentation** off.
+
+To compare the paths, keep the resolution, FPS limit, Linux GPU settings and
+connected displays the same. Run the same graphics demo in each session.
+In **GPU → Android display**, check the presenter and copy the results after
+each run. SurfaceControl submissions count transactions carrying frames,
+including when a display attaches. This does not measure physical scanout.
+**Android transfer** summarizes the latest 120 transfers from frame notification
+to submission or bitmap update, including buffer waits. It excludes guest
+rendering, idle time and display scanout. Use **Show desktop FPS** to check
+the flow of guest updates. After rotating, minimizing or unplugging the
+monitor, check the desktop image and pointer alignment again.
 
 ### Keyboard and displays
 
@@ -303,7 +331,10 @@ input, checks file writes and guest identity, captures RFB frames at 720p in
 PRoot and 1080p in chroot, checks for stereo audio on the private socket, checks the GLX renderer,
 Vulkan driver selection, the cube command and shutdown. It also simulates
 a kernel without PID namespaces and checks that a detached child stops while
-an unrelated process under the same UID survives. The runner has no phone GPU or speakers.
+an unrelated process under the same UID survives. The Wayland checks capture the LXQt wallpaper,
+panel and terminal in PRoot and shared-PID chroot, type into the terminal and
+request a live mode change. The ARM64 pixel test checks orientation, channel
+order and stride at all desktop sizes. The runner has no phone GPU or speakers.
 These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,
