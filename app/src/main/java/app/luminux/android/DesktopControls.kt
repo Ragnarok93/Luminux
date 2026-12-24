@@ -37,9 +37,22 @@ internal class DesktopControls(private val dir:File,private val scope:CoroutineS
     fun change(percent:Int) {
         require(percent in desktopScales)
         if(applying || (percent==scale && !failed)) return
+        request("scale-$percent") { scale=percent; true }
+    }
+
+    fun resize(resolution:Resolution,actual:()->DesktopSize) {
+        if(applying || actual()==resolution.standard) return
+        request("mode-${resolution.height}") {
+            // Report success only after the bridge has delivered the new mode.
+            while(actual()!=resolution.standard) delay(30)
+            true
+        }
+    }
+
+    private fun request(option:String,confirm:suspend ()->Boolean) {
         applying=true
         failed=false
-        val base="test-scale-$percent-${++sequence}"
+        val base="test-$option-${++sequence}"
         scope.launch(Dispatchers.IO) {
             fun path(ext:String)=File(dir,"$base.$ext").toPath()
             try {
@@ -49,9 +62,9 @@ internal class DesktopControls(private val dir:File,private val scope:CoroutineS
                         if(Files.isRegularFile(path("failed"),NOFOLLOW_LINKS)) return@withTimeoutOrNull false
                         delay(100)
                     }
-                    true
+                    confirm()
                 }
-                if(accepted==true) scale=percent else failed=true
+                if(accepted!=true) failed=true
             } catch(e:CancellationException) {
                 throw e
             } catch(_:Exception) {
@@ -68,6 +81,16 @@ internal class DesktopControls(private val dir:File,private val scope:CoroutineS
 @Composable internal fun DesktopControlsPanel(link:DesktopLink) {
     val controls=link.controls
     HorizontalDivider()
+    if(link.wayland) {
+        Text("Live resolution",style=MaterialTheme.typography.titleMedium)
+        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            for(option in Resolution.entries) {
+                FilterChip(selected=option.standard==link.size,
+                    onClick={ controls.resize(option) { link.size } },
+                    enabled=link.ready && !controls.applying,label={Text("${option.height}p")})
+            }
+        }
+    }
     Text(if(link.wayland) "Desktop scale" else "X11 DPI",style=MaterialTheme.typography.titleMedium)
     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         for(percent in desktopScales) {
@@ -76,9 +99,9 @@ internal class DesktopControls(private val dir:File,private val scope:CoroutineS
         }
     }
     val detail=when {
-        controls.applying -> "Applying scale…"
-        controls.failed -> "Scale change unconfirmed. Retry or run Install LXQt to update the desktop tools."
-        link.wayland -> "${scaledWorkspace(link.size,controls.scale)} logical pixels on both screens. Capture stays at ${link.size.geometry}."
+        controls.applying -> "Updating display…"
+        controls.failed -> "Display change unconfirmed. Retry or run Install LXQt to update the desktop tools."
+        link.wayland -> "${scaledWorkspace(link.size,controls.scale)} logical pixels on both screens. Capture at ${link.size.geometry}."
         else -> "${96*controls.scale/100} DPI on both screens. Some X11 apps read DPI only at launch."
     }
     Text(detail,style=MaterialTheme.typography.bodySmall)

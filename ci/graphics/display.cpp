@@ -25,6 +25,7 @@ struct Utf {
 struct Display {
     vk_api vk{};
     VkInstance instance{};
+    VkPhysicalDevice gpu{};
     VkSurfaceKHR surface{};
     VkDevice device{};
     VkQueue queue{};
@@ -139,7 +140,7 @@ struct Display {
         if (!n || n>16) return false;
         std::vector<VkPhysicalDevice> phys(n);
         OK(vk.EnumeratePhysicalDevices(instance,&n,phys.data()));
-        auto gpu=phys[0];
+        gpu=phys[0];
         VkPhysicalDeviceProperties props{};
         vk.GetPhysicalDeviceProperties(gpu,&props);
         if (props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU) return false;
@@ -242,6 +243,21 @@ struct Display {
         ready.resize(n);
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for(auto &s:ready) OK(vk.CreateSemaphore(device,&sem,nullptr,&s));
+        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pi.queueFamilyIndex=index;
+        OK(vk.CreateCommandPool(device,&pi,nullptr,&pool));
+        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ca.commandPool=pool;
+        ca.commandBufferCount=1;
+        OK(vk.AllocateCommandBuffers(device,&ca,&cmd));
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        OK(vk.CreateFence(device,&fi,nullptr,&fence));
+        return true;
+    }
+
+    bool staging() {
+        if (mapped) return true;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size=w*h*4;
         bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -260,16 +276,6 @@ struct Display {
         OK(vk.AllocateMemory(device,&ai,nullptr,&memory));
         OK(vk.BindBufferMemory(device,buffer,memory,0));
         OK(vk.MapMemory(device,memory,0,bi.size,0,&mapped));
-        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        pi.queueFamilyIndex=index;
-        OK(vk.CreateCommandPool(device,&pi,nullptr,&pool));
-        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ca.commandPool=pool;
-        ca.commandBufferCount=1;
-        OK(vk.AllocateCommandBuffers(device,&ca,&cmd));
-        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        OK(vk.CreateFence(device,&fi,nullptr,&fence));
         return true;
     }
 
@@ -286,7 +292,7 @@ struct Display {
             if (!imported) {
                 drop(source);
                 // Older HALs can still skip the Bitmap and Binder pixel copies.
-                if (!(d.usage&AHARDWAREBUFFER_USAGE_CPU_READ_MASK)) return false;
+                if (!(d.usage&AHARDWAREBUFFER_USAGE_CPU_READ_MASK) || !staging()) return false;
                 void *p=nullptr;
                 if (AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,nullptr,&p)) return false;
                 for (uint32_t y=0;y<h;y++)
@@ -294,7 +300,7 @@ struct Display {
                            static_cast<uint8_t*>(p)+size_t(y)*d.stride*4,w*4);
                 if (AHardwareBuffer_unlock(ahb,nullptr)) return false;
             }
-        } else if (rgba) memcpy(mapped,rgba,w*h*4);
+        } else if (rgba && staging()) memcpy(mapped,rgba,w*h*4);
         else return false;
         uint32_t idx;
         constexpr uint64_t timeout=1500000000ULL;

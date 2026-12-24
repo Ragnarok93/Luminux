@@ -16,8 +16,9 @@ internal class DesktopMotion {
     fun observe(pixels:java.nio.IntBuffer,width:Int)=observe(pixels.capacity(),width) { pixels.get(it) }
     private inline fun observe(length:Int,width:Int,pixelAt:(Int)->Int) {
         if(moving) return
-        val old=previous
-        val samples=old ?: IntArray(((width+7)/8)*((length/width+7)/8)).also { previous=it }
+        val count=((width+7)/8)*((length/width+7)/8)
+        val old=previous?.takeIf { it.size==count }
+        val samples=old ?: IntArray(count).also { previous=it; updates=0 }
         var changed=0
         var index=0
         for(row in 0 until length step width*8) {

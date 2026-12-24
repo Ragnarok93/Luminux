@@ -43,18 +43,27 @@ internal fun readSharedFrame(tag:Int,source:IntBuffer,pixels:IntArray,width:Int)
 
 @RequiresApi(30)
 internal class WaylandFrames(private val socket:LocalSocket,private val input:DataInputStream,
-        private val output:DataOutputStream,private val size:DesktopSize):DesktopFrames {
+        private val output:DataOutputStream,initial:DesktopSize):DesktopFrames {
+    var size=initial
+        private set
+    private lateinit var storage:ByteBuffer
     lateinit var mapped:ByteBuffer
         private set
     lateinit var words:IntBuffer
         private set
     var tag=0
         private set
-    private val changes=FrameDamage.Reader(size)
+    private var changes=FrameDamage.Reader(size)
     val damage get()=changes.damage
     fun awaitFrame() {
         tag=input.readUnsignedByte()
         require(tag in 64..67)
+        val mode=Resolution.entries[input.readUnsignedByte()].standard
+        if(mode!=size) {
+            size=mode
+            changes=FrameDamage.Reader(size)
+            remap()
+        }
         input.readFully(changes.packet)
         changes.accept(tag)
     }
@@ -64,10 +73,18 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     override val hasFrame=true
     override val left=0
     override val top=0
-    override val right=size.width
-    override val bottom=size.height
+    override val right get()=size.width
+    override val bottom get()=size.height
+    private fun remap() {
+        val region=storage.duplicate()
+        region.limit(size.width*size.height*4)
+        mapped=region.slice().order(ByteOrder.LITTLE_ENDIAN)
+        words=mapped.asIntBuffer()
+    }
     override fun handshake() {
-        val bytes=size.width*size.height*4L
+        // Reserve one fixed and sealed maximum-size region. Never map a
+        // length supplied by Linux, even during an output mode switch.
+        val bytes=1920L*1080*4
         // Linux ARM64 MFD_CLOEXEC | MFD_ALLOW_SEALING, F_ADD_SEALS and
         // F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW. The compositor needs
         // writable pixels, but must not truncate the mapped region.
@@ -76,9 +93,8 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
             Os.ftruncate(fd,bytes)
             Os.fcntlInt(fd,1033,7)
             FileInputStream(fd).use { stream ->
-                mapped=stream.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                words=mapped.asIntBuffer()
+                storage=stream.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes)
+                remap()
                 socket.setFileDescriptorsForSend(arrayOf(fd))
                 try { output.writeByte('W'.code) }
                 finally { socket.setFileDescriptorsForSend(null) }
@@ -87,7 +103,7 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     }
     override fun request(incremental:Boolean)=synchronized(output) {
         // The guest may reuse the buffer only after Android has consumed it.
-        output.writeByte(6)
+        output.writeByte(7)
     }
     override fun receive(pixels:IntArray):Boolean {
         awaitFrame()

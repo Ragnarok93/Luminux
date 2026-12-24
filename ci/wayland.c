@@ -37,7 +37,8 @@ typedef struct zwlr_screencopy_frame_v1 Frame;
 // Request 6 appends one little-endian 64-bit mask per 32 scanlines.
 // A bit covers 32 columns. The negotiated bounds cap the payload at 272 B.
 static uint64_t tiles[34];
-static unsigned previous, with_tiles, changed, bad_damage;
+static unsigned previous, with_tiles, changed, bad_damage, dynamic, retries;
+static void capture_next(void);
 static void damage(void *data,Frame *f,uint32_t x,uint32_t y,uint32_t w,uint32_t h) {
     if (!w || !h || x>=width || y>=height || w>width-x || h>height-y) {
         bad_damage=1;
@@ -61,6 +62,14 @@ static void removed(void *data,struct wl_registry *r,uint32_t id) {}
 static const struct wl_registry_listener registry_events={global,removed};
 
 static void configure(void *data,Frame *f,uint32_t fmt,uint32_t w,uint32_t h,uint32_t stride) {
+    if (dynamic && (w!=width || h!=height)) {
+        CHECK((h==720 || h==900 || h==1080) && w==h*16/9);
+        if (buffer) wl_buffer_destroy(buffer);
+        buffer=NULL;
+        width=w;
+        height=h;
+        initial=1;
+    }
     CHECK(w==width && h==height && stride==4*w);
     CHECK(fmt==WL_SHM_FORMAT_XRGB8888 || fmt==WL_SHM_FORMAT_ARGB8888 ||
           fmt==WL_SHM_FORMAT_XBGR8888 || fmt==WL_SHM_FORMAT_ABGR8888);
@@ -82,15 +91,16 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
         puts(dmabuf ? "dmabuf" : "shm");
         exit(0);
     }
-    unsigned char packet[1+sizeof(tiles)]={reply};
+    unsigned char packet[2+sizeof(tiles)]={reply};
     size_t length=1;
+    if (dynamic) packet[length++]=height==720 ? 0 : height==900 ? 1 : 2;
     if (with_tiles) {
         unsigned rows=(height+31)/32;
         if (initial || previous!=reply || flipped || !changed || bad_damage) {
             uint64_t full=(UINT64_C(1)<<((width+31)/32))-1;
             for (unsigned i=0;i<rows;i++) tiles[i]=full;
         }
-        memcpy(packet+1,tiles,rows*sizeof(uint64_t)); // ARM64 little endian
+        memcpy(packet+length,tiles,rows*sizeof(uint64_t)); // ARM64 little endian
         length+=rows*sizeof(uint64_t);
     }
     for (size_t offset=0;offset<length;) {
@@ -102,10 +112,27 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
     previous=with_tiles ? reply : 0;
     pending=initial=0;
 }
-static void failed(void *data,Frame *f) { fputs("Wayland capture failed\n",stderr); exit(1); }
+static void failed(void *data,Frame *f) {
+    // A mode change can invalidate a copy already waiting for damage.
+    zwlr_screencopy_frame_v1_destroy(f);
+    if (dynamic && retries++<2) {
+        initial=1;
+        capture_next();
+        return;
+    }
+    fputs("Wayland capture failed\n",stderr);
+    exit(1);
+}
 static const struct zwlr_screencopy_frame_v1_listener callbacks={
     .buffer=configure,.flags=flags,.ready=ready,.failed=failed,.damage=damage
 };
+
+static void capture_next(void) {
+    changed=bad_damage=flipped=0;
+    memset(tiles,0,sizeof(tiles));
+    Frame *f=zwlr_screencopy_manager_v1_capture_output(capture,1,output);
+    CHECK(f && zwlr_screencopy_frame_v1_add_listener(f,&callbacks,NULL)==0);
+}
 
 static void init_keyboard(void) {
     struct xkb_context *ctx=xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -145,15 +172,13 @@ static void input(void) {
     static unsigned prev;
     unsigned char type,msg[7];
     if(read(client,&type,1)!=1) exit(0);
-    if(type==3 || type==6) {
+    if(type==3 || type==6 || type==7) {
         CHECK(!pending);
-        with_tiles=type==6;
-        changed=bad_damage=0;
-        memset(tiles,0,sizeof(tiles));
+        dynamic=type==7;
+        with_tiles=type!=3;
         pending=1;
-        flipped=0;
-        Frame *f=zwlr_screencopy_manager_v1_capture_output(capture,1,output);
-        zwlr_screencopy_frame_v1_add_listener(f,&callbacks,NULL);
+        retries=0;
+        capture_next();
         return;
     }
     CHECK(type==4 || type==5);

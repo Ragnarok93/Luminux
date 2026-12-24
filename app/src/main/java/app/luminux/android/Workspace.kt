@@ -486,9 +486,9 @@ fun Workspace(console:Console) {
                 Box(Modifier.fillMaxWidth().weight(1f)) { MonitorConsole(console,external) }
             } else if(!link.ready) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
-            } else AndroidView(factory={ GuestScreen(it,link).apply {screen=this; requestFocus()} },
+            } else key(link.size) { AndroidView(factory={ GuestScreen(it,link).apply {screen=this; requestFocus()} },
                 onReset=null,onRelease={if(screen===it) screen=null},
-                modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.refresh()})
+                modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.refresh()}) }
         } else {
             DisposableEffect(console) { onDispose {console.terminal=null} }
             AndroidView(factory={ console.attach(it) },modifier=Modifier.fillMaxWidth().weight(1f).background(Color.Black))

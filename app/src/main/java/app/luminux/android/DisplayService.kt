@@ -120,6 +120,7 @@ class DisplayService:Service() {
 @TargetApi(27)
 internal class VulkanView(context:Context,private val link:DesktopLink,private val mirror:Boolean,
                           private val changed:(Boolean)->Unit,private val failed:()->Unit):TextureView(context),TextureView.SurfaceTextureListener {
+    private val geometry=link.size
     private val app=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
     private var current:Channel?=null
@@ -133,7 +134,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
     }
 
     override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int) {
-        texture.setDefaultBufferSize(link.size.width,link.size.height)
+        texture.setDefaultBufferSize(geometry.width,geometry.height)
         current?.stop()
         alpha=0.01f
         val connection=Channel(texture)
@@ -141,7 +142,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         connection.start()
     }
     override fun onSurfaceTextureSizeChanged(texture:SurfaceTexture,w:Int,h:Int) {
-        texture.setDefaultBufferSize(link.size.width,link.size.height)
+        texture.setDefaultBufferSize(geometry.width,geometry.height)
     }
     override fun onSurfaceTextureUpdated(texture:SurfaceTexture) {}
     override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean {
@@ -200,7 +201,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
             if(closed) return
             try {
                 remote=Messenger(binder)
-                val size=link.size
+                val size=geometry
                 val shm=SharedMemory.create("desktop",size.width*size.height*4)
                 memory=shm
                 mapped=shm.mapReadWrite()
@@ -221,7 +222,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         override fun onServiceDisconnected(name:ComponentName)=fail("Graphics process stopped")
         override fun onBindingDied(name:ComponentName)=fail("Graphics connection lost")
         fun drawLatest() {
-            if(closed || busy) return
+            if(closed || busy || geometry!=link.size) return
             if(Build.VERSION.SDK_INT>=33) {
                 val source=link.hardware
                 if(source!=null) {

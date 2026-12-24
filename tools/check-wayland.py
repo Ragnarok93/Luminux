@@ -17,9 +17,10 @@ s.settimeout(8)
 s.connect(str(tmp/"screen"))
 w,h=1280,720
 fd=os.memfd_create("luminux",os.MFD_ALLOW_SEALING)
-os.ftruncate(fd,w*h*4)
+capacity=1920*1080*4
+os.ftruncate(fd,capacity)
 fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
-pixels=mmap.mmap(fd,w*h*4,access=mmap.ACCESS_READ)
+pixels=mmap.mmap(fd,capacity,access=mmap.ACCESS_READ)
 s.sendmsg([b"W"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))])
 rows=(h+31)//32
 full=(1<<((w+31)//32))-1
@@ -34,7 +35,7 @@ def frame():
     tag,*masks=struct.unpack("<B"+"Q"*rows,packet)
     assert 64<=tag<=67 and any(masks) and max(masks)<=full
     if not frames: assert min(masks)==full
-    image=Image.frombytes("RGB",(w,h),pixels[:],"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    image=Image.frombytes("RGB",(w,h),pixels[:w*h*4],"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
     # Different release times on two screens make reuse order unpredictable.
     for history in pending:
         for y,bits in enumerate(masks): history[y]|=bits
@@ -129,6 +130,20 @@ for _ in range(60):
     time.sleep(.1)
 assert (tmp/"capturecheck").read_text().strip()=="shm"
 print("Verified compositor capture preflight on Pixman",flush=True)
+# Read back actual compositor state later, independent of which window
+# receives keyboard focus after a Vulkan or Xwayland window closes.
+(tmp/"watchmode.sh").write_text("""set -e
+for i in $(seq 1 1200); do
+    if [ -f /tmp/query-mode ]; then
+        rm /tmp/query-mode
+        wlr-randr > /tmp/current-mode.tmp
+        mv /tmp/current-mode.tmp /tmp/current-mode
+    fi
+    if [ -f /tmp/query-end ]; then exit 0; fi
+    sleep .1
+done
+""")
+type_command("sh /tmp/watchmode.sh &")
 demo=tmp/"test-vulkan-2"
 demo.with_suffix(".request").touch()
 for _ in range(70):
@@ -194,3 +209,81 @@ if report[5]=="shared":
     assert retry.with_suffix(".done").is_file() and retry.with_suffix(".xcb-ok").is_file()
     assert (tmp/"w"/check[0]).is_socket()
     print("Verified animated Xwayland retry after native exit 41 in the same session",flush=True)
+
+# Mode-aware transport. Every change uses the same socket and sealed memfd.
+import re
+modes=[(1280,720),(1600,900),(1920,1080)]
+def packet_bytes(n):
+    packet=bytearray()
+    while len(packet)<n:
+        piece=s.recv(n-len(packet))
+        assert piece,"Wayland bridge disconnected"
+        packet.extend(piece)
+    return packet
+
+def capture_mode(expected,full_frame,x):
+    s.sendall(struct.pack(">BBHH",5,0,x,70))
+    time.sleep(.15)
+    s.sendall(b"\x07")
+    tag,idx=packet_bytes(2)
+    assert 64<=tag<=67 and idx==expected,(tag,idx,expected)
+    width,height=modes[idx]
+    rows=(height+31)//32
+    masks=struct.unpack("<"+"Q"*rows,packet_bytes(rows*8))
+    bits=(1<<((width+31)//32))-1
+    assert any(masks) and max(masks)<=bits
+    if full_frame: assert min(masks)==bits,(idx,masks)
+    image=Image.frombytes("RGB",(width,height),pixels[:width*height*4],"raw",
+                          "RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    return image
+
+def change_output(token,serial,expected="done"):
+    base=tmp/f"test-{token}-{serial}"
+    base.with_suffix(".request").touch(exist_ok=False)
+    for _ in range(75):
+        if any(base.with_suffix("."+state).is_file() for state in ("done","failed")): break
+        time.sleep(.1)
+    assert base.with_suffix("."+expected).is_file(),base
+
+def check_mode(index,hz,scale,resized):
+    current=tmp/"current-mode"
+    (tmp/"query-mode").touch(exist_ok=False)
+    for _ in range(70):
+        if current.is_file(): break
+        time.sleep(.1)
+    state=current.read_text()
+    current.unlink()
+    active=[line for line in state.splitlines() if "current" in line and "Hz" in line]
+    assert len(active)==1,state
+    rate=re.search(r"([0-9.]+)\s*Hz",active[0])
+    assert rate and abs(float(rate[1])-hz)<.1,state
+    actual=[line.split()[-1] for line in state.splitlines() if line.strip().startswith("Scale:")]
+    assert len(actual)==1 and abs(float(actual[0])-scale)<.01,state
+    # First frame must refresh the complete surface. Then ensure the
+    # desktop repaints at that geometry and pointer input still works.
+    before=capture_mode(index,resized,45)
+    for tick in range(20):
+        after=capture_mode(index,False,150+tick*8)
+        sky=after.getpixel((24,24))
+        if sky[2]>100 and sky[2]>sky[0]+30 and ImageChops.difference(before,after).getbbox():
+            break
+        before=after
+        time.sleep(.1)
+    else:
+        raise AssertionError(("Missing wallpaper or pointer after mode switch",index,sky))
+    if index==2: after.save(tmp/"wayland-full-hd.png")
+
+change_output("scale-125",51)
+change_output("mode-900",52)
+check_mode(1,90,1.25,True)
+change_output("refresh-120",53)
+check_mode(1,120,1.25,False)
+change_output("mode-1080",54)
+check_mode(2,120,1.25,True)
+change_output("mode-1440",55,"failed")
+change_output("scale-100",56)
+check_mode(2,120,1,False)
+change_output("mode-720",57)
+check_mode(0,120,1,True)
+(tmp/"query-end").touch()
+print("Verified live 720p → 900p → 1080p → 720p, retained scale and refresh, full updates and live input",flush=True)

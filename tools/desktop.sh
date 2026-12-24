@@ -472,8 +472,65 @@ exchange_request() (
   finish done
 )
 
-# Requests are empty files published atomically inside this session. Only the
-# two fixed actions below are accepted. Never execute a request as shell text.
+# Process display requests in order in one worker. Update its mode, rate
+# and scale only after the compositor accepts the whole transaction.
+output_request() {
+  base=${1%.request}
+  number=${base##*-}
+  case "$number" in ''|*[!0-9]*) return 0 ;; esac
+  mv "$1" "$base.busy" || return 0
+  option=${base%-*}
+  value=${option##*-}
+  next_geometry=$geometry
+  next_refresh=$refresh
+  next_scale=$output_scale
+  valid=no
+  result=failed
+  case "${option%-*}" in
+    /tmp/test-mode)
+      if [ "$wayland" = on ]; then
+        case "$value" in
+          720) next_geometry=1280x720; valid=yes ;;
+          900) next_geometry=1600x900; valid=yes ;;
+          1080) next_geometry=1920x1080; valid=yes ;;
+        esac
+      fi
+      ;;
+    /tmp/test-scale)
+      case "$value" in
+        100) next_scale=1; valid=yes ;;
+        120) next_scale=1.2; valid=yes ;;
+        125) next_scale=1.25; valid=yes ;;
+        150) next_scale=1.5; valid=yes ;;
+        200) next_scale=2; valid=yes ;;
+      esac
+      ;;
+    /tmp/test-refresh)
+      if valid_rate "$value"; then next_refresh=$value; valid=yes; fi
+      ;;
+  esac
+  if [ "$valid" = yes ]; then
+    if [ "$wayland" = on ]; then
+      if timeout -k 1 4 wlr-randr --output "$wl_output" \
+          --custom-mode "${next_geometry}@${next_refresh}Hz" --scale "$next_scale"; then
+        geometry=$next_geometry
+        refresh=$next_refresh
+        output_scale=$next_scale
+        result=done
+      fi
+    elif [ "${option%-*}" = /tmp/test-scale ]; then
+      if timeout -k 1 4 xrandr --dpi "$((96 * value / 100))"; then result=done; fi
+    elif timeout -k 1 2 vncconfig -set "FrameRate=$next_refresh" &&
+        [ "$(timeout -k 1 2 vncconfig -get FrameRate)" = "$next_refresh" ]; then
+      refresh=$next_refresh
+      result=done
+    fi
+  fi
+  mv "$base.busy" "$base.$result" || return 0
+}
+
+# Requests are empty files published atomically inside this session.
+# Never execute a request as shell text.
 test_request() (
   base=${1%.request}
   number=${base##*-}
@@ -509,39 +566,6 @@ test_request() (
         *) echo "Luminux: $1 exited $rc" >&2; mv "$base.running" "$base.failed" ;;
       esac
       ;;
-    /tmp/test-scale-*)
-      percent=${base%-*}
-      percent=${percent##*-}
-      case "$percent" in
-        100) factor=1 ;; 120) factor=1.2 ;; 125) factor=1.25 ;;
-        150) factor=1.5 ;; 200) factor=2 ;;
-        *) mv "$base.busy" "$base.failed"; exit 0 ;;
-      esac
-      result=failed
-      if [ "$wayland" = on ]; then
-        if timeout -k 1 4 wlr-randr --output "$wl_output" --scale "$factor"; then result=done; fi
-      elif timeout -k 1 4 xrandr --dpi "$((96 * percent / 100))"; then
-        result=done
-      fi
-      mv "$base.busy" "$base.$result"
-      ;;
-    /tmp/test-refresh-*)
-      rate=${base%-*}
-      rate=${rate##*-}
-      if [ "$wayland" = on ]; then
-        if valid_rate "$rate" && timeout -k 1 3 wlr-randr --output "$wl_output" --custom-mode "${geometry}@${rate}Hz"; then
-          mv "$base.busy" "$base.done"
-        else
-          mv "$base.busy" "$base.failed"
-        fi
-      elif valid_rate "$rate" && timeout -k 1 2 vncconfig -set "FrameRate=$rate" &&
-          [ "$(timeout -k 1 2 vncconfig -get FrameRate)" = "$rate" ]; then
-        mv "$base.busy" "$base.done"
-      else
-        echo "Luminux: Xvnc frame rate change failed" >&2
-        mv "$base.busy" "$base.failed"
-      fi
-      ;;
     /tmp/test-audio)
       mv "$base.busy" "$base.running"
       if [ "$audio" = on ] && timeout -k 1 8 paplay --device=luminux --latency-msec=40 /tmp/test.wav; then
@@ -554,11 +578,15 @@ test_request() (
   esac
 )
 (
+  output_scale=1
   while true; do
     for exchange in /tmp/share-*.request; do
       if [ -f "$exchange" ]; then exchange_request "$exchange" & fi
     done
-    for request in /tmp/test-scale-*-*.request /tmp/test-refresh-*-*.request /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
+    for update in /tmp/test-mode-*-*.request /tmp/test-scale-*-*.request /tmp/test-refresh-*-*.request; do
+      if [ -f "$update" ]; then output_request "$update"; fi
+    done
+    for request in /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
       if [ -f "$request" ]; then test_request "$request" & fi
     done
     sleep .5

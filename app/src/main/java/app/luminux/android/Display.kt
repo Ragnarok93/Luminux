@@ -140,16 +140,24 @@ internal class DesktopRate {
     }
 }
 
-class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=CANVAS,
+class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVAS,
                   private val launchRate:Int=60,val wayland:Boolean=false,private val direct:Boolean=false) {
+    var size by mutableStateOf(size)
+        private set
     internal var mainRates by mutableStateOf<OutputRates?>(null)
     internal var externalRates by mutableStateOf<OutputRates?>(null)
     internal var fpsLimit by mutableIntStateOf(0)
+    internal var phoneHz by mutableIntStateOf(0)
+    internal var monitorHz by mutableIntStateOf(0)
+    internal fun preferredHz(external:Boolean):Int {
+        val requested=if(external) monitorHz else phoneHz
+        return requested.takeIf { it>0 } ?: fpsLimit
+    }
     internal var serverRate by mutableIntStateOf(launchRate)
         private set
     internal var rateError by mutableStateOf(false)
         private set
-    internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit)
+    internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit,phoneHz,monitorHz)
     internal val transport get()=if(wayland) "Wayland · labwc · Shared memory" else "X11 · Xvnc"
     internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
@@ -166,7 +174,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
         if(externalRates!=null) monitorDelivery.describe("Monitor") else null,
         if(wayland) "Workspace · "+scaledWorkspace(size,controls.scale)+" · "+controls.scale+"%" else null,
         if(wayland) transfer.summary() else null,
-        mainRates?.describe("Main",fpsLimit),externalRates?.describe("Monitor",fpsLimit),
+        mainRates?.describe("Main",preferredHz(false)),externalRates?.describe("Monitor",preferredHz(true)),
         "Desktop target · $targetRate FPS · "+if(rateError) "Server change unconfirmed" else "Server $serverRate FPS"
     ).joinToString("\n")
 
@@ -205,7 +213,8 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
     internal var hardware by mutableStateOf<HardwareFrames?>(null)
         private set
     internal val ready get()=hardware!=null || frame!=null
-    internal val transfer=TransferStats(size.width*size.height)
+    internal var transfer=TransferStats(size.width*size.height)
+        private set
     internal fun layerFailed(source:HardwareFrames,last:Bitmap?) {
         if(hardware!==source) return
         hardware=null
@@ -232,13 +241,17 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                     } else error("Wayland requires Android 11 or later.")
                 } else FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)
                 reader.handshake()
-                val backing by lazy(LazyThreadSafetyMode.NONE) { IntArray(size.width*size.height) }
-                if(android.os.Build.VERSION.SDK_INT>=33 &&
-                    useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct)) {
-                    try { presenter=HardwareFrames(size,driver!=CANVAS) }
-                    catch(_:Exception) { presentation="Hardware buffers unsupported · Using bitmap" }
-                    catch(_:LinkageError) { presentation="Native presenter unavailable · Using bitmap" }
-                } else if(wayland && driver==CANVAS) presentation="Android default · Bitmap"
+                var pixels:IntArray?=null
+                fun backing()=pixels ?: IntArray(size.width*size.height).also { pixels=it }
+                fun configurePresenter() {
+                    if(android.os.Build.VERSION.SDK_INT>=33 &&
+                        useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct)) {
+                        try { presenter=HardwareFrames(size,driver!=CANVAS) }
+                        catch(_:Exception) { presentation="Hardware buffers unsupported · Using bitmap" }
+                        catch(_:LinkageError) { presentation="Native presenter unavailable · Using bitmap" }
+                    } else if(wayland && driver==CANVAS) presentation="Android default · Bitmap"
+                }
+                configurePresenter()
                 launch {
                     try { for(event in events) synchronized(output) { output.write(event) } }
                     catch (_:IOException) { socket.close() }
@@ -252,6 +265,21 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                     var copied=size.width*size.height
                     if(android.os.Build.VERSION.SDK_INT>=30 && reader is WaylandFrames) {
                         reader.awaitFrame()
+                        if(reader.size!=size) {
+                            val old=presenter
+                            presenter=null
+                            pixels=null
+                            withContext(Dispatchers.Main) {
+                                hardware=null
+                                frame=null
+                                size=reader.size
+                                transfer=TransferStats(size.width*size.height)
+                                revision++
+                            }
+                            if(android.os.Build.VERSION.SDK_INT>=33) old?.close()
+                            configurePresenter()
+                            copied=size.width*size.height
+                        }
                         startNs=System.nanoTime()
                         demoMotion?.observe(reader.words,size.width)
                         val active=presenter
@@ -271,10 +299,10 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                                 presenter=null
                             }
                         }
-                        if(!directFrame) reader.decode(backing)
+                        if(!directFrame) reader.decode(backing())
                     } else {
-                        if(!reader.receive(backing)) continue
-                        if(reader.pixelUpdate) demoMotion?.observe(backing,size.width)
+                        if(!reader.receive(backing())) continue
+                        if(reader.pixelUpdate) demoMotion?.observe(backing(),size.width)
                     }
                     if(!directFrame) withContext(Dispatchers.Main) {
                         if(cursor!==reader.cursor) {
@@ -288,7 +316,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                         val b=frame?.takeIf { it.isMutable } ?: Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
                         val x=reader.left
                         val y=reader.top
-                        b.setPixels(backing,y*size.width+x,size.width,x,y,reader.right-x,reader.bottom-y)
+                        b.setPixels(backing(),y*size.width+x,size.width,x,y,reader.right-x,reader.bottom-y)
                         frame=b
                         hardware=null
                         rate.record(System.nanoTime(),targetRate)
@@ -380,7 +408,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
         }
         if(android.os.Build.VERSION.SDK_INT>=35) {
             val rates=if(mirror) link.externalRates else link.mainRates
-            val hz=rates?.request(link.fpsLimit)
+            val hz=rates?.request(link.preferredHz(mirror))
             if(hz!=null && requestedFrameRate!=hz) {
                 requestedFrameRate=hz
                 getChildAt(0)?.requestedFrameRate=hz

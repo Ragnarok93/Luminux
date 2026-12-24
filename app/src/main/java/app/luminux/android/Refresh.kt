@@ -30,8 +30,8 @@ internal fun Display.rates():OutputRates {
     return outputRates(mode.toOutput(),supportedModes.map { it.toOutput() },refreshRate)
 }
 
-internal fun streamTarget(main:OutputRates?,external:OutputRates?,limit:Int):Int {
-    val fastest=maxOf(main?.fastest ?: 0f,external?.fastest ?: 0f)
+internal fun streamTarget(main:OutputRates?,external:OutputRates?,limit:Int,phoneHz:Int=0,monitorHz:Int=0):Int {
+    val fastest=maxOf(main?.request(phoneHz) ?: 0f,external?.request(monitorHz) ?: 0f)
     val target=if(fastest>0f) fastest.roundToInt() else 60
     return if(limit==0) target else minOf(target,limit)
 }
@@ -43,7 +43,7 @@ internal fun OutputRates.describe(label:String,limit:Int)=
 // while showing a desktop. Android still controls power and thermal policy.
 @Composable
 internal fun DesktopRefresh(window:Window,view:View,link:DesktopLink,external:Boolean) {
-    val limit=link.fpsLimit
+    val limit=link.preferredHz(external)
     val selected=if(external) link.externalRates else link.mainRates
     SideEffect {
         if(selected!=null) {

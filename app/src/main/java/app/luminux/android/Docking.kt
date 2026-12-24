@@ -153,7 +153,7 @@ internal fun MonitorPresentation(console:Console):GuestScreen? {
     val context=LocalContext.current
     val monitor=LocalMonitor.current ?: return null
     if(!link.ready || dock.route==OutputRoute.PHONE || console.exit!=null) return null
-    val panel=remember(context,monitor,dock.retry) {
+    val panel=remember(context,monitor,dock.retry,link.size) {
         runCatching { Presentation(context,monitor.display) }.getOrNull()
     }
     if(panel==null) {
@@ -203,6 +203,22 @@ internal fun DockControls(console:Console) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         for(option in OutputRoute.entries) {
             FilterChip(dock.route==option,{dock.choose(option)},label={Text(option.title)})
+        }
+    }
+    val link=console.desktop
+    if(link!=null && monitor!=null) {
+        fun choices(rates:OutputRates)=rates.supported.map { kotlin.math.round(it).toInt() }.distinct()
+        for(isExternal in listOf(false,true)) {
+            val rates=(if(isExternal) link.externalRates else link.mainRates) ?: continue
+            val current=if(isExternal) link.monitorHz else link.phoneHz
+            Text(if(isExternal) "Monitor refresh" else "Phone refresh",style=MaterialTheme.typography.titleSmall)
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                for(hz in listOf(0)+choices(rates)) {
+                    FilterChip(current==hz,{
+                        if(isExternal) link.monitorHz=hz else link.phoneHz=hz
+                    },label={Text(if(hz==0) "Follow desktop" else "$hz Hz")})
+                }
+            }
         }
     }
     Text(when {

@@ -13,6 +13,15 @@ import org.junit.rules.TemporaryFolder
 class DesktopControlsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun independentScreenModesRespectTheSharedLimit() {
+        val phone=OutputRates(120f,listOf(60f,90f,120f))
+        val external=OutputRates(60f,listOf(60f,144f))
+        assertEquals(90,streamTarget(phone,external,0,90,60))
+        assertEquals(144,streamTarget(phone,external,0,60,144))
+        assertEquals(60,streamTarget(phone,external,60,90,144))
+        assertEquals(120,streamTarget(phone,null,0,0,144))
+    }
+
     @Test fun logicalResolutionUsesTheSameAspectRatioAndValidScales() {
         val size=Resolution.FULL_HD.standard
         assertEquals("1920 × 1080",scaledWorkspace(size,100))
@@ -44,6 +53,24 @@ class DesktopControlsTest {
             assertEquals(125,state.scale)
             assertTrue(state.failed)
             assertTrue(temp.root.list()!!.isEmpty())
+        }
+    }
+
+    @Test fun outputAckNeedsANewFrameBeforeChangingResolution() {
+        runBlocking {
+            val state=DesktopControls(temp.root,this)
+            val current=java.util.concurrent.atomic.AtomicReference(Resolution.HD.standard)
+            state.resize(Resolution.FULL_HD) { current.get() }
+            val file=File(temp.root,"test-mode-1080-1.request")
+            withTimeout(4000L) {
+                while(!file.exists()) delay(20)
+                assertTrue(file.renameTo(File(temp.root,"test-mode-1080-1.done")))
+                delay(150)
+                assertTrue(state.applying)
+                current.set(Resolution.FULL_HD.standard)
+                while(state.applying) delay(20)
+            }
+            assertFalse(state.failed)
         }
     }
 
