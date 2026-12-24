@@ -35,6 +35,46 @@ class DesignReviewTest {
         }
     }
 
+    @Test
+    @Config(sdk=[35], qualifiers="w892dp-h412dp-land-xhdpi")
+    fun landscapeWorkspaceUsesWholeWindowAndBackRevealsControls() {
+        val activity=ui.activity
+        val folder=File(activity.filesDir,"linux-landscape")
+        val item=Installed(folder,"Alpine Linux",Mode.CHROOT,0,images.first().sha)
+        ui.runOnIdle {
+            val size=Resolution.HD.forWindow(892,412,true)
+            val console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,Mode.CHROOT,size))
+            val image=Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.BLUE)
+            checkNotNull(console.desktop).frame=image
+            activity.setContent { androidx.compose.material3.MaterialTheme { Workspace(console) } }
+        }
+        ui.onNodeWithText("Stop").assertDoesNotExist()
+        fun verifyBounds() {
+            ui.runOnIdle {
+                val root=activity.window.decorView
+                fun find(view:android.view.View):GuestScreen? {
+                    if(view is GuestScreen) return view
+                    if(view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        find(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                val screen=checkNotNull(find(root))
+                check(root.width>root.height)
+                check(screen.width==root.width && screen.height==root.height) {
+                    "Landscape desktop ${screen.width}x${screen.height} in ${root.width}x${root.height}"
+                }
+            }
+        }
+        verifyBounds()
+        ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("Stop").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Full screen").performClick()
+        ui.onNodeWithText("Stop").assertDoesNotExist()
+        verifyBounds()
+    }
+
     @Test fun installedSystemActions() {
         val alpine=Installed(File(ui.activity.filesDir,"linux-123456"),"Alpine Linux",Mode.CHROOT,0,images.first().sha)
         ui.runOnIdle {
@@ -65,6 +105,7 @@ class DesignReviewTest {
         ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
         ui.onNodeWithText("Native chroot").assertIsSelected()
         ui.onNodeWithText("1080p").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Match landscape screen").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("1920 × 1080  ·  Software rendering").assertExists()
         screen("10-native-chroot")
         ui.onNodeWithText("PRoot compatibility mode").performScrollTo().performClick().assertIsSelected()
@@ -81,6 +122,7 @@ class DesignReviewTest {
         ui.onNodeWithText("720p").assertIsSelected()
         ui.onNodeWithText("Desktop audio").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("Match landscape screen").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("1280 × 720  ·  GPU requested").assertExists()
         ui.onNodeWithText("Shares one accessible",substring=true).performScrollTo()
         screen("11-rootless-desktop")

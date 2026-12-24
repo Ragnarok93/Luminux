@@ -17,7 +17,7 @@ tmp = Path(base)/"files"/("display-"+token)
 tmp.mkdir(mode=0o700,parents=True)
 (tmp/"luminux-stack.so").write_bytes(Path("guest/luminux-stack.so").read_bytes())
 (tmp/"luminux-stack.so").chmod(0o400)
-preamble = b"geometry=1920x1080\n"
+preamble = b"geometry=2340x1080\n" if shared else b"geometry=1920x1080\n"
 if shared:
     # Exercise a detached descendant that ignores a graceful stop.
     preamble += b"""set -e
@@ -92,7 +92,7 @@ try:
         orphan = Path("/proc")/str(int(read_session("orphan")))
         assert orphan.exists()
     # Connect as the simulated app user.
-    subprocess.run(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","/tmp/read-frame.py",tmp/"screen",root,"11001",tmp/"desktop-chroot.png"],check=True)
+    subprocess.run(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","/tmp/read-frame.py",tmp/"screen",root,"11001",tmp/"desktop-chroot.png","2340" if shared else "1920"],check=True)
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.png","desktop-chroot.png"],check=True)
     subprocess.run(["sudo","cp",tmp/"desktop-chroot.cube.png","desktop-chroot.cube.png"],check=True)
 finally:

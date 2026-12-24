@@ -119,8 +119,33 @@ class SessionsTest {
         holdSession(temp.root).close()
     }
 
+    @Test fun landscapeDoesNotCropAndTouchUsesTheSameBounds() {
+        for (preset in Resolution.entries) {
+            val size=preset.forWindow(709,1536,true)
+            assertEquals(size,preset.forWindow(1536,709,true))
+            val area=desktopViewport(1536,709,size)
+            assertEquals(Viewport(0,0,1536,709),area)
+            assertEquals(0,area.guestX(0f,size))
+            assertEquals(0,area.guestY(0f,size))
+            assertEquals(size.width/2,area.guestX(768f,size))
+            assertEquals(size.height/2,area.guestY(354.5f,size))
+            assertEquals(size.width-1,area.guestX(1535.99f,size))
+            assertEquals(size.height-1,area.guestY(708.99f,size))
+            val portrait=desktopViewport(709,1536,size)
+            assertEquals(709,portrait.width)
+            assertTrue(portrait.top>0)
+            assertEquals(0,portrait.guestY(portrait.top.toFloat(),size))
+            assertEquals(preset.standard,preset.forWindow(709,1536,false))
+        }
+        assertEquals("2340x1080",Resolution.FULL_HD.forWindow(1080,2340,true).geometry)
+        assertEquals(Viewport(0,0,2340,1080),desktopViewport(2340,1080,DesktopSize(2340,1080)))
+        assertEquals(Viewport(0,97,1920,886),desktopViewport(1920,1080,DesktopSize(2340,1080)))
+        assertThrows(IllegalArgumentException::class.java) { DesktopSize(2880,1080) }
+        assertThrows(IllegalArgumentException::class.java) { DesktopSize(1280,0) }
+    }
+
     @Test fun displayRequestsMatchChosenGeometry() {
-        Resolution.entries.forEach { size ->
+        Resolution.entries.flatMap { listOf(it.standard,it.forWindow(2340,1080,true)) }.forEach { size ->
             val saved=ByteArrayOutputStream()
             val reader=FrameReader(DataInputStream(ByteArrayInputStream(byteArrayOf())),DataOutputStream(saved),size)
             reader.request(true)

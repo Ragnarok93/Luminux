@@ -51,7 +51,7 @@ class DisplayService:Service() {
                     val surface=checkNotNull(m.data.getParcelable<Surface>("surface"))
                     try {
                         checkNotNull(m.data.getParcelable<SharedMemory>("shm")).use { memory ->
-                            val res=Resolution.entries.first { it.width==m.arg1 && it.height==m.arg2 }
+                            val res=DesktopSize(m.arg1,m.arg2)
                             check(memory.size==res.width*res.height*4)
                             val store=driverStore(this)
                             val id=checkNotNull(m.data.getString("id"))

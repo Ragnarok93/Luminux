@@ -227,7 +227,7 @@ struct Display {
 #define JNI_FN(n) extern "C" JNIEXPORT n JNICALL
 JNI_FN(jlong) Java_app_luminux_android_DisplayService_create(JNIEnv *e,jobject,jobject surface,
     jint w,jint h,jstring path,jstring lib,jstring hooks,jint family) {
-    if (w<=0 || h<=0 || w>1920 || h>1080) return 0;
+    if ((h!=720 && h!=900 && h!=1080) || w<h || w>h*12/5 || w%4) return 0;
     Utf dp(e,path),name(e,lib),nd(e,hooks);
     auto d=std::make_unique<Display>();
     d->window=ANativeWindow_fromSurface(e,surface);

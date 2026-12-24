@@ -17,10 +17,28 @@ enum class Task(val title:String) {
 
 enum class Resolution(val width:Int,val height:Int) {
     HD(1280,720), HD_PLUS(1600,900), FULL_HD(1920,1080);
+    val standard get()=DesktopSize(width,height)
+
+    // Use both window axes so launching from portrait also prepares landscape.
+    fun forWindow(x:Int,y:Int,match:Boolean):DesktopSize {
+        val short=minOf(x,y)
+        if(!match || short<=0) return standard
+        val aspect=(maxOf(x,y).toDouble()/short).coerceAtMost(2.4)
+        // Align rows for Xvnc. The viewer absorbs at most two pixels of rounding.
+        val aligned=kotlin.math.round(height*aspect/4).toInt()*4
+        return DesktopSize(aligned,height)
+    }
+}
+
+data class DesktopSize(val width:Int,val height:Int) {
+    init {
+        require(height==720 || height==900 || height==1080)
+        require(width in height..(height*12/5) && width%4==0)
+    }
     val geometry get()="${width}x$height"
 }
 
-data class LaunchOptions(val mode:Mode,val resolution:Resolution=Resolution.HD,
+data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.standard,
                          val audio:Boolean=true,val gpu:Boolean=false)
 
 enum class RenderNode(val token:String) {
@@ -78,7 +96,7 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 }
 
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
-                   val mode:Mode=Mode.PROOT,val resolution:Resolution=Resolution.HD,
+                   val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
                    val downloads:AlpineMirror?=null)
 
@@ -138,7 +156,7 @@ internal fun updateResolver(root:File, servers:List<String>) {
 
 internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null):Command {
     val mode=runtimeFor(item,task,options?.mode)
-    val resolution=options?.resolution ?: Resolution.HD
+    val resolution=options?.resolution ?: Resolution.HD.standard
     val root=File(item.folder,"rootfs")
     val libs=File(context.applicationInfo.nativeLibraryDir)
     val manager=GuestRuntime(libs,context.cacheDir)

@@ -9,11 +9,11 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.*
-import kotlin.math.min
+import kotlin.math.abs
 
 /** Only a private filesystem socket is accepted. There is no host/port option. */
 internal class FrameReader(private val input:DataInputStream,private val output:DataOutputStream,
-                           private val size:Resolution=Resolution.HD) {
+                           private val size:DesktopSize=Resolution.HD.standard) {
     fun handshake() {
         val banner=ByteArray(12)
         input.readFully(banner)
@@ -69,7 +69,7 @@ internal class FrameReader(private val input:DataInputStream,private val output:
     }
 }
 
-class DesktopLink(private val file:File,val size:Resolution,val driver:String=CANVAS) {
+class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=CANVAS) {
     var presentation by mutableStateOf(if(driver==CANVAS) "Android default" else "Waiting for display…")
     var monitor by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -129,6 +129,21 @@ class DesktopLink(private val file:File,val size:Resolution,val driver:String=CA
     }
 }
 
+// Canvas, the Vulkan surface and pointer events share exactly the same bounds.
+internal data class Viewport(val left:Int,val top:Int,val width:Int,val height:Int) {
+    fun guestX(x:Float,guest:DesktopSize)=((x-left)*guest.width/width.coerceAtLeast(1)).toInt().coerceIn(0,guest.width-1)
+    fun guestY(y:Float,guest:DesktopSize)=((y-top)*guest.height/height.coerceAtLeast(1)).toInt().coerceIn(0,guest.height-1)
+}
+
+internal fun desktopViewport(w:Int,h:Int,size:DesktopSize):Viewport {
+    if(w<=0 || h<=0) return Viewport(0,0,0,0)
+    val delta=w.toLong()*size.height-h.toLong()*size.width
+    if(abs(delta)<=2L*h) return Viewport(0,0,w,h)
+    val width=if(delta>0) ((h.toLong()*size.width+size.height/2)/size.height).toInt() else w
+    val height=if(delta<0) ((w.toLong()*size.height+size.width/2)/size.width).toInt() else h
+    return Viewport((w-width)/2,(h-height)/2,width,height)
+}
+
 class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=false):android.widget.FrameLayout(context) {
     private var presenting=false
     private var submit:(()->Unit)?=null
@@ -146,25 +161,21 @@ class GuestScreen(context:Context,private val link:DesktopLink,mirror:Boolean=fa
     }
     override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {
         super.onLayout(changed,left,top,right,bottom)
-        val scale=min(width/w.toFloat(),height/h.toFloat())
-        val dx=(width-w*scale)/2
-        val dy=(height-h*scale)/2
-        dest.set(dx,dy,width-dx,height-dy)
-        getChildAt(0)?.layout(dx.toInt(),dy.toInt(),dest.right.toInt(),dest.bottom.toInt())
+        val area=desktopViewport(width,height,link.size)
+        boundsInView=area
+        dest.set(area.left.toFloat(),area.top.toFloat(),(area.left+area.width).toFloat(),(area.top+area.height).toFloat())
+        getChildAt(0)?.layout(area.left,area.top,area.left+area.width,area.top+area.height)
     }
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest=RectF()
-    private val w=link.size.width
-    private val h=link.size.height
+    private var boundsInView=Viewport(0,0,0,0)
     init { isFocusableInTouchMode=true; isFocusable=true; contentDescription="Linux desktop" }
     override fun onDraw(canvas:Canvas) {
         canvas.drawColor(Color.BLACK)
         if(!presenting) link.frame?.let { canvas.drawBitmap(it,null,dest,paint) }
     }
     private fun point(e:MotionEvent,mask:Int) {
-        val x=((e.x-dest.left)*w/dest.width()).toInt().coerceIn(0,w-1)
-        val y=((e.y-dest.top)*h/dest.height()).toInt().coerceIn(0,h-1)
-        link.pointer(mask,x,y)
+        link.pointer(mask,boundsInView.guestX(e.x,link.size),boundsInView.guestY(e.y,link.size))
     }
     override fun onTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {

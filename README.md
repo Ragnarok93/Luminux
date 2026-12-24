@@ -44,9 +44,18 @@ resolver availability.
 
 On Alpine, select **Install LXQt** with at least 1 GiB free and a working
 connection. Wait for exit code 0, tap **Done**, then select **Start LXQt**.
-Select 720p, 900p or 1080p and tap **Continue**. The app remembers the choice
-for that installation. A new session is required to change it. Software rendering
-uses more memory at higher resolutions, so start at 720p on a phone.
+Select 720p, 900p or 1080p and tap **Continue**. **Match landscape screen**
+is on by default. The selected height stays fixed and the width follows the
+window's landscape shape at launch, even when starting in portrait. For a
+2340 × 1080 phone, 720p creates a 1560 × 720 desktop. Turn matching off for
+a 16:9 monitor. Choices are saved per installation and apply on next launch.
+Restart the desktop after changing the target screen shape. Start at 720p to
+reduce memory use.
+
+Rotate to landscape to use the full screen. Press **Back** for the session
+controls, then tap **Full screen** to hide them again. Press Back a second
+time to minimize. Portrait and mirrors fit the whole desktop with borders
+where needed. Screen ratios above 2.4 are capped to bound memory use.
 
 - **PRoot installations** always launch without Android root. LXQt runs with
   simulated guest UID 1000.

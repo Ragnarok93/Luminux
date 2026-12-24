@@ -20,6 +20,12 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +53,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var resolution by rememberSaveable(keyName) {
         mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
     }
+    var match by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("match-"+item.folder.name,true)) }
+    val window=LocalWindowInfo.current.containerSize
+    val size=resolution.forWindow(window.width,window.height,match)
     var audio by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("audio-"+item.folder.name,true)) }
     var gpu by rememberSaveable(keyName){ mutableStateOf(false) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
@@ -55,8 +64,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     fun open(task:Task) {
         dismiss()
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
-            .putBoolean("audio-"+item.folder.name,audio).apply()
-        Sessions.open(context,item,task,names,LaunchOptions(mode,resolution,audio,gpu))
+            .putBoolean("audio-"+item.folder.name,audio).putBoolean("match-"+item.folder.name,match).apply()
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -97,8 +106,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             FilterChip(resolution==size,{resolution=size},label={Text("${size.height}p")})
                         }
                     }
-                    Text("${resolution.width} × ${resolution.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
-                    Text("Higher resolutions use more memory. Choose 720p for smoother interaction.",style=MaterialTheme.typography.bodyMedium)
+                    SettingSwitch("Match landscape screen",match){match=it}
+                    Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
+                    Text("Landscape opens full screen. Press Back for controls. Turn off screen matching for a 16∶9 monitor.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
@@ -169,7 +179,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
 }
 
 @Composable
-private fun ExternalScreen(link:DesktopLink) {
+private fun ExternalScreen(link:DesktopLink,controls:Boolean) {
     val ctx=LocalContext.current
     val manager=remember(ctx){ctx.getSystemService(DisplayManager::class.java)}
     var display by remember { mutableStateOf<Display?>(null) }
@@ -187,7 +197,7 @@ private fun ExternalScreen(link:DesktopLink) {
         onDispose { manager.unregisterDisplayListener(listener) }
     }
     val screen=display ?: return
-    IconButton({mirror=!mirror;failed=false}) {
+    if(controls) IconButton({mirror=!mirror;failed=false}) {
         Icon(Icons.Rounded.Cast,if(mirror) "Disconnect monitor" else "Show on monitor",
             tint=if(mirror)colors.primary else colors.onSurface)
     }
@@ -203,7 +213,7 @@ private fun ExternalScreen(link:DesktopLink) {
         onDispose { panel.dismiss() }
         }
     }
-    if(failed) Text("Unavailable")
+    if(controls && failed) Text("Unavailable")
 }
 
 @Composable
@@ -241,6 +251,22 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
 }
 
 @Composable
+private fun ImmersiveDesktop() {
+    val activity=LocalContext.current as? ComponentActivity ?: return
+    val view=LocalView.current
+    DisposableEffect(activity,view) {
+        val controller=WindowCompat.getInsetsController(activity.window,view)
+        val previous=controller.systemBarsBehavior
+        controller.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller.systemBarsBehavior=previous
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+}
+
+@Composable
 fun Workspace(console:Console) {
     var askStop by remember {mutableStateOf(false)}
     var details by remember { mutableStateOf(false) }
@@ -250,21 +276,33 @@ fun Workspace(console:Console) {
         if(ended) Sessions.live.remove(console.item.folder)
         Sessions.visible=null
     }
-    BackHandler { leave() }
-    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically){
-            IconButton({leave()}) {Icon(Icons.Rounded.ArrowBack,"Minimize session",tint=colors.onSurface)}
-            Column(Modifier.weight(1f)){
-                Text(console.item.name, maxLines=1, overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
-                Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
-                    style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
+    val window=LocalWindowInfo.current.containerSize
+    val landscape=window.width>window.height
+    val canExpand=landscape && !ended && console.showDesktop && link?.frame!=null
+    var controls by remember(console,canExpand) { mutableStateOf(false) }
+    val immersive=canExpand && !controls
+    BackHandler { if(immersive) controls=true else leave() }
+    if(immersive) ImmersiveDesktop()
+    val padding=if(immersive) Modifier else Modifier.safeDrawingPadding().imePadding()
+    Column(Modifier.fillMaxSize().background(colors.background).then(padding)) {
+        val bar=if(immersive) Modifier.height(0.dp) else Modifier.padding(4.dp)
+        Row(Modifier.fillMaxWidth().then(bar),verticalAlignment=Alignment.CenterVertically){
+            if(!immersive) {
+                IconButton({leave()}) {Icon(Icons.Rounded.ArrowBack,"Minimize session",tint=colors.onSurface)}
+                Column(Modifier.weight(1f)){
+                    Text(console.item.name,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
+                    Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
+                        style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
+                }
+                if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
+                if(link!=null&&!ended) IconButton({details=true}) { Icon(Icons.Rounded.Tune,"Session details",tint=colors.onSurface) }
             }
-            if(link!=null&&!ended) {
-                IconButton({details=true}) { Icon(Icons.Rounded.Tune,"Session details",tint=colors.onSurface) }
-                if(link.frame!=null) ExternalScreen(link)
-                TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
+            // Keep an active monitor presentation alive while the phone toolbar is hidden.
+            if(!ended && link!=null && link.frame!=null) ExternalScreen(link,!immersive)
+            if(!immersive) {
+                if(link!=null&&!ended) TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
+                TextButton({if(ended) leave() else askStop=true}){Text(if(ended)"Done" else "Stop")}
             }
-            TextButton({if(ended) leave() else askStop=true}){Text(if(ended)"Done" else "Stop")}
         }
         if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
             Text("Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start LXQt.",
