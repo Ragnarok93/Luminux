@@ -150,6 +150,7 @@ exec /usr/bin/vkcube "$@"
         finally:
             subprocess.run(["sudo","cp",wl/"wayland-after.png","wayland-chroot.png"])
             subprocess.run(["sudo","cp",wl/"wayland-cube.png","wayland-chroot-cube.png"])
+            subprocess.run(["sudo","cp",wl/"wayland-gears.png","wayland-chroot-gears.png"])
             subprocess.run(["sudo","cp",wl/"wayland-retry.png","wayland-retry.png"])
             guard.close()
             job.wait(timeout=15)

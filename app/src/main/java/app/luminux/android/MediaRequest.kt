@@ -56,6 +56,8 @@ internal class MediaRequests(private val dir:File) {
     suspend fun submit(action:MediaAction,timeoutMs:Long=if(action==MediaAction.CUBE) 28000 else 16000,onStarted:()->Unit):MediaResult=
         submitToken(action.token,timeoutMs,onStarted)
 
+    suspend fun retryGears(onStarted:()->Unit):MediaResult=submitToken("opengl-copy",16000,onStarted)
+
     private suspend fun submitToken(token:String,timeoutMs:Long,onStarted:()->Unit):MediaResult {
         val name="test-$token-${sequence.incrementAndGet()}"
         fun path(state:String)=File(dir,"$name.$state").toPath()

@@ -354,7 +354,7 @@ class SessionsTest {
         assertEquals("25.0 FPS · 40.0 ms",meter.label(4_000_000_000))
         assertEquals("0 FPS · Idle",meter.label(5_000_000_000))
         meter.record(5_200_000_000)
-        assertEquals("Sampling…",meter.label(5_200_000_000))
+        assertEquals("Sparse updates",meter.label(5_200_000_000))
         meter.record(5_250_000_000)
         assertEquals("20.0 FPS · 50.0 ms",meter.label(5_250_000_000))
     }

@@ -83,8 +83,8 @@ internal class UpdateCadence {
         if(count==0) return null
         val sorted=intervals.copyOf(count).apply { sort() }
         val late=sorted.count { it*target>1_500_000_000L }
-        return String.format(Locale.ROOT,"Update intervals · %.2f ms median · %.2f ms p95 · %d/%d over 1.5 periods",
-            sorted[(count-1)/2]/1e6,sorted[(95*count-1)/100]/1e6,late,count)
+        return String.format(Locale.ROOT,"Recent active intervals · %.1f FPS · %.2f ms median · %.2f ms p95 · %d/%d over 1.5 periods",
+            1e9*count/sorted.sum(),sorted[(count-1)/2]/1e6,sorted[(95*count-1)/100]/1e6,late,count)
     }
 }
 
@@ -97,6 +97,8 @@ internal class PresentationStats {
     private var path=""
     private val times=LongArray(120)
     private val rate=DesktopRate()
+    internal data class Counts(val completed:Long,val skipped:Long)
+    @Synchronized fun counts()=Counts(completed,skipped)
     @Synchronized fun reconnect() { last=0L }
     @Synchronized fun submit(sequence:Long) {
         if(last!=0L && sequence>last) skipped+=sequence-last-1
@@ -111,7 +113,7 @@ internal class PresentationStats {
         if(completed==0L) return null
         val n=minOf(completed,times.size.toLong()).toInt()
         val sorted=times.copyOf(n).apply { sort() }
-        return String.format(Locale.ROOT,"%s · %s · %s · %.2f ms p95 · %d completed · %d skipped",
+        return String.format(Locale.ROOT,"%s · %s · %s · Reply %.2f ms p95 · %d completed · %d skipped",
             display,path,rate.label(System.nanoTime()),sorted[(95*n-1)/100]/1e6,completed,skipped)
     }
 }

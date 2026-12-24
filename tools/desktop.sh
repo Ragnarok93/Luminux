@@ -346,9 +346,16 @@ fi
 echo "Luminux Vulkan: $vk_status $vk_device"
 printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" "${LUMINUX_PIDS:-proot}" > /tmp/graphics.tmp
 if command -v glxgears >/dev/null; then echo gears; else echo none; fi >> /tmp/graphics.tmp
+gears_copy=no
 if [ "$wayland" = on ]; then
   if [ -z "$vk_device" ]; then vk_wsi=unavailable; vk_buffer=unknown; fi
   printf '%s\n' "$composition" "$vk_wsi" "$vk_buffer" >> /tmp/graphics.tmp
+  # Successful glxinfo context creation doesn't prove that Xwayland can
+  # present Zink frames. Advertise the same XCB copy option as cube_exec.
+  if [ "$composition" = vulkan ] && [ "$vk_status" = xclipse ] && [ "$reason" = zink ]; then
+    gears_copy=yes
+    echo gears-xcb-copy >> /tmp/graphics.tmp
+  fi
   echo "Wayland compositor: $composition, Vulkan platform: $vk_wsi, buffers: $vk_buffer"
 fi
 mv /tmp/graphics.tmp /tmp/graphics
@@ -548,7 +555,18 @@ test_request() (
         mv "$base.$state" "$base.failed"
       fi
       ;;
-    /tmp/test-opengl)
+    /tmp/test-opengl|/tmp/test-opengl-copy)
+      if [ "${base%-*}" = /tmp/test-opengl-copy ]; then
+        if [ "$gears_copy" != yes ]; then
+          mv "$base.busy" "$base.failed"
+          exit 0
+        fi
+        # Only this child uses CPU-visible XCB images. Keep the selected
+        # Vulkan ICD, Zink, labwc and other Wayland clients unchanged.
+        unset WAYLAND_DISPLAY
+        export MESA_VK_WSI_DEBUG=sw
+        echo "Luminux: retrying glxgears with Xwayland copy presentation"
+      fi
       set -- glxgears -geometry 400x400
       timeout -k 2 10 "$@" &
       demo=$!

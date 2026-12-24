@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.luminux.android
+
+import java.io.DataInputStream
+import java.io.EOFException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class WaylandCaptureTest {
+    private fun packet(slot:Int,mode:Int=0,setup:Int=420,wait:Int=15600,tag:Int=64):ByteArray {
+        val rows=((Resolution.entries.getOrNull(mode)?.height ?: 720)+31)/32
+        val bytes=ByteBuffer.allocate(11+rows*8).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.put(tag.toByte()).put(mode.toByte()).put(slot.toByte())
+        bytes.putInt(setup).putInt(wait)
+        bytes.putLong(1L)
+        return bytes.array()
+    }
+
+    @Test fun framesAlternateAtFixedOffsetsAndPreservePreviousViewAcrossResizes() {
+        val memory=ByteBuffer.allocate(WaylandCapture.BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        memory.putInt(0,0x123456)
+        memory.putInt(WaylandCapture.SLOT_BYTES,0xabcdee)
+        val reader=WaylandCapture(Resolution.HD.standard,memory.asReadOnlyBuffer())
+        val packets=packet(0)+packet(1,2)+packet(0,2)+packet(1,1,wait=Int.MAX_VALUE)
+        val input=DataInputStream(packets.inputStream())
+        reader.read(input)
+        val first=reader.mapped
+        assertEquals(1280*720*4,first.capacity())
+        assertEquals(0x123456,reader.words[0])
+        assertEquals(420,reader.setupUs)
+        assertEquals(15600,reader.captureUs)
+        reader.read(input)
+        assertEquals(1920*1080,reader.damage.area)
+        assertEquals(1920*1080*4,reader.mapped.capacity())
+        assertEquals(0xabcdee,reader.words[0])
+        assertEquals(0x123456,first.getInt(0))
+        reader.read(input)
+        assertEquals(0x123456,reader.words[0])
+        assertEquals(32*32,reader.damage.area)
+        reader.read(input)
+        assertEquals(0xabcdee,reader.words[0])
+        assertEquals(1600*900,reader.damage.area)
+        assertEquals(Int.MAX_VALUE,reader.captureUs)
+        assertEquals(-1,input.read())
+    }
+
+    @Test fun rejectOutOfOrderFramesBadTimingsAndTruncatedDamage() {
+        val memory=ByteBuffer.allocate(WaylandCapture.BYTES)
+        fun read(bytes:ByteArray) {
+            val reader=WaylandCapture(Resolution.HD.standard,memory)
+            val input=DataInputStream((packet(0)+bytes).inputStream())
+            reader.read(input)
+            reader.read(input)
+        }
+        for(bad in listOf(packet(0),packet(2),packet(1,3),packet(1,setup=-1),packet(1,wait=-1),packet(1,tag=68))) {
+            assertThrows(IllegalArgumentException::class.java) { read(bad) }
+        }
+        assertThrows(EOFException::class.java) { read(packet(1).copyOf(12)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            WaylandCapture(Resolution.HD.standard,ByteBuffer.allocate(WaylandCapture.SLOT_BYTES))
+        }
+    }
+}

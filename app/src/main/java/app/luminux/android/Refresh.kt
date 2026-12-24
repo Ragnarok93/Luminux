@@ -104,3 +104,21 @@ internal class RequestClock {
         return wait/1_000_000L
     }
 }
+
+// The next Wayland request targets the other shared memory slot. Issue it
+// immediately if due, otherwise spend the wait budget processing this frame.
+// A single credit is returned per frame, even after a stall or rate change.
+internal class CaptureSchedule {
+    private val clock=RequestClock()
+    private var deadline:Long?=null
+    fun requestOnArrival(now:Long,hz:Int):Boolean {
+        val wait=clock.waitMillis(now,hz)
+        deadline=if(wait==0L) null else now+wait*1_000_000L
+        return deadline==null
+    }
+    fun remainingMillis(now:Long):Long? {
+        val due=deadline ?: return null
+        deadline=null
+        return ((due-now)/1_000_000L).coerceAtLeast(0L)
+    }
+}

@@ -17,7 +17,8 @@ s.settimeout(8)
 s.connect(str(tmp/"screen"))
 w,h=1280,720
 fd=os.memfd_create("luminux",os.MFD_ALLOW_SEALING)
-capacity=1920*1080*4
+slot_bytes=1920*1080*4
+capacity=2*slot_bytes
 os.ftruncate(fd,capacity)
 fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
 pixels=mmap.mmap(fd,capacity,access=mmap.ACCESS_READ)
@@ -28,14 +29,46 @@ slots=[None]*3
 pending=[[full]*rows for _ in slots]
 order=[0,1,2,1,0,2]
 frames=partial=copied=0
+modes=[(1280,720),(1600,900),(1920,1080)]
+def packet_bytes(n):
+    packet=bytearray()
+    while len(packet)<n:
+        piece=s.recv(n-len(packet))
+        assert piece,"Wayland bridge disconnected"
+        packet.extend(piece)
+    return packet
+
+# A request grants exactly one write to the alternate slot. Keep reading
+# the previous image even after the new frame arrives, including at resize.
+next_slot=0
+held=None
+def paired_frame(expected,full_frame):
+    global next_slot,held
+    start=time.monotonic_ns()
+    s.sendall(b"\x08")
+    tag,idx,which,setup,wait=struct.unpack("<BBBII",packet_bytes(11))
+    elapsed=(time.monotonic_ns()-start)//1000
+    assert 0<setup+wait<=elapsed+1000,(setup,wait,elapsed)
+    assert 64<=tag<=67 and idx==expected and which==next_slot,(tag,idx,expected,which,next_slot)
+    width,height=modes[idx]
+    count=(height+31)//32
+    masks=struct.unpack("<"+"Q"*count,packet_bytes(8*count))
+    bits=(1<<((width+31)//32))-1
+    assert any(masks) and max(masks)<=bits
+    if full_frame: assert min(masks)==bits,(idx,masks)
+    if held is not None:
+        previous,snapshot=held
+        assert pixels[previous:previous+len(snapshot)]==snapshot,"Overwrote an unreleased image"
+    offset=which*slot_bytes
+    data=pixels[offset:offset+width*height*4]
+    held=(offset,data)
+    next_slot^=1
+    image=Image.frombytes("RGB",(width,height),data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    return image,masks
+
 def frame():
     global frames,partial,copied
-    s.sendall(b"\x06")
-    packet=s.recv(1+8*rows,socket.MSG_WAITALL)
-    tag,*masks=struct.unpack("<B"+"Q"*rows,packet)
-    assert 64<=tag<=67 and any(masks) and max(masks)<=full
-    if not frames: assert min(masks)==full
-    image=Image.frombytes("RGB",(w,h),pixels[:w*h*4],"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    image,masks=paired_frame(0,not frames)
     # Different release times on two screens make reuse order unpredictable.
     for history in pending:
         for y,bits in enumerate(masks): history[y]|=bits
@@ -162,6 +195,36 @@ for _ in range(130):
 assert demo.with_suffix(".done").is_file()
 print("Verified animated native Wayland Vulkan cube without DISPLAY",flush=True)
 
+# Exercise the actual Xwayland GLX client after the native demo. Context
+# creation alone cannot show that the compositor saw animated frames.
+assert report[6]=="gears"
+gears=tmp/"test-opengl-4"
+gears.with_suffix(".request").touch()
+for _ in range(70):
+    if gears.with_suffix(".running").exists() or gears.with_suffix(".failed").exists(): break
+    time.sleep(.1)
+assert gears.with_suffix(".running").is_file(),list(tmp.glob("test-opengl-4.*"))
+time.sleep(.8)
+previous=frame()
+previous.save(tmp/"wayland-gears.png")
+for _ in range(3):
+    time.sleep(.3)
+    current=frame()
+    assert sum(ImageChops.difference(previous,current).convert("L").histogram()[15:])>1000,"Static Xwayland gears"
+    previous=current
+for _ in range(130):
+    if gears.with_suffix(".done").exists() or gears.with_suffix(".failed").exists(): break
+    time.sleep(.1)
+assert gears.with_suffix(".done").is_file()
+# A Pixman session must reject the Vulkan compositor's Xclipse-only retry.
+copy=tmp/"test-opengl-copy-5"
+copy.with_suffix(".request").touch()
+for _ in range(40):
+    if copy.with_suffix(".failed").exists(): break
+    time.sleep(.1)
+assert copy.with_suffix(".failed").is_file()
+print("Verified animated Xwayland gears after native cube and rejected an ineligible copy retry",flush=True)
+
 # Test requests after preflight, with an actual compositor and Linux home.
 import uuid
 def exchange(action,data=None,name=None,expected="done"):
@@ -212,30 +275,11 @@ if report[5]=="shared":
 
 # Mode-aware transport. Every change uses the same socket and sealed memfd.
 import re
-modes=[(1280,720),(1600,900),(1920,1080)]
-def packet_bytes(n):
-    packet=bytearray()
-    while len(packet)<n:
-        piece=s.recv(n-len(packet))
-        assert piece,"Wayland bridge disconnected"
-        packet.extend(piece)
-    return packet
 
 def capture_mode(expected,full_frame,x):
     s.sendall(struct.pack(">BBHH",5,0,x,70))
     time.sleep(.15)
-    s.sendall(b"\x07")
-    tag,idx=packet_bytes(2)
-    assert 64<=tag<=67 and idx==expected,(tag,idx,expected)
-    width,height=modes[idx]
-    rows=(height+31)//32
-    masks=struct.unpack("<"+"Q"*rows,packet_bytes(rows*8))
-    bits=(1<<((width+31)//32))-1
-    assert any(masks) and max(masks)<=bits
-    if full_frame: assert min(masks)==bits,(idx,masks)
-    image=Image.frombytes("RGB",(width,height),pixels[:width*height*4],"raw",
-                          "RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
-    return image
+    return paired_frame(expected,full_frame)[0]
 
 def change_output(token,serial,expected="done"):
     base=tmp/f"test-{token}-{serial}"
@@ -287,3 +331,22 @@ change_output("mode-720",57)
 check_mode(0,120,1,True)
 (tmp/"query-end").touch()
 print("Verified live 720p → 900p → 1080p → 720p, retained scale and refresh, full updates and live input",flush=True)
+
+# Move without a credit. The bridge must not capture into either slot.
+before=pixels[:]
+s.sendall(struct.pack(">BBHH",5,0,480,80))
+time.sleep(.15)
+assert pixels[:]==before
+print("Verified timed alternating Wayland slots, retained frames across resize and explicit credits",flush=True)
+
+# Preserve the layouts of the older one-slot protocols.
+for request in (7,6,3):
+    s.sendall(struct.pack(">BBHH",5,0,500+request*15,80))
+    time.sleep(.15)
+    s.sendall(bytes([request]))
+    assert 64<=packet_bytes(1)[0]<=67
+    if request==7: assert packet_bytes(1)[0]==0
+    if request!=3:
+        masks=struct.unpack("<"+"Q"*rows,packet_bytes(8*rows))
+        assert any(masks) and max(masks)<=full
+    assert pixels[slot_bytes:]==before[slot_bytes:]

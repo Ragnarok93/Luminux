@@ -41,32 +41,64 @@ internal fun readSharedFrame(tag:Int,source:IntBuffer,pixels:IntArray,width:Int)
     }
 }
 
-@RequiresApi(30)
-internal class WaylandFrames(private val socket:LocalSocket,private val input:DataInputStream,
-        private val output:DataOutputStream,initial:DesktopSize):DesktopFrames {
+// Type 8 carries a fixed header followed by the usual damage rows. Keep
+// both offsets local. The slot byte only confirms the expected sequence.
+internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer) {
+    companion object {
+        const val SLOT_BYTES=1920*1080*4
+        const val BYTES=SLOT_BYTES*2
+        private val sizes=Resolution.entries.map { it.standard }
+    }
+    init { require(storage.capacity()==BYTES) }
+    private val header=ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN)
     var size=initial
         private set
-    private lateinit var storage:ByteBuffer
-    lateinit var mapped:ByteBuffer
-        private set
-    lateinit var words:IntBuffer
-        private set
-    var tag=0
-        private set
+    private var slot=1
+    private fun regions()=Array(2) { index ->
+        val start=index*SLOT_BYTES
+        val region=storage.duplicate()
+        region.position(start)
+        region.limit(start+size.width*size.height*4)
+        region.slice().order(ByteOrder.LITTLE_ENDIAN)
+    }
+    private var views=regions()
+    private var ints=Array(2) { views[it].asIntBuffer() }
+    val mapped get()=views[slot]
+    val words get()=ints[slot]
+    val tag get()=header.get(0).toInt()
+    val setupUs get()=header.getInt(3)
+    val captureUs get()=header.getInt(7)
     private var changes=FrameDamage.Reader(size)
     val damage get()=changes.damage
-    fun awaitFrame() {
-        tag=input.readUnsignedByte()
-        require(tag in 64..67)
-        val mode=Resolution.entries[input.readUnsignedByte()].standard
+    fun read(input:DataInputStream) {
+        input.readFully(header.array())
+        require(tag in 64..67 && header.get(2).toInt()==(slot xor 1))
+        require(setupUs>=0 && captureUs>=0)
+        val mode=requireNotNull(sizes.getOrNull(header.get(1).toInt()))
         if(mode!=size) {
             size=mode
             changes=FrameDamage.Reader(size)
-            remap()
+            views=regions()
+            ints=Array(2) { views[it].asIntBuffer() }
         }
         input.readFully(changes.packet)
         changes.accept(tag)
+        slot=slot xor 1
     }
+}
+
+@RequiresApi(30)
+internal class WaylandFrames(private val socket:LocalSocket,private val input:DataInputStream,
+        private val output:DataOutputStream,private val initial:DesktopSize):DesktopFrames {
+    private lateinit var capture:WaylandCapture
+    val size get()=capture.size
+    val mapped get()=capture.mapped
+    val words get()=capture.words
+    val tag get()=capture.tag
+    val damage get()=capture.damage
+    val setupUs get()=capture.setupUs
+    val captureUs get()=capture.captureUs
+    fun awaitFrame()=capture.read(input)
     fun decode(pixels:IntArray)=readSharedFrame(tag,words,pixels,size.width)
     override val cursor:GuestCursor?=null
     override val pixelUpdate=true
@@ -75,16 +107,9 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     override val top=0
     override val right get()=size.width
     override val bottom get()=size.height
-    private fun remap() {
-        val region=storage.duplicate()
-        region.limit(size.width*size.height*4)
-        mapped=region.slice().order(ByteOrder.LITTLE_ENDIAN)
-        words=mapped.asIntBuffer()
-    }
     override fun handshake() {
-        // Reserve one fixed and sealed maximum-size region. Never map a
-        // length supplied by Linux, even during an output mode switch.
-        val bytes=1920L*1080*4
+        // A fixed sealed region with two independent maximum-size slots.
+        val bytes=WaylandCapture.BYTES.toLong()
         // Linux ARM64 MFD_CLOEXEC | MFD_ALLOW_SEALING, F_ADD_SEALS and
         // F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW. The compositor needs
         // writable pixels, but must not truncate the mapped region.
@@ -93,8 +118,7 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
             Os.ftruncate(fd,bytes)
             Os.fcntlInt(fd,1033,7)
             FileInputStream(fd).use { stream ->
-                storage=stream.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes)
-                remap()
+                capture=WaylandCapture(initial,stream.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes))
                 socket.setFileDescriptorsForSend(arrayOf(fd))
                 try { output.writeByte('W'.code) }
                 finally { socket.setFileDescriptorsForSend(null) }
@@ -102,8 +126,8 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
         } finally { if(fd.valid()) Os.close(fd) }
     }
     override fun request(incremental:Boolean)=synchronized(output) {
-        // The guest may reuse the buffer only after Android has consumed it.
-        output.writeByte(7)
+        // One request grants the guest only the next alternating slot.
+        output.writeByte(8)
     }
     override fun receive(pixels:IntArray):Boolean {
         awaitFrame()

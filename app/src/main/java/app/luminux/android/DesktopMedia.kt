@@ -144,6 +144,18 @@ internal fun stereoChime():ByteArray {
     return buffer.array()
 }
 
+internal data class DemoOutcome(val result:MediaResult,val motion:DesktopMotion,val metrics:String?) {
+    fun retryGears(copyAvailable:Boolean,connected:Boolean)=copyAvailable && connected && !motion.moving &&
+        (result==MediaResult.FAILED || result==MediaResult.COMPLETE)
+
+    fun describe(api:String,tool:String,connected:Boolean)=result.problem(tool) ?: when {
+        motion.moving -> "$api test finished. Android received changing desktop frames."
+        !connected -> "The desktop disconnected during the test. Check the session log."
+        motion.observations==0 -> "$tool finished. No desktop frames arrived during the test."
+        else -> "$tool finished. Android detected ${motion.updates} of 3 motion changes in ${motion.observations} frames."
+    }
+}
+
 internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean,val gpuPath:String?) {
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -156,6 +168,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     var vulkan by mutableStateOf<GraphicsReport?>(null)
         private set
     private val requests=MediaRequests(dir)
+    private var gearsCopyAvailable=false
+    @Volatile private var gearsMetrics:String?=null
+    @Volatile private var cubeMetrics:String?=null
     @Volatile private var playback:PlaybackCheck?=null
     @Volatile private var pcm:LocalSocket?=null
     var cubeReady by mutableStateOf(false)
@@ -198,7 +213,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         report(if(wl!=null) "${wl.api} Vulkan" else "Linux Vulkan",vulkan)
         report(if(wl!=null) "Xwayland OpenGL" else "Linux OpenGL",graphics)
         appendLine("Cube · ${demoStatus ?: "Not run"}")
+        cubeMetrics?.let { appendLine(it) }
         appendLine("Gears · ${gearsStatus ?: "Not run"}")
+        gearsMetrics?.let { appendLine(it) }
         appendLine("Audio · $audioState")
         if(audioEnabled) append("Sound · ${soundStatus ?: "Not run"}")
     }.trimEnd()
@@ -214,31 +231,52 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         }
         demoReady=false
         activeDemo=action
+        if(gears) gearsMetrics=null else cubeMetrics=null
         status("Starting $api test…")
         scope.launch {
-            val motion=DesktopMotion()
-            var watch:Job?=null
-            try {
-                val result=requests.submit(action) {
-                    status("Linux started $tool. Checking for desktop motion…")
+            suspend fun attempt(copy:Boolean):DemoOutcome {
+                val motion=DesktopMotion()
+                var watch:Job?=null
+                val prefix=if(copy) "Xwayland copy retry. " else ""
+                fun onStarted() {
+                    status("${prefix}Linux started $tool. Checking for desktop motion…")
+                    link.beginDemoMetrics()
                     link.demoMotion=motion
                     watch=launch {
                         while(!motion.moving) delay(50)
-                        status("Desktop motion detected during the $api test.")
+                        status("${prefix}Desktop motion detected during the $api test.")
                         demoRunning=true
                     }
                 }
-                watch?.cancelAndJoin()
-                val attempt=if(gears) "" else requests.cubeAttempts?.describe(wayland!=null).orEmpty()
-                val message=result.problem(tool) ?: when {
-                    motion.moving -> "$api test finished. Android received changing desktop frames."
-                    !link.ready -> "The desktop disconnected during the test. Check the session log."
-                    else -> "No sustained desktop motion detected. Check the display and retry with GPU acceleration off."
+                var metrics:String?=null
+                val result=try {
+                    if(copy) requests.retryGears(::onStarted) else requests.submit(action,onStarted=::onStarted)
+                } finally {
+                    link.demoMotion=null
+                    metrics=link.endDemoMetrics()
+                    watch?.cancelAndJoin()
                 }
-                status(if(attempt.isEmpty()) message else "$attempt. $message")
+                return DemoOutcome(result,motion,metrics)
+            }
+            try {
+                val first=attempt(false)
+                val message=first.describe(api,tool,link.ready)
+                if(gears && first.retryGears(gearsCopyAvailable,link.ready)) {
+                    val initial=listOfNotNull("Gears first attempt · $message",first.metrics?.let { "Gears first attempt · $it" })
+                    gearsMetrics=initial.joinToString("\n")
+                    status("Retrying OpenGL with Xwayland copy presentation…")
+                    val retry=attempt(true)
+                    gearsMetrics=(initial+listOfNotNull(retry.metrics?.let { "Gears Xwayland copy · $it" })).joinToString("\n")
+                    status("Xwayland copy retry. "+retry.describe(api,tool,link.ready))
+                } else if(gears) {
+                    gearsMetrics=first.metrics?.let { "Gears · $it" }
+                    status(message)
+                } else {
+                    cubeMetrics=first.metrics?.let { "Cube · $it" }
+                    val backend=requests.cubeAttempts?.describe(wayland!=null).orEmpty()
+                    status(if(backend.isEmpty()) message else "$backend. $message")
+                }
             } finally {
-                watch?.cancel()
-                link.demoMotion=null
                 demoRunning=false
                 activeDemo=null
                 demoReady=true
@@ -277,6 +315,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         vulkan=vulkanReport(raw,gpu)
         cubeReady=cubeAvailable
         gearsReady=raw.lineSequence().elementAtOrNull(6)=="gears"
+        gearsCopyAvailable=graphics?.hardware==true && wayland?.compositor=="Vulkan · GPU" &&
+            raw.lineSequence().firstOrNull()=="zink" &&
+            raw.lineSequence().elementAtOrNull(10)=="gears-xcb-copy"
         demoReady=cubeReady || gearsReady
     }
 

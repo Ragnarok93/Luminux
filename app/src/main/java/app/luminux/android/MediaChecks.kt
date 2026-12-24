@@ -7,6 +7,8 @@ import android.media.AudioDeviceInfo
 // This measures desktop movement, not GPU performance or window identity.
 internal class DesktopMotion {
     private var previous:IntArray?=null
+    @Volatile var observations=0
+        private set
     @Volatile var updates=0
         private set
     val moving get()=updates>=3
@@ -18,17 +20,27 @@ internal class DesktopMotion {
         if(moving) return
         val count=((width+7)/8)*((length/width+7)/8)
         val old=previous?.takeIf { it.size==count }
-        val samples=old ?: IntArray(count).also { previous=it; updates=0 }
-        var changed=0
+        // Compare with the last *significant* change. At high refresh rates
+        // gears can move too little between adjacent frames to reach the
+        // threshold. Repeated frames or toggling one pixel still never count.
+        if(old!=null) {
+            observations++
+            var changed=0
+            var index=0
+            scan@ for(row in 0 until length step width*8) {
+                for(x in 0 until width step 8) {
+                    if(((old[index++] xor pixelAt(row+x)) and 0xf8f8f8)!=0 && ++changed>=24) break@scan
+                }
+            }
+            if(changed<24) return
+            updates++
+            if(moving) return
+        }
+        val samples=old ?: IntArray(count).also { previous=it; updates=0; observations=1 }
         var index=0
         for(row in 0 until length step width*8) {
-            for(x in 0 until width step 8) {
-                val pixel=pixelAt(row+x)
-                if(old!=null && ((samples[index] xor pixel) and 0xf8f8f8) != 0) changed++
-                samples[index++]=pixel
-            }
+            for(x in 0 until width step 8) samples[index++]=pixelAt(row+x)
         }
-        if(changed>=24) updates++
     }
 }
 

@@ -327,12 +327,12 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             if(link?.wayland!=true || link.driver!=CANVAS) Text(link?.presentation ?: "Waiting for display…")
             if(link!=null) {
                 val summary by produceState(link.rateSummary(),link) {
-                    while(link.wayland) {
+                    while(true) {
                         kotlinx.coroutines.delay(1000)
                         value=link.rateSummary()
                     }
                 }
-                Text(if(link.wayland) summary else link.rateSummary(),style=MaterialTheme.typography.bodyMedium)
+                Text(summary,style=MaterialTheme.typography.bodyMedium)
                 Text("Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
                 val maximum=streamTarget(link.mainRates,link.externalRates,0)
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {

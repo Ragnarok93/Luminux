@@ -112,11 +112,17 @@ internal class DesktopRate {
     private val times=LongArray(512)
     private var next=0
     private var count=0
+    private var targetHz=0
     private val cadence=UpdateCadence()
     fun pacing()=cadence.summary()
 
     @Synchronized fun record(now:Long,target:Int=60) {
         cadence.record(now,target)
+        if(targetHz!=target) {
+            targetHz=target
+            count=0
+            next=0
+        }
         times[next]=now
         next=(next+1)%times.size
         count=minOf(count+1,times.size)
@@ -126,15 +132,18 @@ internal class DesktopRate {
         if(count==0) return "Waiting for frames"
         val last=times[(next+times.size-1)%times.size]
         if(now-last>=1_000_000_000L) return "0 FPS · Idle"
+        if(now-last>100_000_000L) return "Sparse updates"
         var intervals=0
         var span=0L
         for(i in 1 until count) {
             val delta=last-times[(next+times.size-1-i)%times.size]
-            if(delta>1_000_000_000L) break
+            // A clock or blinking cursor can produce a new update about
+            // once per second. Don't bridge that gap to the previous burst.
+            if(delta>1_000_000_000L || delta-span>100_000_000L) break
             intervals=i
             span=delta
         }
-        if(span<=0) return "Sampling…"
+        if(span<=0) return if(count>1) "Sparse updates" else "Sampling…"
         val ms=span/1_000_000.0/intervals
         return String.format(java.util.Locale.ROOT,"%.1f FPS · %.1f ms",1000.0/ms,ms)
     }
@@ -168,7 +177,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         } else null,
         if(android.os.Build.VERSION.SDK_INT>=33) hardware?.takeIf { it.submitted>0 }?.let { "SurfaceControl · ${it.submitted} frame submissions" } else null,
         if(android.os.Build.VERSION.SDK_INT>=33) hardware?.committed?.describe("Android") else null,
-        "Desktop updates · "+rate.label(System.nanoTime()),
+        "Desktop updates now · "+rate.label(System.nanoTime()),
         rate.pacing(),
         if(mainRates!=null) phoneDelivery.describe("Phone") else null,
         if(externalRates!=null) monitorDelivery.describe("Monitor") else null,
@@ -196,6 +205,15 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal val controls=DesktopControls(checkNotNull(file.parentFile),scope)
     internal val phoneDelivery=PresentationStats()
     internal val monitorDelivery=PresentationStats()
+    @Volatile private var demoMetrics:DemoMetrics?=null
+    internal fun beginDemoMetrics() {
+        demoMetrics=DemoMetrics(System.nanoTime(),size,targetRate,phoneDelivery,monitorDelivery)
+    }
+    internal fun endDemoMetrics():String? {
+        val window=demoMetrics ?: return null
+        demoMetrics=null
+        return window.summary(System.nanoTime())
+    }
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
     internal var cursor:GuestCursor?=null
@@ -258,13 +276,21 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                 }
                 launch { followDisplays() }
                 val clock=RequestClock()
+                val captures=CaptureSchedule()
                 reader.request(false)
                 while(isActive) {
                     var startNs=0L
+                    var setupUs=0
+                    var captureUs=0
                     var directFrame=false
                     var copied=size.width*size.height
                     if(android.os.Build.VERSION.SDK_INT>=30 && reader is WaylandFrames) {
                         reader.awaitFrame()
+                        // The bridge cannot write this slot again until we
+                        // finish consuming it and request a third frame.
+                        if(captures.requestOnArrival(System.nanoTime(),targetRate)) reader.request(true)
+                        setupUs=reader.setupUs
+                        captureUs=reader.captureUs
                         if(reader.size!=size) {
                             val old=presenter
                             presenter=null
@@ -322,10 +348,13 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         rate.record(System.nanoTime(),targetRate)
                         revision++
                     }
-                    if(startNs!=0L) transfer.record(System.nanoTime()-startNs,copied)
-                    // Xvnc also paces Present. Charge decoding and the bitmap
-                    // update against the frame period instead of sleeping after it.
-                    val wait=clock.waitMillis(System.nanoTime(),targetRate)
+                    val now=System.nanoTime()
+                    val transferNs=if(wayland) now-startNs else 0L
+                    if(wayland) transfer.record(transferNs,copied)
+                    if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,captureUs,wayland)
+                    // Xvnc uses the original single-buffer request clock.
+                    val wait=if(wayland) captures.remainingMillis(now) ?: continue
+                             else clock.waitMillis(now,targetRate)
                     if(wait>0) delay(wait)
                     reader.request(true)
                 }

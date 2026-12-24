@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One private wl_shm buffer, owned by Android. A frame request releases
-// the previous frame. The socket carries input, readiness and changed tiles.
+// Android owns the sealed wl_shm storage. Request 8 alternates two fixed
+// slots, allowing Android to consume one image while we capture the next.
+// Only one screencopy request may be outstanding at a time.
 #define _GNU_SOURCE
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <time.h>
@@ -30,7 +32,10 @@ static struct zwlr_virtual_pointer_v1 *pointer;
 static struct zwp_virtual_keyboard_v1 *keyboard;
 static struct xkb_keymap *map;
 static struct xkb_state *keys;
-static struct wl_buffer *buffer;
+#define SLOT_BYTES (1920*1080*4)
+static struct wl_buffer *buffers[2];
+static unsigned paired, slot;
+static uint64_t request_time, copy_time;
 static int client, memory, pending, initial=1, probe, dmabuf;
 static unsigned width,height,format,flipped;
 typedef struct zwlr_screencopy_frame_v1 Frame;
@@ -39,6 +44,15 @@ typedef struct zwlr_screencopy_frame_v1 Frame;
 static uint64_t tiles[34];
 static unsigned previous, with_tiles, changed, bad_damage, dynamic, retries;
 static void capture_next(void);
+static uint64_t now_us(void) {
+    struct timespec t;
+    CHECK(clock_gettime(CLOCK_MONOTONIC,&t)==0);
+    return (uint64_t)t.tv_sec*1000000 + t.tv_nsec/1000;
+}
+static uint32_t elapsed_us(uint64_t start,uint64_t end) {
+    // copy_with_damage may legitimately wait for hours on an idle desktop.
+    return end-start>INT32_MAX ? INT32_MAX : (uint32_t)(end-start);
+}
 static void damage(void *data,Frame *f,uint32_t x,uint32_t y,uint32_t w,uint32_t h) {
     if (!w || !h || x>=width || y>=height || w>width-x || h>height-y) {
         bad_damage=1;
@@ -61,39 +75,64 @@ static void global(void *data, struct wl_registry *r,uint32_t id,const char *nam
 static void removed(void *data,struct wl_registry *r,uint32_t id) {}
 static const struct wl_registry_listener registry_events={global,removed};
 
+static void reset_buffers(void) {
+    for (unsigned i=0;i<2;i++) {
+        if (buffers[i]) wl_buffer_destroy(buffers[i]);
+        buffers[i]=NULL;
+    }
+    initial=1;
+}
 static void configure(void *data,Frame *f,uint32_t fmt,uint32_t w,uint32_t h,uint32_t stride) {
     if (dynamic && (w!=width || h!=height)) {
         CHECK((h==720 || h==900 || h==1080) && w==h*16/9);
-        if (buffer) wl_buffer_destroy(buffer);
-        buffer=NULL;
+        // Keep slot parity. Android may still be reading the preceding
+        // image at its old size in the other half of the same memfd.
+        reset_buffers();
         width=w;
         height=h;
-        initial=1;
     }
     CHECK(w==width && h==height && stride==4*w);
     CHECK(fmt==WL_SHM_FORMAT_XRGB8888 || fmt==WL_SHM_FORMAT_ARGB8888 ||
           fmt==WL_SHM_FORMAT_XBGR8888 || fmt==WL_SHM_FORMAT_ABGR8888);
-    if (!buffer) {
+    if (!buffers[0]) {
         format=fmt;
-        struct wl_shm_pool *pool=wl_shm_create_pool(shm,memory,stride*h);
-        buffer=wl_shm_pool_create_buffer(pool,0,w,h,stride,fmt);
+        unsigned length=paired ? SLOT_BYTES*2 : stride*h;
+        struct stat st;
+        CHECK(fstat(memory,&st)==0 && st.st_size>=length);
+        struct wl_shm_pool *pool=wl_shm_create_pool(shm,memory,length);
+        CHECK(pool);
+        for (unsigned i=0;i<(paired ? 2 : 1);i++) {
+            buffers[i]=wl_shm_pool_create_buffer(pool,i*SLOT_BYTES,w,h,stride,fmt);
+            CHECK(buffers[i]);
+        }
         wl_shm_pool_destroy(pool);
     }
     CHECK(format==fmt);
-    if(initial) zwlr_screencopy_frame_v1_copy(f,buffer);
-    else zwlr_screencopy_frame_v1_copy_with_damage(f,buffer);
+    if (paired) copy_time=now_us();
+    // Screencopy fills the entire destination. Damage describes what changed
+    // since the last ready frame for this manager, independent of the slot.
+    if(initial) zwlr_screencopy_frame_v1_copy(f,buffers[slot]);
+    else zwlr_screencopy_frame_v1_copy_with_damage(f,buffers[slot]);
 }
 static void flags(void *data,Frame *f,uint32_t value) { flipped=value&1; }
 static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
+    uint64_t ready_time=paired ? now_us() : 0;
     zwlr_screencopy_frame_v1_destroy(f);
     unsigned char reply=0x40 | flipped | (format==WL_SHM_FORMAT_XBGR8888 || format==WL_SHM_FORMAT_ABGR8888 ? 2:0);
     if (probe) {
         puts(dmabuf ? "dmabuf" : "shm");
         exit(0);
     }
-    unsigned char packet[2+sizeof(tiles)]={reply};
+    unsigned char packet[11+sizeof(tiles)]={reply};
     size_t length=1;
     if (dynamic) packet[length++]=height==720 ? 0 : height==900 ? 1 : 2;
+    if (paired) {
+        packet[length++]=slot;
+        uint32_t timing[]={elapsed_us(request_time,copy_time),elapsed_us(copy_time,ready_time)};
+        memcpy(packet+length,timing,sizeof(timing)); // ARM64 little endian
+        length+=sizeof(timing);
+        slot^=1;
+    }
     if (with_tiles) {
         unsigned rows=(height+31)/32;
         if (initial || previous!=reply || flipped || !changed || bad_damage) {
@@ -172,9 +211,15 @@ static void input(void) {
     static unsigned prev;
     unsigned char type,msg[7];
     if(read(client,&type,1)!=1) exit(0);
-    if(type==3 || type==6 || type==7) {
+    if(type==3 || type==6 || type==7 || type==8) {
         CHECK(!pending);
-        dynamic=type==7;
+        if (type==8) request_time=now_us();
+        if (paired!=(type==8)) {
+            reset_buffers();
+            paired=type==8;
+            slot=0;
+        }
+        dynamic=type>=7;
         with_tiles=type!=3;
         pending=1;
         retries=0;
