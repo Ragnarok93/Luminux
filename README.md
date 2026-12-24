@@ -149,9 +149,12 @@ An explicit Vulkan presenter keeps its existing rendering path.
 A worker converts the compositor's shared pixels directly into one of up to
 three Android hardware buffers. Android receives the same buffer for the phone
 and monitor through SurfaceControl. The worker waits for both outputs to release
-a buffer before reusing it. Both Pixman and Vulkan composition still need
-a CPU copy from the shared frame into the Android hardware buffer. Allocation, write, layer or release
-failures can switch the session back to the bitmap viewer. If the image is
+a buffer before reusing it. Each buffer tracks the union of changed 32×32
+tiles since its last update. New buffers, flipped frames, format changes,
+unusable damage reports and write-only buffers use a full copy. Pixman and
+Vulkan still capture into shared memory and Android still copies pixels.
+Allocation, write, layer or release failures can switch the session back
+to the bitmap viewer. If the image is
 blank, stop and restart with **Direct presentation** off.
 
 To compare the paths, keep the resolution, FPS limit, Linux GPU settings and
@@ -161,7 +164,14 @@ each run. SurfaceControl submissions count transactions carrying frames,
 including when a display attaches. This does not measure physical scanout.
 **Android transfer** summarizes the latest 120 transfers from frame notification
 to submission or bitmap update, including buffer waits. It excludes guest
-rendering, idle time and display scanout. Use **Show desktop FPS** to check
+rendering, idle time and display scanout.
+
+**Android pixel copy** reports the fraction of pixels written over that same
+window compared with copying every frame in full. Move the pointer over an
+idle desktop, then drag a window and run the cube. A low percentage means
+less CPU copying at this step. Full-screen changes or a compositor that
+reports the entire screen can still show 100%. The bitmap viewer always
+copies the whole frame. Use **Show desktop FPS** to check
 the flow of guest updates. After rotating, minimizing or unplugging the
 monitor, check the desktop image and pointer alignment again.
 

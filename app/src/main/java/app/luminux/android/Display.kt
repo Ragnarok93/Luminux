@@ -189,7 +189,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
     internal var hardware by mutableStateOf<HardwareFrames?>(null)
         private set
     internal val ready get()=hardware!=null || frame!=null
-    internal val transfer=TransferStats()
+    internal val transfer=TransferStats(size.width*size.height)
     internal fun layerFailed(source:HardwareFrames,last:Bitmap?) {
         if(hardware!==source) return
         hardware=null
@@ -233,14 +233,16 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                 while(isActive) {
                     var startNs=0L
                     var directFrame=false
+                    var copied=size.width*size.height
                     if(android.os.Build.VERSION.SDK_INT>=30 && reader is WaylandFrames) {
                         reader.awaitFrame()
                         startNs=System.nanoTime()
                         demoMotion?.observe(reader.words,size.width)
                         val active=presenter
                         if(android.os.Build.VERSION.SDK_INT>=33 && active!=null) {
-                            directFrame=active.publish(reader.mapped,reader.tag)
+                            directFrame=active.publish(reader.mapped,reader.tag,reader.damage)
                             if(directFrame) {
+                                copied=active.copiedPixels
                                 if(hardware!==active && active.failure==null) {
                                     hardware=active
                                     presentation="HardwareBuffer · SurfaceControl"
@@ -275,7 +277,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                         rate.record(System.nanoTime())
                         revision++
                     }
-                    if(startNs!=0L) transfer.record(System.nanoTime()-startNs)
+                    if(startNs!=0L) transfer.record(System.nanoTime()-startNs,copied)
                     // Xvnc also paces Present. Charge decoding and the bitmap
                     // update against the frame period instead of sleeping after it.
                     val wait=clock.waitMillis(System.nanoTime(),targetRate)

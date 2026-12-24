@@ -19,11 +19,17 @@ import java.util.concurrent.TimeUnit
 // remove consumers. Android's release callbacks can arrive on Binder threads.
 @RequiresApi(33)
 internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
-    private val usage=HardwareBuffer.USAGE_COMPOSER_OVERLAY or
+    private val baseUsage=HardwareBuffer.USAGE_COMPOSER_OVERLAY or
         HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_CPU_WRITE_OFTEN
+    private val preserve=baseUsage or HardwareBuffer.USAGE_CPU_READ_RARELY
+    private val partial=HardwareBuffer.isSupported(size.width,size.height,HardwareBuffer.RGBA_8888,1,preserve)
+    private val usage=if(partial) preserve else baseUsage
+    var copiedPixels=0
+        private set
     private val idle=ArrayBlockingQueue<Slot>(3)
     private inner class Slot {
         val buffer=HardwareBuffer.create(size.width,size.height,HardwareBuffer.RGBA_8888,1,usage)
+        val dirty=FrameDamage(size)
         val lease=FrameLease<SyncFence> { idle.offer(this) }
     }
     private val slots=ArrayList<Slot>(3)
@@ -40,7 +46,7 @@ internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
         check(HardwareBuffer.isSupported(size.width,size.height,HardwareBuffer.RGBA_8888,1,usage))
     }
 
-    private external fun write(target:HardwareBuffer,source:ByteBuffer,width:Int,height:Int,tag:Int):Boolean
+    private external fun write(target:HardwareBuffer,source:ByteBuffer,width:Int,height:Int,tag:Int,dirty:LongArray?):Boolean
 
     private fun checkout():Slot {
         val slot=idle.poll() ?: if(slots.size<3) Slot().also { slots.add(it) }
@@ -62,13 +68,18 @@ internal class HardwareFrames(private val size:DesktopSize):AutoCloseable {
 
     // Only called by the desktop reader, including when no screen is attached.
     // Do not hold the surface lock while waiting on Android or copying pixels.
-    fun publish(source:ByteBuffer,tag:Int):Boolean {
+    fun publish(source:ByteBuffer,tag:Int,damage:FrameDamage):Boolean {
         if(failure!=null) return false
         var stage="Buffer allocation or release"
         return try {
             val slot=checkout()
             stage="Hardware buffer write"
-            check(write(slot.buffer,source,size.width,size.height,tag))
+            // A slot may skip any number of frames. Accumulate their union
+            // on the writer thread, touching only the released buffer's pixels.
+            if(partial) for(target in slots) target.dirty.merge(damage)
+            check(write(slot.buffer,source,size.width,size.height,tag,if(partial) slot.dirty.rows else null))
+            copiedPixels=if(partial) slot.dirty.area else size.width*size.height
+            slot.dirty.clear()
             stage="SurfaceControl submission"
             synchronized(this) {
                 check(!closed && failure==null)

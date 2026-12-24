@@ -50,9 +50,13 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
         private set
     var tag=0
         private set
+    private val changes=FrameDamage.Reader(size)
+    val damage get()=changes.damage
     fun awaitFrame() {
         tag=input.readUnsignedByte()
         require(tag in 64..67)
+        input.readFully(changes.packet)
+        changes.accept(tag)
     }
     fun decode(pixels:IntArray)=readSharedFrame(tag,words,pixels,size.width)
     override val cursor:GuestCursor?=null
@@ -83,7 +87,7 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     }
     override fun request(incremental:Boolean)=synchronized(output) {
         // The guest may reuse the buffer only after Android has consumed it.
-        output.writeByte(3)
+        output.writeByte(6)
     }
     override fun receive(pixels:IntArray):Boolean {
         awaitFrame()

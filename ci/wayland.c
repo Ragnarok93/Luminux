@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One private wl_shm buffer, owned by Android. A frame request releases
-// the previous frame. The socket carries input and readiness only.
+// the previous frame. The socket carries input, readiness and changed tiles.
 #define _GNU_SOURCE
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -33,6 +33,19 @@ static struct xkb_state *keys;
 static struct wl_buffer *buffer;
 static int client, memory, pending, initial=1, probe, dmabuf;
 static unsigned width,height,format,flipped;
+// Request 6 appends one little-endian 64-bit mask per 32 scanlines.
+// A bit covers 32 columns. The negotiated bounds cap the payload at 272 B.
+static uint64_t tiles[34];
+static unsigned previous, with_tiles, changed, bad_damage;
+static void damage(void *data,Frame *f,uint32_t x,uint32_t y,uint32_t w,uint32_t h) {
+    if (!w || !h || x>=width || y>=height || w>width-x || h>height-y) {
+        bad_damage=1;
+        return;
+    }
+    uint64_t mask=((UINT64_C(1)<<((x+w+31)/32))-1) & (~UINT64_C(0)<<(x/32));
+    for (unsigned row=y/32; row<=(y+h-1)/32; row++) tiles[row]|=mask;
+    changed=1;
+}
 static void global(void *data, struct wl_registry *r,uint32_t id,const char *name,uint32_t version) {
 #define BIND(var,type,v) if (!var && !strcmp(name,#type) && version>=v) var=wl_registry_bind(r,id,&type##_interface,v)
     if (!strcmp(name,"zwp_linux_dmabuf_v1")) dmabuf=1;
@@ -69,11 +82,27 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
         puts(dmabuf ? "dmabuf" : "shm");
         exit(0);
     }
-    CHECK(write(client,&reply,1)==1);
+    unsigned char packet[1+sizeof(tiles)]={reply};
+    size_t length=1;
+    if (with_tiles) {
+        unsigned rows=(height+31)/32;
+        if (initial || previous!=reply || flipped || !changed || bad_damage) {
+            uint64_t full=(UINT64_C(1)<<((width+31)/32))-1;
+            for (unsigned i=0;i<rows;i++) tiles[i]=full;
+        }
+        memcpy(packet+1,tiles,rows*sizeof(uint64_t)); // ARM64 little endian
+        length+=rows*sizeof(uint64_t);
+    }
+    for (size_t offset=0;offset<length;) {
+        ssize_t sent=write(client,packet+offset,length-offset);
+        if (sent<0 && errno==EINTR) continue;
+        CHECK(sent>0);
+        offset+=(size_t)sent;
+    }
+    previous=with_tiles ? reply : 0;
     pending=initial=0;
 }
 static void failed(void *data,Frame *f) { fputs("Wayland capture failed\n",stderr); exit(1); }
-static void damage(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c,uint32_t d) {}
 static const struct zwlr_screencopy_frame_v1_listener callbacks={
     .buffer=configure,.flags=flags,.ready=ready,.failed=failed,.damage=damage
 };
@@ -116,8 +145,11 @@ static void input(void) {
     static unsigned prev;
     unsigned char type,msg[7];
     if(read(client,&type,1)!=1) exit(0);
-    if(type==3) {
+    if(type==3 || type==6) {
         CHECK(!pending);
+        with_tiles=type==6;
+        changed=bad_damage=0;
+        memset(tiles,0,sizeof(tiles));
         pending=1;
         flipped=0;
         Frame *f=zwlr_screencopy_manager_v1_capture_output(capture,1,output);

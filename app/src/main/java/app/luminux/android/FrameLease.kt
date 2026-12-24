@@ -36,13 +36,15 @@ internal class FrameLease<F:AutoCloseable>(private val available:()->Unit) {
 
 // Time the Android transfer stage. Exclude the blocking wait for guest damage,
 // the user's frame cap, and the time Android takes to scan out a submitted frame.
-internal class TransferStats {
+internal class TransferStats(private val full:Int=0) {
+    private val pixels=IntArray(120)
     private val samples=LongArray(120)
     private var total=0L
     private var count=0
     private var next=0
-    @Synchronized fun record(ns:Long) {
+    @Synchronized fun record(ns:Long,copied:Int=full) {
         if(ns<0) return
+        pixels[next]=copied
         total+=ns-samples[next]
         samples[next]=ns
         count=minOf(count+1,samples.size)
@@ -51,7 +53,11 @@ internal class TransferStats {
     @Synchronized fun summary():String? {
         if(count==0) return null
         val sorted=samples.copyOf(count).apply { sort() }
-        return String.format(Locale.ROOT,"Android transfer · %.2f ms avg · %.2f ms p95 · %d frames",
+        val time=String.format(Locale.ROOT,"Android transfer · %.2f ms avg · %.2f ms p95 · %d frames",
             total/1e6/count,sorted[(95*count-1)/100]/1e6,count)
+        if(full==0) return time
+        val partial=(0 until count).count { pixels[it]<full }
+        return time+String.format(Locale.ROOT,"\nAndroid pixel copy · %.1f%% of full frames · %d/%d partial",
+            pixels.sum()*100.0/full/count,partial,count)
     }
 }

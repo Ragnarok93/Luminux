@@ -67,6 +67,54 @@ class SessionsTest {
         assertThrows(IllegalStateException::class.java) { slot.acquire() }
     }
 
+    @Test fun changePacketsDefaultToFullOnDiscontinuities() {
+        for(r in Resolution.values()) {
+            val size=r.standard
+            val total=size.width*size.height
+            val reader=FrameDamage.Reader(size)
+            val mask=java.nio.ByteBuffer.wrap(reader.packet).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            fun update(bits:Long,tag:Int=64):Int {
+                mask.putLong(reader.packet.size-8,bits)
+                reader.accept(tag)
+                return reader.damage.area
+            }
+            assertEquals(total,update(1L))
+            assertEquals(32*(size.height%32),update(1L shl (size.width/32-1)))
+            assertEquals(total,update(0L))
+            assertEquals(total,update(-1L))
+            assertEquals(total,update(1L shl (size.width/32)))
+            assertEquals(total,update(1L,66))
+            assertEquals(total,update(1L,67))
+            assertEquals(total,update(1L,67))
+            assertThrows(IllegalArgumentException::class.java) { update(1L,68) }
+        }
+    }
+
+    @Test fun missedChangesAccumulateUntilEachSlotIsWritten() {
+        val size=Resolution.FULL_HD.standard
+        val slots=List(3) { FrameDamage(size) }
+        val change=FrameDamage(size)
+        fun reuse(index:Int,bits:Long):Int {
+            change.clear()
+            change.rows[0]=bits
+            for(slot in slots) slot.merge(change)
+            val count=slots[index].area
+            slots[index].clear()
+            return count
+        }
+        for(i in slots.indices) assertEquals(1920*1080,reuse(i,1L shl i))
+        assertEquals(2*1024,reuse(1,8))
+        assertEquals(4*1024,reuse(0,18))
+        assertEquals(3*1024,reuse(2,8))
+    }
+
+    @Test fun pixelCopyReportsOnlyTheRollingWindow() {
+        val stats=TransferStats(1000)
+        stats.record(55,1000)
+        repeat(120) { stats.record(44,if(it%2==0) 50 else 1000) }
+        assertTrue(stats.summary()!!.endsWith("52.5% of full frames · 60/120 partial"))
+    }
+
     @Test fun transferTimeUsesTheLatest120Samples() {
         val stats=TransferStats()
         assertNull(stats.summary())

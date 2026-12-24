@@ -21,11 +21,38 @@ os.ftruncate(fd,w*h*4)
 fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
 pixels=mmap.mmap(fd,w*h*4,access=mmap.ACCESS_READ)
 s.sendmsg([b"W"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))])
+rows=(h+31)//32
+full=(1<<((w+31)//32))-1
+slots=[None]*3
+pending=[[full]*rows for _ in slots]
+order=[0,1,2,1,0,2]
+frames=partial=copied=0
 def frame():
-    s.sendall(b"\x03")
-    tag=s.recv(1)
-    assert tag and 64<=tag[0]<=67, tag
-    return Image.frombytes("RGB",(w,h),pixels[:],"raw","RGBX" if tag[0]&2 else "BGRX",0,-1 if tag[0]&1 else 1)
+    global frames,partial,copied
+    s.sendall(b"\x06")
+    packet=s.recv(1+8*rows,socket.MSG_WAITALL)
+    tag,*masks=struct.unpack("<B"+"Q"*rows,packet)
+    assert 64<=tag<=67 and any(masks) and max(masks)<=full
+    if not frames: assert min(masks)==full
+    image=Image.frombytes("RGB",(w,h),pixels[:],"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    # Different release times on two screens make reuse order unpredictable.
+    for history in pending:
+        for y,bits in enumerate(masks): history[y]|=bits
+    slot=order[frames%len(order)]
+    if slots[slot] is None: slots[slot]=Image.new("RGB",(w,h))
+    if min(pending[slot])!=full: partial+=1
+    for y,bits in enumerate(pending[slot]):
+        while bits:
+            x=(bits&-bits).bit_length()-1
+            box=(32*x,32*y,min(w,32*x+32),min(h,32*y+32))
+            slots[slot].paste(image.crop(box),box)
+            copied+=(box[2]-box[0])*(box[3]-box[1])
+            bits&=bits-1
+        pending[slot][y]=0
+    error=ImageChops.difference(image,slots[slot]).getbbox()
+    assert error is None,(frames,slot,error,masks)
+    frames+=1
+    return image
 # A working terminal alone can mask missing layer-shell surfaces.
 # Wait for the bundled wallpaper and LXQt launcher outside the terminal.
 time.sleep(4)
@@ -62,6 +89,12 @@ time.sleep(.25)
 moved=frame()
 assert ImageChops.difference(after,moved).getbbox()
 print("Verified native Wayland terminal, input and shared-memory updates",check,flush=True)
+for x in (120,165,245,330,285,210,140,95):
+    s.sendall(struct.pack(">BBHH",5,0,x,80))
+    time.sleep(.09)
+    frame()
+print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
+assert partial>0
 (tmp/"test-refresh-90-1.request").touch()
 for i in range(70):
     if (tmp/"test-refresh-90-1.done").exists(): break
