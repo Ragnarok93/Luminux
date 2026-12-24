@@ -98,8 +98,10 @@ End the session before switching. Both choices use the existing Linux home direc
 - **Wayland** (experimental, Android 11 and later). On existing installs,
   run **Install LXQt** again once to add the packages. Select **Wayland** at
   launch. The session runs labwc with a headless output, native Qt Wayland
-  clients and Xwayland for X11 apps. Luminux shares a private memory buffer
-  with the compositor. The socket carries input, frame requests and readiness
+  clients and Xwayland for X11 apps. Luminux shares two image slots in a
+  sealed memory region with the compositor. Android can process one image
+  while Wayland captures the other. Each request grants one write to the
+  next slot. The socket carries input, frame requests, timings and readiness
   notifications. This path runs without Xvnc or a separate Android viewer.
   The compositor defaults to Pixman. Android can present frames through
   hardware buffers or use the bitmap viewer. The Vulkan cube tries native
@@ -262,7 +264,10 @@ that reads the virtual mode may still use the launch rate. The stock Xvnc
 fallback can report 60 Hz in RandR. Session details report the Android
 rates, stream target and guest setting separately. Wayland changes the virtual
 output mode through wlr-randr. **Show desktop FPS** measures
-delivered updates. Large redraws, battery saver, thermals and bandwidth
+delivered updates. **Sparse updates** means more than 100 ms passed between
+frames or since the last one. **Idle** appears after a second without a
+frame. Recent active intervals can remain visible when the desktop is idle.
+Large redraws, battery saver, thermals and bandwidth
 can lower throughput. The 16∶9 guest resolution stays independent of refresh.
 
 Use **Log** for startup output. Stopping a native desktop or terminating the app releases
@@ -367,8 +372,12 @@ can still use GPU rendering with CPU copies to the X11 display. RFB transport
 still uses the CPU. Device policy and kernel support vary. If startup fails,
 try again with the GPU switch off.
 
-In **GPU**, scroll to **Linux OpenGL** and tap **Show OpenGL gears** for
-a ten-second test on the selected GLX renderer. Run one graphics demo at a
+In **GPU**, scroll to **Linux OpenGL** or **Xwayland OpenGL** and tap
+**Show OpenGL gears** for a ten-second test on the selected GLX renderer.
+When the Xclipse Vulkan compositor and Mesa Zink are active, a failed
+launch or insufficient motion can trigger one more ten-second attempt.
+The retry uses CPU-visible XCB images for gears only. It leaves the
+Vulkan driver and compositor settings in place. Run one graphics demo at a
 time. The overlay shows desktop updates received on Android and the mean
 interval between them over the latest second. X11 cursor-only updates are excluded. Wayland includes the cursor in the frame.
 The client budgets decoding and bitmap updates within each frame interval.
@@ -376,6 +385,21 @@ It measures desktop delivery independently of application rendering speed. Use *
 to keep the overlay visible outside tests for the current session.
 
 To share results, open **GPU** and tap **Copy test results** beside the title.
+The report saves separate measurements for the cube, gears and any gears
+retry. They start when Linux acknowledges the running demo and end when
+Android receives its result. The FPS calculation includes stalls and idle
+time inside the test. The longest gap includes the start and end boundaries.
+Phone and monitor completions count presenter replies during that time.
+These rates describe desktop delivery. They do not measure application FPS
+or physical scanout.
+
+Wayland averages exclude the first frame, which may have been requested
+before the test began. Setup measures the time from receiving a request in
+Linux to asking the compositor to copy. The wait for a frame includes
+waiting for damage, rendering and readback. Android transfer measures the
+work to publish the received image. Capture and transfer may overlap, so
+adding these times together can overstate the cost per frame.
+
 Only app-generated test information is copied. Raw guest renderer strings,
 device names, screen contents and session logs are excluded.
 
@@ -389,6 +413,10 @@ motion during the gears test, a completed Vulkan test and working audio.
 On 0.7.68 the same setup confirmed native Wayland Vulkan and Xwayland
 OpenGL with a moving cube and gears. The compositor fell back to Pixman.
 Custom Vulkan presentation still used full-frame bitmaps at that point.
+On 0.7.71 the S25 FE reported Vulkan composition, a native DMA-BUF probe
+and custom Vulkan hardware-buffer import. The cube passed. The gears
+test did not detect sustained motion. The last 120 active intervals had
+a 17.96 ms median. The transfer averaged 2.39 ms with 7.8% of pixels copied.
 The reported 120 Hz display and 120 FPS target do not establish a sustained
 120 FPS desktop. Physical Adreno and high-refresh delivery remain unverified.
 
