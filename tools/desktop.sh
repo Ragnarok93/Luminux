@@ -14,7 +14,7 @@ if [ "$wayland" = on ]; then
   export XDG_RUNTIME_DIR=/tmp/w
   if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/labwc
-    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt:labwc
     export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman
     export WLR_LIBINPUT_NO_DEVICES=1
     echo "Starting labwc with a private headless Wayland output"
@@ -69,11 +69,11 @@ case "$gpu" in
   *) exit 64 ;;
 esac
 xserver=Xvnc
-if [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
+if [ "$wayland" != on ] && [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
   xserver=/tmp/Xvnc
   echo "DRI3-capable Xvnc loaded"
 fi
-if [ -n "$node" ]; then
+if [ "$wayland" != on ] && [ -n "$node" ]; then
   if ! command -v glxinfo >/dev/null; then
     node=; reason=no-tools
   elif ! "$xserver" -help 2>&1 | grep -qi -- '-rendernode'; then
@@ -386,7 +386,8 @@ for action in shutdown logout leave; do
   fi
 done
 if [ "$wayland" = on ]; then
-  export XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland
+  # LXQt selects its taskbar backend from the compositor name.
+  export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt:labwc QT_QPA_PLATFORM=wayland
   export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland,x11
   unset QT_X11_NO_MITSHM
   pcmanfm-qt --desktop --profile=lxqt &

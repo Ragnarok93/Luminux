@@ -1,6 +1,6 @@
 package app.luminux.android
 
-import android.annotation.TargetApi
+import androidx.annotation.RequiresApi
 import android.net.LocalSocket
 import android.system.Os
 import java.io.DataInputStream
@@ -40,7 +40,7 @@ internal fun readSharedFrame(tag:Int,source:IntBuffer,pixels:IntArray,width:Int)
     }
 }
 
-@TargetApi(30)
+@RequiresApi(30)
 internal class WaylandFrames(private val socket:LocalSocket,private val input:DataInputStream,
         private val output:DataOutputStream,private val size:DesktopSize):DesktopFrames {
     private lateinit var words:IntBuffer

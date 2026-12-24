@@ -118,7 +118,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         FilterChip(wayland,{wayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
                             label={Text("Wayland")})
                     }
-                    if(wayland) Text("Experimental · labwc uses shared memory and software composition. Run Install LXQt once to add Wayland. Graphics tests use Xwayland.",style=MaterialTheme.typography.bodyMedium)
+                    if(wayland) Text("Experimental · labwc uses shared memory and software composition. Run Install LXQt once to add Wayland. Graphics tests use Xwayland. For touch typing, open the keyboard from the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     else if(android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     Text("Resolution",style=MaterialTheme.typography.titleMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
