@@ -64,10 +64,10 @@ for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid
         s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
 time.sleep(3)
 cursors=[]
-def capture():
-    s.sendall(struct.pack(">BBHHHH",3,0,0,0,w,h))
+def capture(incremental=False):
+    s.sendall(struct.pack(">BBHHHH",3,int(incremental),0,0,w,h))
     assert read(2) == bytes(2)
-    frame=Image.new("RGB",(w,h))
+    frame=None if incremental else Image.new("RGB",(w,h))
     pixels = bytearray()
     for i in range(int.from_bytes(read(2),"big")):
         x,y,rw,rh,encoding = struct.unpack(">HHHHi",read(12))
@@ -86,7 +86,7 @@ def capture():
         assert encoding == 0 and rw <= w and rh <= h
         rect=read(rw*rh*4)
         pixels += rect
-        frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
+        if frame is not None: frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
     return frame,pixels
 frame,pixels=capture()
 frame.save(sys.argv[4])
@@ -250,5 +250,18 @@ first.save(Path(sys.argv[4]).with_suffix(".gears.png"))
 time.sleep(.4)
 second,_=capture()
 assert sum(ImageChops.difference(first,second).convert("L").histogram()[15:])>1000, "Gears were static"
+# Count the server's raw incremental updates during the same 400x400
+# animation. Exclude pointer-only notifications. This samples the guest
+# transport, not Android display performance. Runner speed varies.
+for number,hz in enumerate((60,120),30):
+    await_status(request_test(f"refresh-{hz}",number),("done",),6)
+    timestamps=[]
+    start=time.monotonic()
+    while time.monotonic()-start<1.25:
+        _,payload=capture(incremental=True)
+        if payload: timestamps.append(time.monotonic())
+    assert len(timestamps)>2, "No sustained RFB updates"
+    measured=(len(timestamps)-1)/(timestamps[-1]-timestamps[0])
+    print(f"Incremental Xvnc {w}x{h}, gears, target {hz}: {measured:.1f} updates/s")
 await_status(gears,("done",),14)
 print("Verified animated OpenGL gears and demo completion")
