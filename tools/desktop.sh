@@ -112,6 +112,9 @@ if [ "$wayland" = on ]; then
         (
           export WLR_RENDERER=vulkan WLR_RENDER_DRM_DEVICE="$node" LUMINUX_COMPOSITION=vulkan
           export VK_DRIVER_FILES=/tmp/guest-vk.json VK_ICD_FILENAMES=/tmp/guest-vk.json
+          if [ -s /tmp/compositor/libdrm.so.2 ]; then
+            export LD_LIBRARY_PATH=/tmp/compositor
+          fi
           unset MESA_VK_WSI_DEBUG
           exec dbus-run-session -- labwc -C /tmp/labwc -S "/bin/sh /tmp/desktop.sh"
         ) || rc=$?
@@ -223,6 +226,7 @@ if [ "$wayland" = on ]; then
     : > /tmp/wl-check-capture
     [ "$(timeout -k 1 4 /tmp/luminux-wl "$geometry" --probe)" = dmabuf ] || exit 1
     : > /tmp/wl-accepted
+    unset LD_LIBRARY_PATH
   fi
   /tmp/luminux-wl "$geometry" &
   server=$!
@@ -394,6 +398,80 @@ cube_attempt() {
   return 1
 }
 
+# Android offers one text selection or one file at a time. Only this Linux
+# user handles paths in the guest. Never source or evaluate request data.
+exchange_request() (
+  umask 077
+  base=${1%.request}
+  id=${base##*-}
+  case "$id" in ""|*[!0-9a-f]*) exit 0 ;; esac
+  [ "${#id}" -eq 32 ] || exit 0
+  mv "$1" "$base.busy" || exit 0
+  trap 'mv "$base.busy" "$base.failed" 2>/dev/null || true' EXIT
+  finish() {
+    mv "$base.busy" "$base.$1"
+    trap - EXIT
+    exit 0
+  }
+  folder="$HOME/Android"
+  valid_name() {
+    case "$1" in ""|.*|-*|*[!a-zA-Z0-9_.,+@\(\)\ -]*) return 1 ;; esac
+    [ "${#1}" -le 160 ]
+  }
+  case "${base%-*}" in
+    /tmp/share-copy)
+      [ -s "$base.data" ] && [ -f "$base.data" ] && [ ! -L "$base.data" ] || exit 1
+      if [ "$wayland" = on ]; then
+        command -v wl-copy >/dev/null || finish missing
+        timeout -k 1 5 wl-copy --type 'text/plain;charset=utf-8' < "$base.data"
+      else
+        command -v xclip >/dev/null || finish missing
+        timeout -k 1 5 xclip -selection clipboard -in < "$base.data"
+      fi
+      ;;
+    /tmp/share-paste)
+      if [ "$wayland" = on ]; then
+        command -v wl-paste >/dev/null || finish missing
+        set -- wl-paste --no-newline --type text
+      else
+        command -v xclip >/dev/null || finish missing
+        set -- xclip -selection clipboard -out
+      fi
+      timeout -k 1 5 "$@" | head -c 262145 > "$base.result"
+      [ -s "$base.result" ] || finish empty
+      ;;
+    /tmp/share-list|/tmp/share-import|/tmp/share-export)
+      [ ! -L "$folder" ] || exit 1
+      mkdir -p "$folder"
+      if [ "${base%-*}" = /tmp/share-list ]; then
+        for path in "$folder"/*; do
+          if [ -f "$path" ] && [ ! -L "$path" ] && valid_name "${path##*/}"; then
+            printf '%s\n' "${path##*/}"
+          fi
+        done | head -n 256 > "$base.result"
+      else
+        name=$(head -c 161 "$base.name")
+        valid_name "$name" || exit 1
+        dest="$folder/$name"
+        if [ "${base%-*}" = /tmp/share-import ]; then
+          if [ -e "$dest" ] || [ -L "$dest" ]; then finish exists; fi
+          [ -f "$base.data" ] && [ ! -L "$base.data" ] || exit 1
+          stage=$(mktemp "$folder/.transfer.XXXXXX")
+          if ! cp "$base.data" "$stage" || ! mv -n "$stage" "$dest" || [ -e "$stage" ]; then
+            rm -f "$stage"
+            exit 1
+          fi
+        else
+          [ -f "$dest" ] && [ ! -L "$dest" ] || exit 1
+          head -c 268435457 "$dest" > "$base.result"
+        fi
+      fi
+      ;;
+    *) exit 1 ;;
+  esac
+  finish done
+)
+
 # Requests are empty files published atomically inside this session. Only the
 # two fixed actions below are accepted. Never execute a request as shell text.
 test_request() (
@@ -431,6 +509,22 @@ test_request() (
         *) echo "Luminux: $1 exited $rc" >&2; mv "$base.running" "$base.failed" ;;
       esac
       ;;
+    /tmp/test-scale-*)
+      percent=${base%-*}
+      percent=${percent##*-}
+      case "$percent" in
+        100) factor=1 ;; 120) factor=1.2 ;; 125) factor=1.25 ;;
+        150) factor=1.5 ;; 200) factor=2 ;;
+        *) mv "$base.busy" "$base.failed"; exit 0 ;;
+      esac
+      result=failed
+      if [ "$wayland" = on ]; then
+        if timeout -k 1 4 wlr-randr --output "$wl_output" --scale "$factor"; then result=done; fi
+      elif timeout -k 1 4 xrandr --dpi "$((96 * percent / 100))"; then
+        result=done
+      fi
+      mv "$base.busy" "$base.$result"
+      ;;
     /tmp/test-refresh-*)
       rate=${base%-*}
       rate=${rate##*-}
@@ -461,7 +555,10 @@ test_request() (
 )
 (
   while true; do
-    for request in /tmp/test-refresh-*-*.request /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
+    for exchange in /tmp/share-*.request; do
+      if [ -f "$exchange" ]; then exchange_request "$exchange" & fi
+    done
+    for request in /tmp/test-scale-*-*.request /tmp/test-refresh-*-*.request /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
       if [ -f "$request" ]; then test_request "$request" & fi
     done
     sleep .5

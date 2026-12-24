@@ -217,6 +217,14 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     }
     if(tmp!=null && wayland) {
         try {
+            if(icd=="xclipse" && options?.vulkanCompositor==true) {
+                val drm=File(tmp,"compositor").also { check(it.mkdir()) }
+                val library=File(drm,"libdrm.so.2")
+                context.assets.open("guest/libdrm.so.2").use { input ->
+                    library.outputStream().use { input.copyTo(it) }
+                }
+                check(library.setReadOnly())
+            }
             val bridge=File(tmp,"luminux-wl")
             context.assets.open("guest/luminux-wl").use { source ->
                 bridge.outputStream().use { source.copyTo(it) }
