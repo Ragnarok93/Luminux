@@ -35,6 +35,20 @@ jobs:
           echo '6cb37ff971e10eb4a7dfcb3e8071afd769c7632d50e4ad8bc948b810dc4847e152b8a05ec135f55e0695b35908abd07e7728ef85dd3135456fd532e919f440f4  xorg.tar.xz' | sha512sum -c -
           cd ..
           docker run --rm -v "$PWD:/out" luminux-builder /bin/sh /out/sources/guest-display.sh
+      - name: Compile the Wayland shared-memory client for Alpine
+        run: |
+          set -euo pipefail
+          if ! docker image inspect luminux-builder >/dev/null 2>&1; then
+            curl -fsSL --retry 3 https://raw.githubusercontent.com/alpinelinux/docker-alpine/0c9af76133a2dd9a31dedf3600e423087b29a879/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz -o alpine.tar.gz
+            echo '4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de  alpine.tar.gz' | sha256sum -c -
+            docker import alpine.tar.gz luminux-builder
+          fi
+          cp ci/wayland.{c,sh} display-build/sources/
+          cd display-build/sources
+          curl -fsSL --retry 3 https://github.com/any1/wayvnc/archive/v0.10.0/wayvnc-0.10.0.tar.gz -o protocols.tar.gz
+          echo '4714807754142603d781ad3dff02cfbd9b03ec608e87a4b7cc361212d42c9d8d03ce8c440c0866ab38878847efd4e15063b08ae985d606410419162bbd23b06f  protocols.tar.gz' | sha512sum -c -
+          cd ..
+          docker run --rm -v "$PWD:/out" luminux-builder /bin/sh /out/sources/wayland.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Alpine-Xvnc
