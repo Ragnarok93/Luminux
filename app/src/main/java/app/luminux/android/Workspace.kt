@@ -44,6 +44,7 @@ private fun SettingSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val context=LocalContext.current
@@ -60,6 +61,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     }
     val size=resolution.standard
     var audio by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("audio-"+item.folder.name,true)) }
+    var wayland by rememberSaveable(keyName){
+        mutableStateOf(android.os.Build.VERSION.SDK_INT>=30 && prefs.getBoolean("wayland-"+item.folder.name,false))
+    }
     var gpu by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,false)) }
     var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
@@ -69,10 +73,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         dismiss()
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
             .putBoolean("audio-"+item.folder.name,audio)
+            .putBoolean("wayland-"+item.folder.name,wayland)
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz))
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -107,6 +112,14 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         Text(if(mode==Mode.CHROOT) "Root sets up private mounts. LXQt runs as the app user. If the kernel lacks private process IDs, Linux shares Android’s process IDs."
                             else "PRoot will use this chroot installation’s files without Android root. Your terminal stays in chroot.")
                     } else Text("LXQt runs in PRoot without Android root.")
+                    Text("Display server",style=MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!wayland,{wayland=false},label={Text("X11")})
+                        FilterChip(wayland,{wayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
+                            label={Text("Wayland")})
+                    }
+                    if(wayland) Text("Experimental · labwc uses shared memory and software composition. Run Install LXQt once to add Wayland. Graphics tests use Xwayland.",style=MaterialTheme.typography.bodyMedium)
+                    else if(android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     Text("Resolution",style=MaterialTheme.typography.titleMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Resolution.entries.forEach { size ->
@@ -285,7 +298,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
         }
     },
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-            Text("Linux Vulkan",style=MaterialTheme.typography.titleMedium)
+            Text(if(link?.wayland==true) "Xwayland Vulkan" else "Linux Vulkan",style=MaterialTheme.typography.titleMedium)
             media.gpuPath?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {
@@ -294,7 +307,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
                 media.demoStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             }
             HorizontalDivider()
-            Text("Linux OpenGL",style=MaterialTheme.typography.titleMedium)
+            Text(if(link?.wayland==true) "Xwayland OpenGL" else "Linux OpenGL",style=MaterialTheme.typography.titleMedium)
             if(gl!=null) GraphicsStatus(gl) else Text("Checking the guest renderer…")
             media.gearsStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(media.gearsReady) {

@@ -253,6 +253,11 @@ class DesignReviewTest {
         }
         ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
         ui.onNodeWithText("Native chroot").assertDoesNotExist()
+        ui.onNodeWithText("X11").performScrollTo().assertIsSelected()
+        ui.onNodeWithText("Wayland").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Experimental · labwc",substring=true).performScrollTo().assertIsDisplayed()
+        screen("13-wayland")
+        ui.onNodeWithText("X11").performScrollTo().performClick().assertIsSelected()
         ui.onNodeWithText("720p").assertIsSelected()
         ui.onNodeWithText("Desktop audio").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()

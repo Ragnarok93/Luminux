@@ -18,14 +18,14 @@ import kotlin.math.abs
 
 /** Only a private filesystem socket is accepted. There is no host/port option. */
 internal class FrameReader(private val input:DataInputStream,private val output:DataOutputStream,
-                           private val size:DesktopSize=Resolution.HD.standard) {
-    var cursor:GuestCursor?=null
+                           private val size:DesktopSize=Resolution.HD.standard):DesktopFrames {
+    override var cursor:GuestCursor?=null
         private set
-    var pixelUpdate=false
+    override var pixelUpdate=false
         private set
-    var hasFrame=false
+    override var hasFrame=false
         private set
-    fun handshake() {
+    override fun handshake() {
         val banner=ByteArray(12)
         input.readFully(banner)
         require(String(banner,Charsets.US_ASCII)=="RFB 003.008\n")
@@ -46,21 +46,21 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         output.write(byteArrayOf(2,0,0,2,0,0,0,0))
         output.writeInt(-239)
     }
-    fun request(incremental:Boolean) = synchronized(output) {
+    override fun request(incremental:Boolean) = synchronized(output) {
         output.write(byteArrayOf(3,if(incremental) 1 else 0,0,0,0,0,
             (size.width shr 8).toByte(),size.width.toByte(),(size.height shr 8).toByte(),size.height.toByte()))
     }
     private val bytes=ByteArray(size.width*size.height*4)
     private val words=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
-    var left=0
+    override var left=0
         private set
-    var top=0
+    override var top=0
         private set
-    var right=0
+    override var right=0
         private set
-    var bottom=0
+    override var bottom=0
         private set
-    fun receive(pixels:IntArray):Boolean {
+    override fun receive(pixels:IntArray):Boolean {
         pixelUpdate=false
         left=size.width;top=size.height;right=0;bottom=0
         when(input.readUnsignedByte()) {
@@ -138,7 +138,7 @@ internal class DesktopRate {
 }
 
 class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=CANVAS,
-                  private val launchRate:Int=60) {
+                  private val launchRate:Int=60,val wayland:Boolean=false) {
     internal var mainRates by mutableStateOf<OutputRates?>(null)
     internal var externalRates by mutableStateOf<OutputRates?>(null)
     internal var fpsLimit by mutableIntStateOf(0)
@@ -147,9 +147,11 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
     internal var rateError by mutableStateOf(false)
         private set
     internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit)
+    internal val transport get()=if(wayland) "Wayland · labwc · Shared memory" else "X11 · Xvnc"
     internal fun rateSummary()=listOfNotNull(
+        transport,
         mainRates?.describe("Main",fpsLimit),externalRates?.describe("Monitor",fpsLimit),
-        "Desktop target · $targetRate FPS · "+if(rateError) "Xvnc change unconfirmed" else "Xvnc $serverRate FPS"
+        "Desktop target · $targetRate FPS · "+if(rateError) "Server change unconfirmed" else "Server $serverRate FPS"
     ).joinToString("\n")
 
     private suspend fun followDisplays() {
@@ -179,7 +181,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
         private set
     internal var motion by mutableIntStateOf(0)
         private set
-    var message by mutableStateOf("Waiting for the X server…")
+    var message by mutableStateOf(if(wayland) "Waiting for Wayland…" else "Waiting for the X server…")
     var frame by mutableStateOf<Bitmap?>(null)
     @Volatile internal var demoMotion:DesktopMotion?=null
     internal val rate=DesktopRate()
@@ -193,7 +195,10 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                 withTimeout(90000) { while (!ready.exists() || !file.exists()) delay(250) }
                 socket.connect(LocalSocketAddress(file.path, LocalSocketAddress.Namespace.FILESYSTEM))
                 val output=DataOutputStream(socket.outputStream)
-                val reader=FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)
+                val reader:DesktopFrames=if(wayland) {
+                    check(android.os.Build.VERSION.SDK_INT>=30)
+                    WaylandFrames(socket,DataInputStream(socket.inputStream),output,size)
+                } else FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)
                 reader.handshake()
                 val pixels=IntArray(size.width*size.height)
                 launch {
@@ -230,7 +235,7 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
                     reader.request(true)
                 }
             } catch(e:Exception) {
-                message="Display disconnected. Open the session log for details."
+                message=if(wayland) "Wayland disconnected (${e.javaClass.simpleName}). Check Log or restart with X11." else "Display disconnected. Open the session log for details."
                 frame=null
             } finally {
                 coroutineContext.cancelChildren()

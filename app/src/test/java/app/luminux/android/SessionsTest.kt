@@ -35,6 +35,21 @@ class SessionsTest {
         }
     }
 
+    @Test fun waylandBufferChecksSizeOrientationAndChannelsBeforePresentation() {
+        val data=java.nio.IntBuffer.wrap(intArrayOf(0x123456,0x059409,0x022204,0x0199aa))
+        val pixels=IntArray(4)
+        readSharedFrame(64,data,pixels,2)
+        assertEquals(0xff123456.toInt(),pixels.first())
+        readSharedFrame(65,data,pixels,2)
+        assertEquals(0xff022204.toInt(),pixels.first())
+        readSharedFrame(66,data,pixels,2)
+        assertEquals(0xff563412.toInt(),pixels.first())
+        readSharedFrame(67,data,pixels,2)
+        assertEquals(0xff042202.toInt(),pixels.first())
+        assertThrows(IllegalArgumentException::class.java) { readSharedFrame(68,data,pixels,2) }
+        assertThrows(IllegalArgumentException::class.java) { readSharedFrame(64,data,IntArray(8),2) }
+    }
+
     @Test fun desktopMotionIgnoresSmallChangesAndRepeatedFrames() {
         val motion=DesktopMotion()
         val pixels=IntArray(1280*720)
