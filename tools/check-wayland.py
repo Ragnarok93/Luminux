@@ -95,9 +95,11 @@ def animated_demo(base,label):
     previous=frame()
     previous.save(tmp/f"wayland-{label}.png")
     changes=[]
-    for _ in range(18):
+    # Fixed sample spacing can land on the next identical gear tooth.
+    # Vary the phase without reducing the changed area or motion count.
+    for delay in (.11,.32,.41,.17,.29,.37)*3:
         if time.monotonic()>=end or not base.with_suffix(".running").exists(): break
-        time.sleep(.24)
+        time.sleep(delay)
         current=frame()
         if not base.with_suffix(".running").exists(): break
         diff=sum(ImageChops.difference(previous,current).convert("L").histogram()[15:])
