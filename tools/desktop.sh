@@ -1,11 +1,6 @@
 set -eu
 geometry=${geometry:-1280x720}
-width=${geometry%x*}
-height=${geometry#*x}
-case "$height" in 720|900|1080) ;; *) exit 64 ;; esac
-case "$width" in ''|0*|*[!0-9]*|?????*) exit 64 ;; esac
-[ "$geometry" = "${width}x$height" ] && [ "$width" -ge "$height" ] &&
-  [ "$width" -le "$((height*12/5))" ] && [ "$((width%4))" -eq 0 ] || exit 64
+case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
 export DISPLAY=:81 XAUTHORITY=/tmp/auth
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
@@ -241,6 +236,28 @@ if [ ! -e .config/pcmanfm-qt/lxqt/settings.conf ]; then
 SVG
   printf '%s\n' '[Desktop]' 'WallpaperMode=stretch' "Wallpaper=$HOME/.config/luminux.svg" 'BgColor=#37307c' > .config/pcmanfm-qt/lxqt/settings.conf
 fi
+# This panel has no host power manager. Keep Leave actions local to this
+# desktop. Closing the request file only opens a confirmation in Luminux.
+mkdir -p /tmp/luminux-bin /tmp/luminux-share/applications
+cat > /tmp/luminux-bin/lxqt-leave <<'LEAVE'
+#!/bin/sh
+case "${1:-}" in
+  ""|--shutdown|--logout) : > /tmp/end-session.request ;;
+  *) exit 1 ;;
+esac
+LEAVE
+chmod 700 /tmp/luminux-bin/lxqt-leave
+export PATH="/tmp/luminux-bin:$PATH"
+export XDG_DATA_DIRS="/tmp/luminux-share:$XDG_DATA_DIRS"
+# Keep translated labels and icons. Use the shell explicitly for menu
+# launchers on filesystems that restrict direct execution of scripts.
+for action in shutdown logout leave; do
+  entry="lxqt-$action.desktop"
+  if [ -f "/usr/share/applications/$entry" ]; then
+    sed 's|^Exec=.*lxqt-leave|Exec=/bin/sh /tmp/luminux-bin/lxqt-leave|' \
+      "/usr/share/applications/$entry" > "/tmp/luminux-share/applications/$entry"
+  fi
+done
 dbus-run-session -- /bin/sh -ec '
   openbox &
   pcmanfm-qt --desktop --profile=lxqt &

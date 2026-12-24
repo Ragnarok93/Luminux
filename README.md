@@ -44,18 +44,27 @@ resolver availability.
 
 On Alpine, select **Install LXQt** with at least 1 GiB free and a working
 connection. Wait for exit code 0, tap **Done**, then select **Start LXQt**.
-Select 720p, 900p or 1080p and tap **Continue**. **Match landscape screen**
-is on by default. The selected height stays fixed and the width follows the
-window's landscape shape at launch, even when starting in portrait. For a
-2340 × 1080 phone, 720p creates a 1560 × 720 desktop. Turn matching off for
-a 16:9 monitor. Choices are saved per installation and apply on next launch.
-Restart the desktop after changing the target screen shape. Start at 720p to
-reduce memory use.
+Select 720p, 900p or 1080p and tap **Continue**. The resolution is saved per
+installation. All three choices use 16:9, including installations that used
+to match the phone. Start a fresh session to apply the change. On a 2340 ×
+1080 screen the centered desktop leaves 210 pixels on either side. The
+monitor and portrait views also fit the entire desktop without stretching.
 
-Rotate to landscape to use the full screen. Press **Back** for the session
-controls, then tap **Full screen** to hide them again. Press Back a second
-time to minimize. Portrait and mirrors fit the whole desktop with borders
-where needed. Screen ratios above 2.4 are capped to bound memory use.
+On wide screens the power button sits in the right margin. Press **Back** for
+the toolbar, then tap **Full screen** to hide it again. Narrower windows
+keep the toolbar visible. Minimize with the back arrow or Back from the toolbar.
+
+### End a Linux session
+
+Save your work, then tap the power button, **Stop** in the toolbar, or
+**End session** under the installed system. Minimized sessions also have a
+power button under **Desktops → Sessions**. LXQt's **Shut Down** and
+**Log Out** menu entries request the same confirmation. Choose **Cancel**
+to keep working or **End session** to close that session and all its apps.
+This does not shut down Android or uninstall Linux. Wait for the session
+to finish before starting a new one.
+
+### Desktop runtimes
 
 - **PRoot installations** always launch without Android root. LXQt runs with
   simulated guest UID 1000.
@@ -98,8 +107,7 @@ Android's Back gesture dismisses the keyboard. The desktop fits above it.
 Linux owns the selection and cursor. Suggestions and fullscreen text editing
 are disabled and some input methods or complex scripts may have limitations.
 The monitor button appears when Android offers a presentation display.
-Use **Log** for startup output, or Back to minimize. Save your work before
-using **Stop**. Stopping a native desktop or terminating the app releases
+Use **Log** for startup output. Stopping a native desktop or terminating the app releases
 the session lock. With private process IDs the kernel ends the namespace.
 With shared process IDs an unprivileged supervisor adopts orphaned descendants
 and stops only its own children. A forced kill of the supervisor itself can

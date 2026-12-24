@@ -48,7 +48,7 @@ s.sendall(b"\1")
 assert read(4) == bytes(4)
 s.sendall(b"\1")
 w,h = struct.unpack(">HH",read(4))
-assert (w,h) == ((int(sys.argv[5]),1080) if sys.argv[3] == "11001" else (1560,720))
+assert (w,h) == ((1920,1080) if sys.argv[3] == "11001" else (1280,720))
 read(16)
 read(int.from_bytes(read(4),"big"))
 s.sendall(bytes([0,0,0,0,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0]))
@@ -99,6 +99,27 @@ assert (root/"home/luminux/inputcheck").read_text().strip() == "luminux"
 assert (root/"home/luminux/runuid").read_text().strip() == sys.argv[3]
 print("Verified graphical terminal UID",sys.argv[3])
 print("ARM64 desktop frame received",w,h,len(pixels))
+
+# Execute the actual menu entries inside the focused guest terminal.
+# A cancelled request should leave the desktop running for another attempt.
+tmp=Path(sys.argv[1]).parent
+request=tmp/"end-session.request"
+for action in ("shutdown","logout","leave"):
+    entry=tmp/"luminux-share"/"applications"/f"lxqt-{action}.desktop"
+    command=next(line[5:] for line in entry.read_text().splitlines() if line.startswith("Exec="))
+    expected="/bin/sh /tmp/luminux-bin/lxqt-leave"
+    if action!="leave": expected+=" --"+action
+    assert command==expected, command
+    assert not request.exists()
+    for char in command+"\n":
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
+    for _ in range(60):
+        if request.is_file(): break
+        time.sleep(.05)
+    assert request.is_file() and request.stat().st_size==0, action
+    request.unlink()
+    print("Verified session-only confirmation request from LXQt",action)
 
 # Test Linux application audio across the same FIFO used by AudioTrack.
 import os, select, stat, wave, math

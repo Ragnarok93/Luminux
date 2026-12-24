@@ -21,6 +21,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.view.WindowCompat
@@ -45,6 +46,7 @@ private fun SettingSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit)
 fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val context=LocalContext.current
     val session=Sessions.live[item.folder]
+    if(session!=null) EndSessionDialog(session)
     val alpine=item.digest==images.first().sha
     val known=images.any { it.sha==item.digest }
     val prefs=remember(context){context.getSharedPreferences("desktops",Context.MODE_PRIVATE)}
@@ -53,9 +55,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var resolution by rememberSaveable(keyName) {
         mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
     }
-    var match by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("match-"+item.folder.name,true)) }
-    val window=LocalWindowInfo.current.containerSize
-    val size=resolution.forWindow(window.width,window.height,match)
+    val size=resolution.standard
     var audio by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("audio-"+item.folder.name,true)) }
     var gpu by rememberSaveable(keyName){ mutableStateOf(false) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
@@ -64,7 +64,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     fun open(task:Task) {
         dismiss()
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
-            .putBoolean("audio-"+item.folder.name,audio).putBoolean("match-"+item.folder.name,match).apply()
+            .putBoolean("audio-"+item.folder.name,audio).apply()
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu))
     }
     val selected=action
@@ -106,9 +106,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             FilterChip(resolution==size,{resolution=size},label={Text("${size.height}p")})
                         }
                     }
-                    SettingSwitch("Match landscape screen",match){match=it}
                     Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
-                    Text("Landscape opens full screen. Press Back for controls. Turn off screen matching for a 16∶9 monitor.",style=MaterialTheme.typography.bodyMedium)
+                    Text("The desktop stays at 16∶9 to keep its corners visible. Press Back for controls or tap the power button to end the session.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
@@ -143,9 +142,20 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     driver=it
                 }
                 if(session!=null) {
-                    Text(if(session.exit==null) "Active · "+session.task.title else "Finished · Exit ${session.exit}")
-                    Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth()){
+                    Text(when {
+                        session.ending -> "Ending session…"
+                        session.exit==null -> "Active · "+session.task.title
+                        else -> "Finished · Exit ${session.exit}"
+                    })
+                    Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth(),enabled=!session.ending){
                         Text(if(session.exit==null) "Resume session" else "View result")
+                    }
+                    if(session.exit==null && !session.ending) {
+                        OutlinedButton({session.confirmEnd=true},Modifier.fillMaxWidth()) {
+                            Icon(Icons.Rounded.PowerSettingsNew,null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("End session")
+                        }
                     }
                 } else {
                     if(item.mode==Mode.CHROOT) Text("Opening the shell requests root to enter the filesystem, then runs as the app user.")
@@ -276,8 +286,34 @@ private fun ImmersiveDesktop() {
 }
 
 @Composable
+internal fun EndSessionDialog(console:Console) {
+    if(!console.confirmEnd || console.exit!=null || console.ending) return
+    fun cancel() { console.confirmEnd=false }
+    val warning=when(console.task) {
+        Task.DESKTOP -> "All Linux apps in this session will close. Unsaved work will be lost. Your phone will stay on."
+        Task.SHELL -> "Open programs in this terminal will close. Unsaved work may be lost."
+        else -> "Interrupting a package operation may require repair."
+    }
+    AlertDialog(onDismissRequest=::cancel,title={Text("End session?")},
+        text={Text(console.item.name+" · "+console.task.title+"\n\n"+warning)},
+        confirmButton={TextButton(console::stop){Text("End session",color=colors.error)}},
+        dismissButton={TextButton(::cancel){Text("Cancel")}})
+}
+
+@Composable
 fun Workspace(console:Console) {
-    var askStop by remember {mutableStateOf(false)}
+    EndSessionDialog(console)
+    if(console.ending) {
+        BackHandler { Sessions.visible=null }
+        Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
+            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                CircularProgressIndicator()
+                Text("Ending session…",color=colors.onBackground)
+                TextButton({Sessions.visible=null}) { Text("Return to desktops") }
+            }
+        }
+        return
+    }
     var details by remember { mutableStateOf(false) }
     val link=console.desktop
     val ended=console.exit!=null
@@ -286,15 +322,18 @@ fun Workspace(console:Console) {
         Sessions.visible=null
     }
     val window=LocalWindowInfo.current.containerSize
-    val landscape=window.width>window.height
-    val canExpand=landscape && !ended && console.showDesktop && link?.frame!=null
+    // Reserve a 48dp control outside the image. Keep the toolbar on
+    // narrower windows where the side margin cannot fit a touch target.
+    val margin=with(LocalDensity.current) { ((window.width-window.height*16/9)/2).toDp() }
+    val canExpand=margin>=56.dp && !ended && console.showDesktop && link?.frame!=null
     var controls by remember(console,canExpand) { mutableStateOf(false) }
     val immersive=canExpand && !controls
     BackHandler { if(immersive) controls=true else leave() }
     if(immersive) ImmersiveDesktop()
     var screen by remember(console) { mutableStateOf<GuestScreen?>(null) }
     val padding=if(immersive) Modifier.imePadding() else Modifier.safeDrawingPadding().imePadding()
-    Column(Modifier.fillMaxSize().background(colors.background).then(padding)) {
+    Box(Modifier.fillMaxSize().background(colors.background).then(padding)) {
+    Column(Modifier.fillMaxSize()) {
         val bar=if(immersive) Modifier.height(0.dp) else Modifier.padding(4.dp)
         Row(Modifier.fillMaxWidth().then(bar),verticalAlignment=Alignment.CenterVertically){
             if(!immersive) {
@@ -314,7 +353,7 @@ fun Workspace(console:Console) {
             if(!ended && link!=null && link.frame!=null) ExternalScreen(link,!immersive)
             if(!immersive) {
                 if(link!=null&&!ended) TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
-                TextButton({if(ended) leave() else askStop=true}){Text(if(ended)"Done" else "Stop")}
+                TextButton({if(ended) leave() else console.confirmEnd=true}){Text(if(ended)"Done" else "Stop")}
             }
         }
         if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
@@ -340,9 +379,13 @@ fun Workspace(console:Console) {
             }
         }
     }
-    if(details && !ended) console.media?.let { MediaStatus(it,link) { details=false } }
-    if(askStop) AlertDialog(onDismissRequest={askStop=false},title={Text("Stop session?")},
-        text={Text("Unsaved work may be lost. Interrupting a package installation may require repair. Use Back to leave it running.")},
-        confirmButton={TextButton({askStop=false;console.stop()}){Text("Stop")}},
-        dismissButton={TextButton({askStop=false}){Text("Cancel")}})
+        if(immersive) {
+            Box(Modifier.align(Alignment.CenterEnd).width(margin),contentAlignment=Alignment.Center) {
+                FilledTonalIconButton({console.confirmEnd=true},Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.PowerSettingsNew,"End session")
+                }
+            }
+        }
+    }
+    if(details && !ended && !console.confirmEnd) console.media?.let { MediaStatus(it,link) { details=false } }
 }

@@ -18,22 +18,12 @@ enum class Task(val title:String) {
 enum class Resolution(val width:Int,val height:Int) {
     HD(1280,720), HD_PLUS(1600,900), FULL_HD(1920,1080);
     val standard get()=DesktopSize(width,height)
-
-    // Use both window axes so launching from portrait also prepares landscape.
-    fun forWindow(x:Int,y:Int,match:Boolean):DesktopSize {
-        val short=minOf(x,y)
-        if(!match || short<=0) return standard
-        val aspect=(maxOf(x,y).toDouble()/short).coerceAtMost(2.4)
-        // Align rows for Xvnc. The viewer absorbs at most two pixels of rounding.
-        val aligned=kotlin.math.round(height*aspect/4).toInt()*4
-        return DesktopSize(aligned,height)
-    }
 }
 
 data class DesktopSize(val width:Int,val height:Int) {
     init {
         require(height==720 || height==900 || height==1080)
-        require(width in height..(height*12/5) && width%4==0)
+        require(width==height*16/9)
     }
     val geometry get()="${width}x$height"
 }

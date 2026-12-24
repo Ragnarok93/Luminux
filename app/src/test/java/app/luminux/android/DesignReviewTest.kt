@@ -37,16 +37,18 @@ class DesignReviewTest {
 
     @Test
     @Config(sdk=[35], qualifiers="w892dp-h412dp-land-xhdpi")
-    fun landscapeWorkspaceUsesWholeWindowAndBackRevealsControls() {
+    fun landscapeKeepsPowerOutsideDesktopAndConfirmsShutdown() {
         val activity=ui.activity
         var devices=0
         val monitor=KeyboardMonitor(activity.window) { devices>0 }
         val flag=android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
-        val folder=File(activity.filesDir,"linux-landscape")
+        val folder=File(activity.filesDir,"linux-landscape").apply { mkdirs() }
+        val lease=holdSession(folder)
+        lateinit var console:Console
         val item=Installed(folder,"Alpine Linux",Mode.CHROOT,0,images.first().sha)
         ui.runOnIdle {
-            val size=Resolution.HD.forWindow(892,412,true)
-            val console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,Mode.CHROOT,size))
+            val size=Resolution.HD.standard
+            console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,Mode.CHROOT,size,lease))
             val image=Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
             image.eraseColor(android.graphics.Color.BLUE)
             checkNotNull(console.desktop).frame=image
@@ -75,6 +77,15 @@ class DesignReviewTest {
             }
         }
         verifyBounds()
+        screen("12-landscape-power")
+        val power=ui.onNodeWithContentDescription("End session")
+        val bounds=power.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val root=ui.onRoot().fetchSemanticsNode().boundsInRoot
+        check(bounds.left>=(root.width+root.height*16f/9)/2)
+        power.performClick()
+        ui.onNodeWithText("End session?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle { check(!console.ending && lease.channel.isOpen) }
         ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Stop").assertIsDisplayed()
         val keyboard=ui.onNodeWithContentDescription("Show keyboard")
@@ -102,6 +113,11 @@ class DesignReviewTest {
         ui.onNodeWithContentDescription("Full screen").performClick()
         ui.onNodeWithText("Stop").assertDoesNotExist()
         verifyBounds()
+        ui.runOnIdle { console.desktopRequest("graphics");check(!console.confirmEnd) }
+        ui.runOnIdle { console.desktopRequest("end-session.request") }
+        ui.onNodeWithText("End session?").assertIsDisplayed()
+        ui.onNodeWithText("End session").performClick()
+        ui.runOnIdle { check(console.ending && !lease.channel.isOpen) }
     }
 
     @Test fun desktopImeTransmitsCompositionAndEditsOnce() {
@@ -152,7 +168,7 @@ class DesignReviewTest {
         ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
         ui.onNodeWithText("Native chroot").assertIsSelected()
         ui.onNodeWithText("1080p").performScrollTo().performClick().assertIsSelected()
-        ui.onNodeWithText("Match landscape screen").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.onNodeWithText("Match landscape screen").assertDoesNotExist()
         ui.onNodeWithText("1920 × 1080  ·  Software rendering").assertExists()
         screen("10-native-chroot")
         ui.onNodeWithText("PRoot compatibility mode").performScrollTo().performClick().assertIsSelected()
@@ -169,7 +185,7 @@ class DesignReviewTest {
         ui.onNodeWithText("720p").assertIsSelected()
         ui.onNodeWithText("Desktop audio").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()
-        ui.onNodeWithText("Match landscape screen").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.onNodeWithText("Match landscape screen").assertDoesNotExist()
         ui.onNodeWithText("1280 × 720  ·  GPU requested").assertExists()
         ui.onNodeWithText("Shares one accessible",substring=true).performScrollTo()
         screen("11-rootless-desktop")

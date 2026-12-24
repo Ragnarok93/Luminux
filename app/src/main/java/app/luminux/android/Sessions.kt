@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.IBinder
+import android.os.FileObserver
+import android.os.Handler
+import android.os.Looper
 import android.view.*
 import androidx.compose.runtime.*
 import com.termux.terminal.*
@@ -87,7 +90,32 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu) }
     val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver) }
     var showDesktop by mutableStateOf(desktop!=null)
+    var confirmEnd by mutableStateOf(false)
+    var ending by mutableStateOf(false)
+        private set
+    private var watcher:FileObserver?=null
     private var transfer:Thread?=null
+
+    // The only guest-to-manager request is a confirmation. Never interpret
+    // guest-supplied commands, paths, PIDs or power operations.
+    internal fun desktopRequest(name:String?) {
+        if(name=="end-session.request" && desktop!=null && exit==null && !ending)
+            confirmEnd=true
+    }
+
+    @Suppress("DEPRECATION") // File constructor requires API 29.
+    private fun watchDesktop(directory:File) {
+        val main=Handler(Looper.getMainLooper())
+        watcher=object:FileObserver(directory.path,FileObserver.CLOSE_WRITE) {
+            override fun onEvent(event:Int,path:String?) {
+                if(path=="end-session.request") main.post { desktopRequest(path) }
+            }
+        }.also { it.startWatching() }
+    }
+    private fun stopWatching() {
+        watcher?.stopWatching()
+        watcher=null
+    }
     fun releaseDownloads() {
         val mirror=cmd.downloads ?: return
         mirror.stop()
@@ -98,11 +126,16 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     fun start() {
         cmd.downloads?.let { transfer=kotlin.concurrent.thread(name="Alpine download") { it.run() } }
+        cmd.screen?.let(::watchDesktop)
         session.updateSize(88,26,9,18)
         media?.start()
         desktop?.start()
     }
     fun stop() {
+        if(exit!=null || ending) return
+        confirmEnd=false
+        ending=true
+        stopWatching()
         cmd.downloads?.stop()
         media?.stop()
         desktop?.stop()
@@ -137,6 +170,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     fun send(text:String) { if(exit==null) session.write(text) }
     override fun onSessionFinished(finishedSession:TerminalSession) {
+        stopWatching()
         cmd.lease?.close()
         releaseDownloads()
         exit=finishedSession.exitStatus
@@ -144,6 +178,10 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         media?.stop()
         desktop?.stop()
         cmd.screen?.let { dir -> CoroutineScope(Dispatchers.IO).launch { runCatching { removeTree(dir) } } }
+        if(ending) {
+            if(Sessions.live[item.folder]===this) Sessions.live.remove(item.folder)
+            if(Sessions.visible===this) Sessions.visible=null
+        }
         Sessions.idle(app)
     }
     override fun onTextChanged(changedSession:TerminalSession) { terminal?.onScreenUpdated() }

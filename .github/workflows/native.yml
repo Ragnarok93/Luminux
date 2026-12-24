@@ -135,7 +135,7 @@ jobs:
           # Make the legacy authority lock and server PID lock unavailable.
           mkdir "$display/auth-c" "$display/auth-l"
           printf '%10d\n' 1 > "$display/.X81-lock"
-          geometry=1560x720 gpu=auto vk_choice=xclipse "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
+          geometry=1280x720 gpu=auto vk_choice=xclipse "${guest[@]}" -i 1000:1000 -b "$display:/tmp" /bin/sh -ec "$(cat tools/desktop.sh)" &
           desktop=$!
           trap 'kill -QUIT "$desktop" || true' EXIT
           for i in {1..40}; do

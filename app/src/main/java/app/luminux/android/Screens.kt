@@ -123,8 +123,19 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
         if(Sessions.opening) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(Sessions.live.isNotEmpty()) Section("Sessions") {
             Sessions.live.values.forEach { console ->
-                Item(console.item.name,console.task.title+" · "+(console.exit?.let { "Exit $it" } ?: "Resume"),
-                    Icons.Rounded.Terminal,modifier=Modifier.clickable { Sessions.visible=console }) { Forward() }
+                EndSessionDialog(console)
+                val status=when {
+                    console.ending -> "Ending session…"
+                    console.exit!=null -> "Exit ${console.exit}"
+                    else -> "Resume"
+                }
+                Item(console.item.name,console.task.title+" · "+status,
+                    Icons.Rounded.Terminal,modifier=Modifier.clickable(enabled=!console.ending) { Sessions.visible=console }) {
+                    if(console.exit!=null) Forward()
+                    else if(!console.ending) IconButton({console.confirmEnd=true}) {
+                        Icon(Icons.Rounded.PowerSettingsNew,"End session for ${console.item.name}",tint=colors.error)
+                    }
+                }
             }
         }
         Note(if(first==null) "Install Alpine Linux for the experimental LXQt desktop." else "Select a system to open a terminal or manage packages.")

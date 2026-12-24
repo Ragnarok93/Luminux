@@ -178,7 +178,6 @@ internal data class Viewport(val left:Int,val top:Int,val width:Int,val height:I
 internal fun desktopViewport(w:Int,h:Int,size:DesktopSize):Viewport {
     if(w<=0 || h<=0) return Viewport(0,0,0,0)
     val delta=w.toLong()*size.height-h.toLong()*size.width
-    if(abs(delta)<=2L*h) return Viewport(0,0,w,h)
     val width=if(delta>0) ((h.toLong()*size.width+size.height/2)/size.height).toInt() else w
     val height=if(delta<0) ((w.toLong()*size.height+size.width/2)/size.width).toInt() else h
     return Viewport((w-width)/2,(h-height)/2,width,height)
