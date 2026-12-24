@@ -127,6 +127,15 @@ are reported separately. A failed attempt includes its Linux exit status.
 An existing Alpine desktop with the Wayland packages can use the new drivers
 after updating the app and starting a fresh session.
 
+With verified Xclipse Vulkan composition, use **GPU → Compare cube pacing**
+to run two ten-second native Wayland tests in sequence. Keep the display,
+resolution and refresh settings fixed until both finish. Luminux requests
+FIFO for the first cube and Mailbox for the second via Mesa's
+`MESA_VK_WSI_PRESENT_MODE`. The requests apply only to these clients.
+The report labels the requested modes because driver acceptance is not
+independently verified. Neither run retries on Xwayland. Compare both
+results before running the normal cube again, which replaces them.
+
 On Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
 test Vulkan composition. This option starts off and is saved per installation.
 Luminux requests Vulkan from labwc on the accessible DRM render node.
@@ -374,10 +383,11 @@ try again with the GPU switch off.
 
 In **GPU**, scroll to **Linux OpenGL** or **Xwayland OpenGL** and tap
 **Show OpenGL gears** for a ten-second test on the selected GLX renderer.
-When the Xclipse Vulkan compositor and Mesa Zink are active, a failed
-launch or insufficient motion can trigger one more ten-second attempt.
-The retry uses CPU-visible XCB images for gears only. It leaves the
-Vulkan driver and compositor settings in place. Run one graphics demo at a
+With verified Xclipse Vulkan composition and Mesa Zink, gears starts on
+the Xwayland copy path. This requests CPU-visible XCB images for gears
+only and leaves the Vulkan driver, compositor and other apps unchanged.
+If launch fails or motion is insufficient, Luminux tries the default
+Xwayland path once. Run one graphics demo at a
 time. The overlay shows desktop updates received on Android and the mean
 interval between them over the latest second. X11 cursor-only updates are excluded. Wayland includes the cursor in the frame.
 The client budgets decoding and bitmap updates within each frame interval.
@@ -390,6 +400,10 @@ retry. They start when Linux acknowledges the running demo and end when
 Android receives its result. The FPS calculation includes stalls and idle
 time inside the test. The longest gap includes the start and end boundaries.
 Phone and monitor completions count presenter replies during that time.
+The Vulkan viewer schedules delivery as soon as a hardware buffer is
+published. Each output keeps one submission in flight and sends the newest
+frame on completion. **Ready to send** measures the average time from
+buffer publication to submission for buffers that output actually sent.
 These rates describe desktop delivery. They do not measure application FPS
 or physical scanout.
 
@@ -417,8 +431,12 @@ On 0.7.71 the S25 FE reported Vulkan composition, a native DMA-BUF probe
 and custom Vulkan hardware-buffer import. The cube passed. The gears
 test did not detect sustained motion. The last 120 active intervals had
 a 17.96 ms median. The transfer averaged 2.39 ms with 7.8% of pixels copied.
-The reported 120 Hz display and 120 FPS target do not establish a sustained
-120 FPS desktop. Physical Adreno and high-refresh delivery remain unverified.
+On 0.7.72 at 1080p and 120 Hz, native Wayland cube delivery averaged
+64.9 updates/s, including a 13.68 ms average frame wait. Default Xwayland
+gears produced only 12 updates in 9.50 seconds. The Xwayland copy retry
+delivered 118.3 updates/s and 114.0 phone completions/s with 40 skipped
+updates. These are short demo measurements. Sustained 120 FPS on the
+physical screen and Adreno behavior remain unverified.
 
 For the new path, keep the driver, 1080p output, desktop and rate target fixed.
 Compare a moving window and both demos with direct presentation off and on.
