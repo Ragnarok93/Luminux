@@ -11,15 +11,18 @@ internal class DesktopMotion {
         private set
     val moving get()=updates>=3
 
-    fun observe(pixels:IntArray,width:Int) {
+    fun observe(pixels:IntArray,width:Int)=observe(pixels.size,width) { pixels[it] }
+    // A stable channel permutation or orientation preserves the motion test.
+    fun observe(pixels:java.nio.IntBuffer,width:Int)=observe(pixels.capacity(),width) { pixels.get(it) }
+    private inline fun observe(length:Int,width:Int,pixelAt:(Int)->Int) {
         if(moving) return
         val old=previous
-        val samples=old ?: IntArray(((width+7)/8)*((pixels.size/width+7)/8)).also { previous=it }
+        val samples=old ?: IntArray(((width+7)/8)*((length/width+7)/8)).also { previous=it }
         var changed=0
         var index=0
-        for(row in pixels.indices step width*8) {
+        for(row in 0 until length step width*8) {
             for(x in 0 until width step 8) {
-                val pixel=pixels[row+x]
+                val pixel=pixelAt(row+x)
                 if(old!=null && ((samples[index] xor pixel) and 0xf8f8f8) != 0) changed++
                 samples[index++]=pixel
             }

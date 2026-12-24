@@ -155,7 +155,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     }.trimEnd()
 
     fun playDemo(link:DesktopLink,action:MediaAction) {
-        if(!demoReady || link.frame==null) return
+        if(!demoReady || !link.ready) return
         val gears=action==MediaAction.GEARS
         if(action==MediaAction.SOUND || (if(gears) !gearsReady else !cubeReady)) return
         val tool=if(gears) "glxgears" else "vkcube"
@@ -182,7 +182,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 watch?.cancelAndJoin()
                 status(result.problem(tool) ?: when {
                     motion.moving -> "$api test finished. Android received changing desktop frames."
-                    link.frame==null -> "The desktop disconnected during the test. Check the session log."
+                    !link.ready -> "The desktop disconnected during the test. Check the session log."
                     else -> "No sustained desktop motion detected. Check the display and retry with GPU acceleration off."
                 })
             } finally {

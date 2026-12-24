@@ -64,6 +64,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var wayland by rememberSaveable(keyName){
         mutableStateOf(android.os.Build.VERSION.SDK_INT>=30 && prefs.getBoolean("wayland-"+item.folder.name,false))
     }
+    var direct by rememberSaveable(keyName) {
+        mutableStateOf(prefs.getBoolean("hardwareFrames-"+item.folder.name,true))
+    }
     var gpu by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,false)) }
     var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
@@ -74,10 +77,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
             .putBoolean("audio-"+item.folder.name,audio)
             .putBoolean("wayland-"+item.folder.name,wayland)
+            .putBoolean("hardwareFrames-"+item.folder.name,direct)
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland))
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -120,6 +124,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     }
                     if(wayland) Text("Experimental · labwc uses shared memory and software composition. Run Install LXQt once to add Wayland. Graphics tests use Xwayland. For touch typing, open the keyboard from the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     else if(android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
+                    if(wayland && android.os.Build.VERSION.SDK_INT>=33) {
+                        if(driver==CANVAS) {
+                            SettingSwitch("Direct presentation",direct) { direct=it }
+                            Text("Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer.",style=MaterialTheme.typography.bodySmall)
+                        } else Text("Select Android default as the display driver to try direct presentation.",style=MaterialTheme.typography.bodySmall)
+                    }
                     Text("Resolution",style=MaterialTheme.typography.titleMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Resolution.entries.forEach { size ->
@@ -316,7 +326,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
                         launching=true
                         media.playDemo(link,MediaAction.GEARS)
                     }
-                },enabled=link?.frame!=null && media.demoReady) {
+                },enabled=link?.ready==true && media.demoReady) {
                     Text(when {
                         media.activeDemo!=MediaAction.GEARS -> "Show OpenGL gears"
                         media.demoRunning -> "Gears running"
@@ -326,9 +336,15 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             } else if(gl!=null) Text("Run Install LXQt to add the OpenGL test.",style=MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             Text("Android display",style=MaterialTheme.typography.titleMedium)
-            Text(link?.presentation ?: "Waiting for display…")
+            if(link?.wayland!=true || link.driver!=CANVAS) Text(link?.presentation ?: "Waiting for display…")
             if(link!=null) {
-                Text(link.rateSummary(),style=MaterialTheme.typography.bodyMedium)
+                val summary by produceState(link.rateSummary(),link) {
+                    while(link.wayland) {
+                        kotlinx.coroutines.delay(1000)
+                        value=link.rateSummary()
+                    }
+                }
+                Text(if(link.wayland) summary else link.rateSummary(),style=MaterialTheme.typography.bodyMedium)
                 Text("Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
                 val maximum=streamTarget(link.mainRates,link.externalRates,0)
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -359,7 +375,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             Button({
                 launching=true
                 if(link!=null) media.playDemo(link,MediaAction.CUBE)
-            },enabled=link?.frame!=null && vk!=null && vk.renderer!="Unavailable" && media.cubeReady && media.demoReady) {
+            },enabled=link?.ready==true && vk!=null && vk.renderer!="Unavailable" && media.cubeReady && media.demoReady) {
                 Text(when {
                     media.activeDemo==MediaAction.CUBE && media.demoRunning -> "Cube running"
                     media.activeDemo==MediaAction.CUBE -> "Starting cube…"
@@ -429,7 +445,7 @@ fun Workspace(console:Console) {
     // Reserve a 48dp control outside the image. Keep the toolbar on
     // narrower windows where the side margin cannot fit a touch target.
     val margin=with(LocalDensity.current) { ((window.width-window.height*16/9)/2).toDp() }
-    val canExpand=margin>=56.dp && !ended && console.showDesktop && link?.frame!=null
+    val canExpand=margin>=56.dp && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand) { mutableStateOf(false) }
     val immersive=canExpand && !controls
     BackHandler { if(immersive) controls=true else leave() }
@@ -447,14 +463,14 @@ fun Workspace(console:Console) {
                     Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                 }
-                if(!ended && console.showDesktop && link?.frame!=null && !LocalPhysicalKeyboard.current) {
+                if(!ended && console.showDesktop && link?.ready==true && !LocalPhysicalKeyboard.current) {
                     IconButton({screen?.showKeyboard()}) { Icon(Icons.Rounded.Keyboard,"Show keyboard",tint=colors.onSurface) }
                 }
                 if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
                 if(link!=null&&!ended) GraphicsButton { details=true }
             }
             // Keep an active monitor presentation alive while the phone toolbar is hidden.
-            if(!ended && link!=null && link.frame!=null) ExternalScreen(link,!immersive)
+            if(!ended && link!=null && link.ready) ExternalScreen(link,!immersive)
             if(!immersive) {
                 if(link!=null&&!ended) TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
                 TextButton({if(ended) leave() else console.confirmEnd=true}){Text(if(ended)"Done" else "Stop")}
@@ -465,7 +481,7 @@ fun Workspace(console:Console) {
                 Modifier.padding(12.dp),color=colors.onSurface)
         }
         if(link!=null && console.showDesktop) {
-            if(link.frame==null) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+            if(!link.ready) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
             } else AndroidView(factory={ GuestScreen(it,link).apply {screen=this; requestFocus()} },
                 onReset=null,onRelease={if(screen===it) screen=null},
@@ -483,7 +499,7 @@ fun Workspace(console:Console) {
             }
         }
     }
-        if(link!=null && console.showDesktop && link.frame!=null &&
+        if(link!=null && console.showDesktop && link.ready &&
             (link.showRate || console.media?.demoRunning==true)) {
             val rate by produceState("Sampling…",link) {
                 while(true) {

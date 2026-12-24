@@ -6,6 +6,7 @@ import android.system.Os
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileInputStream
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
 import java.nio.channels.FileChannel
@@ -43,7 +44,17 @@ internal fun readSharedFrame(tag:Int,source:IntBuffer,pixels:IntArray,width:Int)
 @RequiresApi(30)
 internal class WaylandFrames(private val socket:LocalSocket,private val input:DataInputStream,
         private val output:DataOutputStream,private val size:DesktopSize):DesktopFrames {
-    private lateinit var words:IntBuffer
+    lateinit var mapped:ByteBuffer
+        private set
+    lateinit var words:IntBuffer
+        private set
+    var tag=0
+        private set
+    fun awaitFrame() {
+        tag=input.readUnsignedByte()
+        require(tag in 64..67)
+    }
+    fun decode(pixels:IntArray)=readSharedFrame(tag,words,pixels,size.width)
     override val cursor:GuestCursor?=null
     override val pixelUpdate=true
     override val hasFrame=true
@@ -61,8 +72,9 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
             Os.ftruncate(fd,bytes)
             Os.fcntlInt(fd,1033,7)
             FileInputStream(fd).use { stream ->
-                words=stream.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes)
-                    .order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+                mapped=stream.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                words=mapped.asIntBuffer()
                 socket.setFileDescriptorsForSend(arrayOf(fd))
                 try { output.writeByte('W'.code) }
                 finally { socket.setFileDescriptorsForSend(null) }
@@ -74,7 +86,8 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
         output.writeByte(3)
     }
     override fun receive(pixels:IntArray):Boolean {
-        readSharedFrame(input.readUnsignedByte(),words,pixels,size.width)
+        awaitFrame()
+        decode(pixels)
         return true
     }
 }

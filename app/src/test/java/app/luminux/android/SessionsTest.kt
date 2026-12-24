@@ -10,6 +10,61 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun directFramesPreserveTheChosenPresenterAndRequireAndroid13() {
+        assertTrue(useHardwareFrames(33,true,CANVAS,true))
+        assertTrue(useHardwareFrames(37,true,CANVAS,true))
+        assertFalse(useHardwareFrames(32,true,CANVAS,true))
+        assertFalse(useHardwareFrames(37,false,CANVAS,true))
+        assertFalse(useHardwareFrames(37,true,CANVAS,false))
+        assertFalse(useHardwareFrames(37,true,SYSTEM,true))
+        assertFalse(useHardwareFrames(37,true,"custom",true))
+    }
+
+    @Test fun bufferReuseNeedsBothOutputsAndTheLastFrameReference() {
+        var available=0
+        var closed=0
+        val slot=FrameLease<AutoCloseable> { available++ }
+        assertTrue(slot.acquire().isEmpty())
+        slot.retain()
+        slot.retain()
+        slot.release(AutoCloseable { closed++ })
+        slot.release()
+        assertEquals(0,available)
+        assertThrows(IllegalStateException::class.java) { slot.acquire() }
+        slot.release(AutoCloseable { closed++ })
+        assertEquals(1,available)
+        val fences=slot.acquire()
+        assertEquals(2,fences.size)
+        fences.forEach { it.close() }
+        slot.retain()
+        slot.release(AutoCloseable { closed++ })
+        slot.retire()
+        slot.release(AutoCloseable { closed++ })
+        assertEquals(4,closed)
+        assertEquals(1,available)
+        assertThrows(IllegalStateException::class.java) { slot.acquire() }
+    }
+
+    @Test fun transferTimeUsesTheLatest120Samples() {
+        val stats=TransferStats()
+        assertNull(stats.summary())
+        stats.record(999999999)
+        for(i in 1L..120L) stats.record(i*1000000)
+        assertEquals("Android transfer · 60.50 ms avg · 114.00 ms p95 · 120 frames",stats.summary())
+    }
+
+    @Test fun directMotionSamplingUsesTheMappedBytesWithoutMovingTheReadPosition() {
+        val motion=DesktopMotion()
+        val pixels=java.nio.IntBuffer.allocate(64*64)
+        pixels.position(20)
+        repeat(4) { n ->
+            for(i in 0 until pixels.capacity()) pixels.put(i,n*32)
+            motion.observe(pixels,64)
+        }
+        assertTrue(motion.moving)
+        assertEquals(20,pixels.position())
+    }
+
     @Test fun testRequestsWaitForTheirOwnLinuxResponse() {
         kotlinx.coroutines.runBlocking {
             val requests=MediaRequests(temp.root)

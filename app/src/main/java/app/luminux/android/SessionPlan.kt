@@ -30,7 +30,7 @@ data class DesktopSize(val width:Int,val height:Int) {
 
 data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.standard,
                          val audio:Boolean=true,val gpu:Boolean=false,val zink:Boolean=true,
-                         val refresh:Int=60,val wayland:Boolean=false)
+                         val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false)
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -89,7 +89,7 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
                    val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
-                   val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false)
+                   val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -246,7 +246,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=options?.direct==true)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -281,5 +281,5 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=options?.direct==true)
 }
