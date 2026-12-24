@@ -183,6 +183,12 @@ def await_status(base, states, timeout):
         time.sleep(.05)
     raise AssertionError(("missing acknowledgment",base,states))
 
+# Use the same private control files as a live Android display change.
+for serial,hz in enumerate((90,120,60,144,120),10):
+    await_status(request_test(f"refresh-{hz}",serial),("done",),8)
+for serial,hz in enumerate(("0","501","bad"),20):
+    await_status(request_test(f"refresh-{hz}",serial),("failed",),5)
+print("Verified live Xvnc rates 90/120/60/144/120 and invalid rate rejection")
 assert stat.S_ISSOCK((tmp/"audio.pcm").stat().st_mode)
 samples = [round(12000*math.sin(2*math.pi*i/48)) for i in range(24000)]
 with wave.open(str(tmp/"test.wav"),"wb") as wav:

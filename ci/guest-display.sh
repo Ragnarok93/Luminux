@@ -16,6 +16,20 @@ mkdir /build
 cd /build
 tar xzf /out/sources/tigervnc.tar.gz --strip-components=1
 tar xJf /out/sources/xorg.tar.xz --strip-components=1 -C unix/xserver
+# TigerVNC's Present clock uses FrameRate but its initial RandR modeline
+# normally advertises 60 Hz even on a high-refresh display.
+file=unix/xserver/hw/vnc/xvnc.c
+sed -i '
+  /memset(&modeInfo, 0, sizeof(modeInfo));/a\
+    char *fps = vncGetParam("FrameRate");\
+    int hz = fps ? atoi(fps) : 60;\
+    free(fps);\
+    if (hz < 1 || hz > 500) hz = 60;
+  s/width, height, 60\.0, false, false/width, height, hz, false, false/
+  s/height \* 60);/height * hz);/
+' "$file"
+grep -F 'libxcvt_gen_mode_info(width, height, hz,' "$file"
+grep -F 'height * hz);' "$file"
 (cd unix/xserver && patch -p1 < ../../unix/xserver21.patch)
 cmake -B . -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=MinSizeRel -DINSTALL_SYSTEMD_UNITS=OFF

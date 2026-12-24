@@ -91,7 +91,8 @@ Xorg-COPYING.txt beside the binary. Individual file headers apply.
 SHA-512 hashes, applies TigerVNC's Xorg patch, and runs the
 [build script](ci/guest-display.sh) in Alpine 3.24.4. The recipe adapts
 [Alpine's TigerVNC package](https://github.com/alpinelinux/aports/blob/c5f2929ab039cf01fdc05ca8f723f576b7086c1c/community/tigervnc/APKBUILD)
-to enable DRI3. Preserve and distribute the matching `Alpine-Xvnc-sources`
+to enable DRI3. The build script also makes Xvnc generate the initial RandR
+mode from the requested frame rate. Preserve and distribute the matching `Alpine-Xvnc-sources`
 artifact alongside the APK and native sources. It contains both upstream
 archives, the workflow, script and build package list.
 

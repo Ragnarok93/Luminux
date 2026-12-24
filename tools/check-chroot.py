@@ -17,7 +17,7 @@ tmp = Path(base)/"files"/("display-"+token)
 tmp.mkdir(mode=0o700,parents=True)
 (tmp/"luminux-stack.so").write_bytes(Path("guest/luminux-stack.so").read_bytes())
 (tmp/"luminux-stack.so").chmod(0o400)
-preamble = b"geometry=1920x1080\n"
+preamble = b"geometry=1920x1080\nrefresh=120\n"
 if shared:
     # Exercise a detached descendant that ignores a graceful stop.
     preamble += b"""set -e

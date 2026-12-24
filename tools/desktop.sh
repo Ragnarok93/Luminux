@@ -1,5 +1,11 @@
 set -eu
 geometry=${geometry:-1280x720}
+valid_rate() {
+  case "$1" in ''|*[!0-9]*|0*|????*) return 1 ;; esac
+  [ "$1" -le 500 ]
+}
+refresh=${refresh:-60}
+valid_rate "$refresh" || exit 64
 case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
 export DISPLAY=:81 XAUTHORITY=/tmp/auth
@@ -49,7 +55,7 @@ case "$gpu" in
   *) exit 64 ;;
 esac
 xserver=Xvnc
-if [ "$gpu" = auto ] && [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
+if [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
   xserver=/tmp/Xvnc
   echo "DRI3-capable Xvnc loaded"
 fi
@@ -66,6 +72,7 @@ start_server() {
   # Keep the explicit display number to match the local authorization record.
   : > /tmp/display-ready || return 1
   "$xserver" "$DISPLAY" -displayfd 3 -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
+    -FrameRate "$refresh" -AllowOverride FrameRate \
     -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
     -AcceptCutText=0 -SendCutText=0 "$@" 3>/tmp/display-ready &
   server=$!
@@ -104,7 +111,6 @@ if [ -n "$node" ]; then
   fi
   if [ "$reason" != accelerated ]; then
     stop_server
-    xserver=Xvnc
     rm -f /tmp/screen
     node=
   fi
@@ -260,6 +266,17 @@ test_request() (
         *) echo "Luminux: $1 exited $rc" >&2; mv "$base.running" "$base.failed" ;;
       esac
       ;;
+    /tmp/test-refresh-*)
+      rate=${base%-*}
+      rate=${rate##*-}
+      if valid_rate "$rate" && timeout -k 1 2 vncconfig -set "FrameRate=$rate" &&
+          [ "$(timeout -k 1 2 vncconfig -get FrameRate)" = "$rate" ]; then
+        mv "$base.busy" "$base.done"
+      else
+        echo "Luminux: Xvnc frame rate change failed" >&2
+        mv "$base.busy" "$base.failed"
+      fi
+      ;;
     /tmp/test-audio)
       mv "$base.busy" "$base.running"
       if [ "$audio" = on ] && timeout -k 1 8 paplay --device=luminux --latency-msec=40 /tmp/test.wav; then
@@ -273,7 +290,7 @@ test_request() (
 )
 (
   while true; do
-    for request in /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
+    for request in /tmp/test-refresh-*-*.request /tmp/test-vulkan-*.request /tmp/test-opengl-*.request /tmp/test-audio-*.request; do
       if [ -f "$request" ]; then test_request "$request" & fi
     done
     sleep .5
