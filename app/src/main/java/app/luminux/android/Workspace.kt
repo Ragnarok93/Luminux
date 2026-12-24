@@ -5,6 +5,7 @@ import android.content.Context
 import android.hardware.display.DisplayManager
 import android.view.Display
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,7 +23,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -252,7 +252,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,dismiss:()->Unit) {
 
 @Composable
 private fun ImmersiveDesktop() {
-    val activity=LocalContext.current as? ComponentActivity ?: return
+    val activity=LocalActivity.current ?: return
     val view=LocalView.current
     DisposableEffect(activity,view) {
         val controller=WindowCompat.getInsetsController(activity.window,view)
