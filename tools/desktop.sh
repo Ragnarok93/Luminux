@@ -33,6 +33,32 @@ vk_choice=${vk_choice:-none}
 vk_wsi=xcb
 vk_buffer=unknown
 composition=${LUMINUX_COMPOSITION:-pixman}
+# Use one environment, window size and WSI for both the four-frame
+# preflight and the timed demo. Run in a child to preserve LXQt's GL setup.
+cube_exec() {
+  backend=$1
+  shift
+  unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2 LIBGL_ALWAYS_SOFTWARE
+  if [ "$backend" = wayland ]; then
+    unset DISPLAY
+    # RADV on Pixman needs CPU-visible images. Avoid importing wl_shm
+    # allocations as Vulkan host memory on a hardware driver.
+    if [ "$composition" != vulkan ] && [ "$vk_choice" = xclipse ] &&
+        [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ]; then
+      export MESA_VK_WSI_DEBUG=sw,noshm
+    fi
+    side=384
+  else
+    side=400
+    unset WAYLAND_DISPLAY
+    if [ "$wayland" = on ] && [ "$vk_choice" = xclipse ] &&
+        [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ]; then
+      export MESA_VK_WSI_DEBUG=sw
+    fi
+  fi
+  if [ "$#" -gt 0 ]; then limit=8; else limit=10; fi
+  exec timeout -k 2 "$limit" vkcube --wsi "$backend" --width "$side" --height "$side" --suppress_popups "$@"
+}
 # Isolate the probe to one backend. A Wayland probe can never open X.
 probe_vk() {
   export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1"
@@ -40,9 +66,7 @@ probe_vk() {
   vk_buffer=unknown
   if [ "$2" = wayland ]; then
     # Trace only this short, app-launched cube, never the desktop or user apps.
-    if ! (unset DISPLAY; export WAYLAND_DEBUG=client
-      exec timeout -k 1 8 vkcube --wsi wayland --width 128 --height 128 --c 4 --suppress_popups
-    ) >/tmp/cube.log 2>/tmp/wsi.trace; then
+    if ! (export WAYLAND_DEBUG=client; cube_exec wayland --c 4) >/tmp/cube.log 2>/tmp/wsi.trace; then
       echo "Native Wayland Vulkan presentation failed"
       rm -f /tmp/wsi.trace
       return 1
@@ -55,7 +79,7 @@ probe_vk() {
     # Some Vulkan Tools versions write the device name to stderr.
     grep '^Selected GPU ' /tmp/wsi.trace >>/tmp/cube.log || true
     rm -f /tmp/wsi.trace
-  elif ! timeout -k 1 8 vkcube --wsi xcb --width 128 --height 128 --c 4 --suppress_popups > /tmp/cube.log 2>&1; then
+  elif ! (cube_exec xcb --c 4) > /tmp/cube.log 2>&1; then
     head -c 1024 /tmp/cube.log
     return 1
   fi
@@ -93,7 +117,11 @@ if [ "$wayland" = on ]; then
         ) || rc=$?
         # Never restart a desktop after it was made available to the user.
         if [ -f /tmp/wl-accepted ]; then exit "$rc"; fi
-        export LUMINUX_COMPOSITION=fallback
+        # Only app-defined stage names enter the graphics report.
+        export LUMINUX_COMPOSITION=fallback-labwc
+        for stage in output present gpu dmabuf capture; do
+          if [ -f "/tmp/wl-check-$stage" ]; then export LUMINUX_COMPOSITION=fallback-$stage; fi
+        done
         echo "Vulkan compositor preflight failed. Starting Pixman."
       fi
     fi
@@ -178,6 +206,7 @@ probe_gl() {
 trap 'stop_server' EXIT
 if [ "$wayland" = on ]; then
   xserver=labwc
+  if [ "$composition" = vulkan ]; then : > /tmp/wl-check-output; fi
   wl_output=$(timeout -k 1 4 wlr-randr | awk '/^HEADLESS-/ {print $1; exit}')
   [ -n "$wl_output" ] || { echo "No Wayland output"; exit 1; }
   timeout -k 1 4 wlr-randr --output "$wl_output" --custom-mode "${geometry}@${refresh}Hz"
@@ -185,9 +214,13 @@ if [ "$wayland" = on ]; then
   if [ "$composition" = vulkan ]; then
     # Require actual native GPU presentation, DMA-BUF creation by the cube
     # and successful capture through our Android-facing image format.
+    : > /tmp/wl-check-present
     probe_vk /tmp/guest-vk.json wayland || exit 1
+    : > /tmp/wl-check-gpu
     hardware_vk || exit 1
+    : > /tmp/wl-check-dmabuf
     [ "$vk_buffer" = dmabuf ] || exit 1
+    : > /tmp/wl-check-capture
     [ "$(timeout -k 1 4 /tmp/luminux-wl "$geometry" --probe)" = dmabuf ] || exit 1
     : > /tmp/wl-accepted
   fi
@@ -335,6 +368,32 @@ else
   : > /tmp/audio-disabled
 fi
 
+# Keep the failed attempt's exit status separate from the final result.
+# Never switch drivers or restart the session to recover a failed demo.
+cube_attempt() {
+  cube_exec "$1" &
+  demo=$!
+  sleep .6
+  launched=no
+  if kill -0 "$demo" 2>/dev/null; then
+    launched=yes
+    if [ "$state" = busy ]; then
+      mv "$base.busy" "$base.running" || return 1
+      state=running
+    fi
+  fi
+  rc=0
+  wait "$demo" || rc=$?
+  if [ "$launched" = yes ]; then
+    case "$rc" in
+      0|124|143) : > "$base.$1-ok"; return 0 ;;
+    esac
+  fi
+  echo "Luminux: vkcube $1 exited $rc (started: $launched)" >&2
+  : > "$base.$1-$rc"
+  return 1
+}
+
 # Requests are empty files published atomically inside this session. Only the
 # two fixed actions below are accepted. Never execute a request as shell text.
 test_request() (
@@ -343,14 +402,19 @@ test_request() (
   case "$number" in ''|*[!0-9]*) exit 0 ;; esac
   mv "$1" "$base.busy" || exit 0
   case "${base%-*}" in
-    /tmp/test-vulkan|/tmp/test-opengl)
-      if [ "${base%-*}" = /tmp/test-opengl ]; then
-        set -- glxgears -geometry 400x400
+    /tmp/test-vulkan)
+      if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
+      state=busy
+      if cube_attempt "$vk_wsi"; then
+        mv "$base.$state" "$base.done"
+      elif [ "$vk_wsi" = wayland ] && [ -n "${DISPLAY:-}" ] && cube_attempt xcb; then
+        mv "$base.$state" "$base.done"
       else
-        if [ -z "$vk_device" ]; then mv "$base.busy" "$base.failed"; exit 0; fi
-        if [ "$vk_wsi" = wayland ]; then unset DISPLAY; fi
-        set -- vkcube --wsi "$vk_wsi" --width 400 --height 400 --suppress_popups
+        mv "$base.$state" "$base.failed"
       fi
+      ;;
+    /tmp/test-opengl)
+      set -- glxgears -geometry 400x400
       timeout -k 2 10 "$@" &
       demo=$!
       sleep .6

@@ -125,3 +125,26 @@ for _ in range(130):
     time.sleep(.1)
 assert demo.with_suffix(".done").is_file()
 print("Verified animated native Wayland Vulkan cube without DISPLAY",flush=True)
+
+assert demo.with_suffix(".wayland-ok").exists()
+assert not demo.with_suffix(".xcb-ok").exists()
+if report[5]=="shared":
+    retry=tmp/"test-vulkan-3"
+    retry.with_suffix(".request").touch()
+    for _ in range(80):
+        if retry.with_suffix(".running").exists() or retry.with_suffix(".failed").exists(): break
+        time.sleep(.1)
+    assert retry.with_suffix(".wayland-41").exists(),list(tmp.glob("test-vulkan-3.*"))
+    assert retry.with_suffix(".running").exists()
+    time.sleep(.5)
+    first=frame()
+    time.sleep(.35)
+    second=frame()
+    assert sum(ImageChops.difference(first,second).convert("L").histogram()[15:])>1000,"Static retry"
+    second.save(tmp/"wayland-retry.png")
+    for _ in range(130):
+        if retry.with_suffix(".done").is_file(): break
+        time.sleep(.1)
+    assert retry.with_suffix(".done").is_file() and retry.with_suffix(".xcb-ok").is_file()
+    assert (tmp/"w"/check[0]).is_socket()
+    print("Verified animated Xwayland retry after native exit 41 in the same session",flush=True)

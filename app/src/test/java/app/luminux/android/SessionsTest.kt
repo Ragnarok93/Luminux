@@ -135,6 +135,26 @@ class SessionsTest {
         assertEquals(20,pixels.position())
     }
 
+    @Test fun cubeRetryReportsOnlyMatchingExitCodesAndBackends() {
+        val name="test-vulkan-31"
+        for(suffix in listOf("wayland-139","xcb-ok","xcb-999","xcb-private"))
+            File(temp.root,"$name.$suffix").createNewFile()
+        File(temp.root,"test-vulkan-3.wayland-ok").createNewFile()
+        Files.createSymbolicLink(File(temp.root,"$name.wayland-ok").toPath(),File(temp.root,"$name.xcb-ok").toPath())
+        val result=CubeAttempts.take(temp.root,name)
+        assertEquals("Native Wayland exited early (code 139) → Xwayland finished",result.describe(true))
+        assertEquals("",CubeAttempts.take(temp.root,name).describe(true))
+        assertTrue(File(temp.root,"test-vulkan-3.wayland-ok").exists())
+        assertEquals("X11 finished",CubeAttempts(null,"finished").describe(false))
+    }
+
+    @Test fun compositorFailureStageIsIndependentOfSuccessfulGuestProbe() {
+        val raw="zink\nMesa Zink\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\nfallback-capture\nwayland\nshm"
+        assertTrue(vulkanReport(raw,true).hardware)
+        assertEquals("Pixman · DMA-BUF capture check failed",waylandReport(raw,true)?.compositor)
+        assertEquals("Unverified",waylandReport(raw.replace("capture","other"),true)?.compositor)
+    }
+
     @Test fun testRequestsWaitForTheirOwnLinuxResponse() {
         kotlinx.coroutines.runBlocking {
             val requests=MediaRequests(temp.root)

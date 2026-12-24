@@ -77,6 +77,12 @@ internal fun waylandReport(raw:String,requested:Boolean):WaylandReport? {
     val composition=when(lines.getOrNull(7)) {
         "pixman" -> "Pixman · CPU"
         "no-drm" -> "Pixman · No compatible DRM device"
+        "fallback-labwc" -> "Pixman · Vulkan compositor did not start"
+        "fallback-output" -> "Pixman · Vulkan output setup failed"
+        "fallback-present" -> "Pixman · Vulkan cube preflight failed"
+        "fallback-gpu" -> "Pixman · No hardware Vulkan device confirmed"
+        "fallback-dmabuf" -> "Pixman · Cube did not confirm DMA-BUF"
+        "fallback-capture" -> "Pixman · DMA-BUF capture check failed"
         "fallback" -> "Pixman · Vulkan startup check failed"
         "vulkan" -> if(buffers=="DMA-BUF" && lines.getOrNull(3)=="xclipse" &&
             vulkanReport(raw,requested).hardware) "Vulkan · GPU" else "Unverified"
@@ -187,7 +193,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         val wl=wayland
         if(wl!=null) {
             appendLine("Compositor · ${wl.compositor}")
-            appendLine("Cube presentation · ${wl.api} · ${wl.buffers}")
+            appendLine("Vulkan startup probe · ${wl.api} · ${wl.buffers}")
         }
         report(if(wl!=null) "${wl.api} Vulkan" else "Linux Vulkan",vulkan)
         report(if(wl!=null) "Xwayland OpenGL" else "Linux OpenGL",graphics)
@@ -223,11 +229,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     }
                 }
                 watch?.cancelAndJoin()
-                status(result.problem(tool) ?: when {
+                val attempt=if(gears) "" else requests.cubeAttempts?.describe(wayland!=null).orEmpty()
+                val message=result.problem(tool) ?: when {
                     motion.moving -> "$api test finished. Android received changing desktop frames."
                     !link.ready -> "The desktop disconnected during the test. Check the session log."
                     else -> "No sustained desktop motion detected. Check the display and retry with GPU acceleration off."
-                })
+                }
+                status(if(attempt.isEmpty()) message else "$attempt. $message")
             } finally {
                 watch?.cancel()
                 link.demoMotion=null

@@ -117,7 +117,25 @@ if shared:
     wl=tmp.with_name("display-"+token)
     wl.mkdir(mode=0o700)
     (wl/"passwd").write_bytes(original.replace(b"luminux:x:1000:1000:",b"luminux:x:11001:11001:"))
-    (wl/"desktop.sh").write_bytes(b"wayland=on\n"+Path("tools/desktop.sh").read_bytes())
+    # Exercise a post-probe Wayland failure without replacing the Xwayland
+    # renderer. Only the third test request sees the simulated early exit.
+    (wl/"bin").mkdir()
+    shim=wl/"bin"/"vkcube"
+    shim.write_text("""#!/bin/sh
+set -eu
+if [ "$2" = wayland ]; then
+    test -z "${DISPLAY:-}"
+    test "$4" = 384 && test "$6" = 384 || exit 42
+    if [ -e /tmp/test-vulkan-3.busy ]; then exit 41; fi
+else
+    test -n "${DISPLAY:-}"
+    test -z "${WAYLAND_DISPLAY:-}"
+fi
+test -z "${GALLIUM_DRIVER:-}${MESA_LOADER_DRIVER_OVERRIDE:-}${LIBGL_KOPPER_DRI2:-}${LIBGL_ALWAYS_SOFTWARE:-}"
+exec /usr/bin/vkcube "$@"
+""")
+    shim.chmod(0o700)
+    (wl/"desktop.sh").write_bytes(b"wayland=on\nexport PATH=/tmp/bin:$PATH\n"+Path("tools/desktop.sh").read_bytes())
     for name in ["luminux-stack.so","luminux-wl"]:
         (wl/name).write_bytes(Path("guest",name).read_bytes())
         (wl/name).chmod(0o700)
@@ -132,6 +150,7 @@ if shared:
         finally:
             subprocess.run(["sudo","cp",wl/"wayland-after.png","wayland-chroot.png"])
             subprocess.run(["sudo","cp",wl/"wayland-cube.png","wayland-chroot-cube.png"])
+            subprocess.run(["sudo","cp",wl/"wayland-retry.png","wayland-retry.png"])
             guard.close()
             job.wait(timeout=15)
     assert subprocess.run(["pgrep","-x","labwc|luminux-wl|qterminal|lxqt-panel"]).returncode==1

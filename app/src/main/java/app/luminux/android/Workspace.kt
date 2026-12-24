@@ -305,7 +305,7 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
             if(link!=null) IconButton({
                 val copied=runCatching {
                     val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                    val clip=android.content.ClipData.newPlainText("Luminux tests",media.testSummary(link.size,version)+"\n"+link.rateSummary())
+                    val clip=android.content.ClipData.newPlainText("Luminux tests",media.testSummary(link.size,version)+"\n"+link.rateSummary(includeSelection=true))
                     context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
                 }.isSuccess
                 if(!copied || android.os.Build.VERSION.SDK_INT<33) {
@@ -320,14 +320,16 @@ private fun MediaStatus(media:DesktopMedia,link:DesktopLink?,showDesktop:()->Uni
                 Text("Wayland compositor",style=MaterialTheme.typography.titleMedium)
                 val wl=media.wayland
                 Text(wl?.compositor ?: "Checking compositor…")
-                if(wl!=null) Text("Cube connection · ${wl.api} · ${wl.buffers}",style=MaterialTheme.typography.bodyMedium)
+                if(wl!=null) Text("Vulkan startup probe · ${wl.api} · ${wl.buffers}",style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
             Text(if(link?.wayland==true) (media.wayland?.api ?: "Linux")+" Vulkan" else "Linux Vulkan",style=MaterialTheme.typography.titleMedium)
             media.gpuPath?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {
-                Text("The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
+                Text(if(media.wayland?.api=="Native Wayland")
+                    "The cube runs for 10 seconds. If native Wayland fails, Luminux retries through Xwayland."
+                    else "The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
                     style=MaterialTheme.typography.bodySmall)
                 media.demoStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             }

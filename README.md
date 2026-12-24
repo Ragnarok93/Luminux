@@ -116,8 +116,12 @@ a previous version stopped at `xauth: error in locking authority file`, tap
 
 The bundled Turnip and RADV Xclipse drivers support both Wayland and XCB.
 When starting a Wayland desktop, Luminux launches a short Vulkan cube with
-the X display unset. If that fails, Luminux tries Xwayland. The visible
-**Show Vulkan cube** demo uses the same backend as the successful check.
+the X display unset. The startup probe and **Show Vulkan cube** use the
+same window size, driver and presentation settings. Each runs separately
+from the desktop's Zink overrides. If a native attempt fails, Luminux tries
+Xwayland with the same driver. Check **GPU → Copy test results** after the
+test finishes. The startup probe, compositor check and actual cube attempts
+are reported separately. A failed attempt includes its Linux exit status.
 An existing Alpine desktop with the Wayland packages can use the new drivers
 after updating the app and starting a fresh session.
 

@@ -148,9 +148,13 @@ class DesktopLink(private val file:File,val size:DesktopSize,val driver:String=C
         private set
     internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit)
     internal val transport get()=if(wayland) "Wayland · labwc · Shared memory" else "X11 · Xvnc"
-    internal fun rateSummary()=listOfNotNull(
+    internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
-        if(wayland && driver==CANVAS) presentation else null,
+        if(wayland && (driver==CANVAS || includeSelection)) when(driver) {
+            CANVAS -> presentation
+            SYSTEM -> "Android display · System Vulkan selected · Full-frame bitmap"
+            else -> "Android display · Custom Vulkan selected · Full-frame bitmap"
+        } else null,
         if(android.os.Build.VERSION.SDK_INT>=33) hardware?.let { "SurfaceControl · ${it.submitted} frame submissions" } else null,
         if(wayland) transfer.summary() else null,
         mainRates?.describe("Main",fpsLimit),externalRates?.describe("Monitor",fpsLimit),
