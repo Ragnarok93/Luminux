@@ -1,8 +1,8 @@
 #!/bin/sh
-# Build X11 Vulkan ICDs against the same musl ABI as the Alpine desktop.
+# Build X11 and native Wayland Vulkan ICDs against the same musl ABI as the Alpine desktop.
 set -eu
 apk add --no-cache build-base linux-headers meson samurai ccache bison flex python3 py3-mako py3-packaging \
-  py3-yaml py3-ply py3-cparser libdrm-dev libx11-dev libxcb-dev libxrandr-dev libxfixes-dev \
+  py3-yaml py3-ply py3-cparser libdrm-dev wayland-dev wayland-protocols libx11-dev libxcb-dev libxrandr-dev libxfixes-dev \
   libxshmfence-dev libxxf86vm-dev xorgproto glslang-dev expat-dev zlib-dev xz patch elfutils-dev
 apk info -v | sort > /out/sources/packages.txt
 export CCACHE_DIR=/cc CCACHE_MAXSIZE=500M
@@ -22,7 +22,7 @@ else
   cp docs/license.rst /out/guest/adreno-NOTICE.txt
 fi
 meson setup out --prefix=/usr --buildtype=release -Doptimization=1 -Db_ndebug=true \
-  -Dplatforms=x11 -Dgallium-drivers= -Dvulkan-layers= -Dtools= \
+  -Dplatforms=x11,wayland -Dgallium-drivers= -Dvulkan-layers= -Dtools= \
   -Dllvm=disabled -Dzstd=disabled -Dlmsensors=disabled -Dperfetto=false -Dvalgrind=disabled \
   -Dlibunwind=disabled -Dxmlconfig=enabled -Dglx=disabled -Dgbm=disabled -Degl=disabled \
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled "$@"
@@ -65,6 +65,11 @@ lib="/out/guest/$GPU.so"
 strip -o "$lib" "out/$target"
 readelf -d "$lib" | grep NEEDED
 readelf -Ws "$lib" | grep vk_icdGetInstanceProcAddr
+# Require both WSI paths in the final stripped ARM64 driver.
+for extension in VK_KHR_wayland_surface VK_KHR_xcb_surface; do
+  grep -aFq "$extension" "$lib"
+done
+readelf -d "$lib" | grep -F 'libwayland-client.so'
 python3 -c 'import ctypes,sys; ctypes.CDLL(sys.argv[1]).vk_icdGetInstanceProcAddr' "$lib"
 cd /out/guest
 sha256sum "$GPU.so" > "$GPU.sha256"
