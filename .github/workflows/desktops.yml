@@ -38,15 +38,8 @@ jobs:
           bash tools/fixtures.sh "$prefix"
           mkdir /tmp/guest
           tar -xzf app/build/fixtures/"$prefix"* -C /tmp/guest
-          if [ -L /tmp/guest/etc/resolv.conf ]; then
-            readlink /tmp/guest/etc/resolv.conf
-          elif [ -e /tmp/guest/etc/resolv.conf ]; then
-            echo "Regular resolver config"
-            grep -c '^nameserver ' /tmp/guest/etc/resolv.conf || :
-          else
-            echo "No initial resolver config"
+          if [ -f /tmp/guest/etc/resolv.conf ]; then
+            echo "Image resolver file"
+            head -c 420 /tmp/guest/etc/resolv.conf
           fi
-          ls -ld /tmp/guest/{dev,tmp,etc,proc}
-          grep ':1000:' /tmp/guest/etc/passwd || :
-          find /tmp/guest -type f -links +1 | head -20
           
