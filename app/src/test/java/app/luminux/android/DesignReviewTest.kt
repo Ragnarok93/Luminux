@@ -286,9 +286,43 @@ class DesignReviewTest {
         ui.onNodeWithText("PRoot compatibility mode").assertExists()
         ui.onNodeWithText("X11").assertIsSelected()
         ui.onNodeWithText("Wayland").assertDoesNotExist()
-        ui.onNodeWithText("Try GPU acceleration").assertDoesNotExist()
-        ui.onNodeWithText("Linux apps use software",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("Use Zink for OpenGL").performScrollTo().assertIsOn()
+        ui.onNodeWithText("Try Vulkan compositor").assertDoesNotExist()
         screen("16-xfce-options")
+    }
+
+    @Test fun ubuntuPlasmaSetupExplainsStorageAndScope() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-555555"),"Ubuntu",Mode.PROOT,0,images[2].sha)
+        ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
+        ui.onNodeWithText("KDE Plasma").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Install KDE Plasma").performScrollTo().performClick()
+        ui.onNodeWithText("4 GiB",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Plasma shell",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Continue").assertIsEnabled()
+        screen("17-ubuntu-plasma")
+    }
+
+    @Test @Config(sdk=[35], qualifiers="w1280dp-h800dp-land-mdpi")
+    fun dockedPlasmaRespectsRootlessLaunchAtLargeFontScale() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-666666"),"Ubuntu",Mode.PROOT,0,images[2].sha)
+        ui.runOnIdle { ui.activity.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f,1.4f)
+            ) {
+                androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
+                    SystemSheet(guest, {}, {})
+                }
+            }
+        } }
+        ui.onNodeWithText("KDE Plasma").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Start KDE Plasma").performScrollTo().performClick()
+        ui.onNodeWithText("Native chroot").assertDoesNotExist()
+        ui.onNodeWithText("Wayland").assertDoesNotExist()
+        ui.onNodeWithText("X11").assertIsSelected()
+        ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff()
+        ui.onNodeWithText("Continue").assertIsEnabled()
+        screen("18-docked-plasma")
     }
 
     @Test fun importedDesktopRequiresAProfile() {

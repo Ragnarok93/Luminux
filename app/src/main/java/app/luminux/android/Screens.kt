@@ -159,7 +159,7 @@ fun Catalog(wide:Boolean, open:(Int)->Unit, pick:()->Unit) {
     },right = {
         Section("Not yet available") {
             distros.filter { d -> images.none { it.name==d.name } }.forEach { d ->
-                Item(d.name,if (d.name=="CutefishOS") "ARM64 rootfs pending verification" else "No verified image",d.icon,d.color)
+                Item(d.name,if (d.name=="CutefishOS") "Needs a compatible ARM64 image and display server" else "No verified image",d.icon,d.color)
             }
         }
     })
@@ -198,7 +198,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             Triple("PRoot","No root required",Icons.Rounded.Shield),
             Triple("chroot","Requires root access",Icons.Rounded.Key)
         ),mode,chooseMode)
-        DriverPicker(driver,known!=null,known?.profile?.musl==true){driver=it}
+        DriverPicker(driver,known!=null){driver=it}
         if (known==null) {
             OutlinedTextField(value=sha,onValueChange={sha=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
                 label={ Text("SHA-256 (optional)") },isError=!valid)

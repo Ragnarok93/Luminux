@@ -157,7 +157,9 @@ internal data class DemoOutcome(val result:MediaResult,val motion:DesktopMotion,
     }
 }
 
-internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean,val gpuPath:String?) {
+internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean,val gpuPath:String?,
+                            profile:DesktopProfile?=null,environment:DesktopEnvironment=DesktopEnvironment.LXQT) {
+    val desktopLabel=profile?.let { "${it.label} · ${environment.label} · "+if(it.musl) "musl" else "glibc" }
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     var runtime by mutableStateOf<String?>(null)
@@ -206,6 +208,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     fun testSummary(size:DesktopSize,version:String):String=buildString {
         appendLine("Luminux $version · Android API ${android.os.Build.VERSION.SDK_INT}")
         appendLine("${runtime ?: "Runtime pending"} · ${size.geometry}")
+        desktopLabel?.let { appendLine(it) }
         gpuPath?.let { appendLine("Graphics · $it") }
         fun report(label:String,value:GraphicsReport?) {
             appendLine("$label · "+(value?.let { it.verdict+" · "+it.detail } ?: "Pending"))

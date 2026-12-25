@@ -14,8 +14,8 @@ case "$profile" in
   *) exit 64 ;;
 esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
 case "$profile:$environment:${wayland:-off}" in
-  alpine:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off) ;;
-  alpine:xfce:*) echo "Xfce requires Debian 13 or Ubuntu 24.04." >&2; exit 64 ;;
+  alpine:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
+  alpine:*) echo "Use LXQt on Alpine." >&2; exit 64 ;;
   *) echo "This desktop requires X11." >&2; exit 64 ;;
 esac
 geometry=${geometry:-1280x720}
@@ -32,10 +32,6 @@ if [ "$profile" != alpine ]; then
   # stable when an image already supplied a user for UID 1000.
   USER=$(id -un)
   LOGNAME=$USER
-  # The bundled X server, stack adjustment and ICDs target Alpine musl.
-  # Keep glibc guests on their own X server and distribution Mesa.
-  gpu=off
-  vk_choice=none
 fi
 # Keep Qt, the panel and PulseAudio on the installed user's paths even
 # when the calling environment supplies its own XDG directories.
@@ -238,7 +234,13 @@ stop_server() {
 }
 probe_gl() {
   if command -v glxinfo >/dev/null; then
-    timeout 12 glxinfo -B >/tmp/gl.txt 2>&1 || true
+    # A driver can print a renderer before crashing. Only a completed
+    # probe can qualify for acceleration, and SIGTERM may be ignored.
+    if ! timeout -k 2 10 glxinfo -B >/tmp/gl.txt 2>&1; then
+      head -c 1000 /tmp/gl.txt
+      renderer=
+      return 0
+    fi
     cat /tmp/gl.txt
     renderer=$(sed -n 's/^OpenGL renderer string: //p' /tmp/gl.txt | head -n1 | cut -c1-150)
   else
@@ -327,8 +329,9 @@ elif command -v vkcube >/dev/null; then
       adreno|xclipse)
         vk_status=driver
         if [ -s /tmp/guest-vk.json ] && [ -s /tmp/guest-vk.so ]; then
-          # Pixman and Xvnc need CPU-visible swapchain images. Rendering
-          # remains on the requested Vulkan device if the probe verifies it.
+          # Android stages the matching glibc or musl ICD in this session.
+          # Xtigervnc without DRI3 still supports hardware rendering through
+          # CPU-visible XCB presentation. Verify that combination first.
           export MESA_VK_WSI_DEBUG=sw
           if probe_platform /tmp/guest-vk.json && hardware_vk; then
             vk_status=$vk_choice
@@ -681,11 +684,10 @@ test_request() (
 ) &
 mkdir -p /tmp/.ICE-unix
 cd "$HOME"
-if [ "$environment" = xfce ]; then
+if [ "$environment" = xfce ] || [ "$environment" = plasma ]; then
   # Launch only user components. The distro's full login session expects
   # a system bus, logind and host power controls unavailable in this guest.
-  export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 XDG_MENU_PREFIX=xfce-
-  export XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/tmp/luminux-share:/usr/local/share:/usr/share
+  export XDG_SESSION_TYPE=x11 XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/tmp/luminux-share:/usr/local/share:/usr/share
   export SHELL=/bin/sh GDK_BACKEND=x11 QT_X11_NO_MITSHM=1
   mkdir -p Desktop /tmp/luminux-share/applications
   cat > /tmp/luminux-share/applications/luminux-end.desktop <<'ENTRY'
@@ -696,6 +698,33 @@ Icon=system-log-out
 Categories=System;
 Exec=/bin/sh -c ": > /tmp/end-session.request"
 ENTRY
+fi
+if [ "$environment" = plasma ]; then
+  export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true QT_QPA_PLATFORM=xcb
+  if [ "$profile" = debian ]; then
+    export KDE_SESSION_VERSION=6
+  else
+    export KDE_SESSION_VERSION=5
+  fi
+  for menu in plasma- kf5- kde-; do
+    if [ -f "/etc/xdg/menus/${menu}applications.menu" ]; then
+      export XDG_MENU_PREFIX=$menu
+      break
+    fi
+  done
+  # Use a session bus, not systemd or a display manager. Scope conservative
+  # Qt Quick settings to the shell so applications in Konsole retain GL.
+  dbus-run-session -- /bin/sh -ec '
+    openbox &
+    cache=kbuildsycoca$KDE_SESSION_VERSION
+    if command -v "$cache" >/dev/null; then timeout -k 1 15 "$cache" --noincremental || true; fi
+    konsole --separate &
+    exec env QT_QUICK_BACKEND=software plasmashell
+  '
+  exit $?
+fi
+if [ "$environment" = xfce ]; then
+  export XDG_CURRENT_DESKTOP=XFCE XDG_MENU_PREFIX=xfce-
   dbus-run-session -- /bin/sh -ec '
     openbox &
     xfsettingsd --no-daemon &

@@ -1,0 +1,19 @@
+name: Cutefish ARM64 package readiness
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/cutefish.yml'
+      - 'ci/cutefish.sh'
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the signed Debian 13 ARM64 index and download package data only
+        run: bash ci/cutefish.sh

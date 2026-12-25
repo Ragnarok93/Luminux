@@ -97,7 +97,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     val title=task.label(cmd.environment)
     val mode=cmd.mode
     val driver=savedDriver(app,item)
-    internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu,cmd.gpuPath) }
+    internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu,cmd.gpuPath,cmd.profile,cmd.environment) }
     internal val exchangeDir get()=cmd.screen
     internal val dock=DockState(cmd.screen!=null &&
         app.getSharedPreferences("desktops",Context.MODE_PRIVATE).getString(DOCK_SYSTEM,null)==item.folder.name)

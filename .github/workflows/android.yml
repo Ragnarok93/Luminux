@@ -10,6 +10,8 @@ permissions:
 jobs:
   vulkan:
     uses: ./.github/workflows/vulkan.yml
+  glibc:
+    uses: ./.github/workflows/glibc-vulkan.yml
   display:
     uses: ./.github/workflows/xvnc.yml
   apt:
@@ -27,7 +29,7 @@ jobs:
           path: luminux-apt.so
           if-no-files-found: error
   preview:
-    needs: [display, vulkan, apt]
+    needs: [display, vulkan, glibc, apt]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -52,6 +54,14 @@ jobs:
           path: app/src/main/assets/guest
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          name: Glibc-adreno
+          path: app/src/main/assets/guest/glibc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Glibc-xclipse
+          path: app/src/main/assets/guest/glibc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
           name: Alpine-adreno-sources
           path: build/mesa-source
       - name: Include Mesa license texts and contributor notices
@@ -63,7 +73,10 @@ jobs:
           grep -rhI -Ei '^.{0,10}Copyright (\(c\)|©|[12][09][0-9][0-9])' "$src/src" | LC_ALL=C sort -u > app/src/main/assets/licenses/Mesa/Credits.txt
       - name: Verify Linux Vulkan drivers
         working-directory: app/src/main/assets/guest
-        run: sha256sum -c adreno.sha256 xclipse.sha256
+        run: |
+          sha256sum -c adreno.sha256 xclipse.sha256
+          cd glibc
+          sha256sum -c adreno.sha256 xclipse.sha256
       - name: Verify display server
         working-directory: app/src/main/assets/guest
         run: sha256sum -c Xvnc.sha256
@@ -109,7 +122,7 @@ jobs:
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
           unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl
-          for icd in adreno xclipse luminux-stack luminux-apt; do
+          for icd in adreno xclipse glibc/adreno glibc/xclipse luminux-stack luminux-apt; do
             unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
           done
           for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do

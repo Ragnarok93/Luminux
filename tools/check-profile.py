@@ -1,5 +1,7 @@
 """Exercise one catalog desktop with both real ARM64 launchers in Actions."""
 import fcntl
+import math
+import wave
 import os
 from pathlib import Path
 import shutil
@@ -12,10 +14,89 @@ import tempfile
 import time
 import uuid
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 
-def capture(directory, panel):
+def await_status(base, status, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if base.with_suffix("." + status).is_file():
+            return
+        assert not base.with_suffix(".failed").exists(), f"{base.name} failed"
+        time.sleep(.05)
+    raise AssertionError(f"Missing {base.name}.{status}")
+
+
+def exercise(directory, frame, expected):
+    def request(name, state="done"):
+        base = directory / ("test-" + name)
+        base.with_suffix(".request").touch(exist_ok=False)
+        await_status(base, state, 10)
+        return base
+
+    report = (directory / "graphics").read_text().splitlines()
+    assert report[2] == "Xtigervnc", report
+    assert report[3] == expected, report
+    assert "llvmpipe" in report[1].lower() and "llvmpipe" in report[4].lower(), report
+    assert report[6] == "gears"
+    print("Verified guest GL and Vulkan software fallback", report[3], file=sys.stderr)
+    for name in ("refresh-90-1", "refresh-120-2", "refresh-60-3", "scale-125-4", "scale-100-5"):
+        request(name)
+    print("Verified live refresh changes and DPI reset", file=sys.stderr)
+    selection = "Luminux clipboard λ".encode()
+    for action in ("copy", "paste"):
+        base = directory / f"share-{action}-{uuid.uuid4().hex}"
+        if action == "copy":
+            base.with_suffix(".data").write_bytes(selection)
+        base.with_suffix(".request").touch()
+        await_status(base, "done", 9)
+    assert base.with_suffix(".result").read_bytes() == selection
+    print("Verified private clipboard round trip", file=sys.stderr)
+
+    # Use the same requests as the Android session controls. Count changed
+    # pixels across multiple in-demo frames, excluding the window opening.
+    for name in ("vulkan-6", "opengl-7"):
+        demo = request(name, "running")
+        time.sleep(.7)
+        changes = 0
+        previous = frame()
+        for _ in range(8):
+            time.sleep(.35)
+            current = frame()
+            delta = ImageChops.difference(previous, current).convert("L")
+            if sum(delta.histogram()[15:]) > 1000:
+                changes += 1
+            previous = current
+            if changes >= 3:
+                break
+        assert changes >= 3 and demo.with_suffix(".running").is_file(), f"No motion during {name}"
+        await_status(demo, "done", 14)
+        print("Verified changing frames and completion for", name, file=sys.stderr)
+    with wave.open(str(directory / "test.wav"), "wb") as wav:
+        wav.setparams((2, 2, 48000, 0, "NONE", "NONE"))
+        samples = (round(12000 * math.sin(2*math.pi*i/48)) for i in range(24000))
+        wav.writeframes(b"".join(struct.pack("<hh", a, -a) for a in samples))
+    with socket.socket(socket.AF_UNIX) as pcm:
+        pcm.settimeout(10)
+        pcm.connect(str(directory / "audio.pcm"))
+        test = directory / "test-audio-8"
+        test.with_suffix(".request").touch()
+        active = 0
+        pending = b""
+        deadline = time.monotonic() + 12
+        while active < 12000 and time.monotonic() < deadline:
+            chunk = pcm.recv(8192)
+            assert chunk, "Audio socket closed"
+            pending += chunk
+            n = len(pending) // 4 * 4
+            active += sum(abs(a)>2500 and abs(a+b)<12 for a,b in struct.iter_unpack("<hh", pending[:n]))
+            pending = pending[n:]
+        assert active >= 12000, f"Only {active} stereo frames"
+        await_status(test, "done", 8)
+    print("Verified 48 kHz stereo guest output", file=sys.stderr)
+
+
+def capture(directory, panel, expected):
     # Read the private socket as the app UID. Never loosen session permissions
     # so the CI user can see a native chroot's socket or authorization file.
     assert (directory / "graphics").is_file()
@@ -50,8 +131,7 @@ def capture(directory, panel):
         sock.sendall(struct.pack(">BBHi", 2, 0, 1, 0))
         # A running panel can still be waiting for its first paint. Check
         # the actual menu area as well as the entire screen on fresh installs.
-        deadline = time.monotonic() + 35
-        while True:
+        def frame():
             sock.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
             assert read(2) == bytes(2)
             image = Image.new("RGB", (w, h))
@@ -62,7 +142,12 @@ def capture(directory, panel):
                 image.paste(Image.frombytes("RGB", (rw, rh), read(rw*rh*4), "raw", "BGRX"), (x, y))
                 coverage.paste(1, (x, y, x+rw, y+rh))
             assert coverage.getextrema()[0] != 0, "Incomplete RFB update"
-            y = h - 24 if panel == "lxqt-panel" else 0
+            return image
+
+        deadline = time.monotonic() + 35
+        while True:
+            image = frame()
+            y = h - 24 if panel == "lxqt-panel" else (h - 48 if panel == "plasmashell" else 0)
             menu = image.crop((0, y, 160, y+24))
             visible = image.getcolors(32) is None and menu.getcolors(8) is None
             if visible or time.monotonic() >= deadline:
@@ -70,9 +155,10 @@ def capture(directory, panel):
                 assert visible, "Blank desktop or missing launcher"
                 break
             time.sleep(2)
+        exercise(directory, frame, expected)
 
 
-def check_desktop(command, panel, directory, name, lease=None):
+def check_desktop(command, panel, directory, name, expected, lease=None):
     uid = 11001 if lease else os.getuid()
     probe = ["pgrep", "-u", str(uid), "-x", panel]
     proc = subprocess.Popen(command)
@@ -87,13 +173,15 @@ def check_desktop(command, panel, directory, name, lease=None):
         time.sleep(5)
         # Supply the reader on stdin. The isolated UID need not access the
         # repository, and only the parent writes the evidence to the job.
-        reader = ["/usr/bin/python3", "-", "--capture", directory, panel]
+        reader = ["/usr/bin/python3", "-", "--capture", directory, panel, expected]
         if lease:
             reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
         with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
-            subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=55)
+            subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
         assert proc.poll() is None
         subprocess.run(probe, check=True)
+        terminal = {"lxqt-panel": "qterminal", "xfce4-panel": "xfce4-terminal", "plasmashell": "konsole"}[panel]
+        subprocess.run(["pgrep", "-u", str(uid), "-x", terminal], check=True)
         subprocess.run(["pgrep", "-u", str(uid), "-x", "openbox"], check=True)
         print(f"Verified {name} panel and 1280x720 RFB frame", flush=True)
     finally:
@@ -110,11 +198,11 @@ def check_desktop(command, panel, directory, name, lease=None):
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
-    panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel"}[environment]
+    panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     name = f"{profile}-{environment}"
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
-    desktop = prefix + "geometry=1280x720\naudio=off\n" + Path("tools/desktop.sh").read_text()
+    desktop = prefix + "geometry=1280x720\naudio=on\n" + Path("tools/desktop.sh").read_text()
     guest = Path("/tmp/guest")
     home = guest / "home/luminux"
     home.mkdir(parents=True, exist_ok=True)
@@ -127,6 +215,14 @@ def check_profile(profile, environment):
              "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8",
              "TERM=xterm-256color", "/bin/sh"]
     with tempfile.TemporaryDirectory() as stage:
+        # A wrong import profile must fail before the package manager or
+        # display server can run, even when the guest has valid packages.
+        other = "ubuntu" if profile == "debian" else "debian"
+        for script in (provision, desktop):
+            mismatch = script.replace(f"profile={profile}", f"profile={other}", 1)
+            result = subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", mismatch],
+                                    timeout=10, stderr=subprocess.PIPE)
+            assert result.returncode == 64 and b"does not match" in result.stderr, result.stderr
         # Exercise the Android hard-link fallback even on an ext4 runner.
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
         subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
@@ -142,10 +238,17 @@ def check_profile(profile, environment):
     with tempfile.TemporaryDirectory() as stage:
         session = Path(stage)
         (session / "shm").mkdir()
-        (session / "desktop.sh").write_text(desktop)
+        # Cover an absent device, a failed driver copy and a manifest that
+        # the Vulkan loader cannot use. No vendor GPU is present on this VM.
+        choice = {"lxqt": "none", "plasma": "xclipse", "xfce": "adreno"}[environment]
+        expected = "software-no-node" if choice == "none" else "software-driver"
+        if environment == "xfce":
+            (session / "guest-vk.json").write_text("{}")
+            (session / "guest-vk.so").write_bytes(b"invalid")
+        (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot")
+        check_desktop(command, panel, session, name + "-proot", expected)
 
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
@@ -169,7 +272,8 @@ def check_profile(profile, environment):
         with (session / "lease").open("wb") as lease:
             fcntl.lockf(lease, fcntl.LOCK_EX, 1)
             subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-            check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot", lease)
+            check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot",
+                          "software-disabled", lease)
     finally:
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
     for folder in ("tmp", "proc", "dev"):
@@ -184,6 +288,6 @@ def check_profile(profile, environment):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--capture":
-        capture(Path(sys.argv[2]), sys.argv[3])
+        capture(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
     else:
         check_profile(*sys.argv[1:])

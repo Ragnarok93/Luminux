@@ -10,6 +10,24 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun nativeDriversAndDesktopPackagesMatchTheGuestAbi() {
+        for(driver in listOf("adreno","xclipse")) {
+            assertEquals("guest/$driver.so",DesktopProfile.ALPINE.driverAsset(driver))
+            for(profile in listOf(DesktopProfile.DEBIAN,DesktopProfile.UBUNTU)) {
+                assertEquals("guest/glibc/$driver.so",profile.driverAsset(driver))
+                assertEquals(DesktopEnvironment.entries,profile.environments)
+                assertEquals(4,profile.freeGiB(DesktopEnvironment.PLASMA))
+                assertEquals(2,profile.freeGiB(DesktopEnvironment.XFCE))
+                assertFalse(profile.waylandAvailable(DesktopEnvironment.PLASMA))
+                assertTrue(profile.scriptHeader(DesktopEnvironment.PLASMA).endsWith("environment=plasma\n"))
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) { DesktopProfile.DEBIAN.driverAsset("../adreno") }
+        assertEquals("plasmashell",DesktopEnvironment.PLASMA.panel)
+        assertEquals("Start KDE Plasma",Task.DESKTOP.label(DesktopEnvironment.PLASMA))
+        assertEquals("Install KDE Plasma",Task.SETUP.label(DesktopEnvironment.PLASMA))
+    }
+
     @Test fun nativeWaylandDoesNotImplyGpuComposition() {
         val gpu="zink\nMesa Zink\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\n"
         val software=gpu+"pixman\nwayland\nshm\n"

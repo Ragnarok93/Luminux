@@ -53,7 +53,7 @@ internal fun rendererName():String? = runCatching {
 }.getOrNull()
 
 @Composable
-internal fun DriverPicker(id:String,desktop:Boolean,linuxGpu:Boolean=desktop,select:(String)->Unit) {
+internal fun DriverPicker(id:String,desktop:Boolean,select:(String)->Unit) {
     val context=LocalContext.current.applicationContext
     val store=remember(context){driverStore(context)}
     val scope=rememberCoroutineScope()
@@ -108,8 +108,7 @@ internal fun DriverPicker(id:String,desktop:Boolean,linuxGpu:Boolean=desktop,sel
         title={Text("Graphics driver")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
             detected?.let { Text(it,style=MaterialTheme.typography.labelLarge,color=colors.primary) }
-            Text(if(linuxGpu) "Select the Android display driver for the next launch. Turn on Try GPU acceleration at startup to test native Linux Vulkan and OpenGL separately."
-                else if(desktop) "This driver presents the desktop on Android. Linux applications use software rendering with this profile."
+            Text(if(desktop) "Select the Android display driver for the next launch. Turn on Try GPU acceleration at startup to test native Linux Vulkan and OpenGL separately."
                 else "Select a compatible desktop profile after importing to use the Android display driver.")
             Column(Modifier.selectableGroup(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 drivers.forEach { driver ->

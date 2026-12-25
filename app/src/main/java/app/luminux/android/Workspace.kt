@@ -108,7 +108,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
             }.apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu && alpine,zink,hz,wayland,direct,compositor,environment,importProfile))
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,environment,importProfile))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -163,14 +163,14 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             FilterChip(resolution==size,{resolution=size},label={Text("${size.height}p")})
                         }
                     }
-                    Text("${size.width} × ${size.height}  ·  "+if(gpu && alpine) "GPU requested" else "Software rendering")
+                    Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
                     Text("Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
                     Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
-                    if(alpine) SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    else Text("Linux apps use software rendering on X11. Your Android display driver is selected separately.",style=MaterialTheme.typography.bodyMedium)
-                    if(gpu && alpine) {
+                    SettingSwitch("Try GPU acceleration",gpu){gpu=it}
+                    if(!alpine) Text("Experimental on X11. Linux tests its own driver and uses software rendering if the test fails.",style=MaterialTheme.typography.bodyMedium)
+                    if(gpu) {
                         Text("Shares one accessible GPU device with Linux. This choice is saved for this installation.",style=MaterialTheme.typography.bodyMedium)
                         if(wayland) {
                             SettingSwitch("Try Vulkan compositor",compositor) { compositor=it }
@@ -207,13 +207,14 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     if(names.isNotEmpty()&&!valid) Text("Enter up to 20 package names separated by spaces.",color=colors.error)
                 }
                 if(selected==Task.SETUP && profile!=null) {
-                    Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB} GiB free.")
-                    if(!alpine) Text("Uses APT in ${profile.label}. Linux apps use X11 and software rendering.")
+                    Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
+                    if(!alpine) Text("Packages come from ${profile.label} through APT. GPU acceleration on X11 is optional.")
+                    if(environment==DesktopEnvironment.PLASMA) Text("Starts the Plasma shell with Openbox, Dolphin and Konsole. System services and host power actions are unavailable.")
                     if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")
                 }
             } else {
                 Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
-                DriverPicker(driver,profile!=null,alpine){
+                DriverPicker(driver,profile!=null){
                     prefs.edit().putString(driverKey(item),it).apply()
                     driver=it
                 }
@@ -262,8 +263,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                         Text(when {
                             supportsWayland -> "X11 or Wayland · Experimental"
-                            alpine -> "X11 · Experimental"
-                            else -> "X11 · Software rendering · Experimental"
+                            else -> "X11 · Experimental"
                         },style=MaterialTheme.typography.bodyMedium)
                         OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text(Task.SETUP.label(environment))}
                         Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text(Task.DESKTOP.label(environment))}
@@ -351,6 +351,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 HorizontalDivider()
             }
             Text(if(link?.wayland==true) (media.wayland?.api ?: "Linux")+" Vulkan" else "Linux Vulkan",style=MaterialTheme.typography.titleMedium)
+            media.desktopLabel?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             media.gpuPath?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
             if(vk!=null && vk.renderer!="Unavailable") {

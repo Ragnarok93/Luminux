@@ -102,7 +102,7 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
     if(savedProfile!=null && savedProfile!=profile.name) return null
     if(item.catalogProfile==null && prefs.getString("profile-$id",null)!=profile.name) return null
     return LaunchOptions(mode,resolution.standard,prefs.getBoolean("audio-"+id,true),
-        profile.musl && prefs.getBoolean("gpu-"+id,false),prefs.getBoolean("zink-"+id,true),refresh,
+        prefs.getBoolean("gpu-"+id,false),prefs.getBoolean("zink-"+id,true),refresh,
         profile.waylandAvailable(environment) && prefs.getBoolean("wayland-"+id,false),prefs.getBoolean("hardwareFrames-"+id,true),
         profile.musl && prefs.getBoolean("vkCompositor-"+id,false),environment,profile.takeIf { item.catalogProfile==null })
 }

@@ -16,17 +16,23 @@ enum class Task(val title:String) {
 }
 
 enum class DesktopEnvironment(val label:String,val token:String,val panel:String) {
-    LXQT("LXQt","lxqt","lxqt-panel"), XFCE("Xfce","xfce","xfce4-panel")
+    LXQT("LXQt","lxqt","lxqt-panel"), XFCE("Xfce","xfce","xfce4-panel"),
+    PLASMA("KDE Plasma","plasma","plasmashell")
 }
 
 // These are application profiles, never executable strings from an archive.
-enum class DesktopProfile(val label:String,val token:String,val server:String,val freeGiB:Int) {
+enum class DesktopProfile(val label:String,val token:String,val server:String,private val baseFreeGiB:Int) {
     ALPINE("Alpine 3.24","alpine","Xvnc",1),
     DEBIAN("Debian 13","debian","Xtigervnc",2),
     UBUNTU("Ubuntu 24.04","ubuntu","Xtigervnc",2);
 
     val musl get()=this==ALPINE
     val environments get()=if(musl) listOf(DesktopEnvironment.LXQT) else DesktopEnvironment.entries
+    fun freeGiB(desktop:DesktopEnvironment)=if(desktop==DesktopEnvironment.PLASMA) 4 else baseFreeGiB
+    fun driverAsset(choice:String):String {
+        require(choice=="adreno" || choice=="xclipse")
+        return if(musl) "guest/$choice.so" else "guest/glibc/$choice.so"
+    }
     fun waylandAvailable(desktop:DesktopEnvironment)=musl && desktop==DesktopEnvironment.LXQT
     fun scriptHeader(desktop:DesktopEnvironment)="profile=$token\nenvironment=${desktop.token}\n"
 }
@@ -84,12 +90,11 @@ internal fun guestIcd(node:RenderNode?,family:Family?):String = when {
     else -> "none"
 }
 
-private fun stageIcd(context:Context,dir:File,choice:String) {
-    require(choice=="adreno" || choice=="xclipse")
+private fun stageIcd(context:Context,dir:File,choice:String,profile:DesktopProfile) {
     val library=File(dir,"guest-vk.so")
     val config=File(dir,"guest-vk.json")
     try {
-        context.assets.open("guest/$choice.so").use { input ->
+        context.assets.open(profile.driverAsset(choice)).use { input ->
             library.outputStream().use { input.copyTo(it) }
         }
         check(library.setReadOnly())
@@ -121,7 +126,8 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
                    val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
-                   val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null)
+                   val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null,
+                   val profile:DesktopProfile?=null)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -196,8 +202,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val wayland=desktop && options?.wayland==true
     require(!wayland || profile?.waylandAvailable(environment)==true) { "Use X11 for this desktop." }
-    // Never stage musl libraries or bind a render node into an apt guest.
-    val gpu=desktop && alpine && options?.gpu==true
+    // Only a confirmed desktop launch may request a GPU node, never setup or a shell.
+    val gpu=desktop && options?.gpu==true
     val family=if(gpu) hardwareFamily(rendererName()) else null
     val node=guestDevice(gpu,family,::openable)
     val icd=guestIcd(node,family)
@@ -223,8 +229,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         Task.INSTALL -> packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)
-            check(root.usableSpace>target.freeGiB*1024*MIB) {
-                "Free at least ${target.freeGiB} GiB before installing ${environment.label}."
+            check(root.usableSpace>target.freeGiB(environment)*1024*MIB) {
+                "Free at least ${target.freeGiB(environment)} GiB before installing ${environment.label}."
             }
             target.scriptHeader(environment)+script("provision")
         }
@@ -256,7 +262,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }.onFailure { stack.delete() }
     }
     if(gpu && tmp!=null) {
-        if(icd!="none") stageIcd(context,tmp,icd)
+        if(icd!="none") stageIcd(context,tmp,icd,checkNotNull(profile))
     }
     if(tmp!=null && wayland) {
         try {
@@ -298,7 +304,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment,profile=profile)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -357,7 +363,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment,aptStage=aptStage)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment,aptStage=aptStage,profile=profile)
 }
 
 
