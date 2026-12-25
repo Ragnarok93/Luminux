@@ -185,7 +185,7 @@ observed desktop capture path separately. The requests apply only to the
 test clients. There is no Xwayland retry in the comparison. Running
 **Show Vulkan cube** preserves the comparison until you start another one.
 
-On Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
+On Alpine LXQt with Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
 test Vulkan composition. This option starts off and is saved per installation.
 Luminux requests Vulkan from labwc on the accessible DRM render node.
 The compositor gets a private libdrm build which resolves the selected
@@ -589,8 +589,11 @@ off or unavailable, refresh and scale changes, clipboard text, visible motion
 in both graphics tests and stereo PCM. The [glibc driver check](.github/workflows/glibc-vulkan.yml)
 loads each driver and checks XCB and Wayland Vulkan instance extensions
 inside both ARM64 images. Hardware rendering requires a separate device check.
-In [the X11 matrix](https://github.com/Ragnarok93/Luminux/actions/runs/51807497149)
-all twelve launches passed on ARM64 Linux runners using software Mesa.
+The [0.7.84 desktop matrix](https://github.com/Ragnarok93/Luminux/actions/runs/51808840039)
+passed all twelve X11 launches and both Debian LXQt Wayland launches
+on ARM64 Linux runners using software Mesa. Debian's Wayland tests also
+checked wlr-screencopy, input, application motion, clipboard, file exchange
+and live resizing from 720p to 1080p and back in both runtimes.
 The matrix uses a fresh root filesystem for each desktop, the runner's
 DNS configuration and a disposable copy for the chroot launch. A separate
 [ARM64 check](https://github.com/Ragnarok93/Luminux/actions/runs/51807589674)
@@ -600,7 +603,18 @@ Xfce. Both retained saved files.
 Phone networking, audio and performance on these profiles still need
 device checks.
 
-The separate ARM64 Linux job exercises interactive shells on all catalog images,
+The [Android build](https://github.com/Ragnarok93/Luminux/actions/runs/51808839921)
+passed 93 tests and verified the package name, version code and signing
+certificate. A separate [presentation test](https://github.com/Ragnarok93/Luminux/actions/runs/51809091505)
+used [mock Vulkan calls](https://github.com/Ragnarok93/Luminux/tree/01e9cf173a042ca6cb678a2f43d69108174528e2/ci/present-probe)
+to exercise ten startup failures and eleven frame scenarios, including
+outdated surfaces, a half-turn and failed replacement swapchains.
+On hardware, turn the phone 180 degrees while a window is visible. Check
+pointer alignment and verify that a display reconnection keeps one desktop
+and one presenter per output. Repeat while the cube is moving.
+
+The [ARM64 Linux job](https://github.com/Ragnarok93/Luminux/actions/runs/51808839995)
+exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
 PRoot and 1080p in chroot, checks for stereo audio on the private socket, checks the GLX renderer,
