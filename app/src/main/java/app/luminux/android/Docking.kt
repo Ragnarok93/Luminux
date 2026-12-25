@@ -94,10 +94,16 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
     val mode=Mode.entries.firstOrNull { it.name==prefs.getString(DOCK_MODE,null) } ?: return null
     if(mode==Mode.CHROOT && item.mode!=Mode.CHROOT) return null
     val resolution=Resolution.entries.firstOrNull { it.name==prefs.getString("resolution-"+id,null) } ?: return null
+    val environment=prefs.getString("dock-environment-$id",DesktopEnvironment.LXQT.name)
+        .let { value -> DesktopEnvironment.entries.firstOrNull { it.name==value } } ?: return null
+    val savedProfile=prefs.getString("dock-profile-$id",null)
+    val profile=item.desktopProfile(DesktopProfile.entries.firstOrNull { it.name==savedProfile }) ?: return null
+    if(savedProfile!=null && savedProfile!=profile.name) return null
+    if(item.catalogProfile==null && prefs.getString("profile-$id",null)!=profile.name) return null
     return LaunchOptions(mode,resolution.standard,prefs.getBoolean("audio-"+id,true),
-        prefs.getBoolean("gpu-"+id,false),prefs.getBoolean("zink-"+id,true),refresh,
-        prefs.getBoolean("wayland-"+id,false),prefs.getBoolean("hardwareFrames-"+id,true),
-        prefs.getBoolean("vkCompositor-"+id,false))
+        profile.musl && prefs.getBoolean("gpu-"+id,false),prefs.getBoolean("zink-"+id,true),refresh,
+        profile.waylandAvailable(environment) && prefs.getBoolean("wayland-"+id,false),prefs.getBoolean("hardwareFrames-"+id,true),
+        profile.musl && prefs.getBoolean("vkCompositor-"+id,false),environment,profile.takeIf { item.catalogProfile==null })
 }
 
 // A display callback must never start a root process or a background activity.

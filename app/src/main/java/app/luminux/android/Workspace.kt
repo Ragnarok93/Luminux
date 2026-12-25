@@ -48,19 +48,30 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val launchView=LocalView.current
     val session=Sessions.live[item.folder]
     if(session!=null) EndSessionDialog(session)
-    val alpine=item.digest==images.first().sha
-    val known=images.any { it.sha==item.digest }
+    val known=item.catalogProfile!=null
     val prefs=remember(context){context.getSharedPreferences("desktops",Context.MODE_PRIVATE)}
     val keyName="resolution-"+item.folder.name
+    val id=item.folder.name
+    var importProfile by rememberSaveable(keyName) {
+        mutableStateOf(DesktopProfile.entries.firstOrNull { it.name==prefs.getString("profile-$id",null) })
+    }
+    val profile=item.desktopProfile(importProfile)
+    val alpine=profile==DesktopProfile.ALPINE
+    var environment by rememberSaveable(keyName) {
+        mutableStateOf(DesktopEnvironment.entries.firstOrNull { it.name==prefs.getString("environment-$id",null) }
+            ?: DesktopEnvironment.LXQT)
+    }
+    val supportsWayland=profile?.waylandAvailable(environment)==true
     var driver by rememberSaveable(keyName){ mutableStateOf(savedDriver(context,item)) }
     var resolution by rememberSaveable(keyName) {
         mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
     }
     val size=resolution.standard
     var audio by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("audio-"+item.folder.name,true)) }
-    var wayland by rememberSaveable(keyName){
+    var preferWayland by rememberSaveable(keyName){
         mutableStateOf(android.os.Build.VERSION.SDK_INT>=30 && prefs.getBoolean("wayland-"+item.folder.name,false))
     }
+    val wayland=supportsWayland && preferWayland
     var direct by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("hardwareFrames-"+item.folder.name,true))
     }
@@ -75,9 +86,13 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
     fun open(task:Task) {
         dismiss()
+        if(task==Task.SETUP || task==Task.DESKTOP) {
+            prefs.edit().putString("environment-$id",environment.name)
+                .putString("profile-$id",if(known) null else profile?.name).apply()
+        }
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
             .putBoolean("audio-"+item.folder.name,audio)
-            .putBoolean("wayland-"+item.folder.name,wayland)
+            .putBoolean("wayland-"+item.folder.name,preferWayland)
             .putBoolean("hardwareFrames-"+item.folder.name,direct)
             .putBoolean("vkCompositor-"+item.folder.name,compositor)
             .putBoolean("gpu-"+item.folder.name,gpu)
@@ -85,13 +100,15 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 if(dock) {
                     putString(DOCK_SYSTEM,item.folder.name)
                     putString(DOCK_MODE,mode.name)
+                    putString("dock-environment-$id",environment.name)
+                    putString("dock-profile-$id",profile?.name)
                 } else if(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) {
                     remove(DOCK_SYSTEM)
                     remove(DOCK_MODE)
                 }
             }.apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor))
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu && alpine,zink,hz,wayland,direct,compositor,environment,importProfile))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -104,7 +121,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         Column(Modifier.padding(20.dp), verticalArrangement=Arrangement.spacedBy(14.dp)) {
           Row(verticalAlignment=Alignment.CenterVertically) {
               IconButton({back()}) { Icon(Icons.Rounded.ArrowBack,"Back") }
-              Text(selected?.title ?: item.name,style=MaterialTheme.typography.titleLarge)
+              Text(selected?.label(environment) ?: item.name,style=MaterialTheme.typography.titleLarge)
           }
           key(selected) {
           Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -123,17 +140,17 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                                 }
                             }
                         }
-                        Text(if(mode==Mode.CHROOT) "Root sets up private mounts. LXQt runs as the app user. If the kernel lacks private process IDs, Linux shares Android’s process IDs."
+                        Text(if(mode==Mode.CHROOT) "Root sets up private mounts. ${environment.label} runs as the app user. If the kernel lacks private process IDs, Linux shares Android’s process IDs."
                             else "PRoot will use this chroot installation’s files without Android root. Your terminal stays in chroot.")
-                    } else Text("LXQt runs in PRoot without Android root.")
+                    } else Text("${environment.label} runs in PRoot without Android root.")
                     Text("Display server",style=MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!wayland,{wayland=false},label={Text("X11")})
-                        FilterChip(wayland,{wayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
+                        FilterChip(!wayland,{preferWayland=false},label={Text("X11")})
+                        if(supportsWayland) FilterChip(wayland,{preferWayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
                             label={Text("Wayland")})
                     }
                     if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
-                    else if(android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
+                    else if(supportsWayland && android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     if(wayland && android.os.Build.VERSION.SDK_INT>=33) {
                         SettingSwitch("Direct presentation",direct) { direct=it }
                         Text(if(driver==CANVAS) "Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer."
@@ -146,13 +163,14 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             FilterChip(resolution==size,{resolution=size},label={Text("${size.height}p")})
                         }
                     }
-                    Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
+                    Text("${size.width} × ${size.height}  ·  "+if(gpu && alpine) "GPU requested" else "Software rendering")
                     Text("Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
                     Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
-                    SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    if(gpu) {
+                    if(alpine) SettingSwitch("Try GPU acceleration",gpu){gpu=it}
+                    else Text("Linux apps use software rendering on X11. Your Android display driver is selected separately.",style=MaterialTheme.typography.bodyMedium)
+                    if(gpu && alpine) {
                         Text("Shares one accessible GPU device with Linux. This choice is saved for this installation.",style=MaterialTheme.typography.bodyMedium)
                         if(wayland) {
                             SettingSwitch("Try Vulkan compositor",compositor) { compositor=it }
@@ -166,7 +184,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     Text("Use this system on both screens when Luminux is open. Saves these launch settings and replaces any previous monitor default."+
                         if(mode==Mode.CHROOT) " Confirm before requesting root." else "",
                         style=MaterialTheme.typography.bodySmall)
-                    Text("Upgrading an existing desktop? Run Install LXQt once to add Vulkan tools.",style=MaterialTheme.typography.bodyMedium)
+                    Text("Upgrading an existing desktop? Run ${Task.SETUP.label(environment)} once to add the desktop tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                     if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
@@ -188,17 +206,21 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         })
                     if(names.isNotEmpty()&&!valid) Text("Enter up to 20 package names separated by spaces.",color=colors.error)
                 }
-                if(selected==Task.SETUP) Text("Installs or updates LXQt, TigerVNC, PulseAudio, Mesa and Vulkan tools. Allow at least 1 GiB free.")
+                if(selected==Task.SETUP && profile!=null) {
+                    Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB} GiB free.")
+                    if(!alpine) Text("Uses APT in ${profile.label}. Linux apps use X11 and software rendering.")
+                    if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")
+                }
             } else {
                 Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
-                DriverPicker(driver,alpine){
+                DriverPicker(driver,profile!=null,alpine){
                     prefs.edit().putString(driverKey(item),it).apply()
                     driver=it
                 }
                 if(session!=null) {
                     Text(when {
                         session.ending -> "Ending session…"
-                        session.exit==null -> "Active · "+session.task.title
+                        session.exit==null -> "Active · "+session.title
                         else -> "Finished · Exit ${session.exit}"
                     })
                     Button({dismiss();Sessions.visible=session},Modifier.fillMaxWidth(),enabled=!session.ending){
@@ -218,11 +240,33 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         OutlinedButton({action=Task.REFRESH},Modifier.fillMaxWidth()){Text("Refresh packages")}
                         OutlinedButton({action=Task.INSTALL},Modifier.fillMaxWidth()){Text("Install packages")}
                     }
-                    if(alpine){
-                        HorizontalDivider()
-                        Text("LXQt desktop · Experimental",fontWeight=FontWeight.SemiBold)
-                        OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text("Install LXQt")}
-                        Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text("Start LXQt")}
+                    HorizontalDivider()
+                    if(!known) {
+                        Text("Desktop profile",style=MaterialTheme.typography.titleMedium)
+                        Text("For compatible ARM64 imports only. Choose the release that matches this image.",style=MaterialTheme.typography.bodyMedium)
+                        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            for(option in DesktopProfile.entries.filterNot { it.musl }) {
+                                FilterChip(profile==option,{
+                                    importProfile=if(profile==option) null else option
+                                    if(importProfile==null) prefs.edit().remove("profile-$id").apply()
+                                },label={Text(option.label)})
+                            }
+                        }
+                    }
+                    if(profile!=null) {
+                        Text("Desktop environment",style=MaterialTheme.typography.titleMedium)
+                        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            for(option in DesktopEnvironment.entries) {
+                                FilterChip(environment==option,{environment=option},label={Text(option.label)})
+                            }
+                        }
+                        Text(when {
+                            supportsWayland -> "X11 or Wayland · Experimental"
+                            alpine -> "X11 · Experimental"
+                            else -> "X11 · Software rendering · Experimental"
+                        },style=MaterialTheme.typography.bodyMedium)
+                        OutlinedButton({action=Task.SETUP},Modifier.fillMaxWidth()){Text(Task.SETUP.label(environment))}
+                        Button({action=Task.DESKTOP},Modifier.fillMaxWidth()){Text(Task.DESKTOP.label(environment))}
                     }
                 }
             }
@@ -341,7 +385,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                         else -> "Starting gears…"
                     })
                 }
-            } else if(gl!=null) Text("Run Install LXQt to add the OpenGL test.",style=MaterialTheme.typography.bodySmall)
+            } else if(gl!=null) Text("Rerun desktop setup to add the OpenGL test.",style=MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             Text("Android display",style=MaterialTheme.typography.titleMedium)
             if(link?.wayland!=true || link.driver!=CANVAS) Text(link?.presentation ?: "Waiting for display…")
@@ -424,7 +468,7 @@ internal fun EndSessionDialog(console:Console) {
         else -> "Interrupting a package operation may require repair."
     }
     AlertDialog(onDismissRequest=::cancel,title={Text("End session?")},
-        text={Text(console.item.name+" · "+console.task.title+"\n\n"+warning)},
+        text={Text(console.item.name+" · "+console.title+"\n\n"+warning)},
         confirmButton={TextButton(console::stop){Text("End session",color=colors.error)}},
         dismissButton={TextButton(::cancel){Text("Cancel")}})
 }
@@ -474,7 +518,7 @@ fun Workspace(console:Console) {
                 IconButton({leave()}) {Icon(Icons.Rounded.ArrowBack,"Minimize session",tint=colors.onSurface)}
                 Column(Modifier.weight(1f)){
                     Text(console.item.name,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
-                    Text(if(ended) "Exit ${console.exit}" else console.task.title+" · "+console.mode.label,
+                    Text(if(ended) "Exit ${console.exit}" else console.title+" · "+console.mode.label,
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                 }
                 if(phone && !ended && console.showDesktop && link?.ready==true && !LocalPhysicalKeyboard.current) {
@@ -496,7 +540,7 @@ fun Workspace(console:Console) {
             }
         }
         if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
-            Text("Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start LXQt.",
+            Text("Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start the desktop.",
                 Modifier.padding(12.dp),color=colors.onSurface)
         }
         if(link!=null && console.showDesktop) {

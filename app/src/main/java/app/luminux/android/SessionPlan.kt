@@ -15,6 +15,33 @@ enum class Task(val title:String) {
     SETUP("Install LXQt"), DESKTOP("Start LXQt")
 }
 
+enum class DesktopEnvironment(val label:String,val token:String,val panel:String) {
+    LXQT("LXQt","lxqt","lxqt-panel"), XFCE("Xfce","xfce","xfce4-panel")
+}
+
+// These are application profiles, never executable strings from an archive.
+enum class DesktopProfile(val label:String,val token:String,val server:String,val freeGiB:Int) {
+    ALPINE("Alpine 3.24","alpine","Xvnc",1),
+    DEBIAN("Debian 13","debian","Xtigervnc",2),
+    UBUNTU("Ubuntu 24.04","ubuntu","Xtigervnc",2);
+
+    val musl get()=this==ALPINE
+    fun waylandAvailable(desktop:DesktopEnvironment)=musl && desktop==DesktopEnvironment.LXQT
+    fun scriptHeader(desktop:DesktopEnvironment)="profile=$token\nenvironment=${desktop.token}\n"
+}
+
+internal val Installed.catalogProfile:DesktopProfile?
+    get()=images.firstOrNull { it.sha==digest }?.profile
+
+internal fun Installed.desktopProfile(selection:DesktopProfile?):DesktopProfile? =
+    catalogProfile ?: selection?.takeUnless { it==DesktopProfile.ALPINE }
+
+internal fun Task.label(desktop:DesktopEnvironment)=when(this) {
+    Task.DESKTOP -> "Start ${desktop.label}"
+    Task.SETUP -> "Install ${desktop.label}"
+    else -> title
+}
+
 enum class Resolution(val width:Int,val height:Int) {
     HD(1280,720), HD_PLUS(1600,900), FULL_HD(1920,1080);
     val standard get()=DesktopSize(width,height)
@@ -31,7 +58,9 @@ data class DesktopSize(val width:Int,val height:Int) {
 data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.standard,
                          val audio:Boolean=true,val gpu:Boolean=false,val zink:Boolean=true,
                          val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
-                         val vulkanCompositor:Boolean=false)
+                         val vulkanCompositor:Boolean=false,
+                         val environment:DesktopEnvironment=DesktopEnvironment.LXQT,
+                         val importProfile:DesktopProfile?=null)
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -90,7 +119,8 @@ internal fun runtimeFor(item:Installed,task:Task,choice:Mode?):Mode {
 data class Command(val args:List<String>,val env:List<String>,val screen:File? = null,
                    val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
-                   val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false)
+                   val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
+                   val environment:DesktopEnvironment=DesktopEnvironment.LXQT)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -154,10 +184,17 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val manager=GuestRuntime(libs,context.cacheDir)
     val shell=task==Task.SHELL
     val desktop=task==Task.DESKTOP
+    val environment=options?.environment ?: DesktopEnvironment.LXQT
+    val profile=item.desktopProfile(options?.importProfile)
+    if(desktop || task==Task.SETUP) requireNotNull(profile) { "Choose a compatible desktop profile first." }
+    else if(!shell) require(item.catalogProfile!=null) { "Use the terminal for this custom image." }
+    val alpine=profile==DesktopProfile.ALPINE
     val audio=desktop && options?.audio!=false
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val wayland=desktop && options?.wayland==true
-    val gpu=desktop && options?.gpu==true
+    require(!wayland || profile?.waylandAvailable(environment)==true) { "Use X11 for this desktop." }
+    // Never stage musl libraries or bind a render node into an apt guest.
+    val gpu=desktop && alpine && options?.gpu==true
     val family=if(gpu) hardwareFamily(rendererName()) else null
     val node=guestDevice(gpu,family,::openable)
     val icd=guestIcd(node,family)
@@ -167,9 +204,6 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         node==RenderNode.KGSL -> "Adreno · KGSL"
         else -> (family?.title ?: "Unknown GPU")+" · renderD"+node.token
     }
-    val alpine=item.digest==images.first().sha
-    if(!shell) require(images.any {it.sha==item.digest}) { "Use the terminal for this custom image." }
-    if(task==Task.SETUP || desktop) require(alpine)
     prepareHome(root)
     val network=context.getSystemService(ConnectivityManager::class.java)
     val servers=network.activeNetwork?.let {network.getLinkProperties(it)}?.dnsServers.orEmpty()
@@ -185,17 +219,23 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         Task.REFRESH -> if(alpine) "apk update" else "apt-get update"
         Task.INSTALL -> packages(alpine,names)
         Task.SETUP -> {
-            check(root.usableSpace>1024*MIB) { "Free at least 1 GiB before installing LXQt." }
-            script("provision")
+            val target=checkNotNull(profile)
+            check(root.usableSpace>target.freeGiB*1024*MIB) {
+                "Free at least ${target.freeGiB} GiB before installing ${environment.label}."
+            }
+            target.scriptHeader(environment)+script("provision")
         }
         Task.DESKTOP -> {
+            val target=checkNotNull(profile)
+            val hint="Run ${Task.SETUP.label(environment)} first."
+            check(File(root,"usr/bin/${environment.panel}").isFile) { hint }
             if(wayland) {
                 require(android.os.Build.VERSION.SDK_INT>=30) { "Wayland requires Android 11 or later." }
                 check(listOf("labwc","wlr-randr").all { File(root,"usr/bin/$it").isFile }) {
                     "Run Install LXQt once to add Wayland support. Your files are preserved."
                 }
-            } else check(File(root,"usr/bin/Xvnc").exists()) { "Install LXQt first." }
-            "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(wayland && gpu && options?.vulkanCompositor==true) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
+            target.scriptHeader(environment)+"wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(wayland && gpu && options?.vulkanCompositor==true) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -203,7 +243,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
-    if(tmp!=null) {
+    if(tmp!=null && alpine) {
         val stack=File(tmp,"luminux-stack.so")
         runCatching {
             context.assets.open("guest/luminux-stack.so").use { input ->
@@ -232,7 +272,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             check(bridge.setExecutable(true,true))
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
-    } else if(tmp!=null) {
+    } else if(tmp!=null && alpine) {
         val server=File(tmp,"Xvnc")
         runCatching {
             context.assets.open("guest/Xvnc").use { source ->
@@ -255,7 +295,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=options?.direct==true)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -264,8 +304,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     if(!shell && !desktop) argv.add("-0")
     if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
-    if(wayland) {
-        // Alpine's wlroots and musl shm_open require /dev/shm. Share only
+    if(desktop && (wayland || !alpine)) {
+        // Wayland and glibc desktop apps require /dev/shm. Share only
         // this session's private directory, matching chroot's private tmpfs.
         val shm=File(checkNotNull(tmp),"shm")
         if(!shm.mkdir()) { removeTree(tmp); error("Could not prepare Wayland shared memory.") }
@@ -290,5 +330,5 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=options?.direct==true)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment)
 }

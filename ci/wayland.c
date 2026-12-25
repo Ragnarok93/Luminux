@@ -387,11 +387,25 @@ static void copy_tiles(uint8_t *dst,const uint8_t *src,unsigned pitch) {
         }
     }
 }
+static int wait_writer(int fd) {
+    // A signal is not a GPU failure. Keep a single deadline across retries
+    // so a stream of signals cannot indefinitely postpone recovery.
+    const uint64_t deadline=now_us()+250000;
+    int ms=250;
+    struct pollfd writer={fd,POLLIN,0};
+    for (;;) {
+        int result=poll(&writer,1,ms);
+        if (result>=0) return result==1 && writer.revents==POLLIN;
+        if (errno!=EINTR) return 0;
+        uint64_t now=now_us();
+        if (now>=deadline) return 0;
+        ms=(int)((deadline-now+999)/1000);
+    }
+}
 static int read_gpu(void) {
     // A Wayland ready event can precede GPU completion. Wait for the
     // DMA-BUF writer fence, then bracket CPU access for cache coherency.
-    struct pollfd fd={gpu.fd,POLLIN,0};
-    if (poll(&fd,1,250)!=1 || fd.revents!=POLLIN || !sync_read(DMA_BUF_SYNC_START)) return 0;
+    if (!wait_writer(gpu.fd) || !sync_read(DMA_BUF_SYNC_START)) return 0;
     copy_tiles(gpu.dst+slot*SLOT_BYTES,gpu.src,gpu.pitch);
     return sync_read(DMA_BUF_SYNC_END);
 }
@@ -591,6 +605,21 @@ static void input(void) {
     }
 }
 
+static int wait_events(struct wl_display *d,struct pollfd fds[2]) {
+    // A full Wayland socket still needs its incoming events serviced.
+    // Watch writability only while bytes are pending to avoid spinning.
+    fds[0].events=POLLIN;
+    int flushed;
+    do { flushed=wl_display_flush(d); } while (flushed<0 && errno==EINTR);
+    if (flushed<0) {
+        if (errno!=EAGAIN) return 0;
+        fds[0].events|=POLLOUT;
+    }
+    int ready;
+    do { ready=poll(fds,2,-1); } while (ready<0 && errno==EINTR);
+    return ready>0 && !(fds[0].revents&(POLLERR|POLLHUP|POLLNVAL));
+}
+
 int main(int argc,char **argv) {
     probe=argc==3 && !strcmp(argv[2],"--probe");
     CHECK((argc==2 || probe) && sscanf(argv[1],"%ux%u",&width,&height)==2);
@@ -638,9 +667,9 @@ int main(int argc,char **argv) {
             queued=0;
             capture_next();
         }
-        CHECK(wl_display_flush(d)>=0);
-        if(poll(fds,2,-1)<0 && errno==EINTR) continue;
-        if(fds[0].revents) CHECK(wl_display_dispatch(d)>=0);
-        if(fds[1].revents) input();
+        CHECK(wait_events(d,fds));
+        if(fds[0].revents&POLLIN) CHECK(wl_display_dispatch(d)>=0);
+        if(fds[1].revents&POLLIN) input();
+        else if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)) return 0;
     }
 }

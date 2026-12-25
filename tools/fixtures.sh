@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 mkdir -p app/build/fixtures
+filter=${1:-}
 download() {
+  [[ $1 == "$filter"* ]] || return 0
   local file=app/build/fixtures/$1
   curl -fsSL --retry 3 --max-time 150 "$2" -o "$file"
   echo "$1  $file" | sha256sum -c -

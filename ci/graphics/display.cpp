@@ -36,6 +36,7 @@ struct Display {
     VkDeviceMemory memory{};
     void *mapped{};
     VkFence fence{};
+    VkSemaphore imageAvailable{};
     std::vector<VkImage> images;
     std::vector<VkSemaphore> ready;
     ANativeWindow *window{};
@@ -98,6 +99,7 @@ struct Display {
         if (device) {
             vk.DeviceWaitIdle(device);
             for(auto &source:sources) drop(source);
+            if (imageAvailable) vk.DestroySemaphore(device,imageAvailable,nullptr);
             for (auto sem:ready) if (sem) vk.DestroySemaphore(device,sem,nullptr);
             if (pool) vk.DestroyCommandPool(device,pool,nullptr);
             if (fence) vk.DestroyFence(device,fence,nullptr);
@@ -242,6 +244,9 @@ struct Display {
         OK(vk.GetSwapchainImagesKHR(device,swap,&n,images.data()));
         ready.resize(n);
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        // One submission per output is in flight. Its completion fence
+        // retires the acquire wait. Present waits are per swapchain image.
+        OK(vk.CreateSemaphore(device,&sem,nullptr,&imageAvailable));
         for(auto &s:ready) OK(vk.CreateSemaphore(device,&sem,nullptr,&s));
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -302,23 +307,24 @@ struct Display {
             }
         } else if (rgba && staging()) memcpy(mapped,rgba,w*h*4);
         else return false;
-        uint32_t idx;
-        constexpr uint64_t timeout=1500000000ULL;
-        auto acquired=vk.AcquireNextImageKHR(device,swap,timeout,VK_NULL_HANDLE,fence,&idx);
-        if (acquired!=VK_SUCCESS && acquired!=VK_SUBOPTIMAL_KHR) return false;
-        OK(vk.WaitForFences(device,1,&fence,VK_TRUE,timeout));
-        OK(vk.ResetFences(device,1,&fence));
         OK(vk.ResetCommandBuffer(cmd,0));
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         OK(vk.BeginCommandBuffer(cmd,&begin));
+        uint32_t idx;
+        constexpr uint64_t timeout=1500000000ULL;
+        auto acquired=vk.AcquireNextImageKHR(device,swap,timeout,imageAvailable,VK_NULL_HANDLE,&idx);
+        if (acquired!=VK_SUCCESS && acquired!=VK_SUBOPTIMAL_KHR) return false;
+        // Chain the layout transition to the acquire semaphore's queue
+        // wait. The worker can record commands while the image is busy.
+        const VkPipelineStageFlags acquireStage=VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.image=images.at(idx);
         barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
         barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        vk.CmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,
+        vk.CmdPipelineBarrier(cmd,acquireStage,VK_PIPELINE_STAGE_TRANSFER_BIT,0,
                               0,nullptr,0,nullptr,1,&barrier);
         if (imported) {
             // CPU unlock has completed. Acquire from the foreign owner, then
@@ -356,6 +362,9 @@ struct Display {
                               0,nullptr,0,nullptr,1,&barrier);
         OK(vk.EndCommandBuffer(cmd));
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.waitSemaphoreCount=1;
+        submit.pWaitSemaphores=&imageAvailable;
+        submit.pWaitDstStageMask=&acquireStage;
         submit.commandBufferCount=submit.signalSemaphoreCount=1;
         submit.pCommandBuffers=&cmd;
         submit.pSignalSemaphores=&ready[idx];
@@ -366,6 +375,8 @@ struct Display {
         present.pSwapchains=&swap;
         present.pImageIndices=&idx;
         auto rc=vk.QueuePresentKHR(queue,&present);
+        // Keep the input lease until the copy and FOREIGN release complete,
+        // including when presentation is rejected. Errors close this output.
         OK(vk.WaitForFences(device,1,&fence,VK_TRUE,timeout));
         OK(vk.ResetFences(device,1,&fence));
         return rc==VK_SUCCESS || rc==VK_SUBOPTIMAL_KHR;

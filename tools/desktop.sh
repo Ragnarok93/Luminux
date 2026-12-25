@@ -1,4 +1,22 @@
 set -eu
+profile=${profile:-alpine}
+environment=${environment:-lxqt}
+case "$profile" in
+  alpine)
+    grep -Eq '^ID=(alpine|"alpine")$' /etc/os-release &&
+      grep -Eq '^VERSION_ID="?3[.]24([.][0-9]+)?"?$' /etc/os-release ;;
+  debian)
+    grep -Eq '^ID=(debian|"debian")$' /etc/os-release &&
+      grep -Eq '^VERSION_ID=(13|"13")$' /etc/os-release ;;
+  ubuntu)
+    grep -Eq '^ID=(ubuntu|"ubuntu")$' /etc/os-release &&
+      grep -Eq '^VERSION_ID=(24[.]04|"24[.]04")$' /etc/os-release ;;
+  *) exit 64 ;;
+esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
+case "$profile:$environment:${wayland:-off}" in
+  alpine:lxqt:on|*:lxqt:off|*:xfce:off) ;;
+  *) echo "This desktop requires X11." >&2; exit 64 ;;
+esac
 geometry=${geometry:-1280x720}
 valid_rate() {
   case "$1" in ''|*[!0-9]*|0*|????*) return 1 ;; esac
@@ -8,6 +26,16 @@ refresh=${refresh:-60}
 valid_rate "$refresh" || exit 64
 case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
+if [ "$profile" != alpine ]; then
+  # Run under the PRoot account or chroot's mapped app UID. Keep HOME
+  # stable when an image already supplied a user for UID 1000.
+  USER=$(id -un)
+  LOGNAME=$USER
+  # The bundled X server, stack adjustment and ICDs target Alpine musl.
+  # Keep glibc guests on their own X server and distribution Mesa.
+  gpu=off
+  vk_choice=none
+fi
 # Keep Qt, the panel and PulseAudio on the installed user's paths even
 # when the calling environment supplies its own XDG directories.
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
@@ -59,6 +87,10 @@ cube_exec() {
   # Only the four-frame startup probe uses a shorter timeout. Timed trials
   # can also have arguments when they select a swapchain present mode.
   if [ "${1:-}" = --c ]; then limit=8; else limit=10; fi
+  if [ "$profile" = ubuntu ]; then
+    # Ubuntu 24.04 ships Vulkan Tools 1.3.275 with a standalone XCB cube.
+    exec timeout -k 2 "$limit" vkcube --width "$side" --height "$side" --suppress_popups "$@"
+  fi
   exec timeout -k 2 "$limit" vkcube --wsi "$backend" --width "$side" --height "$side" --suppress_popups "$@"
 }
 # Isolate the probe to one backend. A Wayland probe can never open X.
@@ -165,7 +197,11 @@ fi
 # Use private local sockets only. Android supplies either a fixed render node
 # name or a software request, never guest-provided command line options.
 xserver=Xvnc
-if [ "$wayland" != on ] && [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
+vncctl=vncconfig
+if [ "$profile" != alpine ]; then
+  xserver=Xtigervnc
+  vncctl=tigervncconfig
+elif [ "$wayland" != on ] && [ -x /tmp/Xvnc ] && /tmp/Xvnc -help 2>&1 | grep -qi -- '-rendernode'; then
   xserver=/tmp/Xvnc
   echo "DRI3-capable Xvnc loaded"
 fi
@@ -307,7 +343,7 @@ elif command -v vkcube >/dev/null; then
     vk_device=
     # LLVM's shader compiler can exceed the musl default thread stack. This
     # data-only ELF requests 2 MiB stacks at startup for software sessions.
-    if [ -f /tmp/luminux-stack.so ]; then export LD_PRELOAD=/tmp/luminux-stack.so; fi
+    if [ "$profile" = alpine ] && [ -f /tmp/luminux-stack.so ]; then export LD_PRELOAD=/tmp/luminux-stack.so; fi
     # Restrict discovery to Lavapipe even if other ICDs were installed by the user.
     set -- /usr/share/vulkan/icd.d/lvp*.json
     if [ -f "$1" ] && probe_platform "$1" && echo "$vk_device" | grep -Eqi 'llvmpipe|lavapipe|type: .*cpu'; then
@@ -532,8 +568,8 @@ output_request() {
       fi
     elif [ "${option%-*}" = /tmp/test-scale ]; then
       if timeout -k 1 4 xrandr --dpi "$((96 * value / 100))"; then result=done; fi
-    elif timeout -k 1 2 vncconfig -set "FrameRate=$next_refresh" &&
-        [ "$(timeout -k 1 2 vncconfig -get FrameRate)" = "$next_refresh" ]; then
+    elif timeout -k 1 2 "$vncctl" -set "FrameRate=$next_refresh" &&
+        [ "$(timeout -k 1 2 "$vncctl" -get FrameRate)" = "$next_refresh" ]; then
       refresh=$next_refresh
       result=done
     fi
@@ -643,10 +679,35 @@ test_request() (
   done
 ) &
 mkdir -p /tmp/.ICE-unix
+cd "$HOME"
+if [ "$environment" = xfce ]; then
+  # Launch only user components. The distro's full login session expects
+  # a system bus, logind and host power controls unavailable in this guest.
+  export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 XDG_MENU_PREFIX=xfce-
+  export XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/tmp/luminux-share:/usr/local/share:/usr/share
+  export SHELL=/bin/sh GDK_BACKEND=x11 QT_X11_NO_MITSHM=1
+  mkdir -p Desktop /tmp/luminux-share/applications
+  cat > /tmp/luminux-share/applications/luminux-end.desktop <<'ENTRY'
+[Desktop Entry]
+Type=Application
+Name=End Luminux session
+Icon=system-log-out
+Categories=System;
+Exec=touch /tmp/end-session.request
+ENTRY
+  dbus-run-session -- /bin/sh -ec '
+    xfwm4 --compositor=off &
+    xfsettingsd --no-daemon &
+    xfdesktop &
+    sleep 1
+    xfce4-terminal --disable-server &
+    exec xfce4-panel
+  '
+  exit $?
+fi
 export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 export QT_X11_NO_MITSHM=1 QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=lxqt
 export SHELL=/bin/sh XDG_MENU_PREFIX=lxqt- XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share
-cd "$HOME"
 mkdir -p .config/lxqt .config/pcmanfm-qt/lxqt Desktop
 if [ ! -e .config/lxqt/lxqt.conf ]; then
   printf '%s\n' '[General]' 'icon_theme=breeze' 'theme=dark' 'style=Fusion' > .config/lxqt/lxqt.conf

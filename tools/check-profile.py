@@ -1,0 +1,169 @@
+"""Exercise one catalog desktop with both real ARM64 launchers in Actions."""
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from PIL import Image
+
+
+def capture(directory):
+    # Read the private socket as the app UID. Never loosen session permissions
+    # so the CI user can see a native chroot's socket or authorization file.
+    assert (directory / "graphics").is_file()
+    assert (directory / "display-ready").read_text().strip() == "81"
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(12)
+        sock.connect(str(directory / "screen"))
+
+        def read(size):
+            result = bytearray()
+            while len(result) < size:
+                chunk = sock.recv(size - len(result))
+                if not chunk:
+                    raise EOFError("RFB connection stopped")
+                result.extend(chunk)
+            return bytes(result)
+
+        version = read(12)
+        assert version == b"RFB 003.008\n", version
+        sock.sendall(version)
+        assert 1 in read(read(1)[0])
+        sock.sendall(b"\x01")
+        assert read(4) == bytes(4)
+        sock.sendall(b"\x01")
+        w, h = struct.unpack(">HH", read(4))
+        assert (w, h) == (1280, 720), (w, h)
+        read(16)
+        length = int.from_bytes(read(4), "big")
+        assert length <= 4096
+        read(length)
+        sock.sendall(bytes([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]))
+        sock.sendall(struct.pack(">BBHi", 2, 0, 1, 0))
+        sock.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+        assert read(2) == bytes(2)
+        image = Image.new("RGB", (w, h))
+        coverage = Image.new("1", (w, h))
+        for _ in range(int.from_bytes(read(2), "big")):
+            x, y, rw, rh, encoding = struct.unpack(">HHHHi", read(12))
+            assert encoding == 0 and 0 < rw <= w-x and 0 < rh <= h-y
+            image.paste(Image.frombytes("RGB", (rw, rh), read(rw*rh*4), "raw", "BGRX"), (x, y))
+            coverage.paste(1, (x, y, x+rw, y+rh))
+        image.save(sys.stdout.buffer, format="PNG")
+        assert coverage.getextrema()[0] != 0, "Incomplete RFB update"
+        assert image.getcolors(32) is None, "Blank or nearly empty desktop"
+
+
+def check_desktop(command, panel, directory, name, lease=None):
+    uid = 11001 if lease else os.getuid()
+    probe = ["pgrep", "-u", str(uid), "-x", panel]
+    proc = subprocess.Popen(command)
+    try:
+        for _ in range(100):
+            assert proc.poll() is None, f"{name} stopped during startup"
+            if subprocess.run(probe).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"{name} did not start {panel}")
+        time.sleep(5)
+        # Supply the reader on stdin. The isolated UID need not access the
+        # repository, and only the parent writes the evidence to the job.
+        reader = ["/usr/bin/python3", "-", "--capture", directory]
+        if lease:
+            reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
+        with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
+            subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=30)
+        assert proc.poll() is None
+        subprocess.run(probe, check=True)
+        print(f"Verified {name} panel and 1280x720 RFB frame", flush=True)
+    finally:
+        if lease:
+            lease.close()
+        else:
+            proc.send_signal(signal.SIGQUIT)
+        status = proc.wait(timeout=20)
+    if lease:
+        assert status == 0, status
+    assert subprocess.run(probe).returncode == 1, "Panel survived session stop"
+    assert subprocess.run(["pgrep", "-u", str(uid), "-x", "Xvnc|Xtigervnc"]).returncode == 1
+
+
+def check_profile(profile, environment):
+    assert profile in ("debian", "ubuntu", "alpine")
+    panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel"}[environment]
+    name = f"{profile}-{environment}"
+    prefix = f"profile={profile}\nenvironment={environment}\n"
+    provision = prefix + Path("tools/provision.sh").read_text()
+    desktop = prefix + "geometry=1280x720\naudio=off\n" + Path("tools/desktop.sh").read_text()
+    guest = Path("/tmp/guest")
+    home = guest / "home/luminux"
+    home.mkdir(parents=True, exist_ok=True)
+    marker = home / f"saved-{uuid.uuid4()}"
+    marker.write_text(name)
+    proot = ["proot/src/proot", "--kill-on-exit", "-r", guest, "-w", "/"]
+    for mount in ("proc", "dev/null", "dev/random", "dev/urandom", "dev/zero", "dev/ptmx", "dev/pts"):
+        proot.extend(["-b", "/" + mount])
+    shell = ["/usr/bin/env", "-i", "HOME=/home/luminux", "SHELL=/bin/sh",
+             "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8",
+             "TERM=xterm-256color", "/bin/sh"]
+    with tempfile.TemporaryDirectory() as stage:
+        subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
+                       check=True, timeout=1200)
+    original = (guest / "etc/passwd").read_bytes()
+    with tempfile.TemporaryDirectory() as stage:
+        session = Path(stage)
+        (session / "shm").mkdir()
+        (session / "desktop.sh").write_text(desktop)
+        command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
+                   *shell, "/tmp/desktop.sh"]
+        check_desktop(command, panel, session, name + "-proot")
+
+    # Keep the PRoot installation intact. Only the disposable clone and
+    # private session directory receive Android ownership for native launch.
+    base = Path("/data/user/0/app.luminux.android")
+    owner = f"{os.getuid()}:{os.getgid()}"
+    subprocess.run(["sudo", "mkdir", "-p", base.parent], check=True)
+    subprocess.run(["sudo", "mkdir", base], check=True)
+    subprocess.run(["sudo", "chown", owner, base], check=True)
+    root = base / "no_backup/systems" / f"linux-{uuid.uuid4()}" / "rootfs"
+    root.parent.mkdir(parents=True)
+    token = str(uuid.uuid4())
+    session = base / "files" / f"display-{token}"
+    session.mkdir(parents=True, mode=0o700)
+    helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
+    try:
+        subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
+        (session / "desktop.sh").write_text(desktop)
+        accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
+        accounts.append(b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh")
+        (session / "passwd").write_bytes(b"\n".join(accounts) + b"\n")
+        with (session / "lease").open("wb") as lease:
+            fcntl.lockf(lease, fcntl.LOCK_EX, 1)
+            subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
+            check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot", lease)
+    finally:
+        subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
+    for folder in ("tmp", "proc", "dev"):
+        assert not os.path.ismount(root / folder)
+    for tree in (guest, root):
+        assert (tree / "etc/passwd").read_bytes() == original
+        assert (tree / marker.relative_to(guest)).read_text() == name
+    shutil.rmtree(root.parent)
+    shutil.rmtree(session)
+    print(f"Verified {name} session cleanup, account isolation and saved files", flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--capture":
+        capture(Path(sys.argv[2]))
+    else:
+        check_profile(*sys.argv[1:])

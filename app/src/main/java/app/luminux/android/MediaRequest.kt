@@ -100,8 +100,8 @@ internal class MediaRequests(private val dir:File) {
 }
 
 internal fun MediaResult.problem(tool:String):String?=when(this) {
-    MediaResult.UNWRITABLE -> "Could not send the test. Check free storage and restart LXQt."
-    MediaResult.NO_REPLY -> "Linux did not acknowledge the test. Restart LXQt and retry."
+    MediaResult.UNWRITABLE -> "Could not send the test. Check free storage and restart the desktop."
+    MediaResult.NO_REPLY -> "Linux did not acknowledge the test. Restart the desktop and retry."
     MediaResult.TIMEOUT -> "$tool timed out. Check the session log."
     MediaResult.FAILED -> "$tool failed in Linux. Check the session log."
     MediaResult.COMPLETE -> null

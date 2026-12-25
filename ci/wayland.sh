@@ -25,7 +25,66 @@ cat > /tmp/check-copy.c <<'C'
 #define main bridge_main
 #include "/out/sources/wayland.c"
 #undef main
+// Deterministic interruptions without depending on runner scheduling.
+static uint64_t clock_us;
+static int interrupts,flush_error,poll_error;
+static short wake;
+int __wrap_clock_gettime(clockid_t id,struct timespec *t) {
+    CHECK(id==CLOCK_MONOTONIC);
+    t->tv_sec=clock_us/1000000;
+    t->tv_nsec=(clock_us%1000000)*1000;
+    return 0;
+}
+int __wrap_wl_display_flush(struct wl_display *d) {
+    errno=flush_error;
+    return flush_error ? -1 : 0;
+}
+int __wrap_poll(struct pollfd *fds,nfds_t count,int timeout) {
+    if (count==1) {
+        CHECK(clock_us<250000);
+        CHECK(timeout==(int)((250000-clock_us+999)/1000));
+    } else {
+        CHECK(count==2 && timeout==-1);
+        CHECK(fds[0].events==(POLLIN|(flush_error==EAGAIN ? POLLOUT : 0)));
+    }
+    if (interrupts>0) {
+        interrupts--;
+        clock_us+=90050;
+        errno=EINTR;
+        return -1;
+    }
+    if (poll_error) { errno=poll_error; return -1; }
+    fds[0].revents=wake;
+    return wake!=0;
+}
+static void check_waits(void) {
+    interrupts=2;
+    wake=POLLIN;
+    CHECK(wait_writer(5) && !interrupts);
+    clock_us=0;
+    interrupts=3;
+    CHECK(!wait_writer(5) && !interrupts);
+    clock_us=0;
+    wake=POLLIN|POLLERR;
+    CHECK(!wait_writer(5));
+    wake=0;
+    CHECK(!wait_writer(5));
+    struct pollfd fds[2]={{5,POLLIN,0},{6,POLLIN,0}};
+    interrupts=1;
+    flush_error=EAGAIN;
+    wake=POLLOUT;
+    CHECK(wait_events(NULL,fds) && !interrupts);
+    flush_error=0;
+    wake=POLLIN;
+    CHECK(wait_events(NULL,fds));
+    wake=POLLHUP;
+    CHECK(!wait_events(NULL,fds));
+    poll_error=EBADF;
+    CHECK(!wait_events(NULL,fds));
+    puts("Verified interrupted DMA-BUF waits, deadline and Wayland socket backpressure");
+}
 int main(void) {
+    check_waits();
     const unsigned sizes[]={720,900,1080};
     for (unsigned i=0;i<3;i++) {
         height=sizes[i];
@@ -60,7 +119,8 @@ int main(void) {
     puts("Verified padded linear tile history, unavailable sync and capture timestamps");
 }
 C
-cc -O2 -Wall -Werror -I. /tmp/check-copy.c ./*.c -lwayland-client -lxkbcommon -lgbm -o /tmp/check-copy
+cc -O2 -Wall -Werror -I. /tmp/check-copy.c ./*.c -lwayland-client -lxkbcommon -lgbm \
+    -Wl,--wrap=poll,--wrap=clock_gettime,--wrap=wl_display_flush -o /tmp/check-copy
 /tmp/check-copy
 cd /out/guest
 strip luminux-wl

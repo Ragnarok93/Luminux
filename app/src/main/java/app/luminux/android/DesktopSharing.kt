@@ -81,7 +81,7 @@ private class Exchange(private val dir:File) {
             withTimeoutOrNull(if(action=="import" || action=="export") 60000L else 9000L) {
                 while(!exists("done")) {
                     when {
-                        exists("missing") -> throw TransferError("Run Install LXQt again to add clipboard tools.")
+                        exists("missing") -> throw TransferError("Rerun desktop setup to add clipboard tools.")
                         exists("empty") -> throw TransferError("The Linux clipboard has no text.")
                         exists("exists") -> throw TransferError("This file already exists in ~/Android. Rename it before retrying.")
                         exists("failed") -> throw TransferError("Linux could not complete the transfer. Check storage and permissions.")

@@ -274,6 +274,33 @@ class DesignReviewTest {
         ui.onNodeWithText("Native chroot").assertIsNotSelected()
     }
 
+    @Test fun debianXfceUsesTheGuestServerAndKeepsAndroidDriverSelection() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-333333"),"Debian",Mode.CHROOT,0,images[1].sha)
+        ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
+        ui.onNodeWithText("Xfce").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Install Xfce").performScrollTo().assertExists()
+        ui.onNodeWithText("Start Xfce").performScrollTo().assertIsDisplayed()
+        screen("15-debian-xfce")
+        ui.onNodeWithText("Start Xfce").performClick()
+        ui.onNodeWithText("Native chroot").assertIsSelected()
+        ui.onNodeWithText("PRoot compatibility mode").assertExists()
+        ui.onNodeWithText("X11").assertIsSelected()
+        ui.onNodeWithText("Wayland").assertDoesNotExist()
+        ui.onNodeWithText("Try GPU acceleration").assertDoesNotExist()
+        ui.onNodeWithText("Linux apps use software",substring=true).performScrollTo().assertIsDisplayed()
+        screen("16-xfce-options")
+    }
+
+    @Test fun importedDesktopRequiresAProfile() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-444444"),"Local",Mode.PROOT,0,"local")
+        ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
+        ui.onNodeWithText("Install LXQt").assertDoesNotExist()
+        ui.onNodeWithText("Ubuntu 24.04").performScrollTo().performClick()
+        ui.onNodeWithText("Install LXQt").performScrollTo().performClick()
+        ui.onNodeWithText("Only continue",substring=true).assertExists()
+        ui.onNodeWithText("Continue").assertIsEnabled()
+    }
+
     @Test fun rootlessDesktopOffersNoRootActions() {
         val alpine=Installed(File(ui.activity.filesDir,"linux-222222"),"Alpine Linux",Mode.PROOT,0,images.first().sha)
         ui.runOnIdle {

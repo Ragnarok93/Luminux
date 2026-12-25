@@ -208,7 +208,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal val phoneDelivery=PresentationStats()
     internal val monitorDelivery=PresentationStats()
     internal val frameWakeups by lazy {
-        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        val main=androidx.core.os.HandlerCompat.createAsync(android.os.Looper.getMainLooper())
         FrameWakeups { main.post(it) }
     }
     @Volatile private var demoMetrics:DemoMetrics?=null

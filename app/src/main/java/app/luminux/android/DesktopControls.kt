@@ -100,7 +100,7 @@ internal class DesktopControls(private val dir:File,private val scope:CoroutineS
     }
     val detail=when {
         controls.applying -> "Updating display…"
-        controls.failed -> "Display change unconfirmed. Retry or run Install LXQt to update the desktop tools."
+        controls.failed -> "Display change unconfirmed. Retry or rerun desktop setup to update the desktop tools."
         link.wayland -> "${scaledWorkspace(link.size,controls.scale)} logical pixels on both screens. Capture at ${link.size.geometry}."
         else -> "${96*controls.scale/100} DPI on both screens. Some X11 apps read DPI only at launch."
     }

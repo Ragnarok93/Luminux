@@ -129,7 +129,7 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
                     console.exit!=null -> "Exit ${console.exit}"
                     else -> "Resume"
                 }
-                Item(console.item.name,console.task.title+" · "+status,
+                Item(console.item.name,console.title+" · "+status,
                     Icons.Rounded.Terminal,modifier=Modifier.clickable(enabled=!console.ending) { Sessions.visible=console }) {
                     if(console.exit!=null) Forward()
                     else if(!console.ending) IconButton({console.confirmEnd=true}) {
@@ -138,7 +138,7 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
                 }
             }
         }
-        Note(if(first==null) "Install Alpine Linux for the experimental LXQt desktop." else "Select a system to open a terminal or manage packages.")
+        Note(if(first==null) "Install a system, then choose LXQt or Xfce." else "Select a system to manage its desktop, terminal or packages.")
     })
 }
 
@@ -148,7 +148,7 @@ fun Catalog(wide:Boolean, open:(Int)->Unit, pick:()->Unit) {
         Section("ARM64 base systems") {
             images.forEachIndexed { index,spec ->
                 val d=distros.first { it.name==spec.name }
-                Item(d.name,spec.release+"  ·  "+formatSize(spec.bytes),d.icon,d.color,Modifier.clickable { open(index) }) { Forward() }
+                Item(d.name,spec.release+"  ·  "+formatSize(spec.bytes)+"  ·  LXQt / Xfce",d.icon,d.color,Modifier.clickable { open(index) }) { Forward() }
             }
         }
         Section("Bring your own") {
@@ -197,7 +197,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             Triple("PRoot","No root required",Icons.Rounded.Shield),
             Triple("chroot","Requires root access",Icons.Rounded.Key)
         ),mode,chooseMode)
-        DriverPicker(driver,known==images.first()){driver=it}
+        DriverPicker(driver,known!=null,known?.profile?.musl==true){driver=it}
         if (known==null) {
             OutlinedTextField(value=sha,onValueChange={sha=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
                 label={ Text("SHA-256 (optional)") },isError=!valid)

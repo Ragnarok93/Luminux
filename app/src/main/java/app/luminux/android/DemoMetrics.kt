@@ -19,7 +19,7 @@ internal class DemoMetrics(
     private var finished=false
     private var frames=0
     private var previous=start
-    private var maxGapNs=0L
+    private var firstDelayNs=0L
     private var setupTotal=0L
     private var captureTotal=0L
     private var transferTotal=0L
@@ -46,7 +46,7 @@ internal class DemoMetrics(
                              path:WaylandCapturePath?=null,commitToReadyUs:Int=-1) {
         if(finished || now<previous) return
         if(size!=current || hz!=target) modeChanged=true
-        maxGapNs=maxOf(maxGapNs,now-previous)
+        if(frames==0) firstDelayNs=now-start
         if(frames>0) intervals[gaps++%intervals.size]=now-previous
         previous=now
         // The first frame may have waited for damage long before Linux
@@ -77,12 +77,14 @@ internal class DemoMetrics(
         val end=maxOf(previous,now)
         val duration=end-start
         if(duration<=0) return "No timed sample"
-        val longest=maxOf(maxGapNs,end-previous)
         return buildString {
-            append(String.format(Locale.ROOT,"%d updates in %.2f s · %.1f FPS · %.1f ms longest gap",
-                frames,duration/1e9,frames*1e9/duration,longest/1e6))
+            append(String.format(Locale.ROOT,"%d updates in %.2f s · %.1f FPS",
+                frames,duration/1e9,frames*1e9/duration))
             if(modeChanged) append(" · Mode changed")
             else append(" · ${size.geometry} at $target FPS target")
+            if(frames>0) append(String.format(Locale.ROOT,
+                "\nTest boundaries · %.2f ms to first update · %.2f ms after last update",
+                firstDelayNs/1e6,(end-previous)/1e6))
             if(gaps>0) {
                 val n=minOf(gaps,intervals.size)
                 val sorted=intervals.copyOf(n).apply { sort() }
@@ -119,7 +121,7 @@ internal class DemoMetrics(
                 val completed=last.completed-first.completed
                 val skipped=last.skipped-first.skipped
                 if(completed>0 || skipped>0) {
-                    append(String.format(Locale.ROOT,"\n%s · %d completed · %.1f/s · %d skipped",
+                    append(String.format(Locale.ROOT,"\n%s · %d completed · %.1f/s · %d superseded before submit",
                         label,completed,completed*1e9/duration,skipped))
                     val buffers=last.buffers-first.buffers
                     if(buffers>0) append(String.format(Locale.ROOT," · %.2f ms ready to send",

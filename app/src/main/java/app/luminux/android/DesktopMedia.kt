@@ -47,7 +47,7 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
         reason=="zink-failed" -> "Software fallback · Zink could not confirm acceleration"
         zink -> "Zink hardware rendering unverified"
         hardware -> "Direct rendering confirmed by guest GLX"
-        name.isEmpty() -> "OpenGL unverified. Run Install LXQt again to update the guest tools."
+        name.isEmpty() -> "OpenGL unverified. Rerun desktop setup to update the guest tools."
         !requested -> "Software rendering selected"
         reason=="no-node" -> "Software fallback · No accessible DRM render node"
         reason=="no-dri3" -> "Software fallback · This X server lacks DRI3"
@@ -111,7 +111,7 @@ internal fun vulkanReport(raw:String,requested:Boolean):GraphicsReport {
     val detail=when {
         hardware && result=="adreno" -> "Turnip · KGSL · $backend presentation verified"
         hardware -> "RADV Xclipse · $backend presentation verified"
-        result=="missing" || result==null -> "Run Install LXQt to add Vulkan tools and drivers."
+        result=="missing" || result==null -> "Run desktop setup to add Vulkan tools and drivers."
         result=="software-disabled" && cpu -> "Lavapipe · Software rendering selected"
         result=="software-no-node" && cpu -> "Lavapipe · No compatible GPU device available"
         result=="software-driver" && cpu -> "Lavapipe · The hardware driver could not present frames"
@@ -386,7 +386,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 withTimeout(15000) {
                     while(isActive) {
                         if(File(dir,"audio-disabled").exists()) {
-                            audioState="PulseAudio missing. Run Install LXQt to update the desktop."
+                            audioState="PulseAudio missing. Run desktop setup to update the desktop."
                             return@withTimeout
                         }
                         if(file.exists()) {
@@ -404,9 +404,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 ready=true
                 stream(socket.inputStream)
             } catch(_:TimeoutCancellationException) {
-                audioState="PulseAudio did not start. Check Log or run Install LXQt."
+                audioState="PulseAudio did not start. Check Log or rerun desktop setup."
             } catch(e:Exception) {
-                if(isActive) audioState="Audio unavailable (${e.javaClass.simpleName}). Restart LXQt."
+                if(isActive) audioState="Audio unavailable (${e.javaClass.simpleName}). Restart the desktop."
             } finally {
                 ready=false
                 runCatching { pcm?.close() }

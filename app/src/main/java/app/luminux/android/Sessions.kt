@@ -93,6 +93,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         cmd.env.toTypedArray(),4000,this)
     var exit by mutableStateOf<Int?>(null)
     var terminal:TerminalView?=null
+    val title=task.label(cmd.environment)
     val mode=cmd.mode
     val driver=savedDriver(app,item)
     internal val media=cmd.screen?.let { DesktopMedia(app,it,cmd.audio,cmd.gpu,cmd.gpuPath) }

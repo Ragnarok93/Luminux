@@ -17,7 +17,7 @@ class DockingTest {
         val app=RuntimeEnvironment.getApplication()
         val prefs=app.getSharedPreferences("dock-test",Context.MODE_PRIVATE)
         val id="linux-dock"
-        val guest=Installed(File(app.filesDir,id),"Linux",Mode.CHROOT,0,"")
+        val guest=Installed(File(app.filesDir,id),"Linux",Mode.CHROOT,0,images.first().sha)
         assertNull(dockOptions(guest,prefs,120))
         prefs.edit().putString(DOCK_SYSTEM,id).putString("resolution-"+id,Resolution.FULL_HD.name)
             .putBoolean("wayland-"+id,true).putBoolean("gpu-"+id,true).apply()
@@ -32,6 +32,29 @@ class DockingTest {
         prefs.edit().putString(DOCK_MODE,Mode.CHROOT.name).apply()
         assertNull(dockOptions(guest.copy(mode=Mode.PROOT),prefs,120))
         assertEquals(Mode.CHROOT,dockOptions(guest,prefs,120)?.mode)
+    }
+
+    @Test fun desktopCompatibilityFollowsTheChosenImageAndSession() {
+        val app=RuntimeEnvironment.getApplication()
+        val prefs=app.getSharedPreferences("dock-profile-test",Context.MODE_PRIVATE)
+        val id="linux-profile"
+        val guest=Installed(File(app.filesDir,id),"Ubuntu",Mode.PROOT,0,images[2].sha)
+        prefs.edit().putString(DOCK_SYSTEM,id).putString(DOCK_MODE,Mode.PROOT.name)
+            .putString("resolution-$id",Resolution.HD.name).putBoolean("wayland-$id",true)
+            .putBoolean("gpu-$id",true).putString("dock-environment-$id","XFCE")
+            .putString("dock-profile-$id","UBUNTU").apply()
+        val plan=checkNotNull(dockOptions(guest,prefs,90))
+        assertEquals(DesktopEnvironment.XFCE,plan.environment)
+        assertFalse(plan.gpu || plan.wayland || plan.vulkanCompositor)
+        assertNull(dockOptions(guest.copy(digest=images[1].sha),prefs,90))
+        val custom=guest.copy(digest="imported")
+        assertNull(dockOptions(custom,prefs,90))
+        prefs.edit().putString("profile-$id","UBUNTU").apply()
+        assertEquals(DesktopProfile.UBUNTU,dockOptions(custom,prefs,90)?.importProfile)
+        assertNull(custom.desktopProfile(DesktopProfile.ALPINE))
+        assertEquals(DesktopProfile.UBUNTU,guest.desktopProfile(DesktopProfile.ALPINE))
+        assertEquals("profile=ubuntu\nenvironment=xfce\n",DesktopProfile.UBUNTU.scriptHeader(plan.environment))
+        assertFalse(DesktopProfile.ALPINE.waylandAvailable(DesktopEnvironment.XFCE))
     }
 
     @Test fun outputLossImmediatelyRestoresThePhoneWithoutLosingThePreference() {

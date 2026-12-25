@@ -167,7 +167,9 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         private var mapped:ByteBuffer?=null
         private val timeout=Runnable { fail("Graphics driver timed out") }
         private val frameReady:()->Unit={ drawLatest() }
-        private val responses=Messenger(Handler(Looper.getMainLooper()) { m ->
+        // Let completed buffer releases cross UI traversal barriers. This
+        // still runs on the main looper and preserves one in-flight lease.
+        private val responses=Messenger(androidx.core.os.HandlerCompat.createAsync(Looper.getMainLooper()) { m ->
             if(m.what==BUFFER || m.what==ERROR) {
                 // CLOSE is queued behind this frame. A stopped view still
                 // releases its outstanding reference when the worker replies.
