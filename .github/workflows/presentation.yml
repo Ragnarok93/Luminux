@@ -1,0 +1,20 @@
+name: Vulkan presentation recovery
+on:
+  workflow_dispatch:
+  push:
+    paths: ['ci/graphics/display.cpp','ci/present-probe/**','.github/workflows/presentation.yml']
+permissions:
+  contents: read
+jobs:
+  presentation:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check swapchain lifetimes, frame replay and failure cleanup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libvulkan-dev default-jdk-headless
+          bash ci/present-probe/run.sh
