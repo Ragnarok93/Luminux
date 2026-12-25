@@ -31,9 +31,19 @@ internal class DemoMetrics(
     private val rearm=IntArray(intervals.size)
     private var gaps=0
     private var timed=0
+    // A fallback can occur mid-test. Never combine different capture paths,
+    // or average an unavailable commit timestamp as zero.
+    private class CaptureSamples {
+        var frames=0
+        var valid=0
+        var requestToCommit=0L
+        var commitToReady=0L
+    }
+    private val captures=Array(WaylandCapturePath.entries.size) { CaptureSamples() }
 
     @Synchronized fun record(now:Long,current:DesktopSize,hz:Int,transferNs:Long,
-                             setupUs:Int,captureUs:Int,wayland:Boolean,rearmUs:Int=0) {
+                             setupUs:Int,captureUs:Int,wayland:Boolean,rearmUs:Int=0,
+                             path:WaylandCapturePath?=null,commitToReadyUs:Int=-1) {
         if(finished || now<previous) return
         if(size!=current || hz!=target) modeChanged=true
         maxGapNs=maxOf(maxGapNs,now-previous)
@@ -49,6 +59,15 @@ internal class DemoMetrics(
             rearm[timed%rearm.size]=rearmUs
             transferTotal+=transferNs
             timed++
+            if(path!=null) {
+                val samples=captures[path.ordinal]
+                samples.frames++
+                if(commitToReadyUs in 0..captureUs) {
+                    samples.requestToCommit+=captureUs-commitToReadyUs
+                    samples.commitToReady+=commitToReadyUs
+                    samples.valid++
+                }
+            }
         }
         frames++
     }
@@ -84,6 +103,17 @@ internal class DemoMetrics(
                 append(String.format(Locale.ROOT,
                     "\nWayland capture · %.2f ms ready to next request avg · %.2f ms p95 · %.2f ms frame wait p95",
                     rearmTotal/1e3/timed,p95(rearm),p95(waits)))
+                for(path in WaylandCapturePath.entries) {
+                    val samples=captures[path.ordinal]
+                    if(samples.frames==0) continue
+                    append("\nCapture path · ${path.label} · ${samples.valid}/${samples.frames} timed")
+                    if(samples.valid==0) continue
+                    append(String.format(Locale.ROOT,
+                        "\nFrame wait averages · %.2f ms request to commit · %.2f ms commit to ready",
+                        samples.requestToCommit/1e3/samples.valid,samples.commitToReady/1e3/samples.valid))
+                    append(if(path==WaylandCapturePath.EXT_DMABUF)
+                        " (includes delivery, sync and guest tile copy)" else " (includes delivery and readback)")
+                }
             }
             fun replies(label:String,first:PresentationStats.Counts,last:PresentationStats.Counts) {
                 val completed=last.completed-first.completed

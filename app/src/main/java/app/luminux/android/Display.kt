@@ -167,7 +167,9 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal var rateError by mutableStateOf(false)
         private set
     internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit,phoneHz,monitorHz)
-    internal val transport get()=if(wayland) "Wayland · labwc · Shared memory · Pipelined" else "X11 · Xvnc"
+    private var capturePath by mutableStateOf<WaylandCapturePath?>(null)
+    internal val transport get()=if(wayland)
+        "Wayland · labwc · ${capturePath?.label ?: "Waiting for capture"} · Pipelined" else "X11 · Xvnc"
     internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
         if(wayland && (driver==CANVAS || includeSelection)) when(driver) {
@@ -286,6 +288,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     var setupUs=0
                     var captureUs=0
                     var rearmUs=0
+                    var commitToReadyUs=-1
                     var directFrame=false
                     var copied=size.width*size.height
                     if(android.os.Build.VERSION.SDK_INT>=30 && reader is WaylandFrames) {
@@ -293,6 +296,8 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         setupUs=reader.setupUs
                         captureUs=reader.captureUs
                         rearmUs=reader.rearmUs
+                        commitToReadyUs=reader.commitToReadyUs
+                        if(capturePath!=reader.path) capturePath=reader.path
                         if(reader.size!=size) {
                             val old=presenter
                             presenter=null
@@ -354,7 +359,8 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     val now=System.nanoTime()
                     val transferNs=if(wayland) now-startNs else 0L
                     if(wayland) transfer.record(transferNs,copied)
-                    if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,captureUs,wayland,rearmUs)
+                    if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,
+                        captureUs,wayland,rearmUs,capturePath,commitToReadyUs)
                     // The compositor can already fill the other slot. Pace
                     // releases so the server cannot outrun the selected cap.
                     val wait=clock.waitMillis(now,targetRate)

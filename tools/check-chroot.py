@@ -123,15 +123,18 @@ if shared:
     shim=wl/"bin"/"vkcube"
     shim.write_text("""#!/bin/sh
 set -eu
+test -z "${MESA_VK_WSI_PRESENT_MODE:-}" || exit 45
 if [ -e /tmp/test-vulkan-fifo-6.busy ]; then
-    test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = fifo || exit 43
+    test "$2" = wayland && test "$8" = --present_mode && test "$9" = 2 || exit 43
 elif [ -e /tmp/test-vulkan-mailbox-7.busy ]; then
-    test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = mailbox || exit 44
+    test "$2" = wayland && test "$8" = --present_mode && test "$9" = 1 || exit 44
 elif [ -e /tmp/test-vulkan-mailbox-copy-8.busy ]; then
-    test "$2" = wayland && test "${MESA_VK_WSI_PRESENT_MODE:-}" = mailbox || exit 46
+    test "$2" = wayland && test "$8" = --present_mode && test "$9" = 1 || exit 46
     test "${MESA_VK_WSI_DEBUG:-}" = sw,noshm || exit 47
 else
-    test -z "${MESA_VK_WSI_PRESENT_MODE:-}" || exit 45
+    test "${8:-}" != --present_mode || exit 49
+fi
+if [ ! -e /tmp/test-vulkan-mailbox-copy-8.busy ]; then
     test "${MESA_VK_WSI_DEBUG:-}" != sw,noshm || exit 48
 fi
 if [ "$2" = wayland ]; then

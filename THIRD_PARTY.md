@@ -33,13 +33,14 @@ build inputs. Preserve this artifact with any APK that is redistributed.
 ## Android Vulkan presentation
 
 [The graphics build](ci/graphics.sh) checks out
-[DroidDeck 7073a22276](https://github.com/Droid-Deck/DroidDeck/tree/7073a22276f0286d1596ad474918c82e424405c1/app/src/main/cpp)
+[DroidDeck cc7a51d978](https://github.com/Droid-Deck/DroidDeck/tree/cc7a51d9788b640994cb42225d4af02f3749cba1/app/src/main/cpp)
 by full commit ID. Luminux compiles the Wayland compositor's
 `waylandcomp/src/vk_loader.c` and header under DroidDeck's GPL-3.0 terms,
 together with its vendored AdrenoTools and linker library (BSD-2-Clause,
 Billy Laws, see individual notices). [Adaptations](ci/graphics/adapt.py)
-disable context priority changes, omit the unused BC module, adjust temporary
+omit the unused BC module, adjust temporary
 storage and distinguish a successful custom library load from fallback.
+The pinned loader no longer requests a context priority override.
 The Kotlin ZIP importer adapts DroidDeck's `TurnipDriver.java` staging,
 metadata and ARM64 checks with content-addressed storage and Xclipse support.
 The Vulkan swapchain, Android service and frame exchange are Luminux code.
@@ -122,7 +123,16 @@ sources, test and CMake recipe in the matching native source artifact.
 Architecture references include
 [DroidDeck's Android compositor](https://github.com/Droid-Deck/DroidDeck/blob/6673d5530ae9455d793975be0f06b33b9a633944/app/src/main/cpp/waylandcomp/CMakeLists.txt)
 and [GameNative's X server](https://github.com/utkarshdalal/GameNative/blob/dd22b79394f98fbf8a17b0f04b3985949c085d1f/app/src/main/java/com/winlator/xserver/XServer.java).
-The shared-memory path uses neither project's scanout implementation.
+For the capture and pacing update, we also checked
+[DroidDeck's buffer handling](https://github.com/Droid-Deck/DroidDeck/blob/cc7a51d9788b640994cb42225d4af02f3749cba1/app/src/main/cpp/waylandcomp/src/compositor.c),
+[GameNative](https://github.com/utkarshdalal/GameNative/tree/99fc2241066c3a7c1b15cb036ff276aaa01da702)
+and [GameNative DRM](https://github.com/GameNative/gamenative-drm/tree/99d7ec0093e15d21538b92fe5424be100384b773)
+for reusable buffer lifetimes, format checks and client presentation policy.
+Luminux implements its own capture and scanout. The bridge links Mesa's
+libgbm and generates protocol bindings from Alpine's wayland-protocols
+package (ext-image-copy-capture, ext-image-capture-source,
+ext-foreign-toplevel-list and linux-dmabuf). Keep their MIT-style notices
+in Wayland-protocols.txt and their XML and package list in the source artifact.
 
 ## On-demand images
 

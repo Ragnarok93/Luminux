@@ -174,6 +174,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     @Volatile private var cubeMetrics:String?=null
     var cubeComparison by mutableStateOf<String?>(null)
         private set
+    var activeCubeMode by mutableStateOf<CubeMode?>(null)
+        private set
     @Volatile private var playback:PlaybackCheck?=null
     @Volatile private var pcm:LocalSocket?=null
     var cubeReady by mutableStateOf(false)
@@ -238,7 +240,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         activeDemo=action
         if(gears) gearsMetrics=null else {
             cubeMetrics=null
-            cubeComparison=null
+            // A single cube run must not erase the separate pacing report.
+            if(compare) cubeComparison=null
         }
         status("Starting $api test…")
         scope.launch {
@@ -279,6 +282,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     val rows=mutableListOf<String>()
                     for(mode in CubeMode.entries) {
                         demoRunning=false
+                        activeCubeMode=mode
                         status("Starting native Wayland cube · ${mode.label} requested…")
                         val outcome=attempt(mode=mode)
                         val backend=requests.cubeAttempts?.describe(true).orEmpty()
@@ -313,6 +317,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 }
             } finally {
                 demoRunning=false
+                activeCubeMode=null
                 activeDemo=null
                 demoReady=true
             }

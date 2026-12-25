@@ -56,7 +56,9 @@ cube_exec() {
       export MESA_VK_WSI_DEBUG=sw
     fi
   fi
-  if [ "$#" -gt 0 ]; then limit=8; else limit=10; fi
+  # Only the four-frame startup probe uses a shorter timeout. Timed trials
+  # can also have arguments when they select a swapchain present mode.
+  if [ "${1:-}" = --c ]; then limit=8; else limit=10; fi
   exec timeout -k 2 "$limit" vkcube --wsi "$backend" --width "$side" --height "$side" --suppress_popups "$@"
 }
 # Isolate the probe to one backend. A Wayland probe can never open X.
@@ -228,7 +230,10 @@ if [ "$wayland" = on ]; then
     : > /tmp/wl-accepted
     unset LD_LIBRARY_PATH
   fi
-  /tmp/luminux-wl "$geometry" &
+  (
+    if [ "$composition" = vulkan ]; then export LD_LIBRARY_PATH=/tmp/compositor; fi
+    exec /tmp/luminux-wl "$geometry"
+  ) &
   server=$!
   for tick in $(seq 1 60); do
     if [ -S /tmp/screen ]; then break; fi
@@ -382,7 +387,7 @@ fi
 # Keep the failed attempt's exit status separate from the final result.
 # Never switch drivers or restart the session to recover a failed demo.
 cube_attempt() {
-  cube_exec "$1" &
+  cube_exec "$@" &
   demo=$!
   sleep .6
   launched=no
@@ -551,17 +556,21 @@ test_request() (
         mv "$base.busy" "$base.failed"
         exit 0
       fi
+      # vkcube checks the surface modes before it creates the swapchain.
+      # Scope the selection to this child and let unsupported modes fail.
+      unset MESA_VK_WSI_PRESENT_MODE
       case "${base%-*}" in
-        /tmp/test-vulkan-fifo) export MESA_VK_WSI_PRESENT_MODE=fifo ;;
-        /tmp/test-vulkan-mailbox) export MESA_VK_WSI_PRESENT_MODE=mailbox ;;
+        /tmp/test-vulkan-fifo) present_mode=2 ;;    # VK_PRESENT_MODE_FIFO_KHR
+        /tmp/test-vulkan-mailbox) present_mode=1 ;; # VK_PRESENT_MODE_MAILBOX_KHR
         /tmp/test-vulkan-mailbox-copy)
           # Keep the native client, window size, ICD and compositor fixed.
           # Request the CPU-visible client images used with Pixman.
-          export MESA_VK_WSI_PRESENT_MODE=mailbox MESA_VK_WSI_DEBUG=sw,noshm
+          present_mode=1
+          export MESA_VK_WSI_DEBUG=sw,noshm
           ;;
       esac
       state=busy
-      if cube_attempt wayland; then
+      if cube_attempt wayland --present_mode "$present_mode"; then
         mv "$base.$state" "$base.done"
       else
         mv "$base.$state" "$base.failed"

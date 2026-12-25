@@ -41,7 +41,17 @@ internal fun readSharedFrame(tag:Int,source:IntBuffer,pixels:IntArray,width:Int)
     }
 }
 
-// Type 9 carries a fixed header followed by the usual damage rows. Keep
+// Wire order for request 12. Even with a DMA-BUF capture destination,
+// Android reads a sealed shared-memory slot, never an untrusted GPU handle.
+internal enum class WaylandCapturePath(val label:String) {
+    WLR_SHM("wlr screencopy · Shared memory"),
+    EXT_SHM("ext image copy · Shared memory"),
+    EXT_DMABUF("ext image copy · DMA-BUF to shared memory · Damage tiles"),
+    WLR_FALLBACK("wlr screencopy · Shared memory after ext failure"),
+    EXT_FALLBACK("ext image copy · Shared memory after DMA-BUF failure")
+}
+
+// Type 12 carries a fixed header followed by the usual damage rows. Keep
 // both offsets local. The slot byte only confirms the expected sequence.
 internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer) {
     companion object {
@@ -50,7 +60,7 @@ internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer
         private val sizes=Resolution.entries.map { it.standard }
     }
     init { require(storage.capacity()==BYTES) }
-    private val header=ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN)
+    private val header=ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
     var size=initial
         private set
     private var slot=1
@@ -69,6 +79,9 @@ internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer
     val setupUs get()=header.getInt(3)
     val captureUs get()=header.getInt(7)
     val rearmUs get()=header.getInt(11)
+    var path=WaylandCapturePath.WLR_SHM
+        private set
+    val commitToReadyUs get()=header.getInt(16)
     private var reading=false
     fun releaseCode():Int {
         check(reading)
@@ -82,10 +95,15 @@ internal class WaylandCapture(initial:DesktopSize,private val storage:ByteBuffer
         input.readFully(header.array())
         require(tag in 64..67 && header.get(2).toInt()==(slot xor 1))
         require(setupUs>=0 && captureUs>=0 && rearmUs>=0)
+        require(commitToReadyUs in -1..captureUs)
+        val nextPath=requireNotNull(WaylandCapturePath.entries.getOrNull(header.get(15).toInt() and 255))
         val mode=requireNotNull(sizes.getOrNull(header.get(1).toInt()))
+        // Damage is relative to the previous capture on this path. Start a
+        // new history on fallback even if the size and channel order match.
+        if(mode!=size || path!=nextPath) changes=FrameDamage.Reader(mode)
+        path=nextPath
         if(mode!=size) {
             size=mode
-            changes=FrameDamage.Reader(size)
             views=regions()
             ints=Array(2) { views[it].asIntBuffer() }
         }
@@ -108,6 +126,8 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     val setupUs get()=capture.setupUs
     val captureUs get()=capture.captureUs
     val rearmUs get()=capture.rearmUs
+    val path get()=capture.path
+    val commitToReadyUs get()=capture.commitToReadyUs
     fun awaitFrame()=capture.read(input)
     fun decode(pixels:IntArray)=readSharedFrame(tag,words,pixels,size.width)
     override val cursor:GuestCursor?=null
@@ -138,7 +158,7 @@ internal class WaylandFrames(private val socket:LocalSocket,private val input:Da
     override fun request(incremental:Boolean)=synchronized(output) {
         // Start with both slots. Return the exact slot only after the
         // last CPU read, including bitmap fallback and motion sampling.
-        output.writeByte(if(incremental) capture.releaseCode() else 9)
+        output.writeByte(if(incremental) capture.releaseCode() else 12)
     }
     override fun receive(pixels:IntArray):Boolean {
         awaitFrame()

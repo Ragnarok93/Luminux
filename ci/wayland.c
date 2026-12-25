@@ -5,6 +5,13 @@
 // explicitly (10/11). Only one screencopy may be outstanding at a time.
 #define _GNU_SOURCE
 #include <wayland-client.h>
+#include <gbm.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <linux/dma-buf.h>
+#include "linux-dmabuf-v1.h"
+#include "ext-image-capture-source-v1.h"
+#include "ext-image-copy-capture-v1.h"
 #include <xkbcommon/xkbcommon.h>
 #include "wlr-screencopy-unstable-v1.h"
 #include "wlr-virtual-pointer-unstable-v1.h"
@@ -37,7 +44,13 @@ static struct xkb_state *keys;
 static struct wl_buffer *buffers[2];
 static unsigned paired, slot;
 static uint64_t request_time, copy_time;
-static int streaming;
+// Request 12 negotiates persistent ext-image-copy capture. Never pass
+// a guest DRM descriptor, offset or stride to the Android process.
+static int streaming, extended, queued;
+static enum { WLR_SHM, EXT_SHM, EXT_DMA, WLR_RECOVERY, EXT_RECOVERY } path;
+static struct ext_output_image_capture_source_manager_v1 *sources;
+static struct ext_image_copy_capture_manager_v1 *copies;
+static struct zwp_linux_dmabuf_v1 *linux_dma;
 static unsigned held,release_slot;
 static uint64_t last_ready;
 static uint32_t rearm_us;
@@ -67,7 +80,7 @@ static void schedule_capture(void) {
     retries=0;
     request_time=now_us();
     rearm_us=last_ready ? elapsed_us(last_ready,request_time) : 0;
-    capture_next();
+    queued=1;
 }
 static void damage(void *data,Frame *f,uint32_t x,uint32_t y,uint32_t w,uint32_t h) {
     if (!w || !h || x>=width || y>=height || w>width-x || h>height-y) {
@@ -81,6 +94,9 @@ static void damage(void *data,Frame *f,uint32_t x,uint32_t y,uint32_t w,uint32_t
 static void global(void *data, struct wl_registry *r,uint32_t id,const char *name,uint32_t version) {
 #define BIND(var,type,v) if (!var && !strcmp(name,#type) && version>=v) var=wl_registry_bind(r,id,&type##_interface,v)
     if (!strcmp(name,"zwp_linux_dmabuf_v1")) dmabuf=1;
+    BIND(sources,ext_output_image_capture_source_manager_v1,1);
+    BIND(copies,ext_image_copy_capture_manager_v1,1);
+    BIND(linux_dma,zwp_linux_dmabuf_v1,3);
     BIND(output,wl_output,1);
     BIND(shm,wl_shm,1);
     BIND(seat,wl_seat,1);
@@ -124,6 +140,7 @@ static void configure(void *data,Frame *f,uint32_t fmt,uint32_t w,uint32_t h,uin
         wl_shm_pool_destroy(pool);
     }
     CHECK(format==fmt);
+    if (!f) return;
     if (paired) copy_time=now_us();
     // Screencopy fills the entire destination. Damage describes what changed
     // since the last ready frame for this manager, independent of the slot.
@@ -131,15 +148,23 @@ static void configure(void *data,Frame *f,uint32_t fmt,uint32_t w,uint32_t h,uin
     else zwlr_screencopy_frame_v1_copy_with_damage(f,buffers[slot]);
 }
 static void flags(void *data,Frame *f,uint32_t value) { flipped=value&1; }
-static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
+// Headless wlroots timestamps the output commit before its capture
+// callbacks. Only split the wait when both clocks agree on the interval.
+static int32_t delivery_time(uint32_t hi,uint32_t lo,uint32_t ns,uint64_t end) {
+    uint64_t sec=((uint64_t)hi<<32)|lo;
+    if (ns>=1000000000 || sec>end/1000000) return -1;
+    uint64_t commit=sec*1000000+ns/1000;
+    if (commit<copy_time || commit>end || end-commit>INT32_MAX) return -1;
+    return (int32_t)(end-commit);
+}
+static void publish(uint32_t a,uint32_t b,uint32_t c) {
     uint64_t ready_time=paired ? now_us() : 0;
-    zwlr_screencopy_frame_v1_destroy(f);
     unsigned char reply=0x40 | flipped | (format==WL_SHM_FORMAT_XBGR8888 || format==WL_SHM_FORMAT_ABGR8888 ? 2:0);
     if (probe) {
         puts(dmabuf ? "dmabuf" : "shm");
         exit(0);
     }
-    unsigned char packet[15+sizeof(tiles)]={reply};
+    unsigned char packet[20+sizeof(tiles)]={reply};
     size_t length=1;
     if (dynamic) packet[length++]=height==720 ? 0 : height==900 ? 1 : 2;
     if (paired) {
@@ -150,6 +175,12 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
         if (streaming) {
             memcpy(packet+length,&rearm_us,sizeof(rearm_us));
             length+=sizeof(rearm_us);
+            if (extended) {
+                packet[length++]=path;
+                int32_t after=delivery_time(a,b,c,ready_time);
+                memcpy(packet+length,&after,sizeof(after));
+                length+=sizeof(after);
+            }
             held|=1u<<slot;
             last_ready=ready_time;
         }
@@ -174,6 +205,10 @@ static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
     pending=initial=0;
     if (streaming) schedule_capture();
 }
+static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
+    zwlr_screencopy_frame_v1_destroy(f);
+    publish(a,b,c);
+}
 static void failed(void *data,Frame *f) {
     // A mode change can invalidate a copy already waiting for damage.
     zwlr_screencopy_frame_v1_destroy(f);
@@ -189,11 +224,282 @@ static const struct zwlr_screencopy_frame_v1_listener callbacks={
     .buffer=configure,.flags=flags,.ready=ready,.failed=failed,.damage=damage
 };
 
-static void capture_next(void) {
+static void legacy_capture(void) {
     changed=bad_damage=flipped=0;
     memset(tiles,0,sizeof(tiles));
     Frame *f=zwlr_screencopy_manager_v1_capture_output(capture,1,output);
     CHECK(f && zwlr_screencopy_frame_v1_add_listener(f,&callbacks,NULL)==0);
+}
+
+// One reusable compositor target. Android gets the same two independent,
+// sealed SHM slots as before. No Android buffer layout is assumed here.
+typedef struct ext_image_copy_capture_session_v1 Session;
+typedef struct ext_image_copy_capture_frame_v1 Copy;
+typedef struct zwp_linux_buffer_params_v1 Params;
+static struct wl_display *display;
+static Session *session;
+static Copy *inflight;
+static int stopped, fallback, initialized;
+static uint32_t stamp[3],transform;
+
+struct constraints {
+    unsigned w,h,linear;
+    uint32_t shm;
+    int has_shm;
+    dev_t dev;
+};
+static struct constraints caps, incoming, allocated;
+static unsigned importable;
+static void size_event(void *p,Session *s,uint32_t w,uint32_t h) {
+    incoming.w=w;
+    incoming.h=h;
+}
+static void shm_event(void *p,Session *s,uint32_t fmt) {
+    if (fmt==WL_SHM_FORMAT_XRGB8888 || fmt==WL_SHM_FORMAT_ARGB8888 ||
+        fmt==WL_SHM_FORMAT_XBGR8888 || fmt==WL_SHM_FORMAT_ABGR8888) {
+        incoming.shm=fmt;
+        incoming.has_shm=1;
+    }
+}
+static void device_event(void *p,Session *s,struct wl_array *dev) {
+    if (dev->size==sizeof(dev_t)) memcpy(&incoming.dev,dev->data,sizeof(dev_t));
+}
+static unsigned rgb_format(uint32_t fmt) {
+    return fmt==GBM_FORMAT_XRGB8888 ? 1 : fmt==GBM_FORMAT_ARGB8888 ? 2 : 0;
+}
+static void format_event(void *p,Session *s,uint32_t fmt,struct wl_array *mods) {
+    for (size_t i=0;i+8<=mods->size;i+=8) {
+        uint64_t mod;
+        memcpy(&mod,(uint8_t *)mods->data+i,8);
+        if (mod==0) incoming.linear|=rgb_format(fmt);
+    }
+}
+static void constraints_done(void *p,Session *s) {
+    caps=incoming;
+    incoming=(struct constraints){0};
+}
+static void stop_event(void *p,Session *s) {
+    stopped=1;
+    if (inflight) {
+        ext_image_copy_capture_frame_v1_destroy(inflight);
+        inflight=NULL;
+        queued=1;
+    }
+}
+static const struct ext_image_copy_capture_session_v1_listener constraints_events={
+    .buffer_size=size_event,.shm_format=shm_event,.dmabuf_device=device_event,
+    .dmabuf_format=format_event,.done=constraints_done,.stopped=stop_event
+};
+static void old_format(void *p,struct zwp_linux_dmabuf_v1 *d,uint32_t fmt) {}
+static void modifier(void *p,struct zwp_linux_dmabuf_v1 *d,uint32_t fmt,uint32_t hi,uint32_t lo) {
+    if (!hi && !lo) importable|=rgb_format(fmt);
+}
+static const struct zwp_linux_dmabuf_v1_listener dma_events={.format=old_format,.modifier=modifier};
+
+static struct {
+    int drm,fd;
+    struct gbm_device *device;
+    struct gbm_bo *bo;
+    struct wl_buffer *image;
+    uint8_t *src,*dst;
+    size_t length;
+    unsigned pitch;
+} gpu={.drm=-1,.fd=-1};
+static uint64_t prior[34];
+
+static void free_gpu(void) {
+    if (gpu.image) wl_buffer_destroy(gpu.image);
+    if (gpu.src && gpu.src!=MAP_FAILED) munmap(gpu.src,gpu.length);
+    if (gpu.dst && gpu.dst!=MAP_FAILED) munmap(gpu.dst,2*SLOT_BYTES);
+    if (gpu.fd>=0) close(gpu.fd);
+    if (gpu.bo) gbm_bo_destroy(gpu.bo);
+    if (gpu.device) gbm_device_destroy(gpu.device);
+    if (gpu.drm>=0) close(gpu.drm);
+    memset(&gpu,0,sizeof(gpu));
+    gpu.drm=gpu.fd=-1;
+}
+static void imported(void *p,Params *params,struct wl_buffer *image) { gpu.image=image; }
+static void rejected(void *p,Params *params) {}
+static const struct zwp_linux_buffer_params_v1_listener params_events={.created=imported,.failed=rejected};
+static int allocate_gpu(unsigned formats) {
+    const char *node=getenv("WLR_RENDER_DRM_DEVICE");
+    if (!node || (strcmp(node,"/dev/dri/renderD128") && strcmp(node,"/dev/dri/renderD129"))) return 0;
+    gpu.drm=open(node,O_RDWR|O_CLOEXEC|O_NOFOLLOW);
+    struct stat st;
+    if (gpu.drm<0 || fstat(gpu.drm,&st) || !S_ISCHR(st.st_mode) || st.st_rdev!=caps.dev) return 0;
+    gpu.device=gbm_create_device(gpu.drm);
+    if (!gpu.device) return 0;
+
+    // Require a single explicit LINEAR plane accepted by both protocols.
+    // An implicit modifier, even for 32-bit RGB, may hide tiled storage.
+    uint64_t linear=0;
+    uint32_t fmt=(formats&1) ? GBM_FORMAT_XRGB8888 : GBM_FORMAT_ARGB8888;
+    gpu.bo=gbm_bo_create_with_modifiers2(gpu.device,width,height,fmt,&linear,1,GBM_BO_USE_RENDERING);
+    if (!gpu.bo || gbm_bo_get_modifier(gpu.bo)!=linear || gbm_bo_get_plane_count(gpu.bo)!=1 ||
+        gbm_bo_get_offset(gpu.bo,0)!=0 || gbm_bo_get_format(gpu.bo)!=fmt) return 0;
+    gpu.pitch=gbm_bo_get_stride(gpu.bo);
+    if (gpu.pitch<width*4 || gpu.pitch>16384) return 0;
+    gpu.length=(size_t)gpu.pitch*height;
+    gpu.fd=gbm_bo_get_fd(gpu.bo);
+    if (gpu.fd<0 || lseek(gpu.fd,0,SEEK_END)<(off_t)gpu.length || lseek(gpu.fd,0,SEEK_SET)<0) return 0;
+    gpu.src=mmap(NULL,gpu.length,PROT_READ,MAP_SHARED,gpu.fd,0);
+    if (gpu.src==MAP_FAILED) return 0;
+    if (fstat(memory,&st) || st.st_size<2*SLOT_BYTES) return 0;
+    gpu.dst=mmap(NULL,2*SLOT_BYTES,PROT_WRITE,MAP_SHARED,memory,0);
+    if (gpu.dst==MAP_FAILED) return 0;
+    // Use asynchronous import. A compositor import rejection must be
+    // recoverable without terminating the user's running desktop.
+    Params *params=zwp_linux_dmabuf_v1_create_params(linux_dma);
+    CHECK(params && zwp_linux_buffer_params_v1_add_listener(params,&params_events,NULL)==0);
+    zwp_linux_buffer_params_v1_add(params,gpu.fd,0,0,gpu.pitch,0,0);
+    zwp_linux_buffer_params_v1_create(params,width,height,fmt,0);
+    CHECK(wl_display_roundtrip(display)>=0);
+    zwp_linux_buffer_params_v1_destroy(params);
+    if (!gpu.image) return 0;
+    format=fmt==GBM_FORMAT_XRGB8888 ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888;
+    return 1;
+}
+
+static int sync_read(uint64_t flags) {
+    struct dma_buf_sync access={.flags=flags|DMA_BUF_SYNC_READ};
+    for (int i=0;i<8;i++) {
+        if (ioctl(gpu.fd,DMA_BUF_IOCTL_SYNC,&access)==0) return 1;
+        if (errno!=EINTR && errno!=EAGAIN) break;
+    }
+    return 0;
+}
+// The GPU target was last used one frame ago, but each Android slot is
+// two frames old. Include the previous update and coalesce adjacent tiles.
+static void copy_tiles(uint8_t *dst,const uint8_t *src,unsigned pitch) {
+    unsigned rows=(height+31)/32;
+    uint64_t full=(UINT64_C(1)<<((width+31)/32))-1;
+    for (unsigned row=0;row<rows;row++) {
+        uint64_t dirty=initial || !changed || bad_damage ? full : tiles[row];
+        uint64_t bits=dirty|prior[row];
+        prior[row]=dirty;
+        while (bits) {
+            unsigned left=__builtin_ctzll(bits);
+            unsigned right=left+__builtin_ctzll(~(bits>>left));
+            unsigned end=right*32<width ? right*32 : width;
+            for (unsigned y=row*32;y<(row+1)*32 && y<height;y++)
+                memcpy(dst+(size_t)y*width*4+left*128,src+(size_t)y*pitch+left*128,(end-left*32)*4);
+            bits&=(~UINT64_C(0))<<right;
+        }
+    }
+}
+static int read_gpu(void) {
+    // A Wayland ready event can precede GPU completion. Wait for the
+    // DMA-BUF writer fence, then bracket CPU access for cache coherency.
+    struct pollfd fd={gpu.fd,POLLIN,0};
+    if (poll(&fd,1,250)!=1 || fd.revents!=POLLIN || !sync_read(DMA_BUF_SYNC_START)) return 0;
+    copy_tiles(gpu.dst+slot*SLOT_BYTES,gpu.src,gpu.pitch);
+    return sync_read(DMA_BUF_SYNC_END);
+}
+static void frame_transform(void *p,Copy *f,uint32_t value) { transform=value; }
+static void frame_damage(void *p,Copy *f,int32_t x,int32_t y,int32_t w,int32_t h) {
+    damage(NULL,NULL,x,y,w,h);
+}
+static void frame_stamp(void *p,Copy *f,uint32_t hi,uint32_t lo,uint32_t ns) {
+    stamp[0]=hi;
+    stamp[1]=lo;
+    stamp[2]=ns;
+}
+static void frame_ready(void *p,Copy *f) {
+    ext_image_copy_capture_frame_v1_destroy(f);
+    inflight=NULL;
+    if (transform!=WL_OUTPUT_TRANSFORM_NORMAL || bad_damage || (gpu.image && !read_gpu())) {
+        // No partially written image is published. Retry the same slot with
+        // a full update, even if the desktop has stopped changing.
+        fputs("Image capture sync or layout failed, using screencopy\n",stderr);
+        stopped=queued=1;
+        return;
+    }
+    publish(stamp[0],stamp[1],stamp[2]);
+}
+static void frame_failed(void *p,Copy *f,uint32_t reason) {
+    ext_image_copy_capture_frame_v1_destroy(f);
+    inflight=NULL;
+    if (reason==EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS && retries++<2) {
+        initialized=0;
+    } else {
+        fprintf(stderr,"Image capture failed (%u), using screencopy\n",reason);
+        stopped=1;
+    }
+    queued=1;
+}
+static const struct ext_image_copy_capture_frame_v1_listener frame_events={
+    .transform=frame_transform,.damage=frame_damage,.presentation_time=frame_stamp,
+    .ready=frame_ready,.failed=frame_failed
+};
+
+static int prepare_images(void) {
+    if (!initialized || caps.w!=allocated.w || caps.h!=allocated.h ||
+        caps.linear!=allocated.linear || caps.dev!=allocated.dev ||
+        caps.has_shm!=allocated.has_shm || caps.shm!=allocated.shm) {
+        free_gpu();
+        reset_buffers();
+        if ((caps.h!=720 && caps.h!=900 && caps.h!=1080) || caps.w!=caps.h*16/9) return 0;
+        width=caps.w;
+        height=caps.h;
+        allocated=caps;
+        initialized=1;
+        memset(prior,0,sizeof(prior));
+        unsigned formats=caps.linear&importable;
+        if (!fallback && linux_dma && formats && caps.dev) {
+            if (allocate_gpu(formats)) {
+                path=EXT_DMA;
+                fprintf(stderr,"Wayland GPU capture %ux%u, linear pitch %u\n",width,height,gpu.pitch);
+                return !stopped && width==caps.w && height==caps.h;
+            }
+            free_gpu();
+            fallback=1;
+            fputs("Linear DMA-BUF allocation or import rejected, using shared memory\n",stderr);
+        }
+        if (!caps.has_shm) return 0;
+        path=fallback ? EXT_RECOVERY : EXT_SHM;
+        configure(NULL,NULL,caps.shm,width,height,width*4);
+    }
+    return 1;
+}
+
+static void capture_next(void) {
+    if (!extended || path==WLR_RECOVERY || !sources || !copies) {
+        legacy_capture();
+        return;
+    }
+    if (!session) {
+        struct ext_image_capture_source_v1 *source=
+            ext_output_image_capture_source_manager_v1_create_source(sources,output);
+        CHECK(source);
+        session=ext_image_copy_capture_manager_v1_create_session(copies,source,
+            EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS);
+        ext_image_capture_source_v1_destroy(source);
+        CHECK(session && ext_image_copy_capture_session_v1_add_listener(session,&constraints_events,NULL)==0);
+        CHECK(wl_display_roundtrip(display)>=0);
+    }
+    if (stopped || !prepare_images()) {
+        ext_image_copy_capture_session_v1_destroy(session);
+        session=NULL;
+        free_gpu();
+        reset_buffers();
+        path=WLR_RECOVERY;
+        legacy_capture();
+        return;
+    }
+    changed=bad_damage=flipped=0;
+    memset(tiles,0,sizeof(tiles));
+    stamp[2]=UINT32_MAX;
+    transform=UINT32_MAX;
+    inflight=ext_image_copy_capture_session_v1_create_frame(session);
+    CHECK(inflight && ext_image_copy_capture_frame_v1_add_listener(inflight,&frame_events,NULL)==0);
+    ext_image_copy_capture_frame_v1_attach_buffer(inflight,gpu.image ? gpu.image : buffers[slot]);
+    // Persistent GPU image: only the first request needs full client
+    // damage. The compositor adds all changes since the preceding frame.
+    // For alternating wl_shm images, request a complete image each time.
+    if (initial || !gpu.image)
+        ext_image_copy_capture_frame_v1_damage_buffer(inflight,0,0,width,height);
+    copy_time=now_us();
+    ext_image_copy_capture_frame_v1_capture(inflight);
 }
 
 static void init_keyboard(void) {
@@ -234,7 +540,8 @@ static void input(void) {
     static unsigned prev;
     unsigned char type,msg[7];
     if(read(client,&type,1)!=1) exit(0);
-    if(type==9) {
+    if(type==9 || type==12) {
+        extended=type==12;
         CHECK(!streaming && !pending);
         reset_buffers();
         streaming=paired=dynamic=with_tiles=1;
@@ -288,7 +595,8 @@ int main(int argc,char **argv) {
     probe=argc==3 && !strcmp(argv[2],"--probe");
     CHECK((argc==2 || probe) && sscanf(argv[1],"%ux%u",&width,&height)==2);
     CHECK(width>=1 && width<=1920 && height>=1 && height<=1080);
-    struct wl_display *d=wl_display_connect(NULL);
+    display=wl_display_connect(NULL);
+    struct wl_display *d=display;
     CHECK(d);
     struct wl_registry *r=wl_display_get_registry(d);
     wl_registry_add_listener(r,&registry_events,NULL);
@@ -303,6 +611,7 @@ int main(int argc,char **argv) {
         CHECK(f && zwlr_screencopy_frame_v1_add_listener(f,&callbacks,NULL)==0);
         for (;;) CHECK(wl_display_dispatch(d)>=0);
     }
+    if (linux_dma) zwp_linux_dmabuf_v1_add_listener(linux_dma,&dma_events,NULL);
     pointer=zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pointers,seat);
     keyboard=zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboards,seat);
     init_keyboard();
@@ -322,7 +631,14 @@ int main(int argc,char **argv) {
     memcpy(&memory,CMSG_DATA(c),sizeof(int));
     struct pollfd fds[]={{wl_display_get_fd(d),POLLIN,0},{client,POLLIN,0}};
     for(;;) {
-        CHECK(wl_display_dispatch_pending(d)>=0 && wl_display_flush(d)>=0);
+        CHECK(wl_display_dispatch_pending(d)>=0);
+        // Do allocation round trips outside dispatch callbacks. Steady-state
+        // frames only queue the capture, without an extra format round trip.
+        if (queued) {
+            queued=0;
+            capture_next();
+        }
+        CHECK(wl_display_flush(d)>=0);
         if(poll(fds,2,-1)<0 && errno==EINTR) continue;
         if(fds[0].revents) CHECK(wl_display_dispatch(d)>=0);
         if(fds[1].revents) input();

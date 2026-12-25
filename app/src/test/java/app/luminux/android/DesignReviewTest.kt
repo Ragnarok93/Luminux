@@ -206,9 +206,15 @@ class DesignReviewTest {
         }
         ui.onNodeWithText("GPU").performClick()
         ui.onNodeWithText("Compare cube pacing").assertDoesNotExist()
+        ui.onNodeWithText("Show Vulkan cube").assertIsDisplayed().assertIsEnabled()
         ui.runOnIdle { checkNotNull(console.media).applyGraphicsReport(report+"vulkan\nwayland\ndmabuf",true) }
-        ui.onNodeWithText("Compare cube pacing").performScrollTo().assertIsDisplayed().assertIsEnabled()
-        ui.onNodeWithText("Show Vulkan cube").assertIsEnabled()
+        // The primary action remains visible even after scrolling away from Vulkan.
+        ui.onNodeWithText("Show Vulkan cube").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        ui.onNodeWithText("Show desktop FPS").performScrollTo()
+        ui.onNodeWithText("Compare cube pacing").assertIsDisplayed().assertIsEnabled().performClick()
+        ui.waitUntil(5000) { File(folder,"test-vulkan-fifo-1.request").isFile }
+        ui.onNodeWithText("Comparing 1 of 3").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("Show Vulkan cube").assertIsNotEnabled()
         ui.onNodeWithText("Done").performClick()
         ui.runOnIdle { console.stop() }
     }

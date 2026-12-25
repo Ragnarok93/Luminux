@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pull only the Android loader sources. No upstream APK, prebuilt drivers or assets.
 set -euo pipefail
-rev=7073a22276f0286d1596ad474918c82e424405c1
+rev=cc7a51d9788b640994cb42225d4af02f3749cba1
 root="$PWD"
 out="$root/app/src/main/jniLibs/arm64-v8a"
 notices="$root/app/src/main/assets/licenses"

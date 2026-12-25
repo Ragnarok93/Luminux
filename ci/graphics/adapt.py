@@ -8,7 +8,6 @@ def replace(path, before, after):
 
 loader = 'waylandcomp/src/vk_loader.c'
 # No priority overrides. Use an in-memory scratch file on API 29+.
-replace(loader, ' | ADRENOTOOLS_DRIVER_CONTEXT_PRIORITY', '')
 replace(loader, '#include "vk_loader.h"', '#include "vk_loader.h"\n#include <android/api-level.h>')
 replace(loader, 'if (asprintf(', 'if (android_get_device_api_level() < 29 && asprintf(')
 replace(loader, '"%stemp", driver_path', '"%s/../.scratch", driver_path')

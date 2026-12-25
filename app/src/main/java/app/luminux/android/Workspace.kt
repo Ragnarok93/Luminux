@@ -263,6 +263,18 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
     val gl=media.graphics
     val vk=media.vulkan
     var launching by remember(media) { mutableStateOf(false) }
+    val compareAvailable=link?.wayland==true && media.wayland?.gpuCompositor==true
+    val cubeEnabled=link?.ready==true && vk!=null && vk.renderer!="Unavailable" && media.cubeReady && media.demoReady
+    val cubeLabel=when {
+        media.activeDemo!=MediaAction.CUBE || media.activeCubeMode!=null -> "Show Vulkan cube"
+        media.demoRunning -> "Cube running"
+        else -> "Starting cube…"
+    }
+    fun launchCube(compare:Boolean) {
+        if(link==null) return
+        launching=true
+        media.playDemo(link,MediaAction.CUBE,compare)
+    }
     LaunchedEffect(launching,media.demoRunning,media.demoReady) {
         if(launching && media.demoRunning) {
             showDesktop()
@@ -303,14 +315,11 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     else "The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
                     style=MaterialTheme.typography.bodySmall)
                 media.demoStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
-                if(link?.wayland==true && media.wayland?.gpuCompositor==true) {
-                    OutlinedButton({
-                        launching=true
-                        media.playDemo(link,MediaAction.CUBE,compare=true)
-                    },enabled=link.ready && media.cubeReady && media.demoReady) {
-                        Text("Compare cube pacing")
+                if(compareAvailable) {
+                    OutlinedButton({ launchCube(false) },enabled=cubeEnabled) {
+                        Text(cubeLabel)
                     }
-                    Text("Runs three 10-second tests. The cube requests FIFO, Mailbox, then Mailbox with shared memory. Other apps keep their settings.",
+                    Text("The pacing comparison runs three 10-second tests. The cube requests FIFO, Mailbox, then Mailbox with shared memory. Other apps keep their settings.",
                         style=MaterialTheme.typography.bodySmall)
                     media.cubeComparison?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
                 }
@@ -377,14 +386,12 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             }
         }},
         confirmButton={
-            Button({
-                launching=true
-                if(link!=null) media.playDemo(link,MediaAction.CUBE)
-            },enabled=link?.ready==true && vk!=null && vk.renderer!="Unavailable" && media.cubeReady && media.demoReady) {
+            Button({ launchCube(compareAvailable) },enabled=cubeEnabled) {
+                val mode=media.activeCubeMode
                 Text(when {
-                    media.activeDemo==MediaAction.CUBE && media.demoRunning -> "Cube running"
-                    media.activeDemo==MediaAction.CUBE -> "Starting cube…"
-                    else -> "Show Vulkan cube"
+                    mode!=null -> "Comparing ${mode.ordinal+1} of ${CubeMode.entries.size}"
+                    compareAvailable -> "Compare cube pacing"
+                    else -> cubeLabel
                 })
             }
         },

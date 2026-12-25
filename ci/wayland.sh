@@ -1,16 +1,67 @@
 #!/bin/sh
 set -eu
-apk add --no-cache build-base wayland-dev wayland-libs-client libxkbcommon-dev
+apk add --no-cache build-base wayland-dev wayland-libs-client libxkbcommon-dev \
+  wayland-protocols mesa-dev linux-headers
 mkdir /work
 cd /work
 tar xzf /out/sources/protocols.tar.gz --strip-components=2 wayvnc-0.10.0/protocols
 : > /out/guest/Wayland-protocols.txt
-for protocol in wlr-screencopy-unstable-v1 wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1; do
+for protocol in ext-image-capture-source ext-image-copy-capture ext-foreign-toplevel-list; do
+  cp "/usr/share/wayland-protocols/staging/$protocol/$protocol-v1.xml" .
+done
+cp /usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml .
+cp ext-*.xml linux-dmabuf-v1.xml /out/sources/
+apk info -v | sort > /out/sources/wayland-packages.txt
+for protocol in wlr-screencopy-unstable-v1 wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1 \
+  ext-image-capture-source-v1 ext-image-copy-capture-v1 ext-foreign-toplevel-list-v1 linux-dmabuf-v1; do
   sed -n '/<copyright>/,/<\/copyright>/p' "$protocol.xml" >> /out/guest/Wayland-protocols.txt
   wayland-scanner client-header "$protocol.xml" "$protocol.h"
   wayland-scanner private-code "$protocol.xml" "$protocol.c"
 done
-cc -O2 -Wall -Werror -I. /out/sources/wayland.c ./*.c -lwayland-client -lxkbcommon -o /out/guest/luminux-wl
+cc -O2 -Wall -Werror -I. /out/sources/wayland.c ./*.c -lwayland-client -lxkbcommon -lgbm -o /out/guest/luminux-wl
+# Exercise the DMA-BUF -> sealed slot copy on ARM64 even without a GPU.
+# Use padded source strides and alternate slots with disjoint dirty areas.
+cat > /tmp/check-copy.c <<'C'
+#define main bridge_main
+#include "/out/sources/wayland.c"
+#undef main
+int main(void) {
+    const unsigned sizes[]={720,900,1080};
+    for (unsigned i=0;i<3;i++) {
+        height=sizes[i];
+        width=height*16/9;
+        unsigned pitch=width*4+256;
+        size_t bytes=width*height*4;
+        uint8_t *src=calloc(height,pitch), *dst=calloc(2,bytes);
+        CHECK(src && dst);
+        memset(prior,0,sizeof(prior));
+        for (unsigned frame=0;frame<9;frame++) {
+            initial=frame==0;
+            changed=0;
+            memset(tiles,0,sizeof(tiles));
+            if (initial) memset(src,0x3b,pitch*height);
+            unsigned x=(frame%2) ? 17 : width-67, y=(frame%3) ? 12 : height-41;
+            damage(NULL,NULL,x,y,67,41);
+            for (unsigned j=y;j<y+41;j++) memset(src+j*pitch+x*4,0x40+frame,67*4);
+            uint8_t *target=dst+bytes*(frame%2);
+            copy_tiles(target,src,pitch);
+            for (unsigned row=0;row<height;row++)
+                CHECK(!memcmp(src+row*pitch,target+row*width*4,width*4));
+        }
+        free(src);
+        free(dst);
+    }
+    copy_time=990000;
+    CHECK(delivery_time(0,1,1000,1000100)==99);
+    CHECK(delivery_time(0,1,1000,1000000)==-1);
+    CHECK(delivery_time(0,0,989999000,1000100)==-1);
+    CHECK(delivery_time(0,0,1000000000,1000100)==-1);
+    CHECK(!sync_read(DMA_BUF_SYNC_START));
+    puts("Verified padded linear tile history, unavailable sync and capture timestamps");
+}
+C
+cc -O2 -Wall -Werror -I. /tmp/check-copy.c ./*.c -lwayland-client -lxkbcommon -lgbm -o /tmp/check-copy
+/tmp/check-copy
 cd /out/guest
 strip luminux-wl
 # wlroots links the system libdrm separately from the ICD. Build a private

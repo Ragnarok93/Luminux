@@ -377,7 +377,9 @@ for request in (7,6,3):
 # Exercise the same connection after legacy requests to catch stale state.
 import select
 def read_stream(slot,mode):
-    tag,idx,which,setup,wait,rearm=struct.unpack("<BBBIII",packet_bytes(15))
+    tag,idx,which,setup,wait,rearm,path,delivery=struct.unpack("<BBBIIIBi",packet_bytes(20))
+    assert path==1,("expected ext capture on Pixman",path)
+    assert 0<=delivery<=wait,(delivery,wait)
     assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
     assert setup+wait>0 and max(setup,wait,rearm)<2**31
     width,height=modes[mode]
@@ -389,7 +391,7 @@ def read_stream(slot,mode):
 def move_pointer(x):
     s.sendall(struct.pack(">BBHH",5,0,x,90))
 
-s.sendall(b"\x09")
+s.sendall(b"\x0c")
 a,initial_delay,initial_damage=read_stream(0,0)
 assert initial_delay==0 and min(initial_damage)==full
 move_pointer(720)
@@ -418,7 +420,7 @@ e,_,_=read_stream(0,2)
 move_pointer(830)
 f,_,_=read_stream(1,2)
 assert pixels[:len(e)]==e and len(f)==len(d)
-print("Verified pipelined Wayland capture, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
+print("Verified pipelined Wayland capture, ext SHM and commit timing, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
 
 # Verify the actual Android stream format under sustained animation.
 # Hold the other slot through each update and compare every unchanged tile

@@ -101,10 +101,17 @@ class GearsRetryTest {
                     runDemo("vulkan-mailbox-3")
                     runDemo("vulkan-mailbox-copy-4")
                     while(!media.demoReady) delay(10)
+                    assertNull(media.activeCubeMode)
+                    val comparison=checkNotNull(media.cubeComparison)
+                    media.playDemo(link,MediaAction.CUBE)
+                    runDemo("vulkan-5")
+                    while(!media.demoReady) delay(10)
+                    assertEquals(comparison,media.cubeComparison)
                 }
             }
             val text=media.testSummary(link.size,"test")
             assertTrue(text,text.contains("Gears · Xwayland copy · OpenGL test finished"))
+            assertTrue(text,text.contains("Cube · Native Wayland finished. Vulkan test finished"))
             assertFalse(text.contains("retry"))
             for(mode in listOf("FIFO","Mailbox","Mailbox with shared memory")) {
                 assertTrue(text,text.contains("$mode requested · Native Wayland finished"))

@@ -78,6 +78,30 @@ class DemoMetricsTest {
         assertFalse(summary.contains("Wayland"))
     }
 
+    @Test fun commitTimingExcludesOldAndUnavailableSamplesAndSeparatesPaths() {
+        val run=DemoMetrics(0,full,120,PresentationStats(),PresentationStats())
+        var now=0L
+        fun record(path:WaylandCapturePath,wait:Int,after:Int) {
+            now+=20*ms
+            run.record(now,full,120,ms,500,wait,true,80,path,after)
+        }
+        record(WaylandCapturePath.WLR_SHM,1_000_000,500_000)
+        record(WaylandCapturePath.EXT_DMABUF,8000,1000)
+        record(WaylandCapturePath.EXT_DMABUF,14000,3000)
+        record(WaylandCapturePath.EXT_DMABUF,19000,-1)
+        record(WaylandCapturePath.EXT_FALLBACK,12000,8500)
+        record(WaylandCapturePath.WLR_FALLBACK,18000,-1)
+        val report=run.summary(now)
+        assertFalse(report.contains("wlr screencopy · Shared memory · 1/1"))
+        assertTrue(report.contains("DMA-BUF to shared memory · Damage tiles · 2/3 timed"))
+        assertTrue(report.contains("9.00 ms request to commit · 2.00 ms commit to ready"))
+        assertTrue(report.contains("guest tile copy"))
+        assertTrue(report.contains("Shared memory after DMA-BUF failure · 1/1 timed"))
+        assertTrue(report.contains("3.50 ms request to commit · 8.50 ms commit to ready"))
+        assertTrue(report.contains("Shared memory after ext failure · 0/1 timed"))
+        assertEquals(2,report.lines().count { it.startsWith("Frame wait averages") })
+    }
+
     @Test fun wholeDemoReportsJitterIncludingStallsSeparatelyFromIdleBoundaries() {
         val run=DemoMetrics(0,full,120,PresentationStats(),PresentationStats())
         run.record(ms,full,120,ms,100,999999,true,500000)

@@ -9,13 +9,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WaylandCaptureTest {
-    private fun packet(slot:Int,mode:Int=0,setup:Int=420,wait:Int=15600,tag:Int=64,rearm:Int=80):ByteArray {
+    private fun packet(slot:Int,mode:Int=0,setup:Int=420,wait:Int=15600,tag:Int=64,rearm:Int=80,
+                       path:Int=0,commitToReady:Int=-1):ByteArray {
         val rows=((Resolution.entries.getOrNull(mode)?.height ?: 720)+31)/32
-        val bytes=ByteBuffer.allocate(15+rows*8).order(ByteOrder.LITTLE_ENDIAN)
+        val bytes=ByteBuffer.allocate(20+rows*8).order(ByteOrder.LITTLE_ENDIAN)
         bytes.put(tag.toByte()).put(mode.toByte()).put(slot.toByte())
         bytes.putInt(setup).putInt(wait).putInt(rearm)
+        bytes.put(path.toByte()).putInt(commitToReady)
         bytes.putLong(1L)
         return bytes.array()
+    }
+
+    @Test fun capturePathsRetainTimingAndResetDamageOnFallback() {
+        val reader=WaylandCapture(Resolution.HD.standard,ByteBuffer.allocate(WaylandCapture.BYTES))
+        val packets=packet(0)+packet(1,path=1,commitToReady=0)+packet(0,path=2,commitToReady=15600)+
+            packet(1,path=2,commitToReady=4097)+packet(0,path=4)+packet(1,path=3)
+        val input=DataInputStream(packets.inputStream())
+        val paths=listOf(WaylandCapturePath.WLR_SHM,WaylandCapturePath.EXT_SHM,
+            WaylandCapturePath.EXT_DMABUF,WaylandCapturePath.EXT_DMABUF,
+            WaylandCapturePath.EXT_FALLBACK,WaylandCapturePath.WLR_FALLBACK)
+        val times=listOf(-1,0,15600,4097,-1,-1)
+        for(i in paths.indices) {
+            reader.read(input)
+            assertEquals(paths[i],reader.path)
+            assertEquals(times[i],reader.commitToReadyUs)
+            assertEquals(if(i==3) 32*32 else 1280*720,reader.damage.area)
+            assertEquals(10+i%2,reader.releaseCode())
+        }
+        assertEquals(-1,input.read())
     }
 
     @Test fun framesAlternateAtFixedOffsetsAndPreservePreviousViewAcrossResizes() {
@@ -72,10 +93,13 @@ class WaylandCaptureTest {
             reader.releaseCode()
             reader.read(input)
         }
-        for(bad in listOf(packet(0),packet(2),packet(1,3),packet(1,setup=-1),packet(1,wait=-1),packet(1,tag=68),packet(1,rearm=-1))) {
+        for(bad in listOf(packet(0),packet(2),packet(1,3),packet(1,setup=-1),packet(1,wait=-1),
+            packet(1,tag=68),packet(1,rearm=-1),packet(1,path=5),packet(1,path=255),
+            packet(1,commitToReady=-2),packet(1,commitToReady=15601))) {
             assertThrows(IllegalArgumentException::class.java) { read(bad) }
         }
-        assertThrows(EOFException::class.java) { read(packet(1).copyOf(12)) }
+        for(length in listOf(12,19,20,packet(1).size-1))
+            assertThrows(EOFException::class.java) { read(packet(1).copyOf(length)) }
         assertThrows(IllegalArgumentException::class.java) {
             WaylandCapture(Resolution.HD.standard,ByteBuffer.allocate(WaylandCapture.SLOT_BYTES))
         }
