@@ -62,7 +62,7 @@ def capture(directory, panel):
                 image.paste(Image.frombytes("RGB", (rw, rh), read(rw*rh*4), "raw", "BGRX"), (x, y))
                 coverage.paste(1, (x, y, x+rw, y+rh))
             assert coverage.getextrema()[0] != 0, "Incomplete RFB update"
-            y = h - 24 if panel == "lxqt-panel" else 0
+            y = h - 24 if panel == "lxqt-panel" else (h - 48 if panel == "plasmashell" else 0)
             menu = image.crop((0, y, 160, y+24))
             visible = image.getcolors(32) is None and menu.getcolors(8) is None
             if visible or time.monotonic() >= deadline:
@@ -110,7 +110,7 @@ def check_desktop(command, panel, directory, name, lease=None):
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
-    panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel"}[environment]
+    panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     name = f"{profile}-{environment}"
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()

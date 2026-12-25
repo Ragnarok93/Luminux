@@ -13,12 +13,14 @@ case "$profile" in
       grep -Eq '^VERSION_ID=(24[.]04|"24[.]04")$' /etc/os-release ;;
   *) exit 64 ;;
 esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
-case "$environment" in lxqt|xfce) ;; *) exit 64 ;; esac
+case "$profile:$environment" in
+  *:lxqt|debian:xfce|ubuntu:xfce|debian:plasma|ubuntu:plasma) ;;
+  *) echo "Unsupported desktop for this Linux release." >&2; exit 64 ;;
+esac
 
 if [ "$profile" = alpine ]; then
   if [ -z "${cached:-}" ]; then apk update; fi
   set -- tigervnc xauth xkeyboard-config xkbcomp font-dejavu dbus dbus-x11 pulseaudio pulseaudio-utils mesa-utils mesa-dri-gallium vulkan-loader vulkan-tools mesa-vulkan-swrast libxshmfence libxxf86vm libelf xclip xrandr
-  [ "$environment" = lxqt ] || { echo "Xfce requires Debian 13 or Ubuntu 24.04." >&2; exit 64; }
   set -- "$@" labwc qt6-qtwayland wlr-randr wayland-utils layer-shell-qt openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icons wl-clipboard
   if apk search -x lxqt-qtplugin | grep -q '^lxqt-qtplugin-'; then set -- "$@" lxqt-qtplugin; fi
   apk add "$@"
@@ -30,8 +32,14 @@ else
   # prevent post-install scripts starting daemons outside a desktop session.
   export DEBIAN_FRONTEND=noninteractive
   set -- tigervnc-standalone-server tigervnc-common xauth x11-xkb-utils xkb-data x11-xserver-utils xclip fonts-dejavu-core dbus dbus-x11 pulseaudio pulseaudio-utils libgl1-mesa-dri mesa-utils mesa-vulkan-drivers vulkan-tools passwd
+  # Runtime dependencies for the ARM64 glibc Turnip and Xclipse ICDs.
+  # The distribution's Mesa supplies both Zink and the software fallback.
+  set -- "$@" libxcb-dri3-0 libxcb-present0 libxcb-sync1 libxcb-randr0 libxshmfence1 libxxf86vm1 libwayland-client0 libx11-xcb1 libxfixes3 libxrandr2 libdrm2 libexpat1 libelf1t64
   if [ "$environment" = lxqt ]; then
     set -- "$@" openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icon-theme
+    if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins; fi
+  elif [ "$environment" = plasma ]; then
+    set -- "$@" openbox plasma-desktop plasma-workspace breeze breeze-icon-theme dolphin konsole
     if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins; fi
   else
     set -- "$@" openbox xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop4 thunar adwaita-icon-theme
@@ -59,10 +67,12 @@ exit 101'
     useradd -M -N -u 1000 -g 1000 -d /home/luminux -s /bin/sh luminux
   fi
   test -x /usr/bin/Xtigervnc
+  mkdir -p /dev/dri
 fi
 mkdir -p /home/luminux /dev/shm
 dbus-uuidgen --ensure
 case "$environment" in
   lxqt) test -x /usr/bin/lxqt-panel; echo "LXQt packages installed." ;;
   xfce) test -x /usr/bin/xfce4-panel; echo "Xfce packages installed." ;;
+  plasma) test -x /usr/bin/plasmashell; test -x /usr/bin/konsole; echo "KDE Plasma packages installed." ;;
 esac

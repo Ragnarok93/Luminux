@@ -2,6 +2,7 @@ name: ARM64 guest smoke tests
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh', 'ci/wayland.*', 'ci/graphics/*', '.github/workflows/xvnc.yml']
 permissions:
   contents: read

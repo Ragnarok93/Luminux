@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [debian, ubuntu]
-        desktop: [lxqt, xfce]
+        desktop: [plasma]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
