@@ -99,7 +99,7 @@ End the session before switching. Both choices use the existing Linux home direc
   run **Install LXQt** again once to add the packages. Select **Wayland** at
   launch. The session runs labwc with a headless output, native Qt Wayland
   clients and Xwayland for X11 apps. Luminux shares two image slots in a
-  sealed memory region with the compositor. Android can process one image
+  sealed memory region between Android and the Linux bridge. Android can process one image
   while Wayland captures the other. Linux requests the next capture as
   soon as a slot is free. It waits if Android still holds both images.
   Android releases each slot in order after reading it. The socket
@@ -132,14 +132,14 @@ after updating the app and starting a fresh session.
 With verified Xclipse Vulkan composition, use **GPU → Compare cube pacing**
 to run three ten-second native Wayland tests in sequence. Keep the display,
 resolution and refresh settings fixed until all three finish. Luminux requests
-FIFO for the first cube and Mailbox for the second via Mesa's
-`MESA_VK_WSI_PRESENT_MODE`. The third keeps Mailbox and requests CPU-visible
+FIFO for the first cube and Mailbox for the second using the Vulkan Tools
+`--present_mode` option. The cube checks that the surface offers the requested
+mode. The third keeps Mailbox and requests CPU-visible
 images with `MESA_VK_WSI_DEBUG=sw,noshm` between the cube and compositor.
-All three runs use the same selected Vulkan driver and the same capture
-path to Android. The requests apply only to the test clients.
-The report labels the requested modes because driver acceptance is not
-independently verified. No run retries on Xwayland. Copy the comparison
-before running the normal cube again, which replaces it.
+All three runs use the same selected Vulkan driver. The report shows the
+observed desktop capture path separately. The requests apply only to the
+test clients. There is no Xwayland retry in the comparison. Running
+**Show Vulkan cube** preserves the comparison until you start another one.
 
 On Xclipse, enable **Try GPU acceleration → Try Vulkan compositor** to
 test Vulkan composition. This option starts off and is saved per installation.
@@ -153,9 +153,23 @@ to Pixman. A running session is never restarted automatically. Adreno KGSL
 uses Pixman and can still render Vulkan apps with Turnip.
 
 Read **GPU → Wayland compositor** separately from the Vulkan and OpenGL
-results. DMA-BUF here covers the cube-to-compositor connection. The Linux
-compositor still copies pixels into shared memory for the Android viewer.
-A faster desktop is not guaranteed. Compare **Show desktop FPS** and
+results. The startup DMA-BUF check covers the cube-to-compositor connection.
+**Capture path** describes how the Linux bridge receives desktop updates.
+
+- **ext image copy · DMA-BUF to shared memory · Damage tiles** uses a persistent
+  GPU target when the compositor advertises compatible capture and import
+  formats on the selected render device. The bridge checks the linear layout,
+  plane count, offset, pitch, allocation size and asynchronous import result.
+  It waits for the writer fence and synchronizes CPU access. The first frame
+  fills the image. Later captures let the compositor update changed areas.
+  The bridge copies the changed tiles and the previous frame's changes
+  into the next free Android slot. GPU handles stay inside Linux.
+- **ext image copy · Shared memory** reuses a capture session and requests
+  full images. An allocation or import rejection is reported separately.
+  If capture fails or the new protocol is unavailable, the bridge uses
+  **wlr screencopy**. A path change refreshes the whole image.
+
+Compare **Show desktop FPS** and
 **Android transfer** at the same resolution and refresh target. If startup
 stalls or a session becomes unstable, stop the session and turn off
 **Try Vulkan compositor** before retrying.
@@ -178,8 +192,8 @@ A worker converts the compositor's shared pixels directly into one of up to
 three Android hardware buffers. The worker waits for both outputs to release
 a buffer before reusing it. Each buffer tracks the union of changed 32×32
 tiles since its last update. New buffers, flipped frames, format changes,
-unusable damage reports and write-only buffers use a full copy. Pixman and
-Vulkan still capture into shared memory and Android still copies pixels.
+unusable damage reports and write-only buffers use a full copy. All capture
+paths still deliver pixels through shared memory to Android.
 Allocation, write, layer or release failures can switch the session back
 to the bitmap viewer. If the image is
 blank, stop and restart with **Direct presentation** off.
@@ -421,7 +435,10 @@ before the test began. **Ready to next request** measures the time between
 a completed Linux capture and starting the next one. It includes time spent
 waiting for Android to release a slot. Setup measures the time from starting
 a capture to asking the compositor to copy. The wait for a frame includes
-waiting for damage, rendering and readback. Android transfer measures the
+waiting for damage, rendering and readback. **Frame wait averages** splits
+that interval at the headless output commit. The second part includes
+delivery and any GPU synchronization and tile copy. The sample count
+excludes timestamps outside the measured wait. Android transfer measures the
 work to publish the received image. Capture and transfer may overlap, so
 adding these times together can overstate the cost per frame.
 
@@ -448,7 +465,11 @@ gears produced only 12 updates in 9.50 seconds. The Xwayland copy retry
 delivered 118.3 updates/s and 114.0 phone completions/s with 40 skipped
 updates. On 0.7.75 the same phone averaged 69.6 updates/s with FIFO
 requested and 85.6 with Mailbox requested. The longest gaps were 66.6 ms
-and 82.7 ms respectively. These are short demo measurements. Sustained 120 FPS on the
+and 82.7 ms respectively. On 0.7.76 the ordinary native cube averaged
+67.5 updates/s with a 13.63 ms frame wait and 0.20 ms to request the next
+capture. Xwayland copy gears averaged 117.7 updates/s and 117.0 phone
+completions/s. The two workloads have different clients and presentation
+paths. These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.
 
 For the new path, keep the driver, 1080p output, desktop and rate target fixed.
@@ -500,8 +521,11 @@ checks input and full updates after a resize. The tests round-trip clipboard
 text on both X11 and Wayland, exchange a file, check duplicate and invalid
 paths, exercise capture preflight and check for
 an animated Vulkan cube with the X display unset and Lavapipe selected.
-The streaming checks hold both images, verify that capture pauses, release
-them across a resize and check for missing damage during 1080p animation.
+The streaming checks exercise ext shared-memory capture on Pixman, hold both
+images, verify that capture pauses, release them across a resize and check
+for missing damage during 1080p animation. ARM64 tests also check synthetic
+linear images with padded rows and alternating changes. Actual DMA-BUF import,
+fences, color correctness and performance need a physical GPU.
 The ARM64 pixel test checks orientation, channel
 order and stride at all desktop sizes. The runner has no phone GPU or speakers.
 These tests run on a Linux runner without
