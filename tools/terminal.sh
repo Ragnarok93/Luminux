@@ -11,7 +11,7 @@ test "$(git -C "$src" rev-parse HEAD)" = "$ref"
 git -C "$src" archive --format=tar.gz -o "$PWD/build/sources/termux-terminal.tar.gz" HEAD terminal-emulator terminal-view LICENSE.md
 cp "$src/LICENSE.md" app/src/main/assets/licenses/termux.md
 cp tools/terminal.sh build/sources/
-cp tools/{provision,desktop,alpine}.sh app/src/main/assets/
+cp tools/{provision,desktop,alpine,apt}.sh app/src/main/assets/
 out=app/src/main/jniLibs/arm64-v8a
 ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
 # Pair JNI releases with the original Java string (particularly on CheckJNI builds).

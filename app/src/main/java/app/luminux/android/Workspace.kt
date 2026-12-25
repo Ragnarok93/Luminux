@@ -58,7 +58,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val profile=item.desktopProfile(importProfile)
     val alpine=profile==DesktopProfile.ALPINE
     var environment by rememberSaveable(keyName) {
-        mutableStateOf(DesktopEnvironment.entries.firstOrNull { it.name==prefs.getString("environment-$id",null) }
+        mutableStateOf(profile?.environments?.firstOrNull { it.name==prefs.getString("environment-$id",null) }
             ?: DesktopEnvironment.LXQT)
     }
     val supportsWayland=profile?.waylandAvailable(environment)==true
@@ -256,7 +256,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     if(profile!=null) {
                         Text("Desktop environment",style=MaterialTheme.typography.titleMedium)
                         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            for(option in DesktopEnvironment.entries) {
+                            for(option in profile.environments) {
                                 FilterChip(environment==option,{environment=option},label={Text(option.label)})
                             }
                         }

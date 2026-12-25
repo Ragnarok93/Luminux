@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'tools/provision.sh'
+      - 'tools/apt-links.c'
+      - 'tools/apt.sh'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
       - '.github/workflows/desktops.yml'
@@ -16,12 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu, alpine]
+        profile: [debian, ubuntu]
         desktop: [lxqt, xfce]
-        exclude:
-          # Full LXQt and Wayland suite already runs in native.yml.
-          - profile: alpine
-            desktop: lxqt
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -42,12 +40,12 @@ jobs:
           curl -fsSL --retry 3 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
           make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
       - name: Extract the catalog ARM64 root filesystem
         run: |
           set -euo pipefail
           case "$PROFILE" in
-            alpine) prefix=4b14 ;;
             debian) prefix=9ecb ;;
             ubuntu) prefix=a91d ;;
             *) exit 1 ;;

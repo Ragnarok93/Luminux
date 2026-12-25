@@ -14,7 +14,8 @@ case "$profile" in
   *) exit 64 ;;
 esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
 case "$profile:$environment:${wayland:-off}" in
-  alpine:lxqt:on|*:lxqt:off|*:xfce:off) ;;
+  alpine:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off) ;;
+  alpine:xfce:*) echo "Xfce requires Debian 13 or Ubuntu 24.04." >&2; exit 64 ;;
   *) echo "This desktop requires X11." >&2; exit 64 ;;
 esac
 geometry=${geometry:-1280x720}
@@ -709,6 +710,39 @@ export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 export QT_X11_NO_MITSHM=1 QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=lxqt
 export SHELL=/bin/sh XDG_MENU_PREFIX=lxqt- XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share
 mkdir -p .config/lxqt .config/pcmanfm-qt/lxqt Desktop
+# A full login panel can stall on services absent from these rootfs images.
+# Keep the menu and task switcher independent of system services. Preserve
+# existing panel choices and the distro's Wayland defaults on Alpine.
+if [ "$profile" != alpine ] && [ ! -e .config/lxqt/panel.conf ]; then
+  cat > .config/lxqt/panel.conf <<'PANEL'
+panels=panel1
+
+[panel1]
+plugins=mainmenu,desktopswitch,taskbar,worldclock,showdesktop
+position=Bottom
+desktop=0
+
+[mainmenu]
+type=mainmenu
+alignment=Left
+showText=true
+text=Applications
+
+[desktopswitch]
+type=desktopswitch
+
+[taskbar]
+type=taskbar
+
+[worldclock]
+type=worldclock
+alignment=Right
+
+[showdesktop]
+type=showdesktop
+alignment=Right
+PANEL
+fi
 if [ ! -e .config/lxqt/lxqt.conf ]; then
   printf '%s\n' '[General]' 'icon_theme=breeze' 'theme=dark' 'style=Fusion' > .config/lxqt/lxqt.conf
 fi

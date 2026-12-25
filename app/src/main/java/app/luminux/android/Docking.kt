@@ -98,6 +98,7 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
         .let { value -> DesktopEnvironment.entries.firstOrNull { it.name==value } } ?: return null
     val savedProfile=prefs.getString("dock-profile-$id",null)
     val profile=item.desktopProfile(DesktopProfile.entries.firstOrNull { it.name==savedProfile }) ?: return null
+    if(environment !in profile.environments) return null
     if(savedProfile!=null && savedProfile!=profile.name) return null
     if(item.catalogProfile==null && prefs.getString("profile-$id",null)!=profile.name) return null
     return LaunchOptions(mode,resolution.standard,prefs.getBoolean("audio-"+id,true),

@@ -18,12 +18,9 @@ case "$environment" in lxqt|xfce) ;; *) exit 64 ;; esac
 if [ "$profile" = alpine ]; then
   if [ -z "${cached:-}" ]; then apk update; fi
   set -- tigervnc xauth xkeyboard-config xkbcomp font-dejavu dbus dbus-x11 pulseaudio pulseaudio-utils mesa-utils mesa-dri-gallium vulkan-loader vulkan-tools mesa-vulkan-swrast libxshmfence libxxf86vm libelf xclip xrandr
-  if [ "$environment" = lxqt ]; then
-    set -- "$@" labwc qt6-qtwayland wlr-randr wayland-utils layer-shell-qt openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icons wl-clipboard
-    if apk search -x lxqt-qtplugin | grep -q '^lxqt-qtplugin-'; then set -- "$@" lxqt-qtplugin; fi
-  else
-    set -- "$@" openbox xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop thunar adwaita-icon-theme
-  fi
+  [ "$environment" = lxqt ] || { echo "Xfce requires Debian 13 or Ubuntu 24.04." >&2; exit 64; }
+  set -- "$@" labwc qt6-qtwayland wlr-randr wayland-utils layer-shell-qt openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icons wl-clipboard
+  if apk search -x lxqt-qtplugin | grep -q '^lxqt-qtplugin-'; then set -- "$@" lxqt-qtplugin; fi
   apk add "$@"
   if ! id luminux >/dev/null 2>&1; then adduser -D -H -u 1000 -h /home/luminux luminux; fi
   mkdir -p /dev/dri

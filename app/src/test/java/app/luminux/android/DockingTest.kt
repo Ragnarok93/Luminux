@@ -55,6 +55,9 @@ class DockingTest {
         assertEquals(DesktopProfile.UBUNTU,guest.desktopProfile(DesktopProfile.ALPINE))
         assertEquals("profile=ubuntu\nenvironment=xfce\n",DesktopProfile.UBUNTU.scriptHeader(plan.environment))
         assertFalse(DesktopProfile.ALPINE.waylandAvailable(DesktopEnvironment.XFCE))
+        assertEquals(listOf(DesktopEnvironment.LXQT), DesktopProfile.ALPINE.environments)
+        prefs.edit().putString("dock-profile-$id","ALPINE").apply()
+        assertNull(dockOptions(guest.copy(digest=images.first().sha),prefs,90))
     }
 
     @Test fun outputLossImmediatelyRestoresThePhoneWithoutLosingThePreference() {

@@ -26,6 +26,7 @@ enum class DesktopProfile(val label:String,val token:String,val server:String,va
     UBUNTU("Ubuntu 24.04","ubuntu","Xtigervnc",2);
 
     val musl get()=this==ALPINE
+    val environments get()=if(musl) listOf(DesktopEnvironment.LXQT) else DesktopEnvironment.entries
     fun waylandAvailable(desktop:DesktopEnvironment)=musl && desktop==DesktopEnvironment.LXQT
     fun scriptHeader(desktop:DesktopEnvironment)="profile=$token\nenvironment=${desktop.token}\n"
 }
@@ -120,7 +121,7 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val mode:Mode=Mode.PROOT,val resolution:DesktopSize=Resolution.HD.standard,
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
                    val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
-                   val environment:DesktopEnvironment=DesktopEnvironment.LXQT)
+                   val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -186,8 +187,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val desktop=task==Task.DESKTOP
     val environment=options?.environment ?: DesktopEnvironment.LXQT
     val profile=item.desktopProfile(options?.importProfile)
-    if(desktop || task==Task.SETUP) requireNotNull(profile) { "Choose a compatible desktop profile first." }
-    else if(!shell) require(item.catalogProfile!=null) { "Use the terminal for this custom image." }
+    if(desktop || task==Task.SETUP) {
+        requireNotNull(profile) { "Choose a compatible desktop profile first." }
+        require(environment in profile.environments) { "Choose a supported desktop for this system." }
+    } else if(!shell) require(item.catalogProfile!=null) { "Use the terminal for this custom image." }
     val alpine=profile==DesktopProfile.ALPINE
     val audio=desktop && options?.audio!=false
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
@@ -316,7 +319,31 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
     val useMirror=alpine && task in setOf(Task.SETUP,Task.REFRESH,Task.INSTALL)
-    val run=if(useMirror) script("alpine")+"\n"+checkNotNull(command) else command
+    val useApt=!alpine && task in setOf(Task.SETUP,Task.INSTALL)
+    val run=when {
+        useMirror -> script("alpine")+"\n"+checkNotNull(command)
+        useApt -> script("apt")+"\n"+checkNotNull(command)
+        else -> command
+    }
+    val aptStage=if(useApt) {
+        val dir=Files.createTempDirectory(context.cacheDir.toPath(),"apt-").toFile()
+        try {
+            // Test on app storage, before calling any package scripts. Use
+            // ordinary dpkg whenever the filesystem permits hard links.
+            if(!canLink(dir)) {
+                val fallback=File(dir,"luminux-apt.so")
+                context.assets.open("guest/luminux-apt.so").use { input ->
+                    fallback.outputStream().use { output -> input.copyTo(output) }
+                }
+                check(fallback.setReadOnly())
+            }
+            argv.addAll(listOf("-b","${dir.path}:/tmp"))
+            dir
+        } catch(e:Exception) {
+            removeTree(dir)
+            throw e
+        }
+    } else null
     val mirror=if(useMirror) {
         val dir=Files.createTempDirectory(context.cacheDir.toPath(),"alpine-").toFile()
         try {
@@ -330,5 +357,22 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment,aptStage=aptStage)
+}
+
+
+private fun canLink(directory:File):Boolean {
+    val source=Files.createTempFile(directory.toPath(),"source-",".tmp")
+    val alias=directory.toPath().resolve("alias")
+    return try {
+        Files.createLink(alias,source)
+        true
+    } catch(_:java.io.IOException) {
+        false
+    } catch(_:UnsupportedOperationException) {
+        false
+    } finally {
+        Files.deleteIfExists(alias)
+        Files.deleteIfExists(source)
+    }
 }

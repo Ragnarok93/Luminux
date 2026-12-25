@@ -59,6 +59,7 @@ object Sessions {
                 val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options) }
                 val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
                     cmd.lease?.close()
+                    cmd.aptStage?.let { withContext(Dispatchers.IO) { removeTree(it) } }
                     cmd.downloads?.let { withContext(Dispatchers.IO) { removeTree(it.directory()) } }
                     cmd.screen?.let { withContext(Dispatchers.IO) { removeTree(it) } }
                     throw e
@@ -129,6 +130,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         watcher=null
     }
     fun releaseDownloads() {
+        cmd.aptStage?.let { dir -> CoroutineScope(Dispatchers.IO).launch { runCatching { removeTree(dir) } } }
         val mirror=cmd.downloads ?: return
         mirror.stop()
         CoroutineScope(Dispatchers.IO).launch {

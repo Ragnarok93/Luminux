@@ -12,14 +12,32 @@ jobs:
     uses: ./.github/workflows/vulkan.yml
   display:
     uses: ./.github/workflows/xvnc.yml
+  apt:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the guest dpkg file copy fallback
+        run: gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Guest-apt
+          path: luminux-apt.so
+          if-no-files-found: error
   preview:
-    needs: [display, vulkan]
+    needs: [display, vulkan, apt]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Guest-apt
+          path: app/src/main/assets/guest
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: Alpine-Xvnc
@@ -62,7 +80,7 @@ jobs:
           bash tools/terminal.sh
           bash ci/graphics.sh
           bash ci/guest-stack.sh app/src/main/assets/guest
-          cp ci/guest-stack.sh build/sources/
+          cp ci/guest-stack.sh tools/apt-links.c build/sources/
           bash tools/fixtures.sh
       - name: Save native dependency sources
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -91,7 +109,7 @@ jobs:
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
           unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl
-          for icd in adreno xclipse luminux-stack; do
+          for icd in adreno xclipse luminux-stack luminux-apt; do
             unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
           done
           for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do

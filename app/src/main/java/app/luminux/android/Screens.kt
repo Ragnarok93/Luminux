@@ -138,7 +138,7 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
                 }
             }
         }
-        Note(if(first==null) "Install a system, then choose LXQt or Xfce." else "Select a system to manage its desktop, terminal or packages.")
+        Note(if(first==null) "Install a system, then choose a desktop." else "Select a system to manage its desktop, terminal or packages.")
     })
 }
 
@@ -148,7 +148,8 @@ fun Catalog(wide:Boolean, open:(Int)->Unit, pick:()->Unit) {
         Section("ARM64 base systems") {
             images.forEachIndexed { index,spec ->
                 val d=distros.first { it.name==spec.name }
-                Item(d.name,spec.release+"  ·  "+formatSize(spec.bytes)+"  ·  LXQt / Xfce",d.icon,d.color,Modifier.clickable { open(index) }) { Forward() }
+                val desktops=spec.profile?.environments.orEmpty().joinToString(" / ") { it.label }
+                Item(d.name,spec.release+"  ·  "+formatSize(spec.bytes)+"  ·  "+desktops,d.icon,d.color,Modifier.clickable { open(index) }) { Forward() }
             }
         }
         Section("Bring your own") {

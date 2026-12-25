@@ -109,11 +109,11 @@ def check_desktop(command, panel, directory, name, lease=None):
 
 
 def check_profile(profile, environment):
-    assert profile in ("debian", "ubuntu", "alpine")
+    assert profile in ("debian", "ubuntu")
     panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel"}[environment]
     name = f"{profile}-{environment}"
     prefix = f"profile={profile}\nenvironment={environment}\n"
-    provision = prefix + Path("tools/provision.sh").read_text()
+    provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
     desktop = prefix + "geometry=1280x720\naudio=off\n" + Path("tools/desktop.sh").read_text()
     guest = Path("/tmp/guest")
     home = guest / "home/luminux"
@@ -127,14 +127,21 @@ def check_profile(profile, environment):
              "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8",
              "TERM=xterm-256color", "/bin/sh"]
     with tempfile.TemporaryDirectory() as stage:
+        # Exercise the Android hard-link fallback even on an ext4 runner.
+        shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
         subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
+    perl = guest / "usr/bin/perl"
+    alias = guest / "usr/bin/perlthanks"
+    tool = guest / "usr/bin/perlbug"
+    assert perl.is_file() and os.access(perl, os.X_OK)
+    assert alias.is_file() and tool.is_file() and not alias.is_symlink()
+    assert not alias.samefile(tool) and alias.read_bytes() == tool.read_bytes()
+    assert os.access(alias, os.X_OK)
     original = (guest / "etc/passwd").read_bytes()
     with tempfile.TemporaryDirectory() as stage:
         session = Path(stage)
         (session / "shm").mkdir()
-        if profile == "alpine":
-            subprocess.run(["bash", "ci/guest-stack.sh", session], check=True)
         (session / "desktop.sh").write_text(desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
@@ -155,8 +162,6 @@ def check_profile(profile, environment):
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
         subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
-        if profile == "alpine":
-            subprocess.run(["bash", "ci/guest-stack.sh", session], check=True)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
         accounts.append(b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh")
