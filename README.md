@@ -4,8 +4,20 @@ Luminux turns ARM64 Android phones into Linux workstations. Pick a Linux distrib
 ## Android session alpha
 
 Install a Linux base filesystem from the **Catalog** on an ARM64 Android device.
-The terminal is built in. An experimental LXQt desktop is available for the
-catalog version of Alpine Linux. No companion application is required.
+The terminal and desktop viewer are built in. Choose a desktop after
+installing a system. Graphical sessions are experimental.
+
+| ARM64 catalog system | LXQt | Xfce | Linux graphics | Free space for desktop setup |
+| --- | --- | --- | --- | --- |
+| Alpine 3.24 | X11 or Wayland | Unavailable | Optional GPU acceleration, software fallback | 1 GiB |
+| Debian 13 slim | X11 | X11 | Software Mesa | 2 GiB |
+| Ubuntu 24.04 LTS | X11 | X11 | Software Mesa | 2 GiB |
+
+Both PRoot and native chroot can run these desktops. For accelerated Wayland,
+choose Alpine and LXQt. KDE Plasma and Cutefish are still pending.
+Alpine Xfce is unavailable because the panel and terminal stalled during
+image loading in the ARM64 PRoot test. The app leaves the image decoder's
+sandbox settings intact.
 
 1. Download the signed APK from the latest successful main build under
    [Actions](https://github.com/Ragnarok93/Luminux/actions/workflows/android.yml).
@@ -36,14 +48,27 @@ by spaces, such as `nano git`. Luminux uses apk on Alpine and apt-get on
 Debian and Ubuntu. For the stock Alpine 3.24 repositories, Luminux fetches
 indexes and packages over Android HTTPS from Alpine’s CDN or the kernel.org
 mirror. Alpine verifies the signed indexes, resolves dependencies and installs
-from temporary local files. This also applies to **Install LXQt** in both
+from temporary local files. This also applies to desktop setup in both
 runtimes. If a download fails, retry the same action. No reinstall is needed.
 Custom repositories and other distributions use guest networking. Luminux
 reads active network DNS at launch and preserves explicit guest nameservers. Network access depends on device policy and
-resolver availability.
+resolver availability. Debian's catalog image ships with public DNS
+servers. Networks that block them may prevent setup.
 
-On Alpine, select **Install LXQt** with at least 1 GiB free and a working
-connection. Wait for exit code 0, tap **Done**, then select **Start LXQt**.
+On Debian or Ubuntu, if Android denies hard links, Luminux asks the
+guest package manager to copy regular files for package aliases and
+rollback files. Copies use extra space and changes to one copy do not
+propagate to another. This applies to **Install packages** and desktop
+setup. The terminal and desktop run without this helper.
+
+Under **Desktop environment**, choose **LXQt** or, on Debian and Ubuntu,
+**Xfce**. For example, select **Install Xfce** and keep Luminux open and online.
+Wait for exit code 0, tap **Done**, then select **Start Xfce**.
+Install each desktop once. You can keep both in one installation. They
+share your home directory. End the current session before switching.
+The X11 sessions use Openbox to manage windows. Luminux starts the panel,
+desktop and terminal without a system login manager.
+
 Select 720p, 900p or 1080p and tap **Continue**. The resolution is saved per
 installation. All three choices use 16:9, including installations that used
 to match the phone. Start a fresh session to apply the change. On a 2340 ×
@@ -61,14 +86,15 @@ back arrow to minimize without stopping Linux.
 Save your work, then tap the power button, **Stop** in the toolbar, or
 **End session** under the installed system. Minimized sessions also have a
 power button under **Desktops → Sessions**. LXQt's **Shut Down** and
-**Log Out** menu entries request the same confirmation. Choose **Cancel**
+**Log Out** menu entries request the same confirmation. In Xfce, look
+under **Applications → System** for **End Luminux session**. Choose **Cancel**
 to keep working or **End session** to close that session and all its apps.
 This does not shut down Android or uninstall Linux. Wait for the session
 to finish before starting a new one.
 
 ### Desktop runtimes
 
-- **PRoot installations** always launch without Android root. LXQt runs with
+- **PRoot installations** always launch without Android root. Desktops run with
   simulated guest UID 1000.
 - **chroot installations** default to **Native chroot**. The installed root
   manager must allow private mount namespaces, proc, tmpfs and devpts.
@@ -84,16 +110,16 @@ to finish before starting a new one.
   running Linux desktop code. A temporary passwd mapping gives that UID a
   name for D-Bus. The base account file stays unchanged.
 - If native startup fails, check **Log**, tap **Done** after exit, then choose
-  **Start LXQt → PRoot compatibility mode**. This uses the same files without
+  **PRoot compatibility mode** when starting the desktop. This uses the same files without
   root. Luminux does not switch runtimes after an error.
-- **Install LXQt** and package operations still use PRoot's simulated root
+- Desktop setup and package operations use PRoot's simulated root
   with explicit confirmation. The normal chroot terminal does not create
   mounts, so some shell tools require a graphical session or PRoot.
 
 ### Display server
 
 **Start LXQt** remembers the display server separately for each Alpine installation.
-End the session before switching. Both choices use the existing Linux home directory.
+Debian and Ubuntu use their distribution's Xtigervnc server for both desktops.
 
 - **Wayland** (experimental, Android 11 and later). On existing installs,
   run **Install LXQt** again once to add the packages. Select **Wayland** at
@@ -232,7 +258,7 @@ To update an existing Alpine desktop, end the current session and run
 **Install LXQt** once to add wl-clipboard, xclip and xrandr. This keeps
 the installation and home directory in place.
 
-- **Start LXQt → Start on monitor connection** saves one dock default.
+- **Start on monitor connection** saves one dock default including the desktop environment.
   With Luminux open on Desktops, connecting a supported monitor launches
   that desktop or resumes its active session. Native chroot asks before
   requesting root. Auto-start doesn't bring a background app to the front.
@@ -331,8 +357,9 @@ and a compatible GPU, OS and package. No root access is needed for the picker.
 submitted or the reason for reverting to Android default. The same presenter
 is requested on the external monitor. This changes how Android displays guest
 frames. The Android package is used only by Android. Alpine Linux needs its own musl
-builds, selected by the GPU device it can open. Graphical sessions currently
-use Alpine LXQt. Other systems save the choice for future graphical support.
+builds, selected by the GPU device it can open. Debian and Ubuntu can use an
+Android presenter but their Linux apps use software rendering. Luminux
+keeps Alpine's guest libraries and GPU device bindings out of these sessions.
 
 ### Audio and graphics
 
@@ -417,12 +444,15 @@ To share results, open **GPU** and tap **Copy test results** beside the title.
 The report saves separate measurements for the cube, gears and any gears
 retry. They start when Linux acknowledges the running demo and end when
 Android receives its result. The FPS calculation includes stalls and idle
-time inside the test. The longest gap includes the start and end boundaries.
+time inside the test. **Test boundaries** shows the delay to the first
+update and the time from the last update to the end of the test.
 **Update intervals** measures the gaps between consecutive updates within
 each test, including stalls. Compare p95 and p99 alongside average FPS.
 At a fixed 120 FPS target the late count includes intervals over 12.5 ms.
 This count is omitted if the target or resolution changes during the test.
 Phone and monitor completions count presenter replies during that time.
+**Superseded before submit** counts pending updates replaced by a newer
+one while the presenter was busy. A reply can cross a test boundary.
 The Vulkan viewer schedules delivery as soon as a hardware buffer is
 published. Each output keeps one submission in flight and sends the newest
 frame on completion. **Ready to send** measures the average time from
@@ -468,8 +498,21 @@ requested and 85.6 with Mailbox requested. The longest gaps were 66.6 ms
 and 82.7 ms respectively. On 0.7.76 the ordinary native cube averaged
 67.5 updates/s with a 13.63 ms frame wait and 0.20 ms to request the next
 capture. Xwayland copy gears averaged 117.7 updates/s and 117.0 phone
-completions/s. The two workloads have different clients and presentation
-paths. These are short demo measurements. Sustained 120 FPS on the
+completions/s.
+
+On 0.7.77 the same phone used Vulkan composition, the ext image copy
+protocol, DMA-BUF capture into shared memory and Android hardware buffers.
+All four runs used 1920×1080 at a 120 Hz target. The shared-memory variant
+changes the cube's client buffers. It does not select the capture protocol.
+
+| Demo | Updates/s | Phone completions/s | p95 update interval | Intervals over 12.5 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Native cube, FIFO requested | 113.8 | 107.7 | 11.24 ms | 19/1068 |
+| Native cube, Mailbox requested | 119.1 | 119.1 | 9.32 ms | 1/1119 |
+| Native cube, Mailbox with shared memory requested | 113.2 | 104.4 | 12.52 ms | 56/1061 |
+| Xwayland gears, copy | 118.6 | 117.5 | 10.27 ms | 4/1115 |
+
+These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.
 
 For the new path, keep the driver, 1080p output, desktop and rate target fixed.
@@ -488,6 +531,12 @@ trusted ARM64 tar or gzip-compressed tar with `bin/sh` and `etc/os-release`
 at the filesystem root. No enclosing folder, live ISO, disk image or multi-layer
 OCI archive. Provide a SHA-256 digest from a trusted source when available.
 Importing executes the guest shell. Neither runtime is a security sandbox.
+
+For a compatible Debian 13 or Ubuntu 24.04 ARM64 import, select its matching
+**Desktop profile** before installing a desktop. The image needs APT and
+working repositories. Setup and launch check the release in `/etc/os-release`.
+Choosing a profile does not verify the image's origin. Other imports can
+still use the terminal. The catalog tests do not certify third-party images.
 
 The installer supports up to 512 MiB for imported archives and 2 GiB of file
 content. It leaves space for Android. Each attempt uses a separate staging
@@ -508,6 +557,21 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published
 Android ZIPs as data without executing their libraries or using signing secrets.
+The [desktop profile matrix](.github/workflows/desktops.yml) installs both
+desktops on Debian and Ubuntu. It exercises the dpkg copy fallback and checks the
+contents and permissions of an installed package alias. It checks for the panel,
+window manager and visible launcher area in a 720p frame in PRoot and
+native chroot, then checks cleanup and preservation of a saved file.
+In [the 0.7.80 run](https://github.com/Ragnarok93/Luminux/actions/runs/51706315332)
+all eight launches passed on ARM64 Linux runners using software Mesa.
+The matrix uses a fresh root filesystem for each desktop, the runner's
+DNS configuration and a disposable copy for the chroot launch. A separate
+[ARM64 check](https://github.com/Ragnarok93/Luminux/actions/runs/51706738362)
+reused the same installation for both desktop environments. It installed
+LXQt, Xfce and then reopened LXQt on Debian, and did the reverse on Ubuntu.
+Phone networking, audio and performance on these profiles still need
+device checks.
+
 The separate ARM64 Linux job exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in

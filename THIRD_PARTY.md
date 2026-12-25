@@ -54,6 +54,10 @@ scripts for redistribution. No imported Android driver packages ship with the AP
 provides the sample URLs for the separate import tests. Its Vulkan JNI and
 AdrenotoolsManager informed the Android loader configuration. Sample archives
 are test inputs only. They are never installed on the runner or republished.
+For the 0.7.80 review, [DroidDeck 80d2a44958](https://github.com/Droid-Deck/DroidDeck/commit/80d2a44958fb47db928a13ec8441fd53911a9d38)
+changed tests only since the pinned loader revision. [GameNative 99fc224106](https://github.com/utkarshdalal/GameNative/blob/99fc2241066c3a7c1b15cb036ff276aaa01da702/manifest.json)
+identifies the same Bionic RADV sample as Xclipse. The Android driver
+compatibility workflow still checks its original URL and SHA-256.
 
 ## Alpine Vulkan drivers
 
@@ -150,6 +154,20 @@ through both runtimes. Never fetch a mutable checksum from the download server
 as a substitute for the digest pinned in the signed APK.
 
 ### Session display and transfer tools
+
+The desktop profiles in `tools/provision.sh` install LXQt or Xfce components,
+Openbox, Mesa, PulseAudio and utilities from the guest's own package
+repositories. Debian 13 and Ubuntu 24.04 use the distribution's
+`tigervnc-standalone-server` package. These desktop packages are downloaded
+at setup time and remain in each installation.
+
+For those two glibc profiles, the [Android workflow](.github/workflows/android.yml)
+builds `luminux-apt.so` from [Luminux source](tools/apt-links.c) on an ARM64
+Ubuntu 24.04 runner. When the app storage link test fails, [the APT setup
+script](tools/apt.sh) uses the guest glibc loader's per-process preload
+option for dpkg. The helper copies regular files without using Android
+host paths in the installed filesystem. Its source ships in the native
+sources artifact. No Debian or Ubuntu libraries are bundled with it.
 
 The Alpine compositor helper build in `ci/wayland.sh` also builds a private
 libdrm.so.2 from [libdrm 2.4.133](https://dri.freedesktop.org/libdrm/libdrm-2.4.133.tar.xz)
