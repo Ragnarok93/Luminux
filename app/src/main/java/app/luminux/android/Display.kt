@@ -47,7 +47,9 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         output.writeInt(-239)
     }
     override fun request(incremental:Boolean) = synchronized(output) {
-        output.write(byteArrayOf(3,if(incremental) 1 else 0,0,0,0,0,
+        // A cursor-only reply can arrive before TigerVNC sends any pixels.
+        // Incremental updates need a base frame to draw on.
+        output.write(byteArrayOf(3,if(incremental && hasFrame) 1 else 0,0,0,0,0,
             (size.width shr 8).toByte(),size.width.toByte(),(size.height shr 8).toByte(),size.height.toByte()))
     }
     private val bytes=ByteArray(size.width*size.height*4)

@@ -555,10 +555,13 @@ class SessionsTest {
             cursor(9,4,8,List(3){0..8}+listOf(2..6)+List(8){3..5}+listOf(2..6)+List(3){0..8})
             cursor(0,0,0,emptyList())
         }
-        val reader=FrameReader(DataInputStream(payload.toByteArray().inputStream()),DataOutputStream(ByteArrayOutputStream()))
+        val requests=ByteArrayOutputStream()
+        val reader=FrameReader(DataInputStream(payload.toByteArray().inputStream()),DataOutputStream(requests))
         val pixels=intArrayOf(123)
         reader.receive(pixels)
         assertFalse(reader.pixelUpdate)
+        reader.request(true)
+        assertEquals(0,requests.toByteArray()[1].toInt())
         assertEquals(0,reader.right)
         assertFalse(reader.cursor!!.text)
         reader.receive(pixels)
@@ -618,6 +621,9 @@ class SessionsTest {
         val pixels=IntArray(1280*720)
         assertTrue(reader.receive(pixels))
         assertEquals(0xff030201.toInt(),pixels[1290])
+        val next=response.size()
+        reader.request(true)
+        assertEquals(1,response.toByteArray()[next+1].toInt())
         assertEquals(listOf(10,1,11,2),listOf(reader.left,reader.top,reader.right,reader.bottom))
         assertThrows(IllegalArgumentException::class.java){reader.receive(pixels)}
     }

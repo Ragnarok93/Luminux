@@ -82,7 +82,7 @@ for char in "echo luminux > inputcheck\ncat inputcheck\nuname -m\nid -u > runuid
         s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
 time.sleep(3)
 cursors=[]
-def capture(incremental=False):
+def read_update(incremental):
     s.sendall(struct.pack(">BBHHHH",3,int(incremental),0,0,w,h))
     assert read(2) == bytes(2)
     frame=None if incremental else Image.new("RGB",(w,h))
@@ -101,16 +101,29 @@ def capture(incremental=False):
             print("Cursor mask",rw,rh,x,y,spans)
             if spans: cursors.append((x,y,spans))
             continue
-        assert encoding == 0 and rw <= w and rh <= h
+        assert encoding == 0 and x+rw <= w and y+rh <= h
         rect=read(rw*rh*4)
         pixels += rect
         if frame is not None: frame.paste(Image.frombytes("RGB",(rw,rh),bytes(rect),"raw","BGRX"),(x,y))
     return frame,pixels
+
+def capture(incremental=False):
+    # TigerVNC can answer a full request with a cursor change alone.
+    # Preserve the cursor event, then explicitly request the screen again.
+    for _ in range(8):
+        frame,pixels=read_update(incremental)
+        if incremental or len(pixels)==w*h*4:
+            return frame,pixels
+    raise AssertionError("Did not receive a complete raw framebuffer")
+
 frame,pixels=capture()
 frame.save(sys.argv[4])
 # A pointer transition into QTerminal must reach the in-app keyboard detector.
 move(w//2,h//2)
-capture()
+for _ in range(6):
+    capture()
+    if len(cursors)>=2 and cursors[-1]!=cursors[0]: break
+    time.sleep(.1)
 assert len(cursors)>=2 and cursors[-1]!=cursors[0], "No terminal cursor transition"
 assert len(pixels) and len(set(pixels)) > 4
 assert (root/"home/luminux/inputcheck").read_text().strip() == "luminux"
