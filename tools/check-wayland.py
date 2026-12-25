@@ -376,9 +376,15 @@ for request in (7,6,3):
 # The phone starts two credits, then returns a slot only after consumption.
 # Exercise the same connection after legacy requests to catch stale state.
 import select
+expected_path=1
+if sys.argv[2:]==["--debian"]:
+    info=(tmp/"wayland-info").read_text()
+    assert "zwlr_screencopy_manager_v1" in info
+    expected_path=int("ext_image_copy_capture_manager_v1" in info and "ext_output_image_capture_source_manager_v1" in info)
+    print("Expected Pixman capture", "ext SHM" if expected_path else "wlr screencopy SHM",flush=True)
 def read_stream(slot,mode):
     tag,idx,which,setup,wait,rearm,path,delivery=struct.unpack("<BBBIIIBi",packet_bytes(20))
-    assert path==1,("expected ext capture on Pixman",path)
+    assert path==expected_path,("Pixman capture",expected_path,path)
     assert 0<=delivery<=wait,(delivery,wait)
     assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
     assert setup+wait>0 and max(setup,wait,rearm)<2**31
@@ -420,7 +426,7 @@ e,_,_=read_stream(0,2)
 move_pointer(830)
 f,_,_=read_stream(1,2)
 assert pixels[:len(e)]==e and len(f)==len(d)
-print("Verified pipelined Wayland capture, ext SHM and commit timing, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
+print("Verified pipelined Wayland capture, SHM and commit timing, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
 
 # Verify the actual Android stream format under sustained animation.
 # Hold the other slot through each update and compare every unchanged tile

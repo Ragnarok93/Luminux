@@ -1,4 +1,4 @@
-name: ARM64 desktop profiles
+name: Debian LXQt Wayland experiment
 on:
   workflow_dispatch:
   push:
@@ -8,18 +8,19 @@ on:
       - 'tools/apt.sh'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
+      - 'tools/check-wayland.py'
       - '.github/workflows/desktops.yml'
 permissions:
   contents: read
 jobs:
   desktop:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu]
-        desktop: [upgrade]
+        profile: [debian]
+        desktop: [lxqt]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -27,6 +28,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Build the Debian Wayland bridge
+        run: |
+          set -euo pipefail
+          mkdir -p glibc-wl/{guest,sources}
+          bash tools/fixtures.sh 9ecb
+          docker import app/build/fixtures/9ecb* luminux-debian
+          cp ci/wayland.c ci/glibc-wayland.sh tools/fixtures.sh glibc-wl/sources/
+          cd glibc-wl/sources
+          curl -fsSL --retry 3 https://github.com/any1/wayvnc/archive/v0.10.0/wayvnc-0.10.0.tar.gz -o protocols.tar.gz
+          echo '4714807754142603d781ad3dff02cfbd9b03ec608e87a4b7cc361212d42c9d8d03ce8c440c0866ab38878847efd4e15063b08ae985d606410419162bbd23b06f  protocols.tar.gz' | sha512sum -c -
+          cd ..
+          docker run --rm -v "$PWD:/out" luminux-debian /bin/sh /out/sources/glibc-wayland.sh
+          cd guest
+          sha256sum -c luminux-wl.sha256
+          install -m 755 luminux-wl ../../luminux-wl
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail

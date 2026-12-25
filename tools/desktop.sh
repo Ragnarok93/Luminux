@@ -14,7 +14,7 @@ case "$profile" in
   *) exit 64 ;;
 esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
 case "$profile:$environment:${wayland:-off}" in
-  alpine:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
+  alpine:lxqt:on|debian:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
   alpine:*) echo "Use LXQt on Alpine." >&2; exit 64 ;;
   *) echo "This desktop requires X11." >&2; exit 64 ;;
 esac
@@ -250,6 +250,7 @@ probe_gl() {
 trap 'stop_server' EXIT
 if [ "$wayland" = on ]; then
   xserver=labwc
+  if [ "$profile" = debian ]; then timeout -k 1 5 wayland-info > /tmp/wayland-info; fi
   if [ "$composition" = vulkan ]; then : > /tmp/wl-check-output; fi
   wl_output=$(timeout -k 1 4 wlr-randr | awk '/^HEADLESS-/ {print $1; exit}')
   [ -n "$wl_output" ] || { echo "No Wayland output"; exit 1; }
