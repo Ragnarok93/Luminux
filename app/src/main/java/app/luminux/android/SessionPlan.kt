@@ -304,11 +304,11 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     if(!shell && !desktop) argv.add("-0")
     if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
-    if(desktop && (wayland || !alpine)) {
-        // Wayland and glibc desktop apps require /dev/shm. Share only
+    if(desktop) {
+        // Give both X11 and Wayland applications /dev/shm. Share only
         // this session's private directory, matching chroot's private tmpfs.
         val shm=File(checkNotNull(tmp),"shm")
-        if(!shm.mkdir()) { removeTree(tmp); error("Could not prepare Wayland shared memory.") }
+        if(!shm.mkdir()) { removeTree(tmp); error("Could not prepare desktop shared memory.") }
         argv.addAll(listOf("-b","${shm.path}:/dev/shm"))
     }
     if(node!=null) argv.addAll(listOf("-b",node.path))

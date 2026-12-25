@@ -15,7 +15,7 @@ import uuid
 from PIL import Image
 
 
-def capture(directory):
+def capture(directory, panel):
     # Read the private socket as the app UID. Never loosen session permissions
     # so the CI user can see a native chroot's socket or authorization file.
     assert (directory / "graphics").is_file()
@@ -48,18 +48,28 @@ def capture(directory):
         read(length)
         sock.sendall(bytes([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]))
         sock.sendall(struct.pack(">BBHi", 2, 0, 1, 0))
-        sock.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
-        assert read(2) == bytes(2)
-        image = Image.new("RGB", (w, h))
-        coverage = Image.new("1", (w, h))
-        for _ in range(int.from_bytes(read(2), "big")):
-            x, y, rw, rh, encoding = struct.unpack(">HHHHi", read(12))
-            assert encoding == 0 and 0 < rw <= w-x and 0 < rh <= h-y
-            image.paste(Image.frombytes("RGB", (rw, rh), read(rw*rh*4), "raw", "BGRX"), (x, y))
-            coverage.paste(1, (x, y, x+rw, y+rh))
-        image.save(sys.stdout.buffer, format="PNG")
-        assert coverage.getextrema()[0] != 0, "Incomplete RFB update"
-        assert image.getcolors(32) is None, "Blank or nearly empty desktop"
+        # A running panel can still be waiting for its first paint. Check
+        # the actual menu area as well as the entire screen on fresh installs.
+        deadline = time.monotonic() + 35
+        while True:
+            sock.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+            assert read(2) == bytes(2)
+            image = Image.new("RGB", (w, h))
+            coverage = Image.new("1", (w, h))
+            for _ in range(int.from_bytes(read(2), "big")):
+                x, y, rw, rh, encoding = struct.unpack(">HHHHi", read(12))
+                assert encoding == 0 and 0 < rw <= w-x and 0 < rh <= h-y
+                image.paste(Image.frombytes("RGB", (rw, rh), read(rw*rh*4), "raw", "BGRX"), (x, y))
+                coverage.paste(1, (x, y, x+rw, y+rh))
+            assert coverage.getextrema()[0] != 0, "Incomplete RFB update"
+            y = h - 24 if panel == "lxqt-panel" else 0
+            menu = image.crop((0, y, 160, y+24))
+            visible = image.getcolors(32) is None and menu.getcolors(8) is None
+            if visible or time.monotonic() >= deadline:
+                image.save(sys.stdout.buffer, format="PNG")
+                assert visible, "Blank desktop or missing launcher"
+                break
+            time.sleep(2)
 
 
 def check_desktop(command, panel, directory, name, lease=None):
@@ -77,13 +87,14 @@ def check_desktop(command, panel, directory, name, lease=None):
         time.sleep(5)
         # Supply the reader on stdin. The isolated UID need not access the
         # repository, and only the parent writes the evidence to the job.
-        reader = ["/usr/bin/python3", "-", "--capture", directory]
+        reader = ["/usr/bin/python3", "-", "--capture", directory, panel]
         if lease:
             reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
         with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
-            subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=30)
+            subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=55)
         assert proc.poll() is None
         subprocess.run(probe, check=True)
+        subprocess.run(["pgrep", "-u", str(uid), "-x", "openbox"], check=True)
         print(f"Verified {name} panel and 1280x720 RFB frame", flush=True)
     finally:
         if lease:
@@ -122,6 +133,8 @@ def check_profile(profile, environment):
     with tempfile.TemporaryDirectory() as stage:
         session = Path(stage)
         (session / "shm").mkdir()
+        if profile == "alpine":
+            subprocess.run(["bash", "ci/guest-stack.sh", session], check=True)
         (session / "desktop.sh").write_text(desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
@@ -142,6 +155,8 @@ def check_profile(profile, environment):
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
         subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
+        if profile == "alpine":
+            subprocess.run(["bash", "ci/guest-stack.sh", session], check=True)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
         accounts.append(b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh")
@@ -164,6 +179,6 @@ def check_profile(profile, environment):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--capture":
-        capture(Path(sys.argv[2]))
+        capture(Path(sys.argv[2]), sys.argv[3])
     else:
         check_profile(*sys.argv[1:])

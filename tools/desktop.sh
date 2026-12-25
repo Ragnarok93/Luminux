@@ -693,10 +693,10 @@ Type=Application
 Name=End Luminux session
 Icon=system-log-out
 Categories=System;
-Exec=touch /tmp/end-session.request
+Exec=/bin/sh -c ": > /tmp/end-session.request"
 ENTRY
   dbus-run-session -- /bin/sh -ec '
-    xfwm4 --compositor=off &
+    openbox &
     xfsettingsd --no-daemon &
     xfdesktop &
     sleep 1

@@ -22,7 +22,7 @@ if [ "$profile" = alpine ]; then
     set -- "$@" labwc qt6-qtwayland wlr-randr wayland-utils layer-shell-qt openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icons wl-clipboard
     if apk search -x lxqt-qtplugin | grep -q '^lxqt-qtplugin-'; then set -- "$@" lxqt-qtplugin; fi
   else
-    set -- "$@" xfwm4 xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop thunar adwaita-icon-theme
+    set -- "$@" openbox xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop thunar adwaita-icon-theme
   fi
   apk add "$@"
   if ! id luminux >/dev/null 2>&1; then adduser -D -H -u 1000 -h /home/luminux luminux; fi
@@ -35,8 +35,9 @@ else
   set -- tigervnc-standalone-server tigervnc-common xauth x11-xkb-utils xkb-data x11-xserver-utils xclip fonts-dejavu-core dbus dbus-x11 pulseaudio pulseaudio-utils libgl1-mesa-dri mesa-utils mesa-vulkan-drivers vulkan-tools passwd
   if [ "$environment" = lxqt ]; then
     set -- "$@" openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icon-theme
+    if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins; fi
   else
-    set -- "$@" xfwm4 xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop4 thunar adwaita-icon-theme
+    set -- "$@" openbox xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop4 thunar adwaita-icon-theme
   fi
   apt-get -o APT::Update::Error-Mode=any update
   policy=/usr/sbin/policy-rc.d
