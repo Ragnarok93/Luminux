@@ -181,9 +181,12 @@ jobs:
             exit 1
           fi
           ! pgrep -x Xvnc || exit 1
-          kill -QUIT "$desktop"
+          # Closing the only Wayland viewer can already have stopped labwc
+          # and PRoot. Signal only a surviving session, then verify cleanup.
+          kill -QUIT "$desktop" 2>/dev/null || ! kill -0 "$desktop" 2>/dev/null
           wait "$desktop" || true
           trap - EXIT
+          ! pgrep -u "$(id -u)" -x 'labwc|luminux-wl|qterminal|lxqt-panel' || exit 1
           cp /tmp/wl/wayland*.png .
       - name: Run LXQt in a private native chroot after dropping privileges
         run: |
