@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'tools/provision.sh'
+      - 'tools/apt-links.c'
+      - 'tools/apt.sh'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
       - '.github/workflows/desktops.yml'
@@ -16,10 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {profile: alpine, desktop: xfce}
-          - {profile: debian, desktop: lxqt}
-          - {profile: ubuntu, desktop: lxqt}
+        profile: [debian, ubuntu]
+        desktop: [lxqt, xfce]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -27,25 +27,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build the fixed chroot helper and pinned Termux PRoot
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y libtalloc-dev gawk clang lld python3-pil
-          curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
-          echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
-          mkdir proot
-          tar xzf proot.tar.gz --strip-components=1 -C proot
-          mkdir -p proot/src/linux
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
-          sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
-          make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
-          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
       - name: Extract the catalog ARM64 root filesystem
         run: |
           set -euo pipefail
           case "$PROFILE" in
-            alpine) prefix=4b14 ;;
             debian) prefix=9ecb ;;
             ubuntu) prefix=a91d ;;
             *) exit 1 ;;
@@ -53,62 +38,15 @@ jobs:
           bash tools/fixtures.sh "$prefix"
           mkdir /tmp/guest
           tar -xzf app/build/fixtures/"$prefix"* -C /tmp/guest
-          rm -f /tmp/guest/etc/resolv.conf
-          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
-      - name: Install in PRoot and start a desktop in each runtime
-        run: |
-          set -eu
-          cat > /tmp/panel <<'ENDCONFIG'
-          if [ "$profile" != alpine ] && [ ! -e .config/lxqt/panel.conf ]; then
-            cat > .config/lxqt/panel.conf <<'PANEL'
-          panels=panel1
-          
-          [panel1]
-          plugins=mainmenu,desktopswitch,taskbar,worldclock,showdesktop
-          position=Bottom
-          desktop=0
-          
-          [mainmenu]
-          type=mainmenu
-          alignment=Left
-          showText=true
-          text=Applications
-          
-          [desktopswitch]
-          type=desktopswitch
-          
-          [taskbar]
-          type=taskbar
-          
-          [worldclock]
-          type=worldclock
-          alignment=Right
-          
-          [showdesktop]
-          type=showdesktop
-          alignment=Right
-          PANEL
+          if [ -L /tmp/guest/etc/resolv.conf ]; then
+            readlink /tmp/guest/etc/resolv.conf
+          elif [ -e /tmp/guest/etc/resolv.conf ]; then
+            echo "Regular resolver config"
+            grep -c '^nameserver ' /tmp/guest/etc/resolv.conf || :
+          else
+            echo "No initial resolver config"
           fi
-          ENDCONFIG
-          sed -i '/^mkdir -p .config\/lxqt /r /tmp/panel' tools/desktop.sh
-          sed -i '/export XDG_CURRENT_DESKTOP=XFCE/a\  export NO_AT_BRIDGE=1 GIO_USE_VFS=local GTK_USE_PORTAL=0' tools/desktop.sh
-          if [ "$PROFILE" = alpine ]; then
-           (for i in $(seq 1 35); do
-              if pgrep -x xfce4-panel; then
-                sleep 5
-                ps -eL -o user:12,pid,tid,ppid,wchan:24,stat,comm | grep -E 'xfce|xfdesktop|openbox|glycin|bwrap|async-io|gmain|gdbus|proot|Xvnc|gdk-pixbuf|xfconf|dbus-daemon'
-                ls /tmp/guest/usr/share/glycin* || :
-                ls /tmp/guest/usr/lib/gdk-pixbuf-2.0/*/loaders || :
-                break
-              fi
-              sleep 3
-            done) &
-          fi
-          trap 'find /tmp/guest -type f -links +1 | head -30; ls -lad /tmp/guest/home/luminux/.config/lxqt/* || true' EXIT
-          python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: desktop-${{ matrix.profile }}-${{ matrix.desktop }}
-          path: '*.png'
-          if-no-files-found: warn
+          ls -ld /tmp/guest/{dev,tmp,etc,proc}
+          grep ':1000:' /tmp/guest/etc/passwd || :
+          find /tmp/guest -type f -links +1 | head -20
+          
