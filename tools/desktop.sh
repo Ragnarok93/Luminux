@@ -234,7 +234,13 @@ stop_server() {
 }
 probe_gl() {
   if command -v glxinfo >/dev/null; then
-    timeout 12 glxinfo -B >/tmp/gl.txt 2>&1 || true
+    # A driver can print a renderer before crashing. Only a completed
+    # probe can qualify for acceleration, and SIGTERM may be ignored.
+    if ! timeout -k 2 10 glxinfo -B >/tmp/gl.txt 2>&1; then
+      head -c 1000 /tmp/gl.txt
+      renderer=
+      return 0
+    fi
     cat /tmp/gl.txt
     renderer=$(sed -n 's/^OpenGL renderer string: //p' /tmp/gl.txt | head -n1 | cut -c1-150)
   else

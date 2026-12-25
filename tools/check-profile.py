@@ -27,7 +27,7 @@ def await_status(base, status, seconds):
     raise AssertionError(f"Missing {base.name}.{status}")
 
 
-def exercise(directory, frame):
+def exercise(directory, frame, expected):
     def request(name, state="done"):
         base = directory / ("test-" + name)
         base.with_suffix(".request").touch(exist_ok=False)
@@ -36,7 +36,7 @@ def exercise(directory, frame):
 
     report = (directory / "graphics").read_text().splitlines()
     assert report[2] == "Xtigervnc", report
-    assert report[3] in ("software-no-node", "software-disabled"), report
+    assert report[3] == expected, report
     assert "llvmpipe" in report[1].lower() and "llvmpipe" in report[4].lower(), report
     assert report[6] == "gears"
     print("Verified guest GL and Vulkan software fallback", report[3], file=sys.stderr)
@@ -96,7 +96,7 @@ def exercise(directory, frame):
     print("Verified 48 kHz stereo guest output", file=sys.stderr)
 
 
-def capture(directory, panel):
+def capture(directory, panel, expected):
     # Read the private socket as the app UID. Never loosen session permissions
     # so the CI user can see a native chroot's socket or authorization file.
     assert (directory / "graphics").is_file()
@@ -155,10 +155,10 @@ def capture(directory, panel):
                 assert visible, "Blank desktop or missing launcher"
                 break
             time.sleep(2)
-        exercise(directory, frame)
+        exercise(directory, frame, expected)
 
 
-def check_desktop(command, panel, directory, name, lease=None):
+def check_desktop(command, panel, directory, name, expected, lease=None):
     uid = 11001 if lease else os.getuid()
     probe = ["pgrep", "-u", str(uid), "-x", panel]
     proc = subprocess.Popen(command)
@@ -173,7 +173,7 @@ def check_desktop(command, panel, directory, name, lease=None):
         time.sleep(5)
         # Supply the reader on stdin. The isolated UID need not access the
         # repository, and only the parent writes the evidence to the job.
-        reader = ["/usr/bin/python3", "-", "--capture", directory, panel]
+        reader = ["/usr/bin/python3", "-", "--capture", directory, panel, expected]
         if lease:
             reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
         with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
@@ -215,6 +215,14 @@ def check_profile(profile, environment):
              "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8",
              "TERM=xterm-256color", "/bin/sh"]
     with tempfile.TemporaryDirectory() as stage:
+        # A wrong import profile must fail before the package manager or
+        # display server can run, even when the guest has valid packages.
+        other = "ubuntu" if profile == "debian" else "debian"
+        for script in (provision, desktop):
+            mismatch = script.replace(f"profile={profile}", f"profile={other}", 1)
+            result = subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", mismatch],
+                                    timeout=10, stderr=subprocess.PIPE)
+            assert result.returncode == 64 and b"does not match" in result.stderr, result.stderr
         # Exercise the Android hard-link fallback even on an ext4 runner.
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
         subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
@@ -230,17 +238,24 @@ def check_profile(profile, environment):
     with tempfile.TemporaryDirectory() as stage:
         session = Path(stage)
         (session / "shm").mkdir()
-        (session / "desktop.sh").write_text("gpu=auto\nvk_choice=none\n" + desktop)
+        # Cover an absent device, a failed driver copy and a manifest that
+        # the Vulkan loader cannot use. No vendor GPU is present on this VM.
+        choice = {"lxqt": "none", "plasma": "xclipse", "xfce": "adreno"}[environment]
+        expected = "software-no-node" if choice == "none" else "software-driver"
+        if environment == "xfce":
+            (session / "guest-vk.json").write_text("{}")
+            (session / "guest-vk.so").write_bytes(b"invalid")
+        (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot")
+        check_desktop(command, panel, session, name + "-proot", expected)
 
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
     base = Path("/data/user/0/app.luminux.android")
     owner = f"{os.getuid()}:{os.getgid()}"
     subprocess.run(["sudo", "mkdir", "-p", base.parent], check=True)
-    subprocess.run(["sudo", "mkdir", base], check=True)
+    subprocess.run(["sudo", "mkdir", "-p", base], check=True)
     subprocess.run(["sudo", "chown", owner, base], check=True)
     root = base / "no_backup/systems" / f"linux-{uuid.uuid4()}" / "rootfs"
     root.parent.mkdir(parents=True)
@@ -257,7 +272,8 @@ def check_profile(profile, environment):
         with (session / "lease").open("wb") as lease:
             fcntl.lockf(lease, fcntl.LOCK_EX, 1)
             subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-            check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot", lease)
+            check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot",
+                          "software-disabled", lease)
     finally:
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
     for folder in ("tmp", "proc", "dev"):
@@ -272,6 +288,14 @@ def check_profile(profile, environment):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--capture":
-        capture(Path(sys.argv[2]), sys.argv[3])
+        capture(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
     else:
-        check_profile(*sys.argv[1:])
+        profile = sys.argv[1]
+        first = "lxqt" if profile == "debian" else "xfce"
+        second = "xfce" if first == "lxqt" else "lxqt"
+        original = Path("/tmp/guest/home/luminux")
+        for env in [first, "plasma", second, first]:
+            print("Install or update",env,"in the existing",profile,"image")
+            check_profile(profile, env)
+        assert len(list(original.glob("saved-*"))) == 4
+        print("Verified four installation changes, retained all files and reopened", first)

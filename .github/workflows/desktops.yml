@@ -14,12 +14,12 @@ permissions:
 jobs:
   desktop:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         profile: [debian, ubuntu]
-        desktop: [lxqt, xfce]
+        desktop: [upgrade]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
