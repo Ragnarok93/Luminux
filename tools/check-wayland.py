@@ -10,7 +10,9 @@ for tick in range(300):
 report=(tmp/"graphics").read_text().splitlines()
 print("Wayland report",report,flush=True)
 assert report[2]=="labwc" and report[3].startswith("software-"), report
-assert report[7:]==["no-drm" if report[5]=="proot" else "pixman","wayland","shm"], report
+debian=sys.argv[2:]==["--debian"]
+expected="no-drm" if report[5]=="proot" and not debian else "pixman"
+assert report[7:]==[expected,"wayland","shm"], report
 assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
 s=socket.socket(socket.AF_UNIX)
 s.settimeout(8)
@@ -378,7 +380,9 @@ for request in (7,6,3):
 import select
 def read_stream(slot,mode):
     tag,idx,which,setup,wait,rearm,path,delivery=struct.unpack("<BBBIIIBi",packet_bytes(20))
-    assert path==1,("expected ext capture on Pixman",path)
+    # Debian 13's wlroots advertises wlr-screencopy. Alpine's newer
+    # compositor supports ext-image-copy. Require the intended path.
+    assert path==(0 if debian else 1),("unexpected Pixman capture",path)
     assert 0<=delivery<=wait,(delivery,wait)
     assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
     assert setup+wait>0 and max(setup,wait,rearm)<2**31
@@ -420,7 +424,7 @@ e,_,_=read_stream(0,2)
 move_pointer(830)
 f,_,_=read_stream(1,2)
 assert pixels[:len(e)]==e and len(f)==len(d)
-print("Verified pipelined Wayland capture, ext SHM and commit timing, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
+print("Verified pipelined Wayland capture, SHM and commit timing, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
 
 # Verify the actual Android stream format under sustained animation.
 # Hold the other slot through each update and compare every unchanged tile

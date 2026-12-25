@@ -37,7 +37,7 @@ else
     libxshmfence1 libxxf86vm1 libwayland-client0 libx11-xcb1 libxfixes3 libxrandr2 libdrm2 libexpat1 libelf1t64
   if [ "$environment" = lxqt ]; then
     set -- "$@" openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icon-theme
-    if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins; fi
+    if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins labwc qt6-wayland layer-shell-qt wlr-randr wayland-utils wl-clipboard xwayland libgbm1; fi
   elif [ "$environment" = plasma ]; then
     set -- "$@" openbox plasma-desktop plasma-workspace breeze breeze-icon-theme dolphin konsole
     if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins; fi

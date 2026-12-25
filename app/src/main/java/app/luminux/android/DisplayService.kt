@@ -119,11 +119,12 @@ class DisplayService:Service() {
 // One frame in flight per view. Only the newest complete desktop is submitted on ACK.
 @TargetApi(27)
 internal class VulkanView(context:Context,private val link:DesktopLink,private val mirror:Boolean,
-                          private val changed:(Boolean)->Unit,private val failed:()->Unit):TextureView(context),TextureView.SurfaceTextureListener {
+                          private val changed:(Boolean)->Unit,private val failed:(VulkanView)->Unit):TextureView(context),TextureView.SurfaceTextureListener {
     private val geometry=link.size
     private val app=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
     private var current:Channel?=null
+    private var retired=false
     private fun report(value:String) {
         if(mirror) link.monitor=value else link.presentation=value
     }
@@ -134,6 +135,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
     }
 
     override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int) {
+        if(retired) return
         texture.setDefaultBufferSize(geometry.width,geometry.height)
         current?.stop()
         alpha=0.01f
@@ -148,7 +150,7 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
     override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean {
         current?.stop()
         current=null
-        if(mirror) link.monitor=null
+        if(mirror && !retired) link.monitor=null
         return true
     }
     fun refresh() { current?.drawLatest() }
@@ -263,10 +265,13 @@ internal class VulkanView(context:Context,private val link:DesktopLink,private v
         private fun fail(reason:String) {
             if(closed) return
             report("$reason · Using Android default")
+            // Surface recreation during fallback must not add a second
+            // consumer beside the SurfaceControl or bitmap presenter.
+            retired=true
             // Do not recycle a buffer on timeout. The compositor can
             // switch to SurfaceControl using the other released slots.
             stop()
-            failed()
+            failed(this@VulkanView)
         }
         fun stop() {
             if(closed) return

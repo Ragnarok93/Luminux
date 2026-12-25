@@ -158,7 +158,7 @@ def capture(directory, panel, expected):
         exercise(directory, frame, expected)
 
 
-def check_desktop(command, panel, directory, name, expected, lease=None):
+def check_desktop(command, panel, directory, name, expected, wayland, lease=None):
     uid = 11001 if lease else os.getuid()
     probe = ["pgrep", "-u", str(uid), "-x", panel]
     proc = subprocess.Popen(command)
@@ -173,36 +173,58 @@ def check_desktop(command, panel, directory, name, expected, lease=None):
         time.sleep(5)
         # Supply the reader on stdin. The isolated UID need not access the
         # repository, and only the parent writes the evidence to the job.
-        reader = ["/usr/bin/python3", "-", "--capture", directory, panel, expected]
+        reader = ["/usr/bin/python3", "-u", "-"]
+        reader.extend([directory, "--debian"] if wayland else ["--capture", directory, panel, expected])
         if lease:
             reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
-        with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
-            subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
         assert proc.poll() is None
         subprocess.run(probe, check=True)
         terminal = {"lxqt-panel": "qterminal", "xfce4-panel": "xfce4-terminal", "plasmashell": "konsole"}[panel]
         subprocess.run(["pgrep", "-u", str(uid), "-x", terminal], check=True)
-        subprocess.run(["pgrep", "-u", str(uid), "-x", "openbox"], check=True)
-        print(f"Verified {name} panel and 1280x720 RFB frame", flush=True)
+        subprocess.run(["pgrep", "-u", str(uid), "-x", "labwc" if wayland else "openbox"], check=True)
+        if wayland:
+            # The bridge closes after its only viewer disconnects.
+            with open("tools/check-wayland.py", "rb") as source:
+                subprocess.run(reader, stdin=source, check=True, timeout=240)
+        else:
+            with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
+                subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
+            assert proc.poll() is None
+            subprocess.run(probe, check=True)
+        print(f"Verified {name} panel, terminal and desktop output", flush=True)
     finally:
         if lease:
             lease.close()
         else:
             proc.send_signal(signal.SIGQUIT)
         status = proc.wait(timeout=20)
-    if lease:
+    if wayland and not lease:
+        save_frames(directory, name)
+    if lease and not wayland:
         assert status == 0, status
     assert subprocess.run(probe).returncode == 1, "Panel survived session stop"
-    assert subprocess.run(["pgrep", "-u", str(uid), "-x", "Xvnc|Xtigervnc"]).returncode == 1
+    assert subprocess.run(["pgrep", "-u", str(uid), "-x", "Xvnc|Xtigervnc|labwc|luminux-wl"]).returncode == 1
+
+
+def save_frames(session, name):
+    for image in session.glob("wayland*.png"):
+        if not image.is_symlink() and image.is_file():
+            shutil.copyfile(image, f"{name}-{image.name}")
 
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
+    wayland = environment == "lxqt-wayland"
+    if wayland:
+        assert profile == "debian"
+        environment = "lxqt"
     panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     name = f"{profile}-{environment}"
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
     desktop = prefix + "geometry=1280x720\naudio=on\n" + Path("tools/desktop.sh").read_text()
+    if wayland:
+        desktop = "wayland=on\n" + desktop
     guest = Path("/tmp/guest")
     home = guest / "home/luminux"
     home.mkdir(parents=True, exist_ok=True)
@@ -238,6 +260,8 @@ def check_profile(profile, environment):
     with tempfile.TemporaryDirectory() as stage:
         session = Path(stage)
         (session / "shm").mkdir()
+        if wayland:
+            shutil.copy("bridge/luminux-wl", session)
         # Cover an absent device, a failed driver copy and a manifest that
         # the Vulkan loader cannot use. No vendor GPU is present on this VM.
         choice = {"lxqt": "none", "plasma": "xclipse", "xfce": "adreno"}[environment]
@@ -248,7 +272,7 @@ def check_profile(profile, environment):
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot", expected)
+        check_desktop(command, panel, session, name + "-proot", expected, wayland)
 
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
@@ -265,6 +289,8 @@ def check_profile(profile, environment):
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
         subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
+        if wayland:
+            shutil.copy("bridge/luminux-wl", session)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
         accounts.append(b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh")
@@ -273,9 +299,11 @@ def check_profile(profile, environment):
             fcntl.lockf(lease, fcntl.LOCK_EX, 1)
             subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
             check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot",
-                          "software-disabled", lease)
+                          "software-disabled", wayland, lease)
     finally:
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
+        if wayland:
+            save_frames(session, name + "-chroot")
     for folder in ("tmp", "proc", "dev"):
         assert not os.path.ismount(root / folder)
     for tree in (guest, root):

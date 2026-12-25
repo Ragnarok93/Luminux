@@ -33,7 +33,12 @@ enum class DesktopProfile(val label:String,val token:String,val server:String,pr
         require(choice=="adreno" || choice=="xclipse")
         return if(musl) "guest/$choice.so" else "guest/glibc/$choice.so"
     }
-    fun waylandAvailable(desktop:DesktopEnvironment)=musl && desktop==DesktopEnvironment.LXQT
+    val waylandClient get()=when(this) {
+        ALPINE -> "guest/luminux-wl"
+        DEBIAN -> "guest/glibc/luminux-wl"
+        UBUNTU -> null
+    }
+    fun waylandAvailable(desktop:DesktopEnvironment)=waylandClient!=null && desktop==DesktopEnvironment.LXQT
     fun scriptHeader(desktop:DesktopEnvironment)="profile=$token\nenvironment=${desktop.token}\n"
 }
 
@@ -202,6 +207,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val wayland=desktop && options?.wayland==true
     require(!wayland || profile?.waylandAvailable(environment)==true) { "Use X11 for this desktop." }
+    val vulkanComposition=wayland && alpine && options?.vulkanCompositor==true
     // Only a confirmed desktop launch may request a GPU node, never setup or a shell.
     val gpu=desktop && options?.gpu==true
     val family=if(gpu) hardwareFamily(rendererName()) else null
@@ -244,7 +250,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run Install LXQt once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
-            target.scriptHeader(environment)+"wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(wayland && gpu && options?.vulkanCompositor==true) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            target.scriptHeader(environment)+"wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -266,7 +272,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     }
     if(tmp!=null && wayland) {
         try {
-            if(icd=="xclipse" && options?.vulkanCompositor==true) {
+            if(icd=="xclipse" && vulkanComposition) {
                 val drm=File(tmp,"compositor").also { check(it.mkdir()) }
                 val library=File(drm,"libdrm.so.2")
                 context.assets.open("guest/libdrm.so.2").use { input ->
@@ -275,7 +281,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(library.setReadOnly())
             }
             val bridge=File(tmp,"luminux-wl")
-            context.assets.open("guest/luminux-wl").use { source ->
+            context.assets.open(checkNotNull(profile?.waylandClient)).use { source ->
                 bridge.outputStream().use { source.copyTo(it) }
             }
             check(bridge.setExecutable(true,true))

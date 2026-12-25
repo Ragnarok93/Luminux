@@ -11,6 +11,11 @@ class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
     @Test fun nativeDriversAndDesktopPackagesMatchTheGuestAbi() {
+        assertEquals("guest/luminux-wl",DesktopProfile.ALPINE.waylandClient)
+        assertEquals("guest/glibc/luminux-wl",DesktopProfile.DEBIAN.waylandClient)
+        assertNull(DesktopProfile.UBUNTU.waylandClient)
+        assertTrue(DesktopProfile.DEBIAN.waylandAvailable(DesktopEnvironment.LXQT))
+        assertFalse(DesktopProfile.DEBIAN.waylandAvailable(DesktopEnvironment.XFCE))
         for(driver in listOf("adreno","xclipse")) {
             assertEquals("guest/$driver.so",DesktopProfile.ALPINE.driverAsset(driver))
             for(profile in listOf(DesktopProfile.DEBIAN,DesktopProfile.UBUNTU)) {
@@ -497,14 +502,14 @@ class SessionsTest {
         assertThrows(IllegalArgumentException::class.java) { DesktopSize(1280,0) }
     }
 
-    @Test fun displayRequestsMatchChosenGeometry() {
+    @Test fun firstDisplayRequestAlwaysAsksForTheEntireChosenGeometry() {
         Resolution.entries.map { it.standard }.forEach { size ->
             val saved=ByteArrayOutputStream()
             val reader=FrameReader(DataInputStream(ByteArrayInputStream(byteArrayOf())),DataOutputStream(saved),size)
             reader.request(true)
             val packet=DataInputStream(ByteArrayInputStream(saved.toByteArray()))
             assertEquals(3,packet.readUnsignedByte())
-            assertEquals(1,packet.readUnsignedByte())
+            assertEquals(0,packet.readUnsignedByte())
             assertEquals(0,packet.readInt())
             assertEquals(size.width,packet.readUnsignedShort())
             assertEquals(size.height,packet.readUnsignedShort())

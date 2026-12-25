@@ -422,12 +422,16 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     init {
         setWillNotDraw(false)
         if(link.driver!=CANVAS && android.os.Build.VERSION.SDK_INT>=27) {
-            val texture=VulkanView(context,link,mirror,{ active -> presenting=active;invalidate() }) {
+            val texture=VulkanView(context,link,mirror,{ active -> presenting=active;invalidate() }) { failed ->
                 driverFailed=true
-                post { refresh() }
+                submit=null
+                post {
+                    removeView(failed)
+                    refresh()
+                }
             }
-            addView(texture,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
             submit={texture.refresh()}
+            addView(texture,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
         } else if(link.driver!=CANVAS) link.presentation="Android default · Vulkan needs Android 8.1"
     }
     private var directView:SurfaceView?=null

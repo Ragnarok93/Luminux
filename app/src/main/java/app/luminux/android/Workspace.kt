@@ -169,10 +169,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    if(!alpine) Text("Experimental on X11. Linux tests its own driver and uses software rendering if the test fails.",style=MaterialTheme.typography.bodyMedium)
+                    if(!alpine) Text(if(wayland) "Pixman composes the desktop on the CPU. Linux apps can use the GPU."
+                        else "Experimental on X11. Linux tests its own driver and uses software rendering if the test fails.",style=MaterialTheme.typography.bodyMedium)
                     if(gpu) {
                         Text("Shares one accessible GPU device with Linux. This choice is saved for this installation.",style=MaterialTheme.typography.bodyMedium)
-                        if(wayland) {
+                        if(wayland && alpine) {
                             SettingSwitch("Try Vulkan compositor",compositor) { compositor=it }
                             Text("Experimental on Xclipse. Uses Pixman if the DRM device, DMA-BUF or frame capture check fails. Adreno KGSL uses Pixman.",style=MaterialTheme.typography.bodySmall)
                         }
@@ -208,7 +209,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
                 if(selected==Task.SETUP && profile!=null) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
-                    if(!alpine) Text("Packages come from ${profile.label} through APT. GPU acceleration on X11 is optional.")
+                    if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
                     if(environment==DesktopEnvironment.PLASMA) Text("Starts the Plasma shell with Openbox, Dolphin and Konsole. System services and host power actions are unavailable.")
                     if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")
                 }

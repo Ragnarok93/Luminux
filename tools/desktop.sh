@@ -14,7 +14,7 @@ case "$profile" in
   *) exit 64 ;;
 esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
 case "$profile:$environment:${wayland:-off}" in
-  alpine:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
+  alpine:lxqt:on|debian:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
   alpine:*) echo "Use LXQt on Alpine." >&2; exit 64 ;;
   *) echo "This desktop requires X11." >&2; exit 64 ;;
 esac
@@ -134,7 +134,7 @@ if [ "$wayland" = on ]; then
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt:labwc
     export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman
     export WLR_LIBINPUT_NO_DEVICES=1
-    if [ "${vk_compositor:-off}" = on ] && [ "$gpu" = auto ]; then
+    if [ "$profile" = alpine ] && [ "${vk_compositor:-off}" = on ] && [ "$gpu" = auto ]; then
       export LUMINUX_COMPOSITION=no-drm
       if [ -n "$node" ] && [ "$vk_choice" = xclipse ] &&
           [ -s /tmp/guest-vk.json ] && [ -s /tmp/guest-vk.so ]; then

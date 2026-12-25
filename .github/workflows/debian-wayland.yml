@@ -1,0 +1,38 @@
+name: Debian ARM64 Wayland client
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the Debian Wayland bridge
+        run: |
+          set -euo pipefail
+          mkdir -p glibc-wl/{guest,sources}
+          bash tools/fixtures.sh 9ecb
+          docker import app/build/fixtures/9ecb* luminux-debian
+          cp ci/wayland.c ci/wayland.sh tools/fixtures.sh .github/workflows/debian-wayland.yml glibc-wl/sources/
+          cd glibc-wl/sources
+          curl -fsSL --retry 3 https://github.com/any1/wayvnc/archive/v0.10.0/wayvnc-0.10.0.tar.gz -o protocols.tar.gz
+          echo '4714807754142603d781ad3dff02cfbd9b03ec608e87a4b7cc361212d42c9d8d03ce8c440c0866ab38878847efd4e15063b08ae985d606410419162bbd23b06f  protocols.tar.gz' | sha512sum -c -
+          cd ..
+          docker run --rm -v "$PWD:/out" luminux-debian /bin/sh /out/sources/wayland.sh debian
+          cd guest
+          sha256sum -c luminux-wl.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Debian-Wayland
+          path: glibc-wl/guest/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Debian-Wayland-sources
+          path: glibc-wl/sources/
+          if-no-files-found: error

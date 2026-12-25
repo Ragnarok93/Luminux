@@ -22,6 +22,16 @@ struct Utf {
 };
 
 #define OK(call) do { if ((call) != VK_SUCCESS) return false; } while (0)
+// Failed Vulkan calls can leave the output parameter undefined. Never put
+// that value into a field the destructor (or the import fallback) owns.
+template<class Handle, class Function, class... Args>
+VkResult createHandle(Handle& owner, Function fn, Args... args) {
+    Handle candidate{};
+    auto result=fn(args...,&candidate);
+    if (result==VK_SUCCESS) owner=candidate;
+    return result;
+}
+
 struct Display {
     vk_api vk{};
     VkInstance instance{};
@@ -30,6 +40,7 @@ struct Display {
     VkDevice device{};
     VkQueue queue{};
     VkSwapchainKHR swap{};
+    VkSurfaceTransformFlagBitsKHR transform{};
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkBuffer buffer{};
@@ -80,7 +91,7 @@ struct Display {
         image.samples=VK_SAMPLE_COUNT_1_BIT;
         image.tiling=VK_IMAGE_TILING_OPTIMAL;
         image.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        OK(vk.CreateImage(device,&image,nullptr,&source.image));
+        OK(createHandle(source.image,vk.CreateImage,device,&image,nullptr));
         VkImportAndroidHardwareBufferInfoANDROID info{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
         info.buffer=ahb;
         VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
@@ -90,23 +101,33 @@ struct Display {
         alloc.pNext=&dedicated;
         alloc.allocationSize=props.allocationSize;
         alloc.memoryTypeIndex=__builtin_ctz(props.memoryTypeBits);
-        OK(vk.AllocateMemory(device,&alloc,nullptr,&source.allocation));
+        OK(createHandle(source.allocation,vk.AllocateMemory,device,&alloc,nullptr));
         OK(vk.BindImageMemory(device,source.image,source.allocation,0));
         source.id=id;
         return true;
     }
+    // Called only after device idle. A retired swapchain may still have
+    // pending presentation waits even when its copy fence has signalled.
+    void releaseSwapchain() {
+        if (imageAvailable) vk.DestroySemaphore(device,imageAvailable,nullptr);
+        imageAvailable=VK_NULL_HANDLE;
+        for (auto sem:ready) if (sem) vk.DestroySemaphore(device,sem,nullptr);
+        ready.clear();
+        images.clear();
+        if (swap) vk.DestroySwapchainKHR(device,swap,nullptr);
+        swap=VK_NULL_HANDLE;
+    }
+
     ~Display() {
         if (device) {
             vk.DeviceWaitIdle(device);
             for(auto &source:sources) drop(source);
-            if (imageAvailable) vk.DestroySemaphore(device,imageAvailable,nullptr);
-            for (auto sem:ready) if (sem) vk.DestroySemaphore(device,sem,nullptr);
+            releaseSwapchain();
             if (pool) vk.DestroyCommandPool(device,pool,nullptr);
             if (fence) vk.DestroyFence(device,fence,nullptr);
             if (mapped) vk.UnmapMemory(device,memory);
             if (buffer) vk.DestroyBuffer(device,buffer,nullptr);
             if (memory) vk.FreeMemory(device,memory,nullptr);
-            if (swap) vk.DestroySwapchainKHR(device,swap,nullptr);
             vk.DestroyDevice(device,nullptr);
         }
         if (surface) vk.DestroySurfaceKHR(instance,surface,nullptr);
@@ -129,14 +150,14 @@ struct Display {
         ci.pApplicationInfo=&app;
         ci.enabledExtensionCount=2;
         ci.ppEnabledExtensionNames=ext;
-        OK(g_vk.CreateInstance(&ci,nullptr,&instance));
+        OK(createHandle(instance,g_vk.CreateInstance,&ci,nullptr));
         vk_loader_load_instance(instance);
         vk=g_vk;
         const char *loaded=getenv("LUMINUX_LOADED_HAL");
         if (*dir && (!loaded || strcmp(loaded,dir))) return false;
         VkAndroidSurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
         si.window=window;
-        OK(vk.CreateAndroidSurfaceKHR(instance,&si,nullptr,&surface));
+        OK(createHandle(surface,vk.CreateAndroidSurfaceKHR,instance,&si,nullptr));
         uint32_t n=0;
         OK(vk.EnumeratePhysicalDevices(instance,&n,nullptr));
         if (!n || n>16) return false;
@@ -201,20 +222,37 @@ struct Display {
         } else allowImport=false;
         di.enabledExtensionCount=allowImport?3:1;
         di.ppEnabledExtensionNames=extensions;
-        if (vk.CreateDevice(gpu,&di,nullptr,&device)!=VK_SUCCESS) {
+        if (createHandle(device,vk.CreateDevice,gpu,&di,nullptr)!=VK_SUCCESS) {
             if (!allowImport) return false;
             di.enabledExtensionCount=1;
             allowImport=false;
-            OK(vk.CreateDevice(gpu,&di,nullptr,&device));
+            OK(createHandle(device,vk.CreateDevice,gpu,&di,nullptr));
         }
         vk_loader_load_device(device);
         vk=g_vk; // Snapshot this driver's function table before another screen starts.
         if (allowImport && vk.GetDeviceProcAddr)
             copyImage=reinterpret_cast<PFN_vkCmdCopyImage>(vk.GetDeviceProcAddr(device,"vkCmdCopyImage"));
         vk.GetDeviceQueue(device,index,0,&queue);
+        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pi.queueFamilyIndex=index;
+        OK(createHandle(pool,vk.CreateCommandPool,device,&pi,nullptr));
+        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ca.commandPool=pool;
+        ca.commandBufferCount=1;
+        OK(createHandle(cmd,vk.AllocateCommandBuffers,device,&ca));
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        OK(createHandle(fence,vk.CreateFence,device,&fi,nullptr));
         VkSurfaceCapabilitiesKHR caps{};
         OK(vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(gpu,surface,&caps));
+        return createSwapchain(caps);
+    }
+
+    bool createSwapchain(const VkSurfaceCapabilitiesKHR& caps) {
         if (!(caps.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
+        if (w<caps.minImageExtent.width || w>caps.maxImageExtent.width ||
+            h<caps.minImageExtent.height || h>caps.maxImageExtent.height) return false;
+        uint32_t n=0;
         OK(vk.GetPhysicalDeviceSurfaceFormatsKHR(gpu,surface,&n,nullptr));
         if (!n || n>512) return false;
         std::vector<VkSurfaceFormatKHR> formats(n);
@@ -225,6 +263,7 @@ struct Display {
         if (format==formats.end()) return false;
         VkSwapchainCreateInfoKHR sc{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
         sc.surface=surface;
+        sc.oldSwapchain=swap;
         sc.minImageCount=caps.minImageCount+1;
         if (caps.maxImageCount) sc.minImageCount=std::min(sc.minImageCount,caps.maxImageCount);
         sc.imageFormat=format->format;
@@ -237,7 +276,11 @@ struct Display {
             VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
         sc.presentMode=VK_PRESENT_MODE_FIFO_KHR;
         sc.clipped=VK_TRUE;
-        OK(vk.CreateSwapchainKHR(device,&sc,nullptr,&swap));
+        VkSwapchainKHR replacement{};
+        OK(vk.CreateSwapchainKHR(device,&sc,nullptr,&replacement));
+        releaseSwapchain();
+        swap=replacement;
+        transform=sc.preTransform;
         OK(vk.GetSwapchainImagesKHR(device,swap,&n,nullptr));
         if (!n || n>32) return false;
         images.resize(n);
@@ -246,18 +289,8 @@ struct Display {
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         // One submission per output is in flight. Its completion fence
         // retires the acquire wait. Present waits are per swapchain image.
-        OK(vk.CreateSemaphore(device,&sem,nullptr,&imageAvailable));
-        for(auto &s:ready) OK(vk.CreateSemaphore(device,&sem,nullptr,&s));
-        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        pi.queueFamilyIndex=index;
-        OK(vk.CreateCommandPool(device,&pi,nullptr,&pool));
-        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ca.commandPool=pool;
-        ca.commandBufferCount=1;
-        OK(vk.AllocateCommandBuffers(device,&ca,&cmd));
-        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        OK(vk.CreateFence(device,&fi,nullptr,&fence));
+        OK(createHandle(imageAvailable,vk.CreateSemaphore,device,&sem,nullptr));
+        for (auto &s:ready) OK(createHandle(s,vk.CreateSemaphore,device,&sem,nullptr));
         return true;
     }
 
@@ -266,7 +299,7 @@ struct Display {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size=w*h*4;
         bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        OK(vk.CreateBuffer(device,&bi,nullptr,&buffer));
+        OK(createHandle(buffer,vk.CreateBuffer,device,&bi,nullptr));
         VkMemoryRequirements req{};
         vk.GetBufferMemoryRequirements(device,buffer,&req);
         VkPhysicalDeviceMemoryProperties mp{};
@@ -278,9 +311,9 @@ struct Display {
         for (;i<mp.memoryTypeCount;i++)
             if ((req.memoryTypeBits&(1u<<i)) && (mp.memoryTypes[i].propertyFlags&flags)==flags) break;
         if (i==mp.memoryTypeCount) return false;
-        OK(vk.AllocateMemory(device,&ai,nullptr,&memory));
+        OK(createHandle(memory,vk.AllocateMemory,device,&ai,nullptr));
         OK(vk.BindBufferMemory(device,buffer,memory,0));
-        OK(vk.MapMemory(device,memory,0,bi.size,0,&mapped));
+        OK(createHandle(mapped,vk.MapMemory,device,memory,0,bi.size,0));
         return true;
     }
 
@@ -307,14 +340,31 @@ struct Display {
             }
         } else if (rgba && staging()) memcpy(mapped,rgba,w*h*4);
         else return false;
+        return presentPrepared(source,true);
+    }
+
+    bool recover(Source& source,bool outOfDate) {
+        VkSurfaceCapabilitiesKHR caps{};
+        OK(vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(gpu,surface,&caps));
+        // SUBOPTIMAL can be persistent. Only rebuild for a new transform,
+        // including a half-turn that leaves the desktop size unchanged.
+        if (!outOfDate && caps.currentTransform==transform) return true;
+        OK(vk.DeviceWaitIdle(device));
+        // Keep the original ticket, imports, staging bytes and copy fence.
+        // Retry the same image once, even if the desktop has gone idle.
+        return createSwapchain(caps) && presentPrepared(source,false);
+    }
+
+    bool presentPrepared(Source& source,bool mayRebuild) {
         OK(vk.ResetCommandBuffer(cmd,0));
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        OK(vk.BeginCommandBuffer(cmd,&begin));
         uint32_t idx;
         constexpr uint64_t timeout=1500000000ULL;
         auto acquired=vk.AcquireNextImageKHR(device,swap,timeout,imageAvailable,VK_NULL_HANDLE,&idx);
+        if (acquired==VK_ERROR_OUT_OF_DATE_KHR) return mayRebuild && recover(source,true);
         if (acquired!=VK_SUCCESS && acquired!=VK_SUBOPTIMAL_KHR) return false;
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        OK(vk.BeginCommandBuffer(cmd,&begin));
         // Chain the layout transition to the acquire semaphore's queue
         // wait. The worker can record commands while the image is busy.
         const VkPipelineStageFlags acquireStage=VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -379,7 +429,11 @@ struct Display {
         // including when presentation is rejected. Errors close this output.
         OK(vk.WaitForFences(device,1,&fence,VK_TRUE,timeout));
         OK(vk.ResetFences(device,1,&fence));
-        return rc==VK_SUCCESS || rc==VK_SUBOPTIMAL_KHR;
+        if (rc==VK_ERROR_OUT_OF_DATE_KHR) return mayRebuild && recover(source,true);
+        if (rc!=VK_SUCCESS && rc!=VK_SUBOPTIMAL_KHR) return false;
+        if (mayRebuild && (acquired==VK_SUBOPTIMAL_KHR || rc==VK_SUBOPTIMAL_KHR))
+            return recover(source,false);
+        return true;
     }
 };
 }

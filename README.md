@@ -7,17 +7,24 @@ Install a Linux base filesystem from the **Catalog** on an ARM64 Android device.
 The terminal and desktop viewer are built in. Choose a desktop after
 installing a system. Graphical sessions are experimental.
 
-| ARM64 catalog system | LXQt | Xfce | Linux graphics | Free space for desktop setup |
+| ARM64 catalog system | LXQt | Xfce | KDE Plasma | Free space for desktop setup |
 | --- | --- | --- | --- | --- |
-| Alpine 3.24 | X11 or Wayland | Unavailable | Optional GPU acceleration, software fallback | 1 GiB |
-| Debian 13 slim | X11 | X11 | Software Mesa | 2 GiB |
-| Ubuntu 24.04 LTS | X11 | X11 | Software Mesa | 2 GiB |
+| Alpine 3.24 | X11 or Wayland | Unavailable | Unavailable | 1 GiB |
+| Debian 13 slim | X11 or Wayland | X11 | X11 | 2 GiB, 4 GiB for Plasma |
+| Ubuntu 24.04 LTS | X11 | X11 | X11 | 2 GiB, 4 GiB for Plasma |
 
-Both PRoot and native chroot can run these desktops. For accelerated Wayland,
-choose Alpine and LXQt. KDE Plasma and Cutefish are still pending.
+Both PRoot and native chroot can run these desktops. GPU acceleration is
+optional. For Vulkan composition on Wayland, choose Alpine and LXQt.
 Alpine Xfce is unavailable because the panel and terminal stalled during
 image loading in the ARM64 PRoot test. The app leaves the image decoder's
 sandbox settings intact.
+
+The [Cutefish archive](https://download.cutefish.org/) provides Debian 13 ARM64
+packages and a nightly ISO. The [package check](.github/workflows/cutefish.yml)
+validates the archive key, signed index, checksums and package architectures
+without running installer scripts. Its [headless compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
+still needs a compatible frame capture and input path. Cutefish setup stays
+unavailable in both runtimes pending that work and a verified root filesystem.
 
 1. Download the signed APK from the latest successful main build under
    [Actions](https://github.com/Ragnarok93/Luminux/actions/workflows/android.yml).
@@ -62,12 +69,19 @@ propagate to another. This applies to **Install packages** and desktop
 setup. The terminal and desktop run without this helper.
 
 Under **Desktop environment**, choose **LXQt** or, on Debian and Ubuntu,
-**Xfce**. For example, select **Install Xfce** and keep Luminux open and online.
+**Xfce** or **KDE Plasma**. For example, select **Install Xfce** and keep Luminux open and online.
 Wait for exit code 0, tap **Done**, then select **Start Xfce**.
-Install each desktop once. You can keep both in one installation. They
+Install each desktop once. You can keep multiple desktops in one installation. They
 share your home directory. End the current session before switching.
 The X11 sessions use Openbox to manage windows. Luminux starts the panel,
 desktop and terminal without a system login manager.
+
+**KDE Plasma** starts Plasma 6 on Debian or Plasma 5 on Ubuntu, with
+Konsole and the Dolphin file manager installed. The shell uses Qt Quick
+software rendering for compatibility. Linux apps can use the selected GPU.
+The installer requires 4 GiB of free space for packages, installation and
+temporary files. The display manager, system login and host power controls
+are unavailable in this session.
 
 Select 720p, 900p or 1080p and tap **Continue**. The resolution is saved per
 installation. All three choices use 16:9, including installations that used
@@ -86,7 +100,7 @@ back arrow to minimize without stopping Linux.
 Save your work, then tap the power button, **Stop** in the toolbar, or
 **End session** under the installed system. Minimized sessions also have a
 power button under **Desktops → Sessions**. LXQt's **Shut Down** and
-**Log Out** menu entries request the same confirmation. In Xfce, look
+**Log Out** menu entries request the same confirmation. In Xfce or Plasma, look
 under **Applications → System** for **End Luminux session**. Choose **Cancel**
 to keep working or **End session** to close that session and all its apps.
 This does not shut down Android or uninstall Linux. Wait for the session
@@ -118,8 +132,12 @@ to finish before starting a new one.
 
 ### Display server
 
-**Start LXQt** remembers the display server separately for each Alpine installation.
-Debian and Ubuntu use their distribution's Xtigervnc server for both desktops.
+**Start LXQt** remembers the display server separately for each Alpine or Debian installation.
+Debian and Ubuntu use their distribution's Xtigervnc server for X11 sessions.
+Debian LXQt uses Pixman and wlr-screencopy on Wayland. Applications can
+request GPU rendering independently of the CPU compositor. Only Alpine
+offers the experimental Vulkan compositor. Ubuntu, KDE Plasma and Xfce
+currently use X11.
 
 - **Wayland** (experimental, Android 11 and later). On existing installs,
   run **Install LXQt** again once to add the packages. Select **Wayland** at
@@ -356,10 +374,9 @@ and a compatible GPU, OS and package. No root access is needed for the picker.
 **Session details → Android display** shows the presenter after a frame is
 submitted or the reason for reverting to Android default. The same presenter
 is requested on the external monitor. This changes how Android displays guest
-frames. The Android package is used only by Android. Alpine Linux needs its own musl
-builds, selected by the GPU device it can open. Debian and Ubuntu can use an
-Android presenter but their Linux apps use software rendering. Luminux
-keeps Alpine's guest libraries and GPU device bindings out of these sessions.
+frames. Only Android loads the imported package. Linux uses a separate
+Turnip or RADV driver selected for the accessible device and guest C library.
+Alpine uses musl builds. Debian and Ubuntu use glibc builds.
 
 ### Audio and graphics
 
@@ -383,7 +400,12 @@ If Android takes audio focus, unmute when ready to resume.
 
 ### Vulkan inside Linux applications
 
-1. In **Start LXQt**, turn on **Try GPU acceleration**. This is off until
+For an existing Debian or Ubuntu desktop, run its **Install** action again
+once to add the driver dependencies. Keep the same Linux installation.
+Linux GPU rendering on these profiles is experimental. X11 can require an
+extra copy for presentation even when the app renders on the GPU.
+
+1. In your desktop's **Start** dialog, turn on **Try GPU acceleration**. This is off until
    enabled. Luminux saves both GPU and Zink preferences per installation
    when you launch the desktop. The Android display driver can stay on **Android default**.
 2. Luminux checks for one device already accessible to the Android app.
@@ -557,18 +579,24 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published
 Android ZIPs as data without executing their libraries or using signing secrets.
-The [desktop profile matrix](.github/workflows/desktops.yml) installs both
-desktops on Debian and Ubuntu. It exercises the dpkg copy fallback and checks the
+The [desktop profile matrix](.github/workflows/desktops.yml) installs LXQt,
+Xfce and KDE Plasma on Debian and Ubuntu. It exercises the dpkg copy fallback and checks the
 contents and permissions of an installed package alias. It checks for the panel,
 window manager and visible launcher area in a 720p frame in PRoot and
-native chroot, then checks cleanup and preservation of a saved file.
-In [the 0.7.80 run](https://github.com/Ragnarok93/Luminux/actions/runs/51706315332)
-all eight launches passed on ARM64 Linux runners using software Mesa.
+native chroot, then checks cleanup and preservation of a saved file. It also
+checks mismatched release rejection, software rendering when GPU access is
+off or unavailable, refresh and scale changes, clipboard text, visible motion
+in both graphics tests and stereo PCM. The [glibc driver check](.github/workflows/glibc-vulkan.yml)
+loads each driver and checks XCB and Wayland Vulkan instance extensions
+inside both ARM64 images. Hardware rendering requires a separate device check.
+In [the X11 matrix](https://github.com/Ragnarok93/Luminux/actions/runs/51807497149)
+all twelve launches passed on ARM64 Linux runners using software Mesa.
 The matrix uses a fresh root filesystem for each desktop, the runner's
 DNS configuration and a disposable copy for the chroot launch. A separate
-[ARM64 check](https://github.com/Ragnarok93/Luminux/actions/runs/51706738362)
-reused the same installation for both desktop environments. It installed
-LXQt, Xfce and then reopened LXQt on Debian, and did the reverse on Ubuntu.
+[ARM64 check](https://github.com/Ragnarok93/Luminux/actions/runs/51807589674)
+used one installation per distribution. It installed LXQt, Plasma and Xfce,
+then reopened LXQt on Debian. Ubuntu followed the reverse order and reopened
+Xfce. Both retained saved files.
 Phone networking, audio and performance on these profiles still need
 device checks.
 

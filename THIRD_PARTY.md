@@ -59,12 +59,29 @@ changed tests only since the pinned loader revision. [GameNative 99fc224106](htt
 identifies the same Bionic RADV sample as Xclipse. The Android driver
 compatibility workflow still checks its original URL and SHA-256.
 
-## Alpine Vulkan drivers
+The next review covered [DroidDeck 8327cee42c](https://github.com/Droid-Deck/DroidDeck/tree/8327cee42cb35d57457c23929feeb73480163cbc/app/src/main/cpp/waylandcomp/src)
+for semaphore lifetime, surface transform changes and presentation fallback.
+Luminux manages a single presenter per output and retains the active
+swapchain on an idle desktop. [GameNative bc02ebd0c4](https://github.com/utkarshdalal/GameNative/tree/bc02ebd0c445cce8c9f1563de0880629c1f074af)
+retains the same driver catalog.
+
+## Linux Vulkan drivers
 
 [The Vulkan workflow](.github/workflows/vulkan.yml) uses a pinned Alpine
 3.24.4 ARM64 filesystem to compile two musl shared libraries for Linux.
 [The Mesa build script](ci/mesa.sh) records the build packages. Keep both
 driver source artifacts, this revision and all notices with redistributions.
+
+The [glibc workflow](.github/workflows/glibc-vulkan.yml) reuses the same
+Turnip and RADV sources, patches, compiler options and notices for Debian
+13 and Ubuntu 24.04. [The glibc build](ci/glibc-mesa.sh) uses the Ubuntu
+Base 24.04.5 ARM64 image, the distribution compiler and Wayland scanner,
+[Meson 1.8.5](https://github.com/mesonbuild/meson/tree/bc21dd205fc930bb19c08793b253bfd5caf27af8)
+(Apache-2.0) and [wayland-protocols 1.41](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.41)
+(per-protocol licenses). Retain `Glibc-adreno-sources` and
+`Glibc-xclipse-sources` as well. They contain the corresponding archives,
+build scripts and package lists. Guest driver files and Xclipse notices for
+these profiles are under `assets/guest/glibc/`.
 
 - **Turnip** comes from [Mesa 26.1.6](https://archive.mesa3d.org/mesa-26.1.6.tar.xz)
   with the KGSL backend and X11 and Wayland support. The archive hash comes from
@@ -138,6 +155,13 @@ package (ext-image-copy-capture, ext-image-capture-source,
 ext-foreign-toplevel-list and linux-dmabuf). Keep their MIT-style notices
 in Wayland-protocols.txt and their XML and package list in the source artifact.
 
+The [Debian Wayland build](.github/workflows/debian-wayland.yml) compiles
+the same client for glibc in the catalog Debian 13 image. It uses Debian's
+Wayland scanner, protocol XML, libxkbcommon, libgbm and libwayland, plus the
+same pinned wayvnc protocols. Keep the `Debian-Wayland-sources` archive
+and `assets/guest/glibc/Wayland-protocols.txt` with this build. The Debian
+session uses the distribution's labwc, Pixman and Xwayland packages.
+
 ## On-demand images
 
 Linux archives are downloaded by the device or the CI test job. They are
@@ -155,7 +179,7 @@ as a substitute for the digest pinned in the signed APK.
 
 ### Session display and transfer tools
 
-The desktop profiles in `tools/provision.sh` install LXQt or Xfce components,
+The desktop profiles in `tools/provision.sh` install LXQt, Xfce or KDE Plasma components,
 Openbox, Mesa, PulseAudio and utilities from the guest's own package
 repositories. Debian 13 and Ubuntu 24.04 use the distribution's
 `tigervnc-standalone-server` package. These desktop packages are downloaded

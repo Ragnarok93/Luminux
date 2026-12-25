@@ -8,11 +8,17 @@ on:
       - 'tools/apt.sh'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
+      - 'tools/check-wayland.py'
+      - 'ci/wayland.*'
+      - '.github/workflows/debian-wayland.yml'
       - '.github/workflows/desktops.yml'
 permissions:
   contents: read
 jobs:
+  wayland:
+    uses: ./.github/workflows/debian-wayland.yml
   desktop:
+    needs: wayland
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     strategy:
@@ -20,6 +26,9 @@ jobs:
       matrix:
         profile: [debian, ubuntu]
         desktop: [lxqt, xfce, plasma]
+        include:
+          - profile: debian
+            desktop: lxqt-wayland
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -27,6 +36,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.desktop == 'lxqt-wayland'
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - name: Verify the Debian capture client
+        if: matrix.desktop == 'lxqt-wayland'
+        working-directory: bridge
+        run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail

@@ -292,6 +292,19 @@ class DesignReviewTest {
         screen("16-xfce-options")
     }
 
+    @Test fun debianLxqtOffersTheGlibcWaylandClientAndPixman() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-777777"),"Debian",Mode.PROOT,0,images[1].sha)
+        ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
+        ui.onNodeWithText("Start LXQt").performScrollTo().performClick()
+        ui.onNodeWithText("X11").assertIsSelected()
+        ui.onNodeWithText("Wayland").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Direct presentation").performScrollTo().assertIsOn()
+        ui.onNodeWithText("Try GPU acceleration").performScrollTo().performClick()
+        ui.onNodeWithText("Pixman composes",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Try Vulkan compositor").assertDoesNotExist()
+        screen("19-debian-wayland")
+    }
+
     @Test fun ubuntuPlasmaSetupExplainsStorageAndScope() {
         val guest=Installed(File(ui.activity.filesDir,"linux-555555"),"Ubuntu",Mode.PROOT,0,images[2].sha)
         ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }

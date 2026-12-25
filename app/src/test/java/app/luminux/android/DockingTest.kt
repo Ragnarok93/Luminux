@@ -13,6 +13,33 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class DockingTest {
+    @Test fun failedVulkanOutputCannotReconnectBehindItsFallback() {
+        val app=RuntimeEnvironment.getApplication()
+        var attempts=0
+        val context=object:android.content.ContextWrapper(app) {
+            override fun getApplicationContext():Context=this
+            override fun bindService(service:android.content.Intent,conn:android.content.ServiceConnection,flags:Int):Boolean {
+                attempts++
+                return false
+            }
+        }
+        val link=DesktopLink(File(app.filesDir,"screen"),Resolution.HD.standard,SYSTEM)
+        var failures=0
+        val view=VulkanView(context,link,true,{}) { failures++ }
+        repeat(2) {
+            val surface=android.graphics.SurfaceTexture(false)
+            try {
+                view.onSurfaceTextureAvailable(surface,1280,720)
+                view.onSurfaceTextureDestroyed(surface)
+            } finally {
+                surface.release()
+            }
+        }
+        assertEquals(1,attempts)
+        assertEquals(1,failures)
+        assertTrue(link.monitor.orEmpty().contains("Using Android default"))
+    }
+
     @Test fun autoStartOnlyForTheSavedInstallationAndExplicitMode() {
         val app=RuntimeEnvironment.getApplication()
         val prefs=app.getSharedPreferences("dock-test",Context.MODE_PRIVATE)
