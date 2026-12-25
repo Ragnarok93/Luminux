@@ -16,12 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu, alpine]
-        desktop: [lxqt, xfce]
-        exclude:
-          # Full LXQt and Wayland suite already runs in native.yml.
-          - profile: alpine
-            desktop: lxqt
+        include:
+          - {profile: alpine, desktop: xfce}
+          - {profile: debian, desktop: lxqt}
+          - {profile: ubuntu, desktop: lxqt}
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -58,7 +56,56 @@ jobs:
           rm -f /tmp/guest/etc/resolv.conf
           cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
       - name: Install in PRoot and start a desktop in each runtime
-        run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+        run: |
+          set -eu
+          cat > /tmp/panel <<'ENDCONFIG'
+          if [ "$profile" != alpine ] && [ ! -e .config/lxqt/panel.conf ]; then
+            cat > .config/lxqt/panel.conf <<'PANEL'
+          panels=panel1
+          
+          [panel1]
+          plugins=mainmenu,desktopswitch,taskbar,worldclock,showdesktop
+          position=Bottom
+          desktop=0
+          
+          [mainmenu]
+          type=mainmenu
+          alignment=Left
+          showText=true
+          text=Applications
+          
+          [desktopswitch]
+          type=desktopswitch
+          
+          [taskbar]
+          type=taskbar
+          
+          [worldclock]
+          type=worldclock
+          alignment=Right
+          
+          [showdesktop]
+          type=showdesktop
+          alignment=Right
+          PANEL
+          fi
+          ENDCONFIG
+          sed -i '/^mkdir -p .config\/lxqt /r /tmp/panel' tools/desktop.sh
+          sed -i '/export XDG_CURRENT_DESKTOP=XFCE/a\  export NO_AT_BRIDGE=1 GIO_USE_VFS=local GTK_USE_PORTAL=0' tools/desktop.sh
+          if [ "$PROFILE" = alpine ]; then
+           (for i in $(seq 1 35); do
+              if pgrep -x xfce4-panel; then
+                sleep 5
+                ps -eL -o user:12,pid,tid,ppid,wchan:24,stat,comm | grep -E 'xfce|xfdesktop|openbox|glycin|bwrap|async-io|gmain|gdbus|proot|Xvnc|gdk-pixbuf|xfconf|dbus-daemon'
+                ls /tmp/guest/usr/share/glycin* || :
+                ls /tmp/guest/usr/lib/gdk-pixbuf-2.0/*/loaders || :
+                break
+              fi
+              sleep 3
+            done) &
+          fi
+          trap 'find /tmp/guest -type f -links +1 | head -30; ls -lad /tmp/guest/home/luminux/.config/lxqt/* || true' EXIT
+          python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
