@@ -839,7 +839,7 @@ if [ "$wayland" = on ]; then
     cf=/opt/luminux-cutefish/current/usr
     export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:$XDG_DATA_DIRS"
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    wallpaper=$(find "$cf/share" -type f \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
+    wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
     if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
     cutefish-filemanager --daemon --desktop-window &
     manager=$!

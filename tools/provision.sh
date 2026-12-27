@@ -39,7 +39,7 @@ else
     # Debian supplies the Wayland session and shared libraries. Installing
     # the full desktop metapackage would replace os-release and pull in a
     # display manager, host services and a conflicting PulseAudio provider.
-    set -- "$@" ca-certificates curl gpg labwc qt6-wayland qt6-svg-plugins layer-shell-qt \
+    set -- "$@" ca-certificates curl gpg busybox labwc qt6-wayland qt6-svg-plugins layer-shell-qt \
       lxqt-panel lxqt-themes breeze-icon-theme wlr-randr wayland-utils wl-clipboard xwayland libgbm1 swaybg \
       libegl1 libgles2 libheif1 libtiff6 libwayland-egl1 libwebpdemux2 libxkbcommon0 libicu76 \
       libabsl20240722 libharfbuzz-subset0 libhwy1t64 liblcms2-2 libopenjp2-7 libpipewire-0.3-0t64 \
@@ -108,7 +108,12 @@ exit 101'
         [ -f "$archive" ] && [ "$(dpkg-deb -f "$archive" Package)" = "$package" ] || exit 1
         case "$(dpkg-deb -f "$archive" Architecture)" in arm64|all) ;; *) exit 1 ;; esac
         dpkg-deb -f "$archive" Package Version | tee -a "$bundle/packages"
-        dpkg-deb -x "$archive" "$bundle"
+        # GNU tar restores directory modes via fchmodat2 with AT_EMPTY_PATH,
+        # which PRoot cannot translate on every kernel. Check each command
+        # separately and preserve executable bits without restoring owners.
+        dpkg-deb --fsys-tarfile "$archive" > payload.tar
+        (umask 022; busybox tar -xf payload.tar -C "$bundle")
+        rm -f payload.tar
       done
       for app in filemanager terminal text-editor calculator; do
         binary="$bundle/usr/bin/cutefish-$app"
@@ -116,14 +121,16 @@ exit 101'
         LD_LIBRARY_PATH="$bundle/usr/lib/aarch64-linux-gnu" ldd "$binary" > links
         if grep 'not found' links; then echo "Missing Cutefish library for $app." >&2; exit 1; fi
       done
+      touch "$bundle/.luminux-bundle"
       chmod 755 "$bundle"
       old=$(readlink "$base/current" || true)
       ln -s "${bundle##*/}" "$bundle.link"
       mv -Tf "$bundle.link" "$base/current"
       bundle=
-      case "$old" in
-        nightly.????????) if [ -f "$base/$old/packages" ]; then rm -rf -- "$base/$old"; fi ;;
-      esac
+      if [ "${#old}" -eq 16 ] && echo "$old" | grep -Eq '^nightly[.][a-zA-Z0-9]{8}$' &&
+         [ ! -L "$base/$old" ] && [ -f "$base/$old/.luminux-bundle" ]; then
+        rm -rf -- "$base/$old"
+      fi
     )
   fi
   # A preexisting account (e.g. ubuntu) owns UID 1000 on some images.

@@ -21,6 +21,31 @@ refresh_apt() {
     fi
 }
 
+# Only the Android manager starts this helper, in an operation-private /tmp.
+# Keep the plan local. Android never downloads guest URLs or mounts its
+# download cache. Each new transaction resolves versions from APT again.
+luminux_cache_round=0
+stage_apt_archives() {
+    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 2 ] || return 1
+    luminux_cache_round=$((luminux_cache_round+1))
+    request=/tmp/luminux-cache-$luminux_cache_round
+    apt-get -o Dir::Cache::archives=/tmp/ -o Acquire::ForceHash=SHA256 \
+        --print-uris -y --no-remove install "$@" > "$request.plan" 2>/dev/null || return 1
+    grep -q ' SHA256:' "$request.plan" || return 1
+    ( : > "$request.go" ) || return 1
+    # A failed or slow cache must never prevent a normal package install.
+    # On timeout use APT's usual archives directory, away from late writes.
+    retries=0
+    while [ ! -f "$request.ready" ]; do
+        if [ "$retries" -ge 300 ] || { [ "$retries" -ge 20 ] && [ ! -f "$request.working" ]; }; then
+            luminux_cache_round=2
+            return 1
+        fi
+        retries=$((retries+1))
+        sleep .1 || return 1
+    done
+}
+
 install_apt() {
     # A failed preinst may leave dependents unpacked but their library
     # missing. Resolve that state before asking APT for the desktop. Never
@@ -29,6 +54,9 @@ install_apt() {
         echo "Repairing incomplete package dependencies before installation."
         apt-get -o Dpkg::Use-Pty=0 -y --no-remove --no-install-recommends --fix-broken install
         apt-get -q check
+    fi
+    if stage_apt_archives "$@"; then
+        set -- -o Dir::Cache::archives=/tmp/ -o APT::Keep-Downloaded-Packages=true "$@"
     fi
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
 }
