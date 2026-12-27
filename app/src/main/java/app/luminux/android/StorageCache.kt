@@ -74,8 +74,8 @@ internal class StorageCache(
     private val free:()->Long = { dir.usableSpace },
     private val readFile:(File,(InputStream,Long)->Boolean)->Boolean = ::readCacheInput
 ) : AlpineMirror.Cache {
-    constructor(context:Context) : this(File(context.cacheDir, "luminux-downloads-v1"),
-        context.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE))
+    constructor(context:Context) : this(File(context.applicationContext.cacheDir, "luminux-downloads-v1"),
+        context.applicationContext.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE))
 
     private companion object {
         val lock = Any()

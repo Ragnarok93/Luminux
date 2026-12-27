@@ -69,6 +69,29 @@ class AptCacheTest {
         assertEquals("abc",File(second,name).readText())
     }
 
+    @Test fun nightlyRoundReusesVerifiedCutefishArchiveAndReportsActualBytes() = runBlocking {
+        val cache = cache()
+        val deb = "cutefish-compositor_1.0~git20261225101831.1140e12-1+ci20261227215737_arm64.deb"
+        val nightly = "'https://download.cutefish.org/debian/pool/$deb' $deb 3 SHA256:$pin"
+        val cold = temp.newFolder()
+        val miss = AptExchange(cold,cache,::read)
+        File(cold,"luminux-cache-1.plan").writeText("Reading package lists...")
+        miss.stage(1)
+        File(cold,"luminux-cache-2.plan").writeText(nightly)
+        miss.stage(2)
+        File(cold,deb).writeText("abc")
+        miss.remember()
+        assertEquals(1,cache.snapshot().entries)
+        assertEquals(0L,cache.snapshot().hits)
+        val warm = temp.newFolder()
+        val reuse = AptExchange(warm,cache,::read)
+        File(warm,"luminux-cache-2.plan").writeText(nightly)
+        reuse.stage(2)
+        assertEquals("abc",File(warm,deb).readText())
+        assertEquals(1L,cache.snapshot().hits)
+        assertEquals(3L,cache.snapshot().reusedBytes)
+    }
+
     @Test fun wrongPayloadAndLinkedInputsCannotPopulateOrOverwriteCache() = runBlocking {
         val cache = cache()
         val dir = temp.newFolder()

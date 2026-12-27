@@ -77,3 +77,10 @@ apt-get download "${packages[@]}"
     echo 'This job checks archive data only. The ARM64 desktop matrix tests the labwc preview separately.'
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 sha256sum -- ./*.deb
+
+for f in cutefish-icon-theme*.deb cutefish-terminal*.deb cutefish-calculator*.deb cutefish-wallpapers*.deb cutefish-filemanager*.deb; do
+  dpkg-deb -c "$f" | awk '/(default|index.theme|cutefish-terminal|cutefish-filemanager|cutefish-calculator|backgrounds|org.cutefish)/ {print $6,$7,$8}' | sed -n '1,24p'
+  dpkg-deb -x "$f" files
+done
+grep -hE '^(Name|Icon|Exec)=' files/usr/share/applications/*.desktop
+ls files/usr/share/icons
