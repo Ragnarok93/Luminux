@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 
 // Let a pending limit change or clear finish across rotation and tab changes.
 internal class CacheSettingsModel(app: Application) : AndroidViewModel(app) {
+    private val cache = StorageCache(app)
     var usage by mutableStateOf<CacheSnapshot?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -47,7 +48,7 @@ internal class CacheSettingsModel(app: Application) : AndroidViewModel(app) {
         error = null
         viewModelScope.launch {
             try {
-                usage = withContext(Dispatchers.IO) { StorageCache(getApplication<Application>()).operation() }
+                usage = withContext(Dispatchers.IO) { cache.operation() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
