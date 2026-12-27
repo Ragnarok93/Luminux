@@ -10,6 +10,7 @@ apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essen
  libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
 url=https://download.cutefish.org/debian
 pin=5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7
+mkdir -m 700 /root/.gnupg
 mkdir /work
 cd /work
 curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 45 --max-filesize 1048576 "$url/cutefish.asc" -o /work/cutefish.asc
@@ -23,8 +24,8 @@ ldconfig
 tar -xzf /out/sources/compositor.tar.gz
 cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
-cmake --build build -j4 --target cutefish-compositor
+cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
-cp LICENSE LICENSE.chromium LICENSE.sommelier /out/guest/
+cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 cd /out/guest
 sha256sum cutefish-compositor LICENSE* > checksums
