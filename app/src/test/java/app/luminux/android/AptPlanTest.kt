@@ -1,5 +1,7 @@
 package app.luminux.android
 
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
@@ -12,7 +14,15 @@ import org.robolectric.annotation.Config
 @Config(sdk=[35])
 class AptPlanTest {
     @Test fun refreshUsesThePackagedGuestHelperInBothModes() {
-        val context=RuntimeEnvironment.getApplication()
+        // Robolectric doesn't install the APK's native libraries. Planning
+        // needs the directory name but never executes the ARM64 binaries.
+        val app=RuntimeEnvironment.getApplication()
+        val context=object:ContextWrapper(app) {
+            private val info=ApplicationInfo(app.applicationInfo).apply {
+                nativeLibraryDir=File(app.filesDir,"lib").absolutePath
+            }
+            override fun getApplicationInfo()=info
+        }
         for(image in images.filter { it.profile==DesktopProfile.DEBIAN || it.profile==DesktopProfile.UBUNTU }) {
             for(mode in Mode.entries) {
                 val folder=File(context.filesDir,"${image.name}-$mode")

@@ -62,6 +62,15 @@ reads active network DNS at launch and preserves explicit guest nameservers. Net
 resolver availability. Debian's catalog image ships with public DNS
 servers. Networks that block them may prevent setup.
 
+If **Install LXQt** stopped with exit 100 and an expired Debian release,
+update Luminux in place, tap **Done** and run **Install LXQt** again on
+the same installation. The same recovery applies to Xfce and Plasma.
+**Refresh packages** and desktop setup ask APT to fetch current release
+files, even if an older installation gave archived metadata the date
+of extraction. They keep the signed metadata for rollback checks and reject
+expired releases. If the mirror still returns expired data, check Android's
+automatic date and time and retry on a working network.
+
 On Debian or Ubuntu, if Android denies hard links, Luminux asks the
 guest package manager to copy regular files for package aliases and
 rollback files. Copies use extra space and changes to one copy do not
@@ -534,6 +543,19 @@ changes the cube's client buffers. It does not select the capture protocol.
 | Native cube, Mailbox with shared memory requested | 113.2 | 104.4 | 12.52 ms | 56/1061 |
 | Xwayland gears, copy | 118.6 | 117.5 | 10.27 ms | 4/1115 |
 
+On 0.7.84 the S25 FE ran Alpine 3.24 LXQt on Android API 37 using native
+chroot with shared process IDs, Xclipse renderD128, RADV, Zink, Vulkan
+composition and Android Vulkan hardware buffer import. At 1080p and 120 Hz
+the four tests reported zero updates superseded before submission.
+
+| Demo | Updates/s | Phone completions/s | p95 update interval | Intervals over 12.5 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Native cube, FIFO requested | 119.5 | 119.6 | 8.98 ms | 2/1120 |
+| Native cube, Mailbox requested | 120.0 | 120.1 | 8.92 ms | 0/1122 |
+| Native cube, Mailbox with shared memory requested | 115.5 | 115.5 | 11.08 ms | 4/1083 |
+| Xwayland gears, copy | 119.7 | 119.8 | 9.01 ms | 2/1118 |
+
+Audio was ready but the sound test was not run on 0.7.84.
 These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.
 
@@ -579,6 +601,11 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published
 Android ZIPs as data without executing their libraries or using signing secrets.
+The [Debian refresh check](tools/check-apt-refresh.py) uses a disposable
+copy of the pinned Debian image. A local mirror reproduces conditional
+cache hits for two expired release files. The test checks that APT still
+rejects those signed files after a full download, then requires a successful
+refresh from the live repositories in the same copy.
 The [desktop profile matrix](.github/workflows/desktops.yml) installs LXQt,
 Xfce and KDE Plasma on Debian and Ubuntu. It exercises the dpkg copy fallback and checks the
 contents and permissions of an installed package alias. It checks for the panel,
