@@ -179,13 +179,22 @@ as a substitute for the digest pinned in the signed APK.
 
 ### CutefishOS compatibility preview
 
+The APK includes an adapted [Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
+for Debian ARM64 (Copyright 2026 Reion Wong). The upstream notices are
+packaged under `assets/licenses/cutefish/` (LICENSE, LICENSE.chromium,
+LICENSE.sommelier and LICENSE.apsl). GitHub Actions archives the pinned
+source, toolkit and framework package hashes, adapter and build scripts
+under `Cutefish/` in the Android build's native sources artifact.
+Luminux adds a Wayland parent surface, software EGL rendering and input
+to the no-DRM backend. See `ci/cutefish-*` and the Cutefish workflow.
+
 The device fetches the optional [Debian 13 nightly](https://download.cutefish.org/)
-directly. The APK contains no Cutefish binaries, artwork or guest images.
+directly for shell resources and desktop apps.
 The isolated APT source uses `trixie-nightly main` signed by
 `5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7`. See the [upstream packaging](https://github.com/cutefishos/packaging/tree/4cbd29415a72fbdfaabe0d8644bee122be845544/debian)
 and [file manager desktop option](https://github.com/cutefishos/filemanager/blob/66cca9387b6fb4054b6923ac68abddfddfd0552a/src/app/main.cpp).
 The optional payload includes toolkit, framework, file manager, terminal,
-calculator, text editor, icons and wallpapers. Versions change nightly.
+calculator, text editor, icons, wallpapers and shell data. Versions change nightly.
 The guest records the installed versions under
 `/opt/luminux-cutefish/current/packages` and the upstream copyright and
 license notices under `/opt/luminux-cutefish/current/usr/share/doc`.

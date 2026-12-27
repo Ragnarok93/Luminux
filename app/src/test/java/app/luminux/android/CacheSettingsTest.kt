@@ -30,7 +30,7 @@ class CacheSettingsTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test fun compactLargeTextConfirmsEvictionAndClearing() {
-        val usage = mutableStateOf(CacheSnapshot(8, 3_000_000_000L, 5, 100_000_000L))
+        val usage = mutableStateOf(CacheSnapshot(8, 3_000_000_000L, 5, 100_000_000L, 2L, 500_000_000L))
         var clears = 0
         var resized = 0
         ui.runOnIdle {
@@ -40,7 +40,7 @@ class CacheSettingsTest {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                             CacheControls(usage.value, false, { resized = it }, {
                                 clears++
-                                usage.value = usage.value.copy(entries = 0, usedBytes = 0L)
+                                usage.value = usage.value.copy(entries = 0, usedBytes = 0L, hits = 0L, reusedBytes = 0L)
                             })
                         }
                     }
@@ -48,6 +48,8 @@ class CacheSettingsTest {
             }
         }
         ui.onNodeWithText("Available storage", substring = true).assertExists()
+        ui.onNodeWithText("5 files cached", substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("2 cache hits", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("2").performScrollTo().performClick()
         ui.onNodeWithText("Cancel").performClick()
         ui.runOnIdle { assertEquals(0, resized) }
@@ -57,10 +59,32 @@ class CacheSettingsTest {
         ui.onNodeWithText("Clear cache").performScrollTo().performClick()
         ui.onNodeWithText("Cancel").performClick()
         ui.runOnIdle { assertEquals(0, clears) }
+        ui.onNodeWithText("2 cache hits", substring = true).assertExists()
         ui.onNodeWithText("Clear cache").performScrollTo().performClick()
         ui.onNodeWithText("Clear").performClick()
         ui.onNodeWithText("Clear cache").assertIsNotEnabled()
+        ui.onNodeWithText("0 cache hits", substring = true).assertExists()
         ui.runOnIdle { assertEquals(1, clears) }
+    }
+
+    @Test fun activityCanBeResetEvenAfterAndroidEvictsTheFiles() {
+        var cleared = false
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        CacheControls(CacheSnapshot(8, 0L, 0, 10_000_000_000L, 1L, 123L),
+                            false, {}, { cleared = true })
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("0 files cached", substring = true).assertExists()
+        ui.onNodeWithText("1 cache hit · ", substring = true).assertExists()
+        ui.onNodeWithText("Clear cache").performScrollTo().assertIsEnabled().performClick()
+        ui.onNodeWithText("This resets cache activity.", substring = true).assertExists()
+        ui.onNodeWithText("Clear").performClick()
+        ui.runOnIdle { assertEquals(true, cleared) }
     }
 
     @Test @Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-mdpi")
@@ -76,9 +100,10 @@ class CacheSettingsTest {
         ui.onNodeWithText("Clear cache").assertIsNotEnabled()
         ui.onNodeWithText("12").performScrollTo().performClick()
         waitForLimit(12)
-        ui.onNodeWithText("Desktops").performClick()
         val cache = StorageCache(ui.activity)
-        assertEquals(12, cache.snapshot().limitGB)
+        assertEquals("Limit visible to a new cache client before leaving",12,cache.snapshot().limitGB)
+        ui.onNodeWithText("Desktops").performClick()
+        assertEquals("Limit after switching tabs",12,StorageCache(ui.activity).snapshot().limitGB)
         cache.setLimit(4)
         ui.onNodeWithText("Settings").performClick()
         waitForLimit(4)

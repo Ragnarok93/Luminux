@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive CCACHE_DIR=/cc CCACHE_MAXSIZE=1G
+trap 'ccache -s || true; chmod -R a+rX /cc' EXIT
+apt-get -o Acquire::Retries=3 update -qq
+apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essential cmake python3 ccache ninja-build pkg-config curl gpg ca-certificates \
+ libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
+ libxkbcommon-dev libinput-dev libudev-dev libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
+ libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
+url=https://download.cutefish.org/debian
+pin=5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7
+mkdir -m 700 /root/.gnupg
+mkdir /work
+cd /work
+curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 45 --max-filesize 1048576 "$url/cutefish.asc" -o /work/cutefish.asc
+test "$(gpg --batch --no-options --with-colons --show-keys cutefish.asc | awk -F: '$1=="pub" {p=1} $1=="fpr" && p {print $10;p=0}')" = "$pin"
+echo "deb [arch=arm64 signed-by=/work/cutefish.asc,$pin] $url trixie-nightly main" > /etc/apt/sources.list.d/cutefish.list
+apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+apt-get download cutefish-toolkit cutefish-framework
+sha256sum ./*.deb | tee /out/sources/headers.sha256
+for deb in ./*.deb; do dpkg-deb -x "$deb" /; done
+ldconfig
+tar -xzf /out/sources/compositor.tar.gz
+cp /out/sources/cutefish-host.cpp src/core/luminux_host.cpp
+cp /out/sources/cutefish-host.h src/core/luminux_host.h
+protocols=/usr/share/wayland-protocols/stable
+wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/luminux-xdg.h
+wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
+python3 /out/sources/cutefish-adapter.py
+python3 /out/sources/cutefish-render.py
+cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
+ -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
+ninja -C build -j4 -k 8 CMakeFiles/cutefish-compositor.dir/src/core/luminux_host.cpp.o CMakeFiles/cutefish-compositor.dir/src/core/compositor_shell.cpp.o
+cmake --build build -j4 --target cutefish-compositor -- -k 8
+strip -o /out/guest/cutefish-compositor build/cutefish-compositor
+cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
+cd /out/guest
+sha256sum cutefish-compositor LICENSE* > checksums

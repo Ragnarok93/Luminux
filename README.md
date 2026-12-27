@@ -21,9 +21,9 @@ sandbox settings intact.
 
 The **CutefishOS compatibility preview** uses Debian 13 on Wayland and
 requires Android 11 or later and 3 GiB free. The [nightly archive](https://download.cutefish.org/)
-is experimental. The native Cutefish shell, dock and display manager are
-unavailable. The upstream [headless compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
-needs a compatible frame capture and input backend.
+is experimental. The default uses Cutefish apps with an LXQt panel.
+The optional native shell runs a [Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
+built for ARM64 with a private Wayland output inside labwc.
 
 1. Download the signed APK from the latest successful main build under
    [Actions](https://github.com/Ragnarok93/Luminux/actions/workflows/android.yml).
@@ -51,10 +51,18 @@ needs a compatible frame capture and input backend.
    Cutefish preview**. Luminux installs Debian libraries and downloads the
    signed ARM64 nightly application bundle from **download.cutefish.org**.
    Keep Luminux open. Setup runs under PRoot in both modes.
-3. Choose **Start Cutefish preview**. The Cutefish file manager manages
-   desktop icons. Terminal, Calculator and Text Editor use labwc and an
-   LXQt panel. Use the Android session controls to end the session.
-4. Repeat **Install Cutefish preview** for an update. Setup checks the signing
+3. If upgrading from 0.7.91, repeat **Install Cutefish preview** once
+   to add the shell resources. Keep the installed Debian base and home.
+4. Choose **Start Cutefish preview**. Leave the LXQt panel selected for the
+   compatibility session, or enable **Native Cutefish shell and dock**.
+   Luminux remembers the choice for this system at launch. Use the toolbar
+   for touch typing and the Android session controls to end the session.
+   To recover from a failed shell launch, turn off the switch and start again.
+5. The nested shell uses software EGL, shared memory and a 17 ms timer.
+   Try 1280 × 720 first. Outer labwc can still use GPU acceleration.
+   Xwayland inside Cutefish, a display manager and system power controls
+   are unavailable in this mode.
+6. Repeat **Install Cutefish preview** for an update. Setup checks the signing
    key, repository metadata, architecture, APT package hashes and required
    libraries before switching the active bundle. It leaves the Debian APT
    sources, login manager and OS identity alone. Debian's PulseAudio remains
@@ -751,7 +759,9 @@ remain future work. See
 
 ### Internal download cache
 
-Choose **Settings → Storage cache** to see usage and free space. The limit
+Choose **Settings → Storage cache** for usage, free space, cache hits and
+bytes restored since the last clear. Restoring the same file twice counts
+twice. Clearing the cache resets both activity counters. The limit
 defaults to 8 GB. Choose 2, 4, 6, 8, 10, 12 or 16 GB. Space is used on demand,
 with oldest downloads evicted first. **Clear cache** removes reusable
 downloads. Installed systems, driver packages and home directories stay
@@ -763,8 +773,10 @@ Alpine mirrors refresh their signed indexes and scope packages to the
 specific index. Debian and Ubuntu reuse only matching SHA-256 archives
 from a current APT plan. Ineligible, missing or damaged entries fall back
 to the normal download path. Package setup still needs network access.
-Imported rootfs archives and the separate Cutefish nightly payload stay
-outside this cache. New cache writes leave at least 512 MiB free.
+The nine Cutefish nightly packages use a separate signed APT plan in the
+same cache. Setup refreshes the key and repository metadata online before
+reusing matching archives. Imported rootfs archives stay outside this
+cache. New cache writes leave at least 512 MiB free.
 
 ### Testing
 
@@ -801,12 +813,21 @@ downloads blocked. The tests simulate Android's cache handoff. FileObserver
 delivery and cache eviction under Android storage pressure need phone tests.
 
 The [Cutefish package check](https://github.com/Ragnarok93/Luminux/actions/runs/52186442513)
-verified the signed archive. The desktop matrix installed the preview
+verified the signed archive. The [nightly cache check](https://github.com/Ragnarok93/Luminux/actions/runs/52188548016)
+reused all nine archives with the HTTPS proxy blocked and rejected a
+same-size corrupt payload. The desktop matrix installed the preview
 on a clean Debian 13 catalog image under PRoot with hard links denied.
 Both PRoot and native chroot showed the Wayland desktop, accepted terminal
 input and launched Calculator. The test checked session cleanup, account
-isolation and a saved file. Android GPU acceleration, audio and physical
-input still need separate preview tests.
+isolation and a saved file.
+
+The [native shell run](https://github.com/Ragnarok93/Luminux/actions/runs/52188672935)
+drove the nested Cutefish compositor at 1280 × 720 through the same
+Wayland bridge in PRoot and chroot. The runner used llvmpipe. It checked
+menu and dock regions, typed a command into Terminal, confirmed the inner
+Wayland display, moved the pointer, opened Calculator and verified cleanup.
+Use an Android device to check performance, audio, physical input and
+reconnection. A GPU probe on the parent display only measures that session.
 
 Debian's LXQt Wayland tests also
 checked wlr-screencopy, input, application motion, clipboard, file exchange

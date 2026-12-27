@@ -160,12 +160,13 @@ def capture(directory, panel, expected):
 
 def check_desktop(command, panel, directory, name, expected, wayland, lease=None):
     uid = 11001 if lease else os.getuid()
+    native = name.startswith("debian-cutefish-native-")
     probe = ["pgrep", "-u", str(uid), "-x", panel]
     proc = subprocess.Popen(command)
     try:
-        for _ in range(100):
+        for _ in range(150 if native else 100):
             assert proc.poll() is None, f"{name} stopped during startup"
-            if subprocess.run(probe).returncode == 0:
+            if subprocess.run(probe, stdout=subprocess.DEVNULL).returncode == 0:
                 break
             time.sleep(1)
         else:
@@ -176,24 +177,28 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
         reader = ["/usr/bin/python3", "-u", "-"]
         reader.extend([directory, "--debian"] if wayland else ["--capture", directory, panel, expected])
         cutefish = name.startswith("debian-cutefish-")
-        if cutefish:
+        if native:
+            reader.append("--cutefish-native")
+        elif cutefish:
             reader.append("--cutefish")
         if lease:
             reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
         assert proc.poll() is None
         subprocess.run(probe, check=True)
-        terminal = {"lxqt-panel": "qterminal", "xfce4-panel": "xfce4-terminal", "plasmashell": "konsole"}[panel]
-        if cutefish:
+        if native:
+            assert subprocess.run(["pgrep", "-u", str(uid), "-x", "lxqt-panel"]).returncode == 1
+        elif cutefish:
             # pgrep -x only matches the first 15 characters of process names.
             for app in ("cutefish-filemanager", "cutefish-terminal"):
                 subprocess.run(["pgrep", "-u", str(uid), "-f", rf"(^|/){app}( |$)"], check=True)
         else:
+            terminal = {"lxqt-panel": "qterminal", "xfce4-panel": "xfce4-terminal", "plasmashell": "konsole"}[panel]
             subprocess.run(["pgrep", "-u", str(uid), "-x", terminal], check=True)
         subprocess.run(["pgrep", "-u", str(uid), "-x", "labwc" if wayland else "openbox"], check=True)
         if wayland:
             # The bridge closes after its only viewer disconnects.
             with open("tools/check-wayland.py", "rb") as source:
-                subprocess.run(reader, stdin=source, check=True, timeout=240)
+                subprocess.run(reader, stdin=source, check=True, timeout=300 if native else 240)
         else:
             with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
                 subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
@@ -210,7 +215,9 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
             save_frames(directory, name)
     if lease and not wayland:
         assert status == 0, status
-    assert subprocess.run(probe).returncode == 1, "Panel survived session stop"
+    assert subprocess.run(probe).returncode == 1, f"{panel} survived session stop"
+    if native:
+        assert subprocess.run(["pgrep", "-u", str(uid), "-f", r"(^|/)cutefish-(terminal|calculator)( |$)"]).returncode == 1
     assert subprocess.run(["pgrep", "-u", str(uid), "-x", "Xvnc|Xtigervnc|labwc|luminux-wl"]).returncode == 1
 
 
@@ -222,17 +229,34 @@ def save_frames(session, name):
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
-    wayland = environment in ("lxqt-wayland", "cutefish")
+    native = environment == "cutefish-native"
+    wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
         assert profile == "debian"
         environment = environment.removesuffix("-wayland")
-    panel = {"cutefish": "lxqt-panel", "lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     name = f"{profile}-{environment}"
+    if native:
+        environment = "cutefish"
+        # pgrep -x matches the first 15 bytes of the kernel process name.
+        panel = "cutefish-compos"
+    else:
+        panel = {"cutefish": "lxqt-panel", "lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
     desktop = prefix + "geometry=1280x720\naudio=on\n" + Path("tools/desktop.sh").read_text()
     if wayland:
         desktop = "wayland=on\n" + desktop
+    if native:
+        desktop = "native_cutefish=on\n" + desktop
+
+    def stage_bridge(directory):
+        if wayland:
+            shutil.copy("bridge/luminux-wl", directory)
+        if native:
+            compositor = directory / "cutefish-compositor"
+            shutil.copyfile("bridge/cutefish-compositor", compositor)
+            compositor.chmod(0o700)
+
     guest = Path("/tmp/guest")
     home = guest / "home/luminux"
     home.mkdir(parents=True, exist_ok=True)
@@ -269,8 +293,7 @@ def check_profile(profile, environment):
     with tempfile.TemporaryDirectory() as stage:
         session = Path(stage)
         (session / "shm").mkdir()
-        if wayland:
-            shutil.copy("bridge/luminux-wl", session)
+        stage_bridge(session)
         # Cover an absent device, a failed driver copy and a manifest that
         # the Vulkan loader cannot use. No vendor GPU is present on this VM.
         choice = {"cutefish": "none", "lxqt": "none", "plasma": "xclipse", "xfce": "adreno"}[environment]
@@ -298,8 +321,7 @@ def check_profile(profile, environment):
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
         subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
-        if wayland:
-            shutil.copy("bridge/luminux-wl", session)
+        stage_bridge(session)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
         accounts.append(b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh")
@@ -318,6 +340,11 @@ def check_profile(profile, environment):
     for tree in (guest, root):
         assert (tree / "etc/passwd").read_bytes() == original
         assert (tree / marker.relative_to(guest)).read_text() == name
+    if native:
+        for tree in (guest, root):
+            assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
+        assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
+        assert not (home / "saved-chroot").exists()
     shutil.rmtree(root.parent)
     shutil.rmtree(session)
     print(f"Verified {name} session cleanup, account isolation and saved files", flush=True)

@@ -43,7 +43,7 @@ else
       lxqt-panel lxqt-themes breeze-icon-theme wlr-randr wayland-utils wl-clipboard xwayland libgbm1 swaybg \
       libegl1 libgles2 libheif1 libtiff6 libwayland-egl1 libwebpdemux2 libxkbcommon0 libicu76 \
       libabsl20240722 libharfbuzz-subset0 libhwy1t64 liblcms2-2 libopenjp2-7 libpipewire-0.3-0t64 \
-      libarchive13t64 libfuse3-4 liblzfse1 libmtp9t64 libsmbclient0 libssh-4 libzip5 libfile-mimeinfo-perl
+      libseat1 libinput10 libpam0g libxcb-composite0 libxcb-shape0 libarchive13t64 libfuse3-4 liblzfse1 libmtp9t64 libsmbclient0 libssh-4 libzip5 libfile-mimeinfo-perl
   elif [ "$environment" = lxqt ]; then
     set -- "$@" openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icon-theme
     if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins labwc qt6-wayland layer-shell-qt wlr-randr wayland-utils wl-clipboard xwayland libgbm1; fi
@@ -86,17 +86,12 @@ exit 101'
       primary=$(awk -F: '$1=="pub" { p=1 } $1=="fpr" && p { print $10; p=0 }' keys)
       [ "$primary" = "$fingerprint" ] || { echo "Unexpected Cutefish signing key." >&2; exit 1; }
       echo "deb [arch=arm64 signed-by=$work/cutefish.asc,$fingerprint] $url trixie-nightly main" > sources.list
-      nightly() {
-        apt-get -o Dir::Etc::SourceList="$work/sources.list" -o Dir::Etc::SourceParts=- \
-          -o Dir::State::Lists="$work/lists" -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
-          -o Acquire::Languages=none -o Acquire::Retries=2 -o APT::Update::Error-Mode=any "$@"
-      }
       nightly update
       grep -Fx 'Origin: Cutefish' lists/*_InRelease
       grep -Fx 'Codename: trixie-nightly' lists/*_InRelease
-      set -- cutefish-toolkit cutefish-framework cutefish-filemanager cutefish-terminal \
+      set -- cutefish-compositor cutefish-toolkit cutefish-framework cutefish-filemanager cutefish-terminal \
         cutefish-text-editor cutefish-calculator cutefish-icon-theme cutefish-wallpapers
-      nightly download "$@"
+      download_nightly "$@"
       # Unpack the authenticated application payloads together, without
       # installing service units, running scripts or replacing distro files.
       base=/opt/luminux-cutefish
@@ -104,17 +99,34 @@ exit 101'
       bundle=$(mktemp -d "$base/nightly.XXXXXXXX")
       trap 'if [ -n "$bundle" ]; then rm -rf -- "$bundle"; fi' EXIT
       for package do
-        archive=$(echo "$work/${package}_"*.deb)
+        archive=$(echo "$archive_dir/${package}_"*.deb)
         [ -f "$archive" ] && [ "$(dpkg-deb -f "$archive" Package)" = "$package" ] || exit 1
         case "$(dpkg-deb -f "$archive" Architecture)" in arm64|all) ;; *) exit 1 ;; esac
         dpkg-deb -f "$archive" Package Version | tee -a "$bundle/packages"
         # GNU tar failed restoring directory modes in the ARM64 PRoot
         # test. Check decompression and BusyBox extraction separately.
         dpkg-deb --fsys-tarfile "$archive" > payload.tar
-        (umask 022; busybox tar -xf payload.tar -C "$bundle")
+        if [ "$package" = cutefish-compositor ]; then
+          # Only shell data and notices. The staged executable is built from
+          # pinned source in Actions and never installs a display manager.
+          (umask 022; busybox tar -xf payload.tar -C "$bundle" ./usr/share/cutefish-compositor/shell ./usr/share/doc/cutefish-compositor)
+          test -f "$bundle/usr/share/cutefish-compositor/shell/application-missing.svg"
+        else
+          (umask 022; busybox tar -xf payload.tar -C "$bundle")
+        fi
         rm -f payload.tar
       done
+      # Cutefish resolves applications through fixed directories and some
+      # launchers hardcode /usr/bin. Keep relocated entries in the bundle.
+      mkdir "$bundle/launchers"
       for app in filemanager terminal text-editor calculator; do
+        entry="cutefish-$app.desktop"
+        source="$bundle/usr/share/applications/$entry"
+        if [ -f "$source" ]; then
+          sed -E '/^(OnlyShowIn|NotShowIn)=/d
+            /^\[Desktop Entry\]$/a OnlyShowIn=Cutefish;
+            s@^(Exec|TryExec)=(/usr/bin/)?cutefish-@\1=/opt/luminux-cutefish/current/usr/bin/cutefish-@' "$source" > "$bundle/launchers/$entry"
+        fi
         binary="$bundle/usr/bin/cutefish-$app"
         test -x "$binary"
         LD_LIBRARY_PATH="$bundle/usr/lib/aarch64-linux-gnu" ldd "$binary" > links

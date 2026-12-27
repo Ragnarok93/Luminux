@@ -109,6 +109,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var names by remember { mutableStateOf("") }
     var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
     var launchX11Direct by rememberSaveable(x11Key,action,x11Direct) { mutableStateOf(x11Direct) }
+    val nativeKey=nativeCutefishKey(id)
+    var nativeShell by rememberSaveable(nativeKey,action) {
+        mutableStateOf(cutefish && prefs.getBoolean(nativeKey,false))
+    }
+    val nativeCutefish=action==Task.DESKTOP && cutefish && nativeShell
     fun open(task:Task) {
         dismiss()
         if(task==Task.SETUP || task==Task.DESKTOP) {
@@ -123,6 +128,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply {
                 if(!wayland && launchX11Direct!=x11Direct) putBoolean(x11Key,launchX11Direct)
+                if(cutefish) putBoolean(nativeKey,nativeCutefish)
                 if(dock) {
                     putString(DOCK_SYSTEM,item.folder.name)
                     putString(DOCK_MODE,mode.name)
@@ -135,7 +141,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             }.apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
         val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,environment,importProfile))
+        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
+            environment,importProfile,nativeCutefish=nativeCutefish))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -176,7 +183,19 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         if(supportsWayland) FilterChip(wayland,{preferWayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
                             label={Text("Wayland")})
                     }
-                    if(cutefish) Text("Cutefish apps use Wayland with labwc and the LXQt panel. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
+                    if(cutefish) {
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                            .toggleable(nativeShell,role=Role.Checkbox,onValueChange={ nativeShell=it }),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Checkbox(nativeShell,onCheckedChange=null)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Native Cutefish shell and dock",fontWeight=FontWeight.Medium)
+                        }
+                        Text("Experimental · The full shell runs on a nested Wayland display. CPU rendering has a 17 ms frame interval (up to 59 FPS). Turn this off to use the LXQt panel.",
+                            style=MaterialTheme.typography.bodyMedium)
+                        Text("After upgrading, run Install Cutefish preview once to add the shell. Use the toolbar for touch typing.",
+                            style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                    }
                     else if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
                     else if(supportsWayland && android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     if(!wayland) X11Presentation(driver,launchX11Direct,launch=true) { launchX11Direct=it }
@@ -193,12 +212,13 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                     }
                     Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
-                    Text("Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
+                    Text(if(nativeCutefish) "Android refresh rate · Auto (highest available)" else "Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
                     Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    if(!alpine) Text(if(wayland) "Pixman composes the desktop on the CPU. Linux apps can use the GPU."
+                    if(nativeCutefish) Text("GPU acceleration applies to the outer Wayland session. The Cutefish shell uses software EGL.",style=MaterialTheme.typography.bodyMedium)
+                    else if(!alpine) Text(if(wayland) "Pixman composes the desktop on the CPU. Linux apps can use the GPU."
                         else "Experimental on X11. Linux tests its own driver and uses software rendering if the test fails.",style=MaterialTheme.typography.bodyMedium)
                     if(gpu) {
                         Text("Shares one accessible GPU device with Linux. This choice is saved for this installation.",style=MaterialTheme.typography.bodyMedium)
@@ -214,7 +234,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     Text("Use this system on both screens when Luminux is open. Saves these launch settings and replaces any previous monitor default."+
                         if(mode==Mode.CHROOT) " Confirm before requesting root." else "",
                         style=MaterialTheme.typography.bodySmall)
-                    Text("Upgrading an existing desktop? Run ${Task.SETUP.label(environment)} once to add the desktop tools.",style=MaterialTheme.typography.bodyMedium)
+                    if(!cutefish) Text("Upgrading an existing desktop? Run ${Task.SETUP.label(environment)} once to add the desktop tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
                     if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
@@ -238,7 +258,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
                 if(selected==Task.SETUP && profile!=null) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
-                    if(cutefish) Text("Luminux verifies the Cutefish signing key and nightly packages from download.cutefish.org. Files, Terminal, Calculator and Text Editor run on Debian 13 with labwc and the LXQt panel. The native Cutefish shell and dock are unavailable. Repeat setup to update the preview.")
+                    if(cutefish) Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Files, Terminal, Calculator and Text Editor run on Debian 13 with labwc. The LXQt panel is the default. You can try the native Cutefish shell and dock at launch. Repeat setup to update the preview.")
                     else if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
                     if(environment==DesktopEnvironment.PLASMA) Text("Starts the Plasma shell with Openbox, Dolphin and Konsole. System services and host power actions are unavailable.")
                     if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")
@@ -331,8 +351,10 @@ private fun GraphicsStatus(report:GraphicsReport) {
 }
 
 @Composable
-private fun GraphicsButton(open:()->Unit) {
-    FilledTonalIconButton(open,Modifier.size(48.dp).semantics { contentDescription="Session details and graphics test" }) {
+private fun GraphicsButton(nativeCutefish:Boolean,open:()->Unit) {
+    FilledTonalIconButton(open,Modifier.size(48.dp).semantics {
+        contentDescription=if(nativeCutefish) "Session details" else "Session details and graphics test"
+    }) {
         Text("GPU",style=MaterialTheme.typography.labelMedium,fontWeight=FontWeight.Bold,maxLines=1)
     }
 }
@@ -379,18 +401,25 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
         }
     },
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            if(media.nativeCutefish) {
+                Text("Cutefish shell",style=MaterialTheme.typography.titleMedium)
+                Text(CUTEFISH_RENDERING)
+                Text("GPU checks and display rates below apply to the outer labwc session. To see the cube and gears, turn off Native Cutefish shell and dock at the next launch.",
+                    style=MaterialTheme.typography.bodyMedium)
+                HorizontalDivider()
+            }
             if(link?.wayland==true) {
-                Text("Wayland compositor",style=MaterialTheme.typography.titleMedium)
+                Text(if(media.nativeCutefish) "Outer Wayland compositor" else "Wayland compositor",style=MaterialTheme.typography.titleMedium)
                 val wl=media.wayland
                 Text(wl?.compositor ?: "Checking compositor…")
                 if(wl!=null) Text("Vulkan startup probe · ${wl.api} · ${wl.buffers}",style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
-            Text(if(link?.wayland==true) (media.wayland?.api ?: "Linux")+" Vulkan" else "Linux Vulkan",style=MaterialTheme.typography.titleMedium)
+            Text(media.probeLabel(if(link?.wayland==true) (media.wayland?.api ?: "Linux")+" Vulkan" else "Linux Vulkan"),style=MaterialTheme.typography.titleMedium)
             media.desktopLabel?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             media.gpuPath?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(vk!=null) GraphicsStatus(vk) else Text("Checking Vulkan presentation…")
-            if(vk!=null && vk.renderer!="Unavailable") {
+            if(!media.nativeCutefish && vk!=null && vk.renderer!="Unavailable") {
                 Text(if(media.wayland?.api=="Native Wayland")
                     "The cube runs for 10 seconds. If native Wayland fails, Luminux retries through Xwayland."
                     else "The cube runs for 10 seconds on the renderer above. It also works on the CPU.",
@@ -406,7 +435,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 }
             }
             HorizontalDivider()
-            Text(if(link?.wayland==true) "Xwayland OpenGL" else "Linux OpenGL",style=MaterialTheme.typography.titleMedium)
+            Text(media.probeLabel(if(link?.wayland==true) "Xwayland OpenGL" else "Linux OpenGL"),style=MaterialTheme.typography.titleMedium)
             if(gl!=null) GraphicsStatus(gl) else Text("Checking the guest renderer…")
             media.gearsStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(media.gearsReady) {
@@ -422,7 +451,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                         else -> "Starting gears…"
                     })
                 }
-            } else if(gl!=null) Text("Rerun desktop setup to add the OpenGL test.",style=MaterialTheme.typography.bodySmall)
+            } else if(!media.nativeCutefish && gl!=null) Text("Rerun desktop setup to add the OpenGL test.",style=MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             Text("Android display",style=MaterialTheme.typography.titleMedium)
             if(link?.wayland!=true || link.driver!=CANVAS) Text(link?.presentation ?: "Waiting for display…")
@@ -434,7 +463,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     }
                 }
                 Text(summary,style=MaterialTheme.typography.bodyMedium)
-                Text("Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
+                Text(if(media.nativeCutefish) "Outer display FPS limit" else "Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
                 val maximum=streamTarget(link.mainRates,link.externalRates,0)
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     for(fps in listOf(0,60,90,120)) {
@@ -445,7 +474,8 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 Text("Auto uses the fastest active display. Android can reduce refresh to save power.",
                     style=MaterialTheme.typography.bodySmall)
                 SettingSwitch("Show desktop FPS",link.showRate){link.showRate=it}
-                Text("Shows desktop updates and average time between them. Appears automatically during tests.",style=MaterialTheme.typography.bodySmall)
+                Text(if(media.nativeCutefish) "Shows outer display updates and the average time between them."
+                    else "Shows desktop updates and average time between them. Appears automatically during tests.",style=MaterialTheme.typography.bodySmall)
             }
             if(link!=null) {
                 DesktopControlsPanel(link)
@@ -467,7 +497,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             }
         }},
         confirmButton={
-            Button({ launchCube(compareAvailable) },enabled=cubeEnabled) {
+            if(!media.nativeCutefish) Button({ launchCube(compareAvailable) },enabled=cubeEnabled) {
                 val mode=media.activeCubeMode
                 Text(when {
                     mode!=null -> "Comparing ${mode.ordinal+1} of ${CubeMode.entries.size}"
@@ -526,6 +556,7 @@ fun Workspace(console:Console) {
     }
     var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
+    val nativeCutefish=console.media?.nativeCutefish==true
     val ended=console.exit!=null
     val external=MonitorPresentation(console)
     val phone=phoneRequired(console.dock.route,external!=null)
@@ -562,7 +593,7 @@ fun Workspace(console:Console) {
                     IconButton({screen?.showKeyboard()}) { Icon(Icons.Rounded.Keyboard,"Show keyboard",tint=colors.onSurface) }
                 }
                 if(canExpand) IconButton({controls=false}) {Icon(Icons.Rounded.Fullscreen,"Full screen",tint=colors.onSurface)}
-                if(link!=null&&!ended) GraphicsButton { details=true }
+                if(link!=null&&!ended) GraphicsButton(nativeCutefish) { details=true }
             }
             if(!immersive && !ended && link?.ready==true && LocalMonitor.current!=null) {
                 val attached=external!=null
@@ -611,7 +642,7 @@ fun Workspace(console:Console) {
             }
             Surface(Modifier.align(Alignment.TopCenter).padding(top=if(immersive) 10.dp else 62.dp),
                 shape=RoundedCornerShape(20.dp),color=Color.Black.copy(alpha=.8f)) {
-                Text("Desktop · $rate",Modifier.padding(horizontal=14.dp,vertical=6.dp),
+                Text(if(nativeCutefish) "Outer display · $rate" else "Desktop · $rate",Modifier.padding(horizontal=14.dp,vertical=6.dp),
                     color=Color.White,style=MaterialTheme.typography.labelMedium)
             }
         }
@@ -621,7 +652,7 @@ fun Workspace(console:Console) {
                 FilledTonalIconButton({controls=true},Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.ArrowBack,"Show session controls")
                 }
-                GraphicsButton { details=true }
+                GraphicsButton(nativeCutefish) { details=true }
                 FilledTonalIconButton({console.confirmEnd=true},Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.PowerSettingsNew,"End session")
                 }

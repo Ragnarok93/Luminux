@@ -12,6 +12,10 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Startup and plan() can race. Run this once per process under one lock,
 // before either path can create a package operation. Never follow symlinks.
@@ -33,7 +37,10 @@ internal object PackageStaging {
 internal val cacheLimitsGB = listOf(2, 4, 6, 8, 10, 12, 16)
 internal const val DEFAULT_CACHE_GB = 8
 internal const val CACHE_RESERVE_BYTES = 512L * MIB
-internal data class CacheSnapshot(val limitGB:Int, val usedBytes:Long, val entries:Int, val freeBytes:Long)
+internal data class CacheSnapshot(
+    val limitGB:Int, val usedBytes:Long, val entries:Int, val freeBytes:Long,
+    val hits:Long = 0L, val reusedBytes:Long = 0L
+)
 
 private const val HASH_BYTES = 32L
 private val entryName = Regex("[0-9a-f]{64}\\.cache")
@@ -67,13 +74,47 @@ internal class StorageCache(
     private val free:()->Long = { dir.usableSpace },
     private val readFile:(File,(InputStream,Long)->Boolean)->Boolean = ::readCacheInput
 ) : AlpineMirror.Cache {
-    constructor(context:Context) : this(File(context.cacheDir, "luminux-downloads-v1"),
-        context.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE))
+    constructor(context:Context) : this(File(context.applicationContext.cacheDir, "luminux-downloads-v1"),
+        context.applicationContext.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE))
 
     private companion object {
         val lock = Any()
         var generation = 0L
+        const val HITS = "cacheHits"
+        const val REUSED = "reusedBytes"
+        val pending = mutableMapOf<SharedPreferences, Reuse>()
     }
+    private class Reuse(var hits:Long = 0L, var bytes:Long = 0L)
+
+    // All cache clients share a preference file and lock. Save totals in
+    // batches so restoring hundreds of packages needs only a few writes.
+    // A cleared or already-flushed batch must never overwrite newer counts.
+    private fun recordHit(bytes:Long) {
+        val batch = pending.getOrPut(prefs) { Reuse() }
+        batch.hits++
+        batch.bytes += bytes
+        if (batch.hits == 1L) {
+            CoroutineScope(Dispatchers.IO).launch {
+                delay(2_000)
+                synchronized(lock) {
+                    if (pending[prefs] !== batch) return@synchronized
+                    // A failed background save can be retried on the next
+                    // snapshot without interrupting the package operation.
+                    runCatching { flushHits() }
+                }
+            }
+        }
+    }
+
+    private fun flushHits() {
+        val batch = pending[prefs] ?: return
+        prefs.edit()
+            .putLong(HITS, prefs.getLong(HITS,0L) + batch.hits)
+            .putLong(REUSED, prefs.getLong(REUSED,0L) + batch.bytes)
+            .apply()
+        pending.remove(prefs)
+    }
+
     // Avoid scanning the entire directory for every small .apk or .deb.
     private var observed = -1L
     private var used = 0L
@@ -123,7 +164,8 @@ internal class StorageCache(
 
     fun snapshot():CacheSnapshot = synchronized(lock) {
         val entries = scan()
-        CacheSnapshot(limit(), used, entries.size, free())
+        flushHits()
+        CacheSnapshot(limit(), used, entries.size, free(), prefs.getLong(HITS,0L), prefs.getLong(REUSED,0L))
     }
 
     fun setLimit(gb:Int):CacheSnapshot = synchronized(lock) {
@@ -137,6 +179,8 @@ internal class StorageCache(
     fun clear():CacheSnapshot = synchronized(lock) {
         ++generation
         scan().forEach { Files.deleteIfExists(it.toPath()) }
+        pending.remove(prefs)
+        prefs.edit().remove(HITS).remove(REUSED).apply()
         snapshot()
     }
 
@@ -218,7 +262,9 @@ internal class StorageCache(
                     return@reading false
                 }
                 Files.move(temp, target.toPath())
-                // Timestamp updates are optional once the destination is committed.
+                // Never count checksum trailers, failed lookups, or partial
+                // restores. Bookkeeping cannot invalidate a committed file.
+                runCatching { recordHit(bytes) }
                 runCatching { source.setLastModified(System.currentTimeMillis()) }
                 true
             } finally { Files.deleteIfExists(temp) }

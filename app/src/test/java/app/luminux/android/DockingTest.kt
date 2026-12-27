@@ -142,8 +142,16 @@ class DockingTest {
         val options=checkNotNull(dockOptions(item,prefs,120))
         assertEquals(DesktopEnvironment.CUTEFISH,options.environment)
         assertTrue(options.wayland)
+        assertFalse(options.nativeCutefish)
         assertFalse(prefs.getBoolean("wayland-$id",true))
         assertNull(dockOptions(item.copy(digest=images[2].sha),prefs,120))
+        prefs.edit().putBoolean(nativeCutefishKey(id),true).apply()
+        val nested=checkNotNull(dockOptions(item,prefs,120))
+        assertTrue(nested.nativeCutefish && nested.wayland)
+        assertEquals(120,nested.refresh)
+        prefs.edit().putString("dock-environment-$id","LXQT").apply()
+        assertFalse(checkNotNull(dockOptions(item,prefs,120)).nativeCutefish)
+        assertTrue(prefs.getBoolean(nativeCutefishKey(id),false))
     }
 
     @Test fun desktopCompatibilityFollowsTheChosenImageAndSession() {
