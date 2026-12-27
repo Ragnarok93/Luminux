@@ -518,7 +518,7 @@ class SessionsTest {
 
     @Test fun packageNamesOnly() {
         assertEquals("apk add nano git",packages(true,"nano  git"))
-        assertEquals("apt-get install -y g++",packages(false,"g++"))
+        assertEquals("install_apt g++",packages(false,"g++"))
         for(bad in listOf("","--test","-test","git;","a/b","name|name","a*")) {
             assertThrows(IllegalArgumentException::class.java){ packages(false,bad) }
         }

@@ -59,12 +59,12 @@ exit 101'
     trap 'if is_setup_policy; then rm -f "$policy"; fi' EXIT
     chmod 755 "$policy"
   fi
-  apt-get -o Dpkg::Use-Pty=0 -y --no-install-recommends install "$@"
+  install_apt --no-install-recommends "$@"
   # A preexisting account (e.g. ubuntu) owns UID 1000 on some images.
   # PRoot uses this UID and HOME explicitly. Do not renumber or delete it.
   if ! getent passwd 1000 >/dev/null; then
-    if ! getent group 1000 >/dev/null; then groupadd -g 1000 luminux; fi
-    useradd -M -N -u 1000 -g 1000 -d /home/luminux -s /bin/sh luminux
+    if ! getent group 1000 >/dev/null; then setup_account groupadd -g 1000 luminux; fi
+    setup_account useradd -M -N -u 1000 -g 1000 -d /home/luminux -s /bin/sh luminux
   fi
   test -x /usr/bin/Xtigervnc
 fi

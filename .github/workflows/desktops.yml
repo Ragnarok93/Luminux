@@ -7,6 +7,7 @@ on:
       - 'tools/apt-links.c'
       - 'tools/apt.sh'
       - 'tools/check-apt-refresh.py'
+      - 'tools/check-apt-links.py'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
       - 'tools/check-wayland.py'
@@ -56,7 +57,7 @@ jobs:
           mkdir proot
           tar xzf proot.tar.gz --strip-components=1 -C proot
           mkdir -p proot/src/linux
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
+          curl -fsSL --retry 6 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
           make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so

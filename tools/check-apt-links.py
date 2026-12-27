@@ -1,0 +1,109 @@
+"""Run the matrix's PRoot provision command with Android-style hard link denial."""
+import ctypes as c
+import errno
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def deny_links():
+    # Restrict only this CI process and its children. The parent still needs
+    # ordinary filesystem semantics for the native chroot and desktop checks.
+    sec = c.CDLL("libseccomp.so.2")
+    sec.seccomp_init.argtypes = [c.c_uint32]
+    sec.seccomp_init.restype = c.c_void_p
+    sec.seccomp_syscall_resolve_name.argtypes = [c.c_char_p]
+    sec.seccomp_rule_add.argtypes = [c.c_void_p, c.c_uint32, c.c_int, c.c_uint]
+    sec.seccomp_load.argtypes = [c.c_void_p]
+    sec.seccomp_release.argtypes = [c.c_void_p]
+    sec.seccomp_release.restype = None
+    ctx = sec.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
+    if not ctx:
+        raise RuntimeError("Could not initialize link denial")
+    try:
+        for name in (b"linkat", b"link"):
+            nr = sec.seccomp_syscall_resolve_name(name)
+            if name == b"link" and nr < 0:  # ARM64 only implements linkat.
+                continue
+            if nr < 0 or sec.seccomp_rule_add(ctx, 0x00050000 | errno.EACCES, nr, 0):
+                raise RuntimeError(f"Could not deny {name!r}")
+        if sec.seccomp_load(ctx):
+            raise RuntimeError("Could not apply link denial")
+    finally:
+        sec.seccomp_release(ctx)
+
+
+command, provision = sys.argv[1:-1], sys.argv[-1]
+guest = Path(command[command.index("-r") + 1])
+dpkg = guest / "var/lib/dpkg"
+reproduce = os.environ["PROFILE"] == "debian" and os.environ["DESKTOP"] == "lxqt"
+marker = "/usr/bin/luminux-test-diversion"
+if reproduce:
+    # Ensure the database has a preexisting record whose backup we can check.
+    subprocess.run([*command, f"dpkg-divert --local --no-rename --add {marker}"], check=True)
+    original = (dpkg / "diversions").read_bytes()
+
+deny_links()
+with tempfile.TemporaryDirectory() as temp:
+    stage = Path(temp)
+    source = stage / "file"
+    source.touch()
+    try:
+        os.link(source, stage / "alias")
+    except PermissionError as exc:
+        assert exc.errno == errno.EACCES
+    else:
+        raise AssertionError("Hard links were unexpectedly permitted")
+    print("Verified hard link denial during package installation")
+
+    if reproduce:
+        # Reproduce the old dpkg-only loader on the *same* filesystem that
+        # will later be retried. The maintainer script runs a new executable.
+        old = command.copy()
+        old[next(i for i, arg in enumerate(old) if arg.endswith(":/tmp"))] = f"{stage}:/tmp"
+        subprocess.run([*old, Path("tools/apt.sh").read_text() + "\nrefresh_apt"], check=True)
+        shutil.copyfile("luminux-apt.so", stage / "luminux-apt.so")
+        wrapper = stage / "luminux-dpkg"
+        wrapper.write_text('#!/bin/sh\nexec /lib/ld-linux-aarch64.so.1 --preload '
+                           '/tmp/luminux-apt.so /usr/bin/dpkg "$@"\n')
+        wrapper.chmod(0o700)
+        failure = subprocess.run([*old, "DEBIAN_FRONTEND=noninteractive apt-get "
+                                  "-o Dir::Bin::dpkg=/tmp/luminux-dpkg -o Dpkg::Use-Pty=0 "
+                                  "-y --no-install-recommends install libreadline8t64 python3"],
+                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(failure.stdout)
+        assert failure.returncode == 100
+        assert "dpkg-divert: error:" in failure.stdout
+        assert "diversions-old" in failure.stdout and "Permission denied" in failure.stdout
+        assert (dpkg / "diversions").read_bytes() == original
+        # dpkg stops after the Python libraries, before the python3 metapackage.
+        subprocess.run([*old, """dpkg-query -W -f='${Status}' libpython3-stdlib | grep -Fx 'install ok unpacked'"""],
+                       check=True)
+        print("Reproduced dpkg-divert failure with Python dependencies still unpacked")
+
+subprocess.run([*command, provision], check=True)
+subprocess.run([*command, """getent passwd 1000 && getent passwd messagebus && getent passwd pulse"""],
+               check=True)
+if reproduce:
+    subprocess.run([*command, """for package in libpython3-stdlib python3.13 libreadline8t64 lxqt-panel; do
+        dpkg-query -W -f='${Status}' "$package" | grep -Fx 'install ok installed'
+    done
+    apt-get check"""], check=True)
+    backup = dpkg / "diversions-old"
+    active = dpkg / "diversions"
+    assert backup.is_file() and not backup.is_symlink() and not backup.samefile(active)
+    for file in (active, backup):
+        assert marker in file.read_text().splitlines()
+    print("Verified in-place package recovery and independent diversion backup")
+    # Shadow must see a live PID in the existing lock and leave it untouched.
+    subprocess.run([*command, Path("tools/apt.sh").read_text() + """
+        (set -C; echo "$$" > /etc/group.lock)
+        trap 'rm -f /etc/group.lock' EXIT
+        if setup_account groupadd luminux-busy; then exit 1; fi
+        test "$(cat /etc/group.lock)" = "$$"
+        if getent group luminux-busy; then exit 1; fi
+        echo "Verified a busy group database stays locked"
+    """], check=True)

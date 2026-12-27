@@ -73,9 +73,17 @@ automatic date and time and retry on a working network.
 
 On Debian or Ubuntu, if Android denies hard links, Luminux asks the
 guest package manager to copy regular files for package aliases and
-rollback files. Copies use extra space and changes to one copy do not
-propagate to another. This applies to **Install packages** and desktop
-setup. The terminal and desktop run without this helper.
+database backups. This covers dpkg, dpkg-divert and dpkg-statoverride.
+Copies use extra space and edits to one copy do not propagate to another.
+Account creation uses an atomic rename that cannot replace a busy lock.
+This applies to **Install packages** and desktop setup. The terminal and
+desktop run without this helper.
+
+If an earlier installation stopped at `diversions-old: Permission denied`
+while unpacking libreadline8t64, install the app update over your current
+version. Open the same Debian system and repeat **Install LXQt**. Luminux
+checks for missing dependencies and asks APT to repair them before
+continuing. It stops if the proposed fix would remove packages.
 
 Under **Desktop environment**, choose **LXQt** or, on Debian and Ubuntu,
 **Xfce** or **KDE Plasma**. For example, select **Install Xfce** and keep Luminux open and online.
@@ -607,8 +615,13 @@ cache hits for two expired release files. The test checks that APT still
 rejects those signed files after a full download, then requires a successful
 refresh from the live repositories in the same copy.
 The [desktop profile matrix](.github/workflows/desktops.yml) installs LXQt,
-Xfce and KDE Plasma on Debian and Ubuntu. It exercises the dpkg copy fallback and checks the
-contents and permissions of an installed package alias. It checks for the panel,
+Xfce and KDE Plasma on Debian and Ubuntu. The [package recovery test](tools/check-apt-links.py)
+denies hard links to the PRoot installer. In the Debian LXQt case it first
+reproduces the previous dpkg-divert failure, then retries in the same guest.
+It verifies the repaired dependencies, the independent diversion backup
+and that a second account writer cannot take over a live group lock.
+The matrix also checks service accounts and the contents and permissions
+of an installed package alias. It checks for the panel,
 window manager and visible launcher area in a 720p frame in PRoot and
 native chroot, then checks cleanup and preservation of a saved file. It also
 checks mismatched release rejection, software rendering when GPU access is

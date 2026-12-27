@@ -157,7 +157,7 @@ internal fun packages(alpine:Boolean, names:String):String {
     require(list.size in 1..20 && list.all { it.matches(Regex("[a-z0-9][a-z0-9.+_-]{0,79}")) }) {
         "Use space-separated package names without options."
     }
-    return (if(alpine) "apk add " else "apt-get install -y ") + list.joinToString(" ")
+    return (if(alpine) "apk add " else "install_apt ") + list.joinToString(" ")
 }
 
 internal fun prepareHome(root:File) {

@@ -188,9 +188,18 @@ at setup time and remain in each installation.
 For those two glibc profiles, the [Android workflow](.github/workflows/android.yml)
 builds `luminux-apt.so` from [Luminux source](tools/apt-links.c) on an ARM64
 Ubuntu 24.04 runner. When the app storage link test fails, [the APT setup
-script](tools/apt.sh) uses the guest glibc loader's per-process preload
-option for dpkg. The helper copies regular files without using Android
-host paths in the installed filesystem. Its source ships in the native
+script](tools/apt.sh) sets `LD_PRELOAD` inside a temporary dpkg wrapper in
+the guest. Its children inherit the library so dpkg-divert and
+dpkg-statoverride can back up their databases from package scripts.
+Only these two helpers and dpkg use the regular-file copy fallback.
+For account creation by package scripts and desktop setup, the helper
+also handles the PID lock protocol in shadow-utils
+[4.13](https://github.com/shadow-maint/shadow/blob/4.13/lib/commonio.c)
+and [4.17.5](https://github.com/shadow-maint/shadow/blob/4.17.5/lib/commonio.c).
+It publishes a lock with `RENAME_NOREPLACE` and checks the renamed inode
+before reporting the expected link count for that PID file. Other link
+requests retain standard semantics. The private directory
+is removed after the package operation. The source ships in the native
 sources artifact. No Debian or Ubuntu libraries are bundled with it.
 
 The Alpine compositor helper build in `ci/wayland.sh` also builds a private
