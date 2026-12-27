@@ -515,11 +515,20 @@ time inside the test. **Test boundaries** shows the delay to the first
 update and the time from the last update to the end of the test.
 
 **X11 avg/p95** splits each measured interval after the first pixel update.
-**Before request** includes pacing and any cursor-only messages. **Request
-to first byte** includes waiting for guest changes and socket delivery.
-**Read/decode** includes reading the remaining bytes. **Android publish**
-ends at the bitmap update or hardware buffer publication. It excludes
-downstream presentation and physical scanout.
+**Before request** includes bookkeeping and any cursor-only replies since
+the previous pixel update. **Request to first byte** includes waiting for
+guest changes and socket delivery. **Read/decode** includes reading the
+remaining bytes. **Pacing** measures the time an early decoded image waits
+for its publication deadline. It includes zeroes for images ready at or
+after their deadline. **Android publish** ends at the bitmap update or
+hardware buffer publication. It excludes downstream presentation and
+physical scanout.
+
+Through 0.7.89 the X11 client waited before asking for the next update.
+It now sends one incremental request after publication and lets Xvnc
+render while the reader waits for data. The Android limit still applies
+when the server runs ahead. Cursor-only replies do not use a frame slot.
+Wayland continues to pace shared-memory slot releases separately.
 
 **Within X11 read/decode** breaks out raw pixel reads (including waiting
 for data) and unpacking into the chosen viewer's image. The remaining time
@@ -632,6 +641,18 @@ Gears delivered more updates and fewer late intervals with hardware buffers
 in this pair of runs. Cube throughput was similar and its p95 interval
 increased. Both runs preceded the striped X11 reader. Audio was ready,
 with no sound test in these Debian sessions.
+
+On 0.7.89 the striped X11 reader ran on the same Debian 13 Xfce setup
+with Vulkan hardware buffer import, RADV Xclipse and Mesa Zink.
+
+| Demo | Updates/s | Phone completions/s | p95 interval | Intervals over 12.5 ms | Mean before request | Mean read/decode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cube | 119.1 | 118.4 | 12.80 ms | 56/1111 | 2.49 ms | 0.96 ms |
+| Gears | 116.9 | 116.4 | 13.82 ms | 71/1102 | 2.12 ms | 1.18 ms |
+
+Both read/decode averages fell from the 0.7.88 hardware buffer results.
+Both p95 update intervals rose. The next comparison should keep direct
+presentation on and compare the complete intervals, including pacing.
 
 These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.

@@ -7,7 +7,8 @@ import java.util.Locale
 // waiting for damage and socket delivery, not just time inside Xvnc.
 internal data class X11Timing(
     val requestNs:Long,val firstByteNs:Long,val decodedNs:Long,
-    val payloadBytes:Int=0,val rectangles:Int=0,val payloadReadNs:Long=0,val unpackNs:Long=0
+    val payloadBytes:Int=0,val rectangles:Int=0,val payloadReadNs:Long=0,val unpackNs:Long=0,
+    val publishStartNs:Long=decodedNs
 )
 
 private class X11Samples(capacity:Int) {
@@ -27,6 +28,8 @@ private class X11Samples(capacity:Int) {
     private val gap=Stage(capacity)
     private val wait=Stage(capacity)
     private val read=Stage(capacity)
+    private val pacing=Stage(capacity)
+    private var paced=0
     private val publish=Stage(capacity)
     private var count=0
     private val payloadRead=Stage(capacity)
@@ -37,13 +40,16 @@ private class X11Samples(capacity:Int) {
 
     fun add(previous:Long,timing:X11Timing,now:Long) {
         val (request,firstByte,decoded)=timing
-        if(request<previous || firstByte<request || decoded<firstByte || now<decoded) return
-        // Previous is the prior pixel update. Pacing and cursor-only
-        // replies therefore belong to the gap before this request.
+        val publishStart=timing.publishStartNs
+        if(request<previous || firstByte<request || decoded<firstByte || publishStart<decoded || now<publishStart) return
+        // Cursor-only replies belong to the gap since the prior pixel update.
+        // Include unpaced frames as zeroes so the five means add up to the interval.
         gap.add(count,request-previous)
         wait.add(count,firstByte-request)
         read.add(count,decoded-firstByte)
-        publish.add(count,now-decoded)
+        pacing.add(count,publishStart-decoded)
+        if(publishStart>decoded) paced++
+        publish.add(count,now-publishStart)
         count++
 
         // Raw reads and pixel unpacking are both inside read/decode. Headers
@@ -62,7 +68,8 @@ private class X11Samples(capacity:Int) {
         if(count==0) return ""
         val stages="\nX11 avg/p95 (ms) · $count/$gaps timed" +
             " · before request ${gap.describe(count)} · request to first byte ${wait.describe(count)}" +
-            " · read/decode ${read.describe(count)} · Android publish ${publish.describe(count)}"
+            " · read/decode ${read.describe(count)} · pacing ${pacing.describe(count)}" +
+            " · Android publish ${publish.describe(count)} · $paced/$count paced"
         if(payloadCount==0) return stages
         return stages + String.format(Locale.ROOT,
             "\nWithin X11 read/decode · $payloadCount/$count timed · %.1f KiB/update · %.1f raw rectangles/update",

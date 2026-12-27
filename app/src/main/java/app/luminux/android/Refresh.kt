@@ -5,6 +5,10 @@ import android.view.Display
 import android.view.View
 import android.view.Window
 import androidx.compose.runtime.*
+import java.util.concurrent.locks.LockSupport
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlin.math.roundToInt
 
 // A faster mode at a different physical size could disrupt a monitor or
@@ -93,7 +97,14 @@ internal fun DesktopRefresh(window:Window,view:View,link:DesktopLink,external:Bo
 internal class RequestClock {
     private var next=0L
     private var rate=0
-    fun waitMillis(now:Long,hz:Int):Long {
+    fun waitMillis(now:Long,hz:Int)=waitNanos(now,hz)/1_000_000L
+
+    // Xvnc has its own whole-millisecond timer. Only a decoded pixel
+    // update consumes a slot. An empty reply or cursor can rearm at once.
+    fun x11WaitNanos(decodedNs:Long,hz:Int,pixelUpdate:Boolean):Long =
+        if(pixelUpdate) waitNanos(decodedNs,hz) else 0L
+
+    private fun waitNanos(now:Long,hz:Int):Long {
         val period=1_000_000_000L/hz
         if(rate!=hz || now-next>=period) {
             rate=hz
@@ -101,6 +112,25 @@ internal class RequestClock {
         }
         val wait=(next-now).coerceAtLeast(0)
         next+=period
-        return wait/1_000_000L
+        return wait
     }
+}
+
+// Called only by the blocking socket reader on Dispatchers.IO. Suspend
+// for long waits and park for the fractional deadline without spinning or
+// scheduling another coroutine turn on every high-refresh desktop update.
+internal suspend fun awaitX11Deadline(deadline:Long):Long {
+    var now=System.nanoTime()
+    while(deadline-now>0L) {
+        currentCoroutineContext().ensureActive()
+        val left=deadline-now
+        if(left>16_000_000L) delay(left/1_000_000L-1)
+        else {
+            LockSupport.parkNanos(left)
+            if(Thread.currentThread().isInterrupted) throw InterruptedException()
+        }
+        now=System.nanoTime()
+    }
+    currentCoroutineContext().ensureActive()
+    return now
 }

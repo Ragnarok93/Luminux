@@ -19,9 +19,32 @@ class X11MetricsTest {
         val text=run.summary(200*ms)
         assertTrue(text,text.contains("X11 avg/p95 (ms) · 2/2 timed"))
         assertTrue(text,text.contains("before request 1.50/2.00 · request to first byte 3.00/4.00"))
-        assertTrue(text,text.contains("read/decode 4.50/6.00 · Android publish 6.00/8.00"))
+        assertTrue(text,text.contains("read/decode 4.50/6.00 · pacing 0.00/0.00 · Android publish 6.00/8.00 · 0/2 paced"))
         assertFalse(text.contains("payload read"))
         assertFalse(text.contains("Wayland"))
+    }
+
+    @Test fun pacingCountsEarlyFramesAndKeepsTheFullInterval() {
+        val run=demo()
+        run.pixel(10,X11Timing(0,ms,2*ms,publishStartNs=9*ms))
+        run.pixel(20,X11Timing(11*ms,13*ms,15*ms,publishStartNs=19*ms))
+        run.pixel(30,X11Timing(21*ms,23*ms,27*ms,publishStartNs=27*ms))
+        val text=run.summary(30*ms)
+        assertTrue(text,text.contains("10.00 ms median · 10.00 ms p95"))
+        assertTrue(text,text.contains("before request 1.00/1.00 · request to first byte 2.00/2.00"))
+        assertTrue(text,text.contains("read/decode 3.00/4.00 · pacing 2.00/4.00 · Android publish 2.00/3.00 · 1/2 paced"))
+    }
+
+    @Test fun invalidPublishTimesSkipOnlyTheAffectedSplits() {
+        val run=demo()
+        run.pixel(0)
+        run.pixel(10,X11Timing(ms,2*ms,5*ms,publishStartNs=4*ms))
+        run.pixel(20,X11Timing(11*ms,12*ms,15*ms,publishStartNs=21*ms))
+        run.pixel(30,X11Timing(21*ms,22*ms,25*ms,publishStartNs=30*ms))
+        val text=run.summary(30*ms)
+        assertTrue(text,text.startsWith("4 updates"))
+        assertTrue(text,text.contains("1/3 timed"))
+        assertTrue(text,text.contains("pacing 5.00/5.00 · Android publish 0.00/0.00 · 1/1 paced"))
     }
 
     @Test fun rawPayloadIsMeasuredPerUpdateWithinReadDecode() {
@@ -30,7 +53,7 @@ class X11MetricsTest {
         run.pixel(20,X11Timing(11*ms,12*ms,18*ms,1024,1,3*ms,2*ms))
         run.pixel(30,X11Timing(21*ms,22*ms,28*ms,3072,3,4*ms,ms))
         val text=run.summary(30*ms)
-        assertTrue(text,text.contains("read/decode 6.00/6.00 · Android publish 2.00/2.00"))
+        assertTrue(text,text.contains("read/decode 6.00/6.00 · pacing 0.00/0.00 · Android publish 2.00/2.00"))
         assertTrue(text,text.contains("Within X11 read/decode · 2/2 timed · 2.0 KiB/update · 2.0 raw rectangles/update"))
         assertTrue(text,text.contains("payload read 3.50/4.00 · unpack 1.50/2.00"))
     }
@@ -60,7 +83,7 @@ class X11MetricsTest {
         val text=run.summary(80*ms)
         assertTrue(text,text.startsWith("7 updates"))
         assertTrue(text,text.contains("1/6 timed · before request 0.00/0.00"))
-        assertTrue(text,text.contains("read/decode 5.00/5.00 · Android publish 5.00/5.00"))
+        assertTrue(text,text.contains("read/decode 5.00/5.00 · pacing 0.00/0.00 · Android publish 5.00/5.00"))
     }
 
     @Test fun p95UsesIndependentStageSamplesAndRetainsFractionalMilliseconds() {
@@ -73,7 +96,7 @@ class X11MetricsTest {
         }
         val text=run.summary(200*ms)
         assertTrue(text,text.contains("request to first byte 0.69/0.25"))
-        assertTrue(text,text.contains("read/decode 1.00/1.00 · Android publish 8.31/8.75"))
+        assertTrue(text,text.contains("read/decode 1.00/1.00 · pacing 0.00/0.00 · Android publish 8.31/8.75"))
     }
 
     @Test fun noSplitIfTimingIsMissingOrTheSessionUsesWayland() {

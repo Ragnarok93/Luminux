@@ -364,6 +364,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                 val clock=RequestClock()
                 reader.request(false)
                 while(isActive) {
+                    val decodedNs:Long
                     val startNs:Long
                     var setupUs=0
                     var captureUs=0
@@ -393,7 +394,8 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                             configurePresenter()
                             copied=size.width*size.height
                         }
-                        startNs=System.nanoTime()
+                        decodedNs=System.nanoTime()
+                        startNs=decodedNs
                         demoMotion?.observe(reader.words,size.width)
                     } else {
                         val stage=x11Pixels
@@ -401,7 +403,11 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         if(reader is FrameReader && stage!=null) {
                             if(!reader.receive(stage)) continue
                         } else if(!reader.receive(backing())) continue
-                        startNs=System.nanoTime()
+                        // Spend this interval on guest rendering, socket delivery
+                        // and decode first. Hold only the remaining time, if any.
+                        decodedNs=System.nanoTime()
+                        val waitNs=clock.x11WaitNanos(decodedNs,targetRate,reader.pixelUpdate)
+                        startNs=if(waitNs>0) awaitX11Deadline(decodedNs+waitNs) else decodedNs
                         if(reader.pixelUpdate) {
                             if(stage!=null) demoMotion?.observe(stage.words,size.width)
                             else demoMotion?.observe(backing(),size.width)
@@ -454,12 +460,15 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     if(wayland || directFrame) transfer.record(transferNs,copied)
                     if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,
                         captureUs,wayland,rearmUs,capturePath,commitToReadyUs,
-                        x11=if(reader is FrameReader) X11Timing(reader.requestNs,reader.firstByteNs,startNs,
-                            reader.payloadBytes,reader.rectangles,reader.payloadReadNs,reader.unpackNs) else null)
-                    // The compositor can already fill the other slot. Pace
-                    // releases so the server cannot outrun the selected cap.
-                    val wait=clock.waitMillis(now,targetRate)
-                    if(wait>0) delay(wait)
+                        x11=if(reader is FrameReader) X11Timing(reader.requestNs,reader.firstByteNs,decodedNs,
+                            reader.payloadBytes,reader.rectangles,reader.payloadReadNs,reader.unpackNs,startNs) else null)
+                    if(wayland) {
+                        // The compositor can fill its other slot during this wait.
+                        val wait=clock.waitMillis(now,targetRate)
+                        if(wait>0) delay(wait)
+                    }
+                    // X11 keeps one request outstanding, with no post-publish
+                    // timer. A Bell leaves the original request outstanding.
                     reader.request(true)
                 }
             } catch(e:Exception) {
