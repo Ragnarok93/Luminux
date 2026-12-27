@@ -749,14 +749,6 @@ its data removes all installations. External storage, backup and migration
 remain future work. See
 [third-party sources](THIRD_PARTY.md) for download and build provenance.
 
-[ARM64 Actions](https://github.com/Ragnarok93/Luminux/actions/runs/52185992802)
-installed the Cutefish preview on a clean Debian 13 catalog image under
-PRoot with hard links denied. Both PRoot and native chroot showed the
-Wayland desktop, accepted terminal input and launched Calculator. The test
-checked session cleanup, account isolation and a saved file. These runners
-used software rendering. Android hardware acceleration, audio and physical
-input still need separate preview tests.
-
 ### Internal download cache
 
 Choose **Settings → Storage cache** to see usage and free space. The limit
@@ -801,9 +793,22 @@ off or unavailable, refresh and scale changes, clipboard text, visible motion
 in both graphics tests and stereo PCM. The [glibc driver check](.github/workflows/glibc-vulkan.yml)
 loads each driver and checks XCB and Wayland Vulkan instance extensions
 inside both ARM64 images. Hardware rendering requires a separate device check.
-The [0.7.84 desktop matrix](https://github.com/Ragnarok93/Luminux/actions/runs/51808840039)
-passed all twelve X11 launches and both Debian LXQt Wayland launches
-on ARM64 Linux runners using software Mesa. Debian's Wayland tests also
+The [0.7.91 desktop matrix](https://github.com/Ragnarok93/Luminux/actions/runs/52186442478)
+passed all twelve X11 launches and all four Debian Wayland launches on
+ARM64 Linux runners using software Mesa. The Debian and Ubuntu LXQt jobs
+each resolved an APT SHA-256 plan and reused the matching package with
+downloads blocked. The tests simulate Android's cache handoff. FileObserver
+delivery and cache eviction under Android storage pressure need phone tests.
+
+The [Cutefish package check](https://github.com/Ragnarok93/Luminux/actions/runs/52186442513)
+verified the signed archive. The desktop matrix installed the preview
+on a clean Debian 13 catalog image under PRoot with hard links denied.
+Both PRoot and native chroot showed the Wayland desktop, accepted terminal
+input and launched Calculator. The test checked session cleanup, account
+isolation and a saved file. Android GPU acceleration, audio and physical
+input still need separate preview tests.
+
+Debian's LXQt Wayland tests also
 checked wlr-screencopy, input, application motion, clipboard, file exchange
 and live resizing from 720p to 1080p and back in both runtimes.
 The matrix uses a fresh root filesystem for each desktop, the runner's
@@ -813,12 +818,13 @@ used one installation per distribution. It installed LXQt, Plasma and Xfce,
 then reopened LXQt on Debian. Ubuntu followed the reverse order and reopened
 Xfce. Both retained saved files.
 The Debian device results above cover X11 graphics in Xfce under native
-chroot and KDE Plasma under both runtimes. Xfce under PRoot, Debian
-networking and audio playback still need device checks.
+chroot and KDE Plasma under both runtimes. The tester confirmed audio in
+Plasma under PRoot. Xfce under PRoot, desktop networking and other audio
+configurations still need device checks.
 
-The [0.7.90 Android build](https://github.com/Ragnarok93/Luminux/actions/runs/52181693490)
-passed 119 tests and verified the package name, version code and signing
-certificate. A separate [presentation test](https://github.com/Ragnarok93/Luminux/actions/runs/51809091505)
+The [0.7.91 Android build](https://github.com/Ragnarok93/Luminux/actions/runs/52186442477)
+passed 134 tests and verified the package name, version code and signing
+certificate. Lint finished with 53 warnings and no errors. A separate [presentation test](https://github.com/Ragnarok93/Luminux/actions/runs/51809091505)
 used [mock Vulkan calls](https://github.com/Ragnarok93/Luminux/tree/01e9cf173a042ca6cb678a2f43d69108174528e2/ci/present-probe)
 to exercise ten startup failures and eleven frame scenarios, including
 outdated surfaces, a half-turn and failed replacement swapchains.
@@ -826,7 +832,7 @@ On hardware, turn the phone 180 degrees while a window is visible. Check
 pointer alignment and verify that a display reconnection keeps one desktop
 and one presenter per output. Repeat while the cube is moving.
 
-The [ARM64 Linux job](https://github.com/Ragnarok93/Luminux/actions/runs/51808839995)
+The [0.7.91 ARM64 Linux job](https://github.com/Ragnarok93/Luminux/actions/runs/52186442523)
 exercises interactive shells on all catalog images,
 checks the chroot UID and installs Alpine desktop packages. It sends keyboard
 input, checks file writes and guest identity, captures RFB frames at 720p in
