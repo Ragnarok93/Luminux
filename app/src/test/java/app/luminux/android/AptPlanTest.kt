@@ -3,6 +3,7 @@ package app.luminux.android
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +24,71 @@ class AptPlanTest {
             }
             override fun getApplicationInfo()=info
         }
+    }
+
+    @Test fun nativeCutefishRequiresMatchingProfileAndUpdatedShellResources() {
+        val context=packageContext()
+        for(mode in Mode.entries) {
+            val folder=File(context.filesDir,"cutefish-$mode")
+            val item=Installed(folder,"Debian",mode,0,cutefishBase.sha)
+            val options=LaunchOptions(mode,environment=DesktopEnvironment.CUTEFISH,nativeCutefish=true)
+            val failure=assertThrows(IllegalStateException::class.java) {
+                plan(context,item,Task.DESKTOP,"",options)
+            }
+            assertTrue(failure.message.orEmpty().contains("Install Cutefish preview"))
+            assertThrows(IllegalArgumentException::class.java) {
+                plan(context,item.copy(digest=images[2].sha),Task.DESKTOP,"",options)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                plan(context,item,Task.DESKTOP,"",options.copy(environment=DesktopEnvironment.LXQT,wayland=true))
+            }
+        }
+    }
+
+    @Test fun nativeCutefishStagesThePackagedExecutableOnlyWhenSelected() {
+        // Keep the same Unix socket path limit as on the phone.
+        val short=Files.createTempDirectory("cf-").toFile()
+        try {
+            val context=object:ContextWrapper(packageContext()) {
+                override fun getFilesDir()=short
+            }
+            val item=Installed(short,"Debian",Mode.PROOT,0,cutefishBase.sha)
+            val root=File(short,"rootfs")
+            val bundle=File(root,"opt/luminux-cutefish/current/usr")
+            check(File(root,"etc").mkdirs())
+            check(File(root,"usr/bin").mkdirs())
+            check(File(bundle,"bin").mkdirs())
+            for(tool in listOf("lxqt-panel","labwc","wlr-randr")) File(root,"usr/bin/$tool").createNewFile()
+            for(app in listOf("filemanager","terminal","calculator","text-editor"))
+                File(bundle,"bin/cutefish-$app").createNewFile()
+            val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120)
+            fun verify(options:LaunchOptions,flag:String) {
+                val command=plan(context,item,Task.DESKTOP,"",options)
+                assertTrue(command.wayland)
+                assertEquals(options.nativeCutefish,command.nativeCutefish)
+                assertEquals(120,command.refresh)
+                val dir=checkNotNull(command.screen)
+                val script=File(dir,"desktop.sh").readLines()
+                assertTrue("native_cutefish=$flag" in script)
+                val executable=File(dir,"cutefish-compositor")
+                if(flag=="off") assertFalse(executable.exists())
+                else {
+                    assertTrue(executable.isFile && executable.canExecute())
+                    executable.inputStream().use {
+                        assertEquals(0x7F454C46,java.io.DataInputStream(it).readInt())
+                    }
+                }
+            }
+            verify(defaults,"off")
+            val assets=File(bundle,"share/cutefish-compositor/shell")
+            check(assets.mkdirs())
+            assertThrows(IllegalStateException::class.java) {
+                plan(context,item,Task.DESKTOP,"",defaults.copy(nativeCutefish=true))
+            }
+            check(File(assets,"application-missing.svg").createNewFile())
+            verify(defaults.copy(nativeCutefish=true),"on")
+            verify(defaults,"off")
+        } finally { removeTree(short) }
     }
 
     @Test fun installAndSetupKeepTheCopyFallbackInsideGuestDpkg() {

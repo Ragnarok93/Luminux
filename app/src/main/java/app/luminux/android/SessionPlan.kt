@@ -82,7 +82,10 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
                          val vulkanCompositor:Boolean=false,
                          val environment:DesktopEnvironment=DesktopEnvironment.LXQT,
-                         val importProfile:DesktopProfile?=null)
+                         val importProfile:DesktopProfile?=null,
+                         val nativeCutefish:Boolean=false)
+
+internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -142,7 +145,7 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
                    val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
                    val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null,
-                   val profile:DesktopProfile?=null)
+                   val profile:DesktopProfile?=null,val nativeCutefish:Boolean=false)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -220,6 +223,17 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         require(android.os.Build.VERSION.SDK_INT>=30) { "Cutefish requires Android 11 or later for Wayland." }
     }
     val wayland=desktop && (cutefish || options?.wayland==true)
+    val nativeCutefish=options?.nativeCutefish==true
+    if(nativeCutefish) {
+        require(wayland && cutefish && profile==DesktopProfile.DEBIAN) {
+            "The native shell requires Cutefish preview on Debian 13 Wayland."
+        }
+        val assets=File(root,"opt/luminux-cutefish/current/usr/share/cutefish-compositor/shell")
+        check(Files.isDirectory(assets.toPath(),NOFOLLOW_LINKS) &&
+            Files.isRegularFile(File(assets,"application-missing.svg").toPath(),NOFOLLOW_LINKS)) {
+            "Run Install Cutefish preview again to add the native shell, or turn it off to use the LXQt panel."
+        }
+    }
     val direct=desktop && options?.direct==true
     require(!wayland || profile?.waylandAvailable(environment)==true) { "Use X11 for this desktop." }
     val vulkanComposition=wayland && alpine && options?.vulkanCompositor==true
@@ -274,7 +288,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run ${Task.SETUP.label(environment)} once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
-            target.scriptHeader(environment)+"wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+            target.scriptHeader(environment)+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
+                "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -304,11 +319,15 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 }
                 check(library.setReadOnly())
             }
-            val bridge=File(tmp,"luminux-wl")
-            context.assets.open(checkNotNull(profile?.waylandClient)).use { source ->
-                bridge.outputStream().use { source.copyTo(it) }
+            fun stageExecutable(asset:String,name:String) {
+                val file=File(tmp,name)
+                context.assets.open(asset).use { source ->
+                    file.outputStream().use { source.copyTo(it) }
+                }
+                check(file.length()>0L && file.setExecutable(true,true)) { "Could not prepare $name." }
             }
-            check(bridge.setExecutable(true,true))
+            stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
+            if(nativeCutefish) stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
     } else if(tmp!=null && alpine) {
@@ -334,7 +353,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,environment=environment,profile=profile)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
+                environment=environment,profile=profile,nativeCutefish=nativeCutefish)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -395,7 +415,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,environment=environment,aptStage=aptStage,profile=profile)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
+        environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish)
 }
 
 

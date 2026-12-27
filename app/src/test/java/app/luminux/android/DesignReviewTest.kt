@@ -219,6 +219,41 @@ class DesignReviewTest {
         ui.runOnIdle { console.stop() }
     }
 
+    @Test fun nativeCutefishSeparatesOuterGpuProbesFromTheNestedShell() {
+        val activity=ui.activity
+        val folder=File(activity.filesDir,"linux-native-cutefish").apply { mkdirs() }
+        val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val report="zink\nMesa Zink\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\nvulkan\nwayland\ndmabuf"
+        lateinit var console:Console
+        ui.runOnIdle {
+            console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,
+                Mode.CHROOT,lease=holdSession(folder),gpu=true,audio=true,wayland=true,refresh=120,
+                environment=DesktopEnvironment.CUTEFISH,profile=DesktopProfile.DEBIAN,nativeCutefish=true))
+            val link=checkNotNull(console.desktop)
+            link.frame=Bitmap.createBitmap(128,72,Bitmap.Config.ARGB_8888)
+            val media=checkNotNull(console.media)
+            media.applyGraphicsReport(report,true)
+            check(!media.cubeReady && !media.gearsReady && !media.demoReady)
+            val summary=media.testSummary(link.size,"test")
+            check("Nested Wayland · Software EGL · 17 ms tick" in summary)
+            check("Outer labwc · Native Wayland Vulkan · GPU verified" in summary)
+            check("Outer labwc · Xwayland OpenGL · GPU verified" in summary)
+            check("Cube · Not run" !in summary && "Gears · Not run" !in summary)
+            activity.setContent { androidx.compose.material3.MaterialTheme { Workspace(console) } }
+        }
+        ui.onNodeWithText("GPU").performClick()
+        ui.onNodeWithText("Software EGL · 17 ms tick",substring=true).assertIsDisplayed()
+        ui.onNodeWithText("Outer labwc · Native Wayland Vulkan").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Compare cube pacing").assertDoesNotExist()
+        ui.onNodeWithText("Show Vulkan cube").assertDoesNotExist()
+        ui.onNodeWithText("Show OpenGL gears").assertDoesNotExist()
+        ui.onNodeWithText("Rerun desktop setup to add the OpenGL test.").assertDoesNotExist()
+        ui.onNodeWithText("Outer display FPS limit").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Play test sound").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Done").performClick()
+        ui.runOnIdle { console.stop() }
+    }
+
     @Test fun desktopImeTransmitsCompositionAndEditsOnce() {
         val strokes=mutableListOf<Int>()
         ui.runOnIdle {
@@ -359,15 +394,31 @@ class DesignReviewTest {
         ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
         ui.onNodeWithText("Cutefish preview").performScrollTo().assertIsSelected()
         ui.onNodeWithText("Install Cutefish preview").performScrollTo().performClick()
+        ui.onNodeWithText("Native Cutefish shell and dock").assertDoesNotExist()
         ui.onNodeWithText("download.cutefish.org",substring=true).performScrollTo().assertIsDisplayed()
         screen("22-cutefish-nightly")
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText("Wayland").assertIsSelected()
         ui.onNodeWithText("X11").assertDoesNotExist()
+        val shell="Native Cutefish shell and dock"
+        ui.onNodeWithText(shell).performScrollTo().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("17 ms frame interval",substring=true).performScrollTo().assertIsDisplayed()
+        screen("24-cutefish-shell")
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
+        ui.onNodeWithText(shell).assertIsOff()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle {
+            ui.activity.getSharedPreferences("desktops",android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean(nativeCutefishKey(guest.folder.name),true).apply()
+        }
+        ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
+        ui.onNodeWithText(shell).assertIsOn()
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("KDE Plasma").performScrollTo().performClick()
         ui.onNodeWithText("Start KDE Plasma").performScrollTo().performClick()
+        ui.onNodeWithText(shell).assertDoesNotExist()
         ui.onNodeWithText("X11").assertIsSelected()
         ui.onNodeWithText("Wayland").assertDoesNotExist()
     }

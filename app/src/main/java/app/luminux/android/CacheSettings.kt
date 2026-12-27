@@ -88,6 +88,9 @@ internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) ->
     val limit = usage.limitGB * 1_000_000_000L
     val used = Formatter.formatShortFileSize(context, usage.usedBytes)
     val free = Formatter.formatShortFileSize(context, usage.freeBytes)
+    val reused = Formatter.formatShortFileSize(context, usage.reusedBytes)
+    val files = if (usage.entries == 1) "1 file" else "${usage.entries} files"
+    val hits = if (usage.hits == 1L) "1 cache hit" else "${usage.hits} cache hits"
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var smallerLimit by rememberSaveable { mutableStateOf<Int?>(null) }
 
@@ -121,14 +124,16 @@ internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) ->
     }
     LinearProgressIndicator(progress = { (usage.usedBytes.toFloat() / limit).coerceIn(0f, 1f) },
         modifier = Modifier.fillMaxWidth())
-    Text(if (busy) "Updating storage…" else "$used cached · $free free on device",
+    Text(if (busy) "Updating storage…" else "$files cached ($used) · $free free on device",
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         color = colors.onSurface, style = MaterialTheme.typography.bodyMedium)
+    Text("$hits · $reused reused", style = MaterialTheme.typography.bodyMedium,
+        color = colors.onSurfaceVariant)
     if (usage.freeBytes - CACHE_RESERVE_BYTES < limit - usage.usedBytes) {
         Text("Available storage may limit how many downloads Luminux keeps.",
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
-    OutlinedButton(onClick = { confirmClear = true }, enabled = !busy && usage.entries > 0,
+    OutlinedButton(onClick = { confirmClear = true }, enabled = !busy && (usage.entries > 0 || usage.hits > 0),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Clear cache") }
 
     if (confirmClear || smallerLimit != null) {
@@ -138,10 +143,13 @@ internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) ->
             smallerLimit = null
         }
         AlertDialog(onDismissRequest = ::dismiss,
-            title = { Text(if (target == null) "Clear cached downloads?" else "Reduce cache to $target GB?") },
+            title = { Text(if (target == null) "Clear cache?" else "Reduce cache to $target GB?") },
             text = {
-                val action = if (target == null) "This removes cached downloads ($used)."
-                    else "This removes cached downloads to fit the smaller limit."
+                val action = when {
+                    target != null -> "This removes cached downloads to fit the smaller limit."
+                    usage.entries == 0 -> "This resets cache activity."
+                    else -> "This removes cached downloads ($used) and resets cache activity."
+                }
                 Text("$action Your installations, apps and personal files stay in place.",
                     Modifier.verticalScroll(rememberScrollState()))
             },

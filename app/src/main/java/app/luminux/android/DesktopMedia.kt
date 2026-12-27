@@ -157,8 +157,11 @@ internal data class DemoOutcome(val result:MediaResult,val motion:DesktopMotion,
     }
 }
 
+internal const val CUTEFISH_RENDERING="Nested Wayland · Software EGL · 17 ms tick (up to 59 FPS)"
+
 internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean,val gpuPath:String?,
-                            profile:DesktopProfile?=null,environment:DesktopEnvironment=DesktopEnvironment.LXQT) {
+                            profile:DesktopProfile?=null,environment:DesktopEnvironment=DesktopEnvironment.LXQT,
+                            val nativeCutefish:Boolean=false) {
     val desktopLabel=profile?.let { "${it.label} · ${environment.label} · "+if(it.musl) "musl" else "glibc" }
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -204,27 +207,36 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     var soundStatus by mutableStateOf<String?>(null)
         private set
 
+    fun probeLabel(label:String)=if(nativeCutefish) "Outer labwc · $label" else label
+
     // Only app-defined labels. Never copy guest strings, logs, device names or user paths.
     fun testSummary(size:DesktopSize,version:String):String=buildString {
         appendLine("Luminux $version · Android API ${android.os.Build.VERSION.SDK_INT}")
         appendLine("${runtime ?: "Runtime pending"} · ${size.geometry}")
         desktopLabel?.let { appendLine(it) }
+        if(nativeCutefish) {
+            appendLine("Cutefish shell · $CUTEFISH_RENDERING")
+            appendLine("Cube and gears · Unavailable in the nested shell")
+            appendLine("Display statistics · Outer labwc session")
+        }
         gpuPath?.let { appendLine("Graphics · $it") }
         fun report(label:String,value:GraphicsReport?) {
-            appendLine("$label · "+(value?.let { it.verdict+" · "+it.detail } ?: "Pending"))
+            appendLine("${probeLabel(label)} · "+(value?.let { it.verdict+" · "+it.detail } ?: "Pending"))
         }
         val wl=wayland
         if(wl!=null) {
-            appendLine("Compositor · ${wl.compositor}")
+            appendLine("${probeLabel("Compositor")} · ${wl.compositor}")
             appendLine("Vulkan startup probe · ${wl.api} · ${wl.buffers}")
         }
         report(if(wl!=null) "${wl.api} Vulkan" else "Linux Vulkan",vulkan)
         report(if(wl!=null) "Xwayland OpenGL" else "Linux OpenGL",graphics)
-        appendLine("Cube · ${demoStatus ?: "Not run"}")
-        cubeMetrics?.let { appendLine(it) }
-        cubeComparison?.let { appendLine(it) }
-        appendLine("Gears · ${gearsStatus ?: "Not run"}")
-        gearsMetrics?.let { appendLine(it) }
+        if(!nativeCutefish) {
+            appendLine("Cube · ${demoStatus ?: "Not run"}")
+            cubeMetrics?.let { appendLine(it) }
+            cubeComparison?.let { appendLine(it) }
+            appendLine("Gears · ${gearsStatus ?: "Not run"}")
+            gearsMetrics?.let { appendLine(it) }
+        }
         appendLine("Audio · $audioState")
         if(audioEnabled) append("Sound · ${soundStatus ?: "Not run"}")
     }.trimEnd()
@@ -356,8 +368,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         wayland=waylandReport(raw,gpu)
         graphics=graphicsReport(raw,gpu)
         vulkan=vulkanReport(raw,gpu)
-        cubeReady=cubeAvailable
-        gearsReady=raw.lineSequence().elementAtOrNull(6)=="gears"
+        // These demos target the outer session, behind Cutefish's fullscreen surface.
+        cubeReady=!nativeCutefish && cubeAvailable
+        gearsReady=!nativeCutefish && raw.lineSequence().elementAtOrNull(6)=="gears"
         gearsCopyAvailable=graphics?.hardware==true && wayland?.gpuCompositor==true &&
             raw.lineSequence().firstOrNull()=="zink" &&
             raw.lineSequence().elementAtOrNull(10)=="gears-xcb-copy"

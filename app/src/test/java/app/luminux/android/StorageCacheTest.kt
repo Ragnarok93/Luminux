@@ -55,7 +55,36 @@ class StorageCacheTest {
         RandomAccessFile(dir.listFiles()!!.single(), "rw").use { it.write(0) }
         assertFalse(cache.restore("base", output, 3, pin))
         assertFalse(output.exists())
-        assertEquals(0, cache.snapshot().entries)
+        val activity = cache.snapshot()
+        assertEquals(0, activity.entries)
+        assertEquals(2L, activity.hits)
+        assertEquals(6L, activity.reusedBytes)
+    }
+
+    @Test fun countersCombineClientsCountOnlyPayloadAndResetOnClear() {
+        val image = create()
+        val alpine = create()
+        assertTrue(image.store("base", input, 3, pin))
+        alpine.storePackage("package", input, 3, pin)
+        assertTrue(image.restore("base", File(temp.root, "rootfs"), 3, pin))
+        assertTrue(alpine.restorePackage("package", File(temp.root, "one.apk"), 3))
+        val stats = create().setLimit(2)
+        assertEquals(1, stats.entries)
+        assertEquals(2L, stats.hits)
+        assertEquals(6L, stats.reusedBytes)
+        assertEquals(stats, image.snapshot())
+
+        // Discard both the previous snapshot's persisted counts and any
+        // still pending activity from a different worker.
+        assertTrue(alpine.store("new", input, 3))
+        assertTrue(alpine.restorePackage("new", File(temp.root, "two.apk"), 3))
+        val cleared = image.clear()
+        assertEquals(CacheSnapshot(2, 0L, 0, free), cleared)
+        assertEquals(cleared, alpine.snapshot())
+        assertTrue(image.store("after", input, 3))
+        assertTrue(image.restore("after", File(temp.root, "after"), 3))
+        assertEquals(1L, create().snapshot().hits)
+        assertEquals(3L, create().snapshot().reusedBytes)
     }
 
     @Test fun resizingAndAddingEvictLeastRecentlyUsedAcrossInstances() {
@@ -92,6 +121,7 @@ class StorageCacheTest {
         assertThrows(CancellationException::class.java) {
             cache.restore("base", out, 3) { throw CancellationException() }
         }
+        assertEquals(0L, cache.snapshot().hits)
         assertFalse(out.exists())
         assertFalse(temp.root.listFiles()!!.any { it.name.endsWith(".part") })
         val orphan = File(dir, "save-orphan.part").apply { writeText("aborted") }
