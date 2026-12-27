@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package app.luminux.android
 
-import android.app.Application
+import android.content.Context
 import android.text.format.Formatter
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
@@ -29,8 +29,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Let a pending limit change or clear finish across rotation and tab changes.
-internal class CacheSettingsModel(app: Application) : AndroidViewModel(app) {
-    private val cache = StorageCache(app)
+internal class CacheSettingsModel(app: Context) : ViewModel() {
+    private val cache by lazy { StorageCache(app) }
     var usage by mutableStateOf<CacheSnapshot?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -63,7 +63,9 @@ internal class CacheSettingsModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-internal fun CacheSettings(model: CacheSettingsModel = viewModel()) {
+internal fun CacheSettings() {
+    val app = LocalContext.current.applicationContext
+    val model = viewModel { CacheSettingsModel(app) }
     val resumed = (LocalActivity.current as? MainActivity)?.resumed ?: true
     LaunchedEffect(model, resumed) { if (resumed) model.refresh() }
     Column(Modifier.fillMaxWidth().background(colors.surface).padding(18.dp),

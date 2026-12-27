@@ -165,7 +165,6 @@ internal class StorageCache(
     fun snapshot():CacheSnapshot = synchronized(lock) {
         val entries = scan()
         flushHits()
-        if (dir.name=="luminux-downloads-v1") println("Cache diagnostic $dir $prefs ${prefs.all} ${limit()} ${Thread.currentThread().name}")
         CacheSnapshot(limit(), used, entries.size, free(), prefs.getLong(HITS,0L), prefs.getLong(REUSED,0L))
     }
 
