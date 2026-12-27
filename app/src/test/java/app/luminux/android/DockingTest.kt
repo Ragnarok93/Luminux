@@ -8,11 +8,52 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
+import java.io.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class DockingTest {
+    @Test fun x11PartialUpdateCanRebuildTheWholePictureAfterHardwareFallback() {
+        val size=Resolution.HD.standard
+        val stream=ByteArrayOutputStream()
+        DataOutputStream(stream).use { out ->
+            fun pixel(x:Int,y:Int,color:Int) {
+                out.writeShort(0);out.writeShort(1)
+                out.writeShort(x);out.writeShort(y)
+                out.writeShort(1);out.writeShort(1);out.writeInt(0)
+                out.writeInt(Integer.reverseBytes(color))
+            }
+            pixel(0,0,0x112233)
+            out.writeByte(2) // Bell, then a cursor-only update.
+            out.writeShort(0);out.writeShort(1)
+            out.writeLong(0);out.writeInt(-239)
+            pixel(size.width-1,size.height-1,0x336699)
+        }
+        val reader=FrameReader(DataInputStream(stream.toByteArray().inputStream()),DataOutputStream(ByteArrayOutputStream()),size)
+        val pixels=IntArray(size.width*size.height)
+        val stage=X11Pixels(size)
+        reader.request(false)
+        assertTrue(reader.receive(pixels))
+        stage.update(pixels,reader.left,reader.top,reader.right,reader.bottom)
+        reader.request(true)
+        assertFalse(reader.receive(pixels))
+        assertTrue(reader.receive(pixels))
+        assertFalse(reader.pixelUpdate)
+        reader.request(true)
+        assertTrue(reader.receive(pixels))
+        assertTrue(reader.firstByteNs>=reader.requestNs)
+        stage.update(pixels,reader.left,reader.top,reader.right,reader.bottom)
+        assertEquals(32*16,stage.damage.area)
+        val bitmap=updateBitmap(null,pixels,size,reader)
+        assertEquals(0xff112233.toInt(),bitmap.getPixel(0,0))
+        assertEquals(0xff336699.toInt(),bitmap.getPixel(size.width-1,size.height-1))
+        val old=bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888,false)
+        val restored=updateBitmap(old,pixels,size,reader)
+        assertNotSame(old,restored)
+        assertEquals(0xff112233.toInt(),restored.getPixel(0,0))
+        assertSame(restored,updateBitmap(restored,pixels,size,reader))
+    }
+
     @Test fun failedVulkanOutputCannotReconnectBehindItsFallback() {
         val app=RuntimeEnvironment.getApplication()
         var attempts=0
@@ -55,6 +96,13 @@ class DockingTest {
         assertEquals(Resolution.FULL_HD.standard,options.resolution)
         assertEquals(120,options.refresh)
         assertTrue(options.wayland && options.gpu)
+        assertTrue(options.direct)
+        prefs.edit().putBoolean("wayland-$id",false).apply()
+        assertFalse(checkNotNull(dockOptions(guest,prefs,120)).direct)
+        prefs.edit().putBoolean("x11HardwareFrames-$id",true).putBoolean("hardwareFrames-$id",false).apply()
+        assertTrue(checkNotNull(dockOptions(guest,prefs,120)).direct)
+        prefs.edit().putBoolean("wayland-$id",true).apply()
+        assertFalse(checkNotNull(dockOptions(guest,prefs,120)).direct)
         assertNull(dockOptions(guest.copy(folder=File(app.filesDir,"other")),prefs,120))
         prefs.edit().putString(DOCK_MODE,Mode.CHROOT.name).apply()
         assertNull(dockOptions(guest.copy(mode=Mode.PROOT),prefs,120))
@@ -73,7 +121,7 @@ class DockingTest {
         val plan=checkNotNull(dockOptions(guest,prefs,90))
         assertEquals(DesktopEnvironment.XFCE,plan.environment)
         assertTrue(plan.gpu)
-        assertFalse(plan.wayland || plan.vulkanCompositor)
+        assertFalse(plan.wayland || plan.vulkanCompositor || plan.direct)
         prefs.edit().putString("dock-environment-$id","PLASMA").apply()
         val plasma=checkNotNull(dockOptions(guest,prefs,120))
         assertEquals(DesktopEnvironment.PLASMA,plasma.environment)

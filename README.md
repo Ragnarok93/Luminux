@@ -235,6 +235,28 @@ Compare **Show desktop FPS** and
 stalls or a session becomes unstable, stop the session and turn off
 **Try Vulkan compositor** before retrying.
 
+### X11 direct presentation
+
+On Android 13 or later, choose **System Vulkan** or a compatible imported
+driver under **Graphics driver**. Open **Start Xfce** (or another X11 desktop)
+and enable **Direct presentation**. This experimental switch defaults off
+for X11. Each installation remembers separate X11 and Wayland settings,
+including when starting on a dock. **Android default** keeps Canvas for X11.
+
+The guest still runs TigerVNC. Android decodes the incoming rectangles on
+a worker and keeps the latest image. For each hardware buffer it updates
+the 32×32 tiles covering all changed bounds since that buffer was last used.
+This avoids copying a full bitmap to the Vulkan service on every update.
+New buffers start with a complete picture. If the hardware path fails,
+Luminux can rebuild a bitmap from the current image. If artifacts persist,
+end the session and turn the switch off on the next launch.
+
+In **GPU → Copy test results**, check **Phone** for hardware buffer import,
+staging or a fallback. **Android pixel copy** counts writes to hardware
+buffers. It excludes RFB decoding, staging the source pixels and the final
+GPU copy. Compare the same demo with the switch off and on, keeping the
+runtime, driver, desktop, resolution and refresh target fixed.
+
 ### Wayland direct presentation
 
 On Android 13 and later choose **Start LXQt → Wayland → Direct presentation**.
@@ -485,6 +507,14 @@ retry. They start when Linux acknowledges the running demo and end when
 Android receives its result. The FPS calculation includes stalls and idle
 time inside the test. **Test boundaries** shows the delay to the first
 update and the time from the last update to the end of the test.
+
+**X11 avg/p95** splits each measured interval after the first pixel update.
+**Before request** includes pacing and any cursor-only messages. **Request
+to first byte** includes waiting for guest changes and socket delivery.
+**Read/decode** includes reading the remaining bytes. **Android publish**
+ends at the bitmap update or hardware buffer publication. It excludes
+downstream presentation and physical scanout.
+
 **Update intervals** measures the gaps between consecutive updates within
 each test, including stalls. Compare p95 and p99 alongside average FPS.
 At a fixed 120 FPS target the late count includes intervals over 12.5 ms.
@@ -564,6 +594,22 @@ the four tests reported zero updates superseded before submission.
 | Xwayland gears, copy | 119.7 | 119.8 | 9.01 ms | 2/1118 |
 
 Audio was ready but the sound test was not run on 0.7.84.
+
+On 0.7.87, Debian 13 Xfce (glibc) ran on the S25 FE with Android API 37,
+native chroot, shared process IDs and a 1920×1080 desktop at 120 Hz.
+The guest verified RADV Xclipse on renderD128 with X11 presentation and
+Mesa Zink over hardware Vulkan. The Xvnc viewer used bitmap staging.
+
+| Demo | Updates/s | Phone completions/s | p95 update interval | Intervals over 12.5 ms | Superseded before submit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| X11 Vulkan cube | 117.7 | 117.8 | 13.47 ms | 63/1111 | 0 |
+| X11 OpenGL gears | 98.6 | 98.6 | 16.15 ms | 249/930 | 1 |
+
+The audio stream was ready. Playback and the new X11 hardware buffer
+path still need a device test. The two desktops used different guests,
+protocols and presenters, so these runs cannot isolate a single cause
+for the difference in update rates.
+
 These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.
 
@@ -640,8 +686,8 @@ DNS configuration and a disposable copy for the chroot launch. A separate
 used one installation per distribution. It installed LXQt, Plasma and Xfce,
 then reopened LXQt on Debian. Ubuntu followed the reverse order and reopened
 Xfce. Both retained saved files.
-Phone networking, audio and performance on these profiles still need
-device checks.
+The Debian Xfce device results above cover X11 graphics. Other desktop
+combinations, networking and audio playback still need device checks.
 
 The [Android build](https://github.com/Ragnarok93/Luminux/actions/runs/51808839921)
 passed 93 tests and verified the package name, version code and signing

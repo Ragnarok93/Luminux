@@ -161,7 +161,7 @@ internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Bo
             override fun surfaceChanged(holder:SurfaceHolder,format:Int,width:Int,height:Int) {
                 if(width<=0 || height<=0) return
                 try {
-                    val child=layer ?: SurfaceControl.Builder().setName("Luminux Wayland")
+                    val child=layer ?: SurfaceControl.Builder().setName("Luminux desktop")
                         .setParent(checkNotNull(view.surfaceControl)).build().also { layer=it }
                     // Finish SurfaceView's first draw. All frames go to our
                     // own child layer, leaving Android's parent untouched.

@@ -206,6 +206,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val audio=desktop && options?.audio!=false
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val wayland=desktop && options?.wayland==true
+    val direct=desktop && options?.direct==true
     require(!wayland || profile?.waylandAvailable(environment)==true) { "Use X11 for this desktop." }
     val vulkanComposition=wayland && alpine && options?.vulkanCompositor==true
     // Only a confirmed desktop launch may request a GPU node, never setup or a shell.
@@ -310,7 +311,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
-                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment,profile=profile)
+                dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,environment=environment,profile=profile)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -370,7 +371,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
-        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=wayland && options?.direct==true,environment=environment,aptStage=aptStage,profile=profile)
+        "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,environment=environment,aptStage=aptStage,profile=profile)
 }
 
 

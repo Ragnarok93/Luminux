@@ -20,7 +20,7 @@ internal class FrameWakeups(private val post:(Runnable)->Unit) {
 }
 
 internal fun useHardwareFrames(api:Int,wayland:Boolean,driver:String,enabled:Boolean)=
-    api>=33 && wayland && driver.isNotEmpty() && enabled
+    api>=33 && enabled && driver.isNotEmpty() && (wayland || driver!=CANVAS)
 
 // The publisher owns one reference to the last complete frame even while
 // the view is absent. Each screen takes another until Android releases it.

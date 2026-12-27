@@ -3,6 +3,50 @@ package app.luminux.android
 
 import java.util.Locale
 
+// All timestamps use Android's monotonic clock. The first byte includes
+// waiting for damage and socket delivery, not just time inside Xvnc.
+internal data class X11Timing(val requestNs:Long,val firstByteNs:Long,val decodedNs:Long)
+
+private class X11Samples(capacity:Int) {
+    private class Stage(capacity:Int) {
+        private val micros=IntArray(capacity)
+        private var totalNs=0L
+        fun add(index:Int,ns:Long) {
+            totalNs+=ns
+            micros[index%micros.size]=(ns/1000).toInt()
+        }
+        fun describe(count:Int):String {
+            val n=minOf(count,micros.size)
+            val sorted=micros.copyOf(n).apply { sort() }
+            return String.format(Locale.ROOT,"%.2f/%.2f",totalNs/1e6/count,sorted[(95*n-1)/100]/1e3)
+        }
+    }
+    private val gap=Stage(capacity)
+    private val wait=Stage(capacity)
+    private val read=Stage(capacity)
+    private val publish=Stage(capacity)
+    private var count=0
+
+    fun add(previous:Long,timing:X11Timing,now:Long) {
+        val (request,firstByte,decoded)=timing
+        if(request<previous || firstByte<request || decoded<firstByte || now<decoded) return
+        // Previous is the prior pixel update. Pacing and cursor-only
+        // replies therefore belong to the gap before this request.
+        gap.add(count,request-previous)
+        wait.add(count,firstByte-request)
+        read.add(count,decoded-firstByte)
+        publish.add(count,now-decoded)
+        count++
+    }
+
+    fun describe(gaps:Int):String {
+        if(count==0) return ""
+        return "\nX11 avg/p95 (ms) · $count/$gaps timed" +
+            " · before request ${gap.describe(count)} · request to first byte ${wait.describe(count)}" +
+            " · read/decode ${read.describe(count)} · Android publish ${publish.describe(count)}"
+    }
+}
+
 // Freeze one measurement per demo attempt. Time spent waiting for updates is
 // included even on a static or stalled desktop. Presenter replies can straddle
 // either boundary, so report their counts independently of desktop updates.
@@ -29,6 +73,8 @@ internal class DemoMetrics(
     private val intervals=LongArray(16384)
     private val waits=IntArray(intervals.size)
     private val rearm=IntArray(intervals.size)
+    private val x11Samples by lazy(LazyThreadSafetyMode.NONE) { X11Samples(intervals.size) }
+    private var x11Gaps=0
     private var gaps=0
     private var timed=0
     // A fallback can occur mid-test. Never combine different capture paths,
@@ -43,11 +89,15 @@ internal class DemoMetrics(
 
     @Synchronized fun record(now:Long,current:DesktopSize,hz:Int,transferNs:Long,
                              setupUs:Int,captureUs:Int,wayland:Boolean,rearmUs:Int=0,
-                             path:WaylandCapturePath?=null,commitToReadyUs:Int=-1) {
+                             path:WaylandCapturePath?=null,commitToReadyUs:Int=-1,x11:X11Timing?=null) {
         if(finished || now<previous) return
         if(size!=current || hz!=target) modeChanged=true
         if(frames==0) firstDelayNs=now-start
         if(frames>0) intervals[gaps++%intervals.size]=now-previous
+        if(!wayland && frames>0) {
+            x11Gaps++
+            if(x11!=null) x11Samples.add(previous,x11,now)
+        }
         previous=now
         // The first frame may have waited for damage long before Linux
         // acknowledged this test. Don't charge it to this attempt.
@@ -96,6 +146,7 @@ internal class DemoMetrics(
                     append(" · $late/$n over 1.5 periods")
                 }
             }
+            if(x11Gaps>0) append(x11Samples.describe(x11Gaps))
             if(timed>0) {
                 append(String.format(Locale.ROOT,
                     "\nWayland averages · %.2f ms setup · %.2f ms wait for frame · %.2f ms Android transfer",

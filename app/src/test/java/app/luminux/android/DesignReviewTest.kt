@@ -275,7 +275,7 @@ class DesignReviewTest {
     }
 
     @Test fun debianXfceUsesTheGuestServerAndKeepsAndroidDriverSelection() {
-        val guest=Installed(File(ui.activity.filesDir,"linux-333333"),"Debian",Mode.CHROOT,0,images[1].sha)
+        val guest=Installed(File(ui.activity.filesDir,"linux-333333"),"Debian",Mode.CHROOT,0,images[1].sha,SYSTEM)
         ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
         ui.onNodeWithText("Xfce").performScrollTo().performClick().assertIsSelected()
         ui.onNodeWithText("Install Xfce").performScrollTo().assertExists()
@@ -286,6 +286,9 @@ class DesignReviewTest {
         ui.onNodeWithText("PRoot compatibility mode").assertExists()
         ui.onNodeWithText("X11").assertIsSelected()
         ui.onNodeWithText("Wayland").assertDoesNotExist()
+        ui.onNodeWithText("Direct presentation").performScrollTo().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText("Send changed regions",substring=true).performScrollTo().assertIsDisplayed()
+        screen("20-debian-x11-direct")
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()
         ui.onNodeWithText("Use Zink for OpenGL").performScrollTo().assertIsOn()
         ui.onNodeWithText("Try Vulkan compositor").assertDoesNotExist()
@@ -318,7 +321,7 @@ class DesignReviewTest {
 
     @Test @Config(sdk=[35], qualifiers="w1280dp-h800dp-land-mdpi")
     fun dockedPlasmaRespectsRootlessLaunchAtLargeFontScale() {
-        val guest=Installed(File(ui.activity.filesDir,"linux-666666"),"Ubuntu",Mode.PROOT,0,images[2].sha)
+        val guest=Installed(File(ui.activity.filesDir,"linux-666666"),"Ubuntu",Mode.PROOT,0,images[2].sha,SYSTEM)
         ui.runOnIdle { ui.activity.setContent {
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f,1.4f)
@@ -333,6 +336,9 @@ class DesignReviewTest {
         ui.onNodeWithText("Native chroot").assertDoesNotExist()
         ui.onNodeWithText("Wayland").assertDoesNotExist()
         ui.onNodeWithText("X11").assertIsSelected()
+        ui.onNodeWithText("Direct presentation").performScrollTo().assertIsOff()
+        ui.onNodeWithText("Send changed regions",substring=true).performScrollTo().assertIsDisplayed()
+        screen("21-x11-direct-large")
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff()
         ui.onNodeWithText("Continue").assertIsEnabled()
         screen("18-docked-plasma")

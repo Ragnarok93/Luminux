@@ -72,9 +72,13 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         mutableStateOf(android.os.Build.VERSION.SDK_INT>=30 && prefs.getBoolean("wayland-"+item.folder.name,false))
     }
     val wayland=supportsWayland && preferWayland
-    var direct by rememberSaveable(keyName) {
-        mutableStateOf(prefs.getBoolean("hardwareFrames-"+item.folder.name,true))
+    var waylandDirect by rememberSaveable(keyName) {
+        mutableStateOf(prefs.getBoolean("hardwareFrames-$id",true))
     }
+    var x11Direct by rememberSaveable(keyName) {
+        mutableStateOf(prefs.getBoolean("x11HardwareFrames-$id",false))
+    }
+    val direct=if(wayland) waylandDirect else x11Direct
     var compositor by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("vkCompositor-"+item.folder.name,false))
     }
@@ -93,7 +97,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         if(task==Task.DESKTOP) prefs.edit().putString(keyName,resolution.name)
             .putBoolean("audio-"+item.folder.name,audio)
             .putBoolean("wayland-"+item.folder.name,preferWayland)
-            .putBoolean("hardwareFrames-"+item.folder.name,direct)
+            .putBoolean("hardwareFrames-$id",waylandDirect)
+            .putBoolean("x11HardwareFrames-$id",x11Direct)
             .putBoolean("vkCompositor-"+item.folder.name,compositor)
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply {
@@ -151,9 +156,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     }
                     if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
                     else if(supportsWayland && android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
-                    if(wayland && android.os.Build.VERSION.SDK_INT>=33) {
-                        SettingSwitch("Direct presentation",direct) { direct=it }
-                        Text(if(driver==CANVAS) "Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer."
+                    if(useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,true)) {
+                        SettingSwitch("Direct presentation",direct) { if(wayland) waylandDirect=it else x11Direct=it }
+                        Text(if(!wayland) "Send changed regions to the Vulkan viewer using hardware buffers. Turn this off if you see missing or frozen areas."
+                            else if(driver==CANVAS) "Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer."
                             else "Share hardware buffers with the Vulkan display driver. Turn off to use the bitmap viewer.",
                             style=MaterialTheme.typography.bodySmall)
                     }

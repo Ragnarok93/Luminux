@@ -25,6 +25,10 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         private set
     override var hasFrame=false
         private set
+    var requestNs=0L
+        private set
+    var firstByteNs=0L
+        private set
     override fun handshake() {
         val banner=ByteArray(12)
         input.readFully(banner)
@@ -49,6 +53,7 @@ internal class FrameReader(private val input:DataInputStream,private val output:
     override fun request(incremental:Boolean) = synchronized(output) {
         // A cursor-only reply can arrive before TigerVNC sends any pixels.
         // Incremental updates need a base frame to draw on.
+        requestNs=System.nanoTime()
         output.write(byteArrayOf(3,if(incremental && hasFrame) 1 else 0,0,0,0,0,
             (size.width shr 8).toByte(),size.width.toByte(),(size.height shr 8).toByte(),size.height.toByte()))
     }
@@ -65,7 +70,9 @@ internal class FrameReader(private val input:DataInputStream,private val output:
     override fun receive(pixels:IntArray):Boolean {
         pixelUpdate=false
         left=size.width;top=size.height;right=0;bottom=0
-        when(input.readUnsignedByte()) {
+        val type=input.readUnsignedByte()
+        firstByteNs=System.nanoTime()
+        when(type) {
             2 -> return false
             0 -> input.readUnsignedByte()
             else -> error("Unexpected display message")
@@ -107,6 +114,20 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         }
         return true
     }
+}
+
+// A first X11 update after hardware fallback can be a small rectangle.
+// Restore the complete decoder image before accepting partial updates.
+internal fun updateBitmap(current:Bitmap?,pixels:IntArray,size:DesktopSize,reader:DesktopFrames):Bitmap {
+    if(current==null || !current.isMutable) {
+        val bitmap=Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels,0,size.width,0,0,size.width,size.height)
+        return bitmap
+    }
+    val x=reader.left
+    val y=reader.top
+    current.setPixels(pixels,y*size.width+x,size.width,x,y,reader.right-x,reader.bottom-y)
+    return current
 }
 
 // Measure delivery to the phone, including transfer and main thread delay.
@@ -174,10 +195,14 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         "Wayland · labwc · ${capturePath?.label ?: "Waiting for capture"} · Pipelined" else "X11 · Xvnc"
     internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
-        if(wayland && (driver==CANVAS || includeSelection)) when(driver) {
+        if(includeSelection || (wayland && driver==CANVAS)) when(driver) {
             CANVAS -> presentation
-            else -> "Android display · "+(if(driver==SYSTEM) "System" else "Custom")+" Vulkan selected · "+
-                (if(hardware!=null) "Hardware buffers" else "Bitmap")
+            else -> "Android display · "+(if(driver==SYSTEM) "System" else "Custom")+" Vulkan selected · "+when {
+                hardware!=null -> "Hardware buffers"
+                !ready -> "Waiting for frames"
+                useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct) -> "Bitmap fallback"
+                else -> "Bitmap"
+            }
         } else null,
         if(android.os.Build.VERSION.SDK_INT>=33) hardware?.takeIf { it.submitted>0 }?.let { "SurfaceControl · ${it.submitted} frame submissions" } else null,
         if(android.os.Build.VERSION.SDK_INT>=33) hardware?.committed?.describe("Android") else null,
@@ -186,7 +211,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         if(mainRates!=null) phoneDelivery.describe("Phone") else null,
         if(externalRates!=null) monitorDelivery.describe("Monitor") else null,
         if(wayland) "Workspace · "+scaledWorkspace(size,controls.scale)+" · "+controls.scale+"%" else null,
-        if(wayland) transfer.summary() else null,
+        if(wayland || hardware!=null) transfer.summary() else null,
         mainRates?.describe("Main",preferredHz(false)),externalRates?.describe("Monitor",preferredHz(true)),
         "Desktop target · $targetRate FPS · "+if(rateError) "Server change unconfirmed" else "Server $serverRate FPS"
     ).joinToString("\n")
@@ -224,7 +249,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     }
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
-    internal var cursor:GuestCursor?=null
+    internal var cursor by mutableStateOf<GuestCursor?>(null)
         private set
     internal var cursorImage:Bitmap?=null
         private set
@@ -268,13 +293,23 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                 } else FrameReader(DataInputStream(BufferedInputStream(socket.inputStream,65536)),output,size)
                 reader.handshake()
                 var pixels:IntArray?=null
+                var x11Pixels:X11Pixels?=null
                 fun backing()=pixels ?: IntArray(size.width*size.height).also { pixels=it }
                 fun configurePresenter() {
                     if(android.os.Build.VERSION.SDK_INT>=33 &&
                         useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct)) {
-                        try { presenter=HardwareFrames(size,driver!=CANVAS) }
+                        try {
+                            if(!wayland) {
+                                // Reserve the ordinary decoder backing first. If the
+                                // optional direct buffer won't fit, retain bitmap mode.
+                                backing()
+                                x11Pixels=try { X11Pixels(size) } catch(_:OutOfMemoryError) { return }
+                            }
+                            presenter=HardwareFrames(size,driver!=CANVAS)
+                        }
                         catch(_:Exception) { presentation="Hardware buffers unsupported · Using bitmap" }
                         catch(_:LinkageError) { presentation="Native presenter unavailable · Using bitmap" }
+                        if(presenter==null) x11Pixels=null
                     } else if(wayland && driver==CANVAS) presentation="Android default · Bitmap"
                 }
                 configurePresenter()
@@ -286,7 +321,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                 val clock=RequestClock()
                 reader.request(false)
                 while(isActive) {
-                    var startNs=0L
+                    val startNs:Long
                     var setupUs=0
                     var captureUs=0
                     var rearmUs=0
@@ -317,52 +352,56 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         }
                         startNs=System.nanoTime()
                         demoMotion?.observe(reader.words,size.width)
-                        val active=presenter
-                        if(android.os.Build.VERSION.SDK_INT>=33 && active!=null) {
-                            directFrame=active.publish(reader.mapped,reader.tag,reader.damage)
-                            if(directFrame) {
-                                copied=active.copiedPixels
-                                if(hardware!==active && active.failure==null) {
-                                    hardware=active
-                                    if(driver==CANVAS) presentation="HardwareBuffer · SurfaceControl"
-                                    else revision++
-                                }
-                                if(driver!=CANVAS) frameWakeups.published()
-                                rate.record(System.nanoTime(),targetRate)
-                            } else {
-                                presentation="${active.failure} failed · Using bitmap"
-                                active.close()
-                                presenter=null
-                            }
-                        }
-                        if(!directFrame) reader.decode(backing())
                     } else {
                         if(!reader.receive(backing())) continue
+                        startNs=System.nanoTime()
                         if(reader.pixelUpdate) demoMotion?.observe(backing(),size.width)
                     }
-                    if(!directFrame) withContext(Dispatchers.Main) {
-                        if(cursor!==reader.cursor) {
-                            cursor=reader.cursor
-                            cursorImage=cursor?.let { Bitmap.createBitmap(it.pixels,it.width,it.height,Bitmap.Config.ARGB_8888) }
+                    // Cursor shape updates may arrive alone or alongside X11
+                    // pixels. Keep the overlay separate from buffer generations.
+                    if(cursor!==reader.cursor) withContext(Dispatchers.Main) {
+                        cursorImage=reader.cursor?.let { Bitmap.createBitmap(it.pixels,it.width,it.height,Bitmap.Config.ARGB_8888) }
+                        cursor=reader.cursor
+                    }
+                    val active=presenter
+                    if(android.os.Build.VERSION.SDK_INT>=33 && active!=null && reader.pixelUpdate) {
+                        directFrame=if(reader is WaylandFrames) active.publish(reader.mapped,reader.tag,reader.damage)
+                        else {
+                            val stage=checkNotNull(x11Pixels)
+                            stage.update(backing(),reader.left,reader.top,reader.right,reader.bottom)
+                            active.publish(stage.mapped,64,stage.damage)
                         }
-                        if(!reader.pixelUpdate) {
-                            if(reader.hasFrame) revision++
-                            return@withContext
+                        if(directFrame) {
+                            copied=active.copiedPixels
+                            if(hardware!==active && active.failure==null) {
+                                hardware=active
+                                if(driver==CANVAS) presentation="HardwareBuffer · SurfaceControl"
+                                else revision++
+                            }
+                            if(driver!=CANVAS) frameWakeups.published()
+                            rate.record(System.nanoTime(),targetRate)
+                        } else {
+                            presentation="${active.failure} failed · Using bitmap"
+                            active.close()
+                            presenter=null
+                            x11Pixels=null
                         }
-                        val b=frame?.takeIf { it.isMutable } ?: Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
-                        val x=reader.left
-                        val y=reader.top
-                        b.setPixels(backing(),y*size.width+x,size.width,x,y,reader.right-x,reader.bottom-y)
-                        frame=b
-                        hardware=null
-                        rate.record(System.nanoTime(),targetRate)
-                        revision++
+                    }
+                    if(reader.pixelUpdate && !directFrame) {
+                        if(android.os.Build.VERSION.SDK_INT>=30 && reader is WaylandFrames) reader.decode(backing())
+                        withContext(Dispatchers.Main) {
+                            frame=updateBitmap(frame,backing(),size,reader)
+                            hardware=null
+                            rate.record(System.nanoTime(),targetRate)
+                            revision++
+                        }
                     }
                     val now=System.nanoTime()
-                    val transferNs=if(wayland) now-startNs else 0L
-                    if(wayland) transfer.record(transferNs,copied)
+                    val transferNs=now-startNs
+                    if(wayland || directFrame) transfer.record(transferNs,copied)
                     if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,
-                        captureUs,wayland,rearmUs,capturePath,commitToReadyUs)
+                        captureUs,wayland,rearmUs,capturePath,commitToReadyUs,
+                        x11=if(reader is FrameReader) X11Timing(reader.requestNs,reader.firstByteNs,startNs) else null)
                     // The compositor can already fill the other slot. Pace
                     // releases so the server cannot outrun the selected cap.
                     val wait=clock.waitMillis(now,targetRate)
@@ -459,7 +498,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
             }
         }
         submit?.invoke()
-        if(directView==null && (!presenting || lastCursor!==link.cursor)) invalidate()
+        if((directView==null && !presenting) || lastCursor!==link.cursor) invalidate()
         lastCursor=link.cursor
     }
     override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {

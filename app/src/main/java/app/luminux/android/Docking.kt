@@ -101,9 +101,12 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
     if(environment !in profile.environments) return null
     if(savedProfile!=null && savedProfile!=profile.name) return null
     if(item.catalogProfile==null && prefs.getString("profile-$id",null)!=profile.name) return null
+    val wayland=profile.waylandAvailable(environment) && prefs.getBoolean("wayland-"+id,false)
+    val direct=if(wayland) prefs.getBoolean("hardwareFrames-$id",true)
+        else prefs.getBoolean("x11HardwareFrames-$id",false)
     return LaunchOptions(mode,resolution.standard,prefs.getBoolean("audio-"+id,true),
         prefs.getBoolean("gpu-"+id,false),prefs.getBoolean("zink-"+id,true),refresh,
-        profile.waylandAvailable(environment) && prefs.getBoolean("wayland-"+id,false),prefs.getBoolean("hardwareFrames-"+id,true),
+        wayland,direct,
         profile.musl && prefs.getBoolean("vkCompositor-"+id,false),environment,profile.takeIf { item.catalogProfile==null })
 }
 
@@ -198,6 +201,7 @@ internal fun MonitorPresentation(console:Console):GuestScreen? {
     if(!dock.active) return null
     panel.window?.let { DesktopRefresh(it,view,link,true) }
     LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.refresh() } }
+    LaunchedEffect(view) { snapshotFlow { link.cursor }.collect { view.invalidate() } }
     LaunchedEffect(view) { snapshotFlow { link.motion }.collect { view.invalidate() } }
     return view
 }
