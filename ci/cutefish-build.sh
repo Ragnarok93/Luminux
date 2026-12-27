@@ -22,8 +22,16 @@ sha256sum ./*.deb | tee /out/sources/headers.sha256
 for deb in ./*.deb; do dpkg-deb -x "$deb" /; done
 ldconfig
 tar -xzf /out/sources/compositor.tar.gz
+cp /out/sources/cutefish-host.cpp src/core/luminux_host.cpp
+cp /out/sources/cutefish-host.h src/core/luminux_host.h
+protocols=/usr/share/wayland-protocols/stable
+wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/luminux-xdg.h
+wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
+python3 /out/sources/cutefish-adapter.py
+python3 /out/sources/cutefish-render.py
 cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
+ninja -C build -j4 -k 8 CMakeFiles/cutefish-compositor.dir/src/core/luminux_host.cpp.o CMakeFiles/cutefish-compositor.dir/src/core/compositor_shell.cpp.o
 cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
