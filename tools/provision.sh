@@ -44,7 +44,7 @@ else
   else
     set -- "$@" openbox xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop4 thunar adwaita-icon-theme
   fi
-  apt-get -o APT::Update::Error-Mode=any update
+  refresh_apt
   policy=/usr/sbin/policy-rc.d
   policy_text='#!/bin/sh
 # Luminux desktop setup

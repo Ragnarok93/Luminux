@@ -80,6 +80,7 @@ private class Limited(input: InputStream, var left: Long) : FilterInputStream(in
 // The destination is always new. No symlink exists while any file data is written.
 fun unpack(archive: File, target: File, progress: (Long)->Unit): Long {
     val root = Files.createDirectory(target.toPath()).toRealPath()
+    val aptLists = root.resolve("var/lib/apt/lists")
     fun member(name: String): Path {
         require(name.length in 1..4096 && !name.startsWith('/') && ".." !in name.split('/')) { "Unsafe archive path." }
         val path = root.resolve(name).normalize()
@@ -133,6 +134,9 @@ fun unpack(archive: File, target: File, progress: (Long)->Unit): Long {
                                 if (n == buffer.size) progress(total)
                             }
                         }
+                        // APT uses cached index mtimes for If-Modified-Since.
+                        // Never advertise extraction time as mirror freshness.
+                        if (path.parent == aptLists) Files.setLastModifiedTime(path, e.lastModifiedTime)
                         if (e.mode and 73 != 0) check(path.toFile().setExecutable(true,true)) { "Cannot set executable permissions." }
                     }
                     else -> error("Unsupported tar entry.")

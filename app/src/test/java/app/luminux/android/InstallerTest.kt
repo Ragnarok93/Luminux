@@ -3,6 +3,7 @@ package app.luminux.android
 import java.io.*
 import java.nio.file.Files
 import java.util.concurrent.CancellationException
+import java.util.zip.GZIPInputStream
 import org.apache.commons.compress.archivers.tar.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -85,5 +86,23 @@ class InstallerTest {
                 assertEquals(size,unpack(file,File(base,"custom")) {})
             }
         }
+    }
+
+    @Test fun debianReleaseValidatorsKeepTheArchiveTime() {
+        val debian=images.single { it.profile==DesktopProfile.DEBIAN }
+        val archive=File("build/fixtures",debian.sha)
+        val root=File(base,"debian")
+        unpack(archive,root) {}
+        val seen=mutableSetOf<String>()
+        TarArchiveInputStream(GZIPInputStream(archive.inputStream().buffered())).use { tar ->
+            while(true) {
+                val entry=tar.nextEntry ?: break
+                val name=entry.name.removePrefix("./")
+                if(!name.startsWith("var/lib/apt/lists/") || !name.endsWith("_InRelease")) continue
+                assertEquals(name,entry.lastModifiedTime.toMillis(),File(root,name).lastModified())
+                seen.add(name.substringAfterLast("_dists_"))
+            }
+        }
+        assertTrue(seen.toString(),seen.containsAll(listOf("trixie-updates_InRelease","trixie-security_InRelease")))
     }
 }

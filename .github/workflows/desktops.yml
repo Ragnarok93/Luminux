@@ -6,6 +6,7 @@ on:
       - 'tools/provision.sh'
       - 'tools/apt-links.c'
       - 'tools/apt.sh'
+      - 'tools/check-apt-refresh.py'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
       - 'tools/check-wayland.py'
@@ -73,6 +74,9 @@ jobs:
           tar -xzf app/build/fixtures/"$prefix"* -C /tmp/guest
           rm -f /tmp/guest/etc/resolv.conf
           cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+      - name: Reproduce stale Debian metadata and verify a signed refresh
+        if: matrix.profile == 'debian' && matrix.desktop == 'lxqt'
+        run: python3 -u tools/check-apt-refresh.py
       - name: Install in PRoot and start a desktop in each runtime
         run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

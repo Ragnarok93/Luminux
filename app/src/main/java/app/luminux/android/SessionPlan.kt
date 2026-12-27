@@ -231,7 +231,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
     val command=when(task) {
         Task.SHELL -> null
-        Task.REFRESH -> if(alpine) "apk update" else "apt-get update"
+        Task.REFRESH -> if(alpine) "apk update" else "refresh_apt"
         Task.INSTALL -> packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)
@@ -330,8 +330,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     for(path in listOf("/proc","/dev/null","/dev/zero","/dev/random","/dev/urandom","/dev/ptmx","/dev/pts")) {
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
-    val useMirror=alpine && task in setOf(Task.SETUP,Task.REFRESH,Task.INSTALL)
-    val useApt=!alpine && task in setOf(Task.SETUP,Task.INSTALL)
+    val packageTask=task==Task.SETUP || task==Task.REFRESH || task==Task.INSTALL
+    val useMirror=alpine && packageTask
+    val useApt=!alpine && packageTask
     val run=when {
         useMirror -> script("alpine")+"\n"+checkNotNull(command)
         useApt -> script("apt")+"\n"+checkNotNull(command)
@@ -342,7 +343,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         try {
             // Test on app storage, before calling any package scripts. Use
             // ordinary dpkg whenever the filesystem permits hard links.
-            if(!canLink(dir)) {
+            if(task!=Task.REFRESH && !canLink(dir)) {
                 val fallback=File(dir,"luminux-apt.so")
                 context.assets.open("guest/luminux-apt.so").use { input ->
                     fallback.outputStream().use { output -> input.copyTo(output) }
