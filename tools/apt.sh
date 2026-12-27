@@ -33,10 +33,18 @@ install_apt() {
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
 }
 
+setup_account() {
+    if [ -f /tmp/luminux-apt.so ]; then
+        LD_PRELOAD=/tmp/luminux-apt.so "$@"
+    else
+        "$@"
+    fi
+}
+
 if [ -f /tmp/luminux-apt.so ]; then
     # Unlike ld.so --preload, this reaches dpkg-divert and dpkg-statoverride
     # when maintainer scripts exec them, including by absolute path. Only
-    # dpkg's guest process tree inherits it. The library filters by program.
+    # dpkg's guest process tree and setup account tools inherit the library.
     cat > /tmp/luminux-dpkg <<'DPKG'
 #!/bin/sh
 export LD_PRELOAD=/tmp/luminux-apt.so

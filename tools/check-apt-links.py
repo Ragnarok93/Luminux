@@ -79,13 +79,16 @@ with tempfile.TemporaryDirectory() as temp:
         assert "dpkg-divert: error:" in failure.stdout
         assert "diversions-old" in failure.stdout and "Permission denied" in failure.stdout
         assert (dpkg / "diversions").read_bytes() == original
-        subprocess.run([*old, """dpkg-query -W -f='${Status}' python3 | grep -Fx 'install ok unpacked'"""],
+        # dpkg stops after the Python libraries, before the python3 metapackage.
+        subprocess.run([*old, """dpkg-query -W -f='${Status}' libpython3-stdlib | grep -Fx 'install ok unpacked'"""],
                        check=True)
-        print("Reproduced dpkg-divert failure with python3 still unpacked")
+        print("Reproduced dpkg-divert failure with Python dependencies still unpacked")
 
 subprocess.run([*command, provision], check=True)
+subprocess.run([*command, """getent passwd 1000 && getent passwd messagebus && getent passwd pulse"""],
+               check=True)
 if reproduce:
-    subprocess.run([*command, """for package in python3 libreadline8t64 lxqt-panel; do
+    subprocess.run([*command, """for package in libpython3-stdlib python3.13 libreadline8t64 lxqt-panel; do
         dpkg-query -W -f='${Status}' "$package" | grep -Fx 'install ok installed'
     done
     apt-get check"""], check=True)
@@ -95,3 +98,12 @@ if reproduce:
     for file in (active, backup):
         assert marker in file.read_text().splitlines()
     print("Verified in-place package recovery and independent diversion backup")
+    # Shadow must see a live PID in the existing lock and leave it untouched.
+    subprocess.run([*command, Path("tools/apt.sh").read_text() + """
+        (set -C; echo "$$" > /etc/group.lock)
+        trap 'rm -f /etc/group.lock' EXIT
+        if setup_account groupadd luminux-busy; then exit 1; fi
+        test "$(cat /etc/group.lock)" = "$$"
+        if getent group luminux-busy; then exit 1; fi
+        echo "Verified a busy group database stays locked"
+    """], check=True)

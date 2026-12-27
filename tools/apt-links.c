@@ -5,14 +5,64 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+// shadow-utils writes its PID to /etc/<database>.<pid>, then links it
+// to <database>.lock and immediately stats the PID file to verify ownership.
+// Publish the complete file atomically without replacing a competing lock.
+// Only the matching, single verification reads the renamed inode as an alias.
+static _Thread_local struct {
+    char source[64], target[64];
+    dev_t device;
+    ino_t inode;
+} pending;
+
+static int account_lock(const char *from, const char *to) {
+    const char *db[] = {"passwd", "shadow", "group", "gshadow", "subuid", "subgid"};
+    for (size_t i = 0; i < sizeof db / sizeof db[0]; i++) {
+        char source[64], target[64];
+        snprintf(target, sizeof target, "/etc/%s.lock", db[i]);
+        if (strcmp(to, target)) continue;
+        snprintf(source, sizeof source, "/etc/%s.%ld", db[i], (long)getpid());
+        if (strcmp(from, source)) break;
+        struct stat st;
+        if (lstat(from, &st)) return -1;
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1) { errno = EPERM; return -1; }
+        if (renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) return -1;
+        strcpy(pending.source, source);
+        strcpy(pending.target, target);
+        pending.device = st.st_dev;
+        pending.inode = st.st_ino;
+        return 0;
+    }
+    return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+}
+
+int stat(const char *path, struct stat *st) {
+    if (!pending.source[0] || strcmp(path, pending.source))
+        return fstatat(AT_FDCWD, path, st, 0);
+    pending.source[0] = 0;
+    if (fstatat(AT_FDCWD, pending.target, st, AT_SYMLINK_NOFOLLOW)) return -1;
+    if (st->st_dev != pending.device || st->st_ino != pending.inode ||
+        !S_ISREG(st->st_mode) || st->st_nlink != 1) { errno = ESTALE; return -1; }
+    st->st_nlink = 2;
+    return 0;
+}
+
+// Both glibc symbol names use the same ABI on the ARM64 guest.
+_Static_assert(sizeof(struct stat64) == sizeof(struct stat), "requires 64-bit stat");
+int stat64(const char *path, struct stat64 *st) {
+    return stat(path, (struct stat *)st);
+}
+
 int link(const char *from, const char *to) {
-    // Other programs run by maintainer scripts must keep real link
-    // semantics, in particular for locks and link count checks.
     const char *name = program_invocation_short_name;
+    if (name && (!strcmp(name, "groupadd") || !strcmp(name, "useradd") ||
+                 !strcmp(name, "usermod") || !strcmp(name, "gpasswd")))
+        return account_lock(from, to);
     if (!name || (strcmp(name, "dpkg") && strcmp(name, "dpkg-divert") &&
                   strcmp(name, "dpkg-statoverride")))
         return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
