@@ -651,15 +651,45 @@ with Vulkan hardware buffer import, RADV Xclipse and Mesa Zink.
 | Gears | 116.9 | 116.4 | 13.82 ms | 71/1102 | 2.12 ms | 1.18 ms |
 
 Both read/decode averages fell from the 0.7.88 hardware buffer results.
-Both p95 update intervals rose. The next comparison should keep direct
-presentation on and compare the complete intervals, including pacing.
+Both p95 update intervals rose.
 
-These are short demo measurements. Sustained 120 FPS on the
-physical screen and Adreno behavior remain unverified.
+#### Debian 13 X11 pacing on 0.7.90
 
-For the new path, keep the driver, 1080p output, desktop and rate target fixed.
-Compare a moving window and both demos with direct presentation off and on.
-For each run, copy the results just after the demo finishes. Check for an
+The Galaxy S25 FE ran Debian 13 (glibc) under native chroot with shared
+Android process IDs on API 37. Xfce and KDE Plasma used Xvnc at 1920×1080
+with a 120 FPS target on the phone's 120 Hz display. Both sessions verified
+RADV Xclipse on renderD128, X11 Vulkan presentation and OpenGL via Mesa Zink.
+Android reported Vulkan hardware buffer import with the custom driver.
+
+| Desktop | Demo | Updates/s | Phone completions/s | p95 interval | p99 interval | Intervals over 12.5 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Xfce | Cube | 119.3 | 119.2 | 8.75 ms | 9.88 ms | 4/1130 |
+| Xfce | Gears | 119.1 | 119.2 | 8.86 ms | 10.00 ms | 6/1126 |
+| KDE Plasma | Cube | 118.9 | 119.0 | 9.00 ms | 9.90 ms | 3/1126 |
+| KDE Plasma | Gears | 119.1 | 119.2 | 8.80 ms | 9.62 ms | 2/1127 |
+
+Across both Xfce demos, the share of intervals over 12.5 ms fell from
+5.74% (127/2213) on 0.7.89 to 0.44% (10/2256) on 0.7.90. The mean delay
+before the next request fell to 0.03 ms in each demo. Waiting for the
+publication deadline now accounts for 3.11–3.20 ms on average across
+the four runs. The table includes that wait.
+
+Each demo lasted about 9.5 seconds. These results measure desktop updates
+and presenter replies. Physical scanout, sustained performance, PRoot
+and Adreno need separate checks. Plasma's shell still uses Qt Quick software
+rendering. The GPU checks cover the Linux graphics APIs used by applications.
+Audio was ready in both sessions. Neither session ran the playback test.
+
+#### Next device checks
+
+To compare runtimes, save your work and end the current session. Choose
+**Start Xfce → PRoot compatibility mode** in the same Debian installation.
+Keep direct presentation on and
+use the same driver, 1080p resolution and 120 Hz display. Run both demos
+and **Play test sound**, then copy the results. This checks the existing
+desktop under PRoot. A fresh rootless install needs a separate test.
+
+For display comparisons, change only one setting at a time. Check for an
 actual Vulkan compositor separately from Vulkan hardware buffer import.
 At 120 Hz the frame budget is 8.33 ms, at 60 Hz it is 16.67 ms. Check the
 update intervals and skipped submissions alongside transfer time. Repeat on
@@ -730,11 +760,12 @@ DNS configuration and a disposable copy for the chroot launch. A separate
 used one installation per distribution. It installed LXQt, Plasma and Xfce,
 then reopened LXQt on Debian. Ubuntu followed the reverse order and reopened
 Xfce. Both retained saved files.
-The Debian Xfce device results above cover X11 graphics. Other desktop
-combinations, networking and audio playback still need device checks.
+The Debian Xfce and KDE Plasma device results above cover X11 graphics
+in native chroot. Debian PRoot graphics, networking and audio playback
+still need device checks.
 
-The [Android build](https://github.com/Ragnarok93/Luminux/actions/runs/51808839921)
-passed 93 tests and verified the package name, version code and signing
+The [0.7.90 Android build](https://github.com/Ragnarok93/Luminux/actions/runs/52181693490)
+passed 119 tests and verified the package name, version code and signing
 certificate. A separate [presentation test](https://github.com/Ragnarok93/Luminux/actions/runs/51809091505)
 used [mock Vulkan calls](https://github.com/Ragnarok93/Luminux/tree/01e9cf173a042ca6cb678a2f43d69108174528e2/ci/present-probe)
 to exercise ten startup failures and eleven frame scenarios, including
