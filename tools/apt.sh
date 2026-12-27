@@ -29,8 +29,9 @@ stage_apt_archives() {
     [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 2 ] || return 1
     luminux_cache_round=$((luminux_cache_round+1))
     request=/tmp/luminux-cache-$luminux_cache_round
-    apt-get -o Dir::Cache::archives=/tmp/ -o Acquire::ForceHash=SHA256 \
-        --print-uris -y --no-remove install "$@" > "$request.plan" 2>/dev/null || return 1
+    plan_command=$1
+    shift
+    "$plan_command" -o Acquire::ForceHash=SHA256 --print-uris "$@" > "$request.plan" 2>/dev/null || return 1
     grep -q ' SHA256:' "$request.plan" || return 1
     ( : > "$request.go" ) || return 1
     # A failed or slow cache must never prevent a normal package install.
@@ -55,10 +56,43 @@ install_apt() {
         apt-get -o Dpkg::Use-Pty=0 -y --no-remove --no-install-recommends --fix-broken install
         apt-get -q check
     fi
-    if stage_apt_archives "$@"; then
+    if stage_apt_archives apt-get -o Dir::Cache::archives=/tmp/ -y --no-remove install "$@"; then
         set -- -o Dir::Cache::archives=/tmp/ -o APT::Keep-Downloaded-Packages=true "$@"
     fi
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
+}
+
+# Only called after Cutefish's key and isolated archive have been selected.
+nightly() {
+    apt-get -o Dir::Etc::SourceList="$work/sources.list" -o Dir::Etc::SourceParts=- \
+        -o Dir::State::Lists="$work/lists" -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
+        -o Acquire::Languages=none -o Acquire::Retries=2 -o APT::Update::Error-Mode=any "$@"
+}
+
+# apt-get download uses the current directory and may accept an existing
+# file by size alone. Check even previously staged files against the current
+# signed index. Never treat a URL or filename from the plan as a shell path.
+nightly_hits_valid() {
+    for package do
+        for candidate in "/tmp/${package}_"*.deb; do
+            [ ! -L "$candidate" ] || return 1
+            [ -e "$candidate" ] || continue
+            [ -f "$candidate" ] || return 1
+            expected=$(awk -v name="${candidate##*/}" 'NF == 4 && $2 == name {print $4}' "$request.plan") || return 1
+            actual=$(sha256sum -- "$candidate") || return 1
+            [ "$expected" = "SHA256:${actual%% *}" ] || return 1
+        done
+    done
+}
+
+download_nightly() {
+    # Resolve in a clean directory so APT reports every requested SHA-256.
+    # On timeout or an invalid hit, stay here, away from late Android writes.
+    archive_dir=$work
+    if stage_apt_archives nightly download "$@" && nightly_hits_valid "$@"; then
+        archive_dir=/tmp
+    fi
+    (cd "$archive_dir" && nightly download "$@")
 }
 
 setup_account() {

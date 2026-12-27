@@ -479,6 +479,7 @@ exchange_request() (
     trap - EXIT
     exit 0
   }
+  if [ "${native_cutefish:-off}" = on ]; then export WAYLAND_DISPLAY=cutefish-0; fi
   folder="$HOME/Android"
   valid_name() {
     case "$1" in ""|.*|-*|*[!a-zA-Z0-9_.,+@\(\)\ -]*) return 1 ;; esac
@@ -698,6 +699,44 @@ test_request() (
 ) &
 mkdir -p /tmp/.ICE-unix
 cd "$HOME"
+if [ "${native_cutefish:-off}" = on ]; then
+  [ "$profile:$environment:$wayland" = debian:cutefish:on ] || exit 64
+  cf=/opt/luminux-cutefish/current/usr
+  [ -x /tmp/cutefish-compositor ] && [ -f "$cf/share/cutefish-compositor/shell/application-missing.svg" ] ||
+    { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
+  mkdir -p Desktop
+  export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
+  export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Cutefish QT_QPA_PLATFORM=wayland
+  export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland SHELL=/bin/sh
+  # Only the outer labwc talks to the Android bridge. The inner compositor
+  # has one private parent, no hardware seat and no mode-setting privileges.
+  parent=$WAYLAND_DISPLAY
+  unset DISPLAY XAUTHORITY GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
+  export WAYLAND_DISPLAY=cutefish-0 LIBGL_ALWAYS_SOFTWARE=1
+  LUMINUX_GEOMETRY="$geometry" LUMINUX_PARENT_DISPLAY="$parent" /tmp/cutefish-compositor \
+    --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY" &
+  nested=$!
+  for tick in $(seq 1 120); do
+    if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then break; fi
+    kill -0 "$nested" 2>/dev/null || break
+    sleep .25
+  done
+  if ! [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || ! timeout -k 1 30 wayland-info >/dev/null; then
+    echo "Native Cutefish could not start. Turn off Native Cutefish shell and dock and retry." >&2
+    exit 1
+  fi
+  echo "Native Cutefish on $WAYLAND_DISPLAY · software EGL · $geometry"
+  cutefish-terminal &
+  : > /tmp/native-cutefish.ready
+  while kill -0 "$server" 2>/dev/null && kill -0 "$nested" 2>/dev/null; do sleep .5; done
+  if kill -0 "$server" 2>/dev/null; then
+    echo "Native Cutefish stopped. Turn off Native Cutefish shell and dock to use the panel." >&2
+    exit 1
+  fi
+  kill "$nested" 2>/dev/null || true
+  exit 0
+fi
 if [ "$environment" = xfce ] || [ "$environment" = plasma ]; then
   # Launch only user components. The distro's full login session expects
   # a system bus, logind and host power controls unavailable in this guest.

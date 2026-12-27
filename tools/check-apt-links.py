@@ -89,6 +89,50 @@ with tempfile.TemporaryDirectory() as temp:
 
 subprocess.run([*command, provision], check=True)
 
+if os.environ["DESKTOP"] == "cutefish":
+    # Keep the exact signed index from setup, even if a new nightly is
+    # published mid-job. Remove the originals before resolving the plan.
+    stage = Path(next(arg.removesuffix(":/tmp") for arg in command if arg.endswith(":/tmp")))
+    work, = stage.glob("cutefish.????????")
+    payloads = {}
+    for deb in work.glob("cutefish-*.deb"):
+        assert deb.is_file() and not deb.is_symlink()
+        payloads[deb.name] = deb.read_bytes()
+        deb.unlink()
+    names = [name.split("_")[0] for name in payloads]
+    assert len(set(names)) == len(names) == 9
+    (work / "offline.conf").write_text('Acquire::https::Proxy "http://127.0.0.1:1";\n')
+    script = Path("tools/apt.sh").read_text() + """
+        work=$1
+        shift
+        cd "$work"
+        export APT_CONFIG="$work/offline.conf"
+        LUMINUX_APT_CACHE=1
+        luminux_cache_round=1
+        download_nightly "$@"
+        test "$archive_dir" = /tmp
+        # APT would accept a same-sized archive without rehashing it.
+        one=$(echo "/tmp/${1}_"*.deb)
+        printf X | dd of="$one" bs=1 count=1 conv=notrunc status=none
+        if nightly_hits_valid "$@"; then exit 1; fi
+    """
+    with subprocess.Popen([*command, script, "sh", f"/tmp/{work.name}", *names]) as proc:
+        deadline = time.monotonic() + 60
+        while not (stage / "luminux-cache-2.go").is_file():
+            assert proc.poll() is None and time.monotonic() < deadline, "No nightly cache request"
+            time.sleep(.05)
+        (stage / "luminux-cache-2.working").touch()
+        plan = (stage / "luminux-cache-2.plan").read_text()
+        entries = re.findall(r"^'https://[^'\s]+' (cutefish-[\w.%+~-]+_(?:arm64|all)\.deb) (\d+) SHA256:([a-fA-F0-9]{64})$", plan, re.M)
+        assert {name for name, _, _ in entries} == set(payloads), plan
+        for name, count, sha in entries:
+            data = payloads[name]
+            assert len(data) == int(count) and hashlib.sha256(data).hexdigest() == sha
+            (stage / name).write_bytes(data)
+        (stage / "luminux-cache-2.ready").touch()
+        assert proc.wait(timeout=90) == 0
+    print("Verified offline reuse of all nine Cutefish packages and same-size corruption rejection")
+
 # Use a fresh private /tmp per request and the normal guest helper with
 # both distro APT versions. The first request downloads one small package.
 # The second can only succeed if APT accepts the verified staged archive.

@@ -12,11 +12,12 @@ print("Wayland report",report,flush=True)
 assert report[2]=="labwc" and report[3].startswith("software-"), report
 debian="--debian" in sys.argv[2:]
 cutefish="--cutefish" in sys.argv[2:]
+native="--cutefish-native" in sys.argv[2:]
 expected="no-drm" if report[5]=="proot" and not debian else "pixman"
 assert report[7:]==[expected,"wayland","shm"], report
 assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
 s=socket.socket(socket.AF_UNIX)
-s.settimeout(8)
+s.settimeout(25 if native else 8)
 s.connect(str(tmp/"screen"))
 w,h=1280,720
 fd=os.memfd_create("luminux",os.MFD_ALLOW_SEALING)
@@ -115,6 +116,115 @@ def animated_demo(base,label):
                 return
     raise AssertionError(("Insufficient motion",label,changes))
 
+def type_command(command):
+    for char in command+"\n":
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
+        time.sleep(.055 if native else .015)
+
+def native_preview():
+    # This reader runs under the session UID, including in chroot. A ready
+    # outer labwc bridge alone does not imply the nested shell has started.
+    runtime="proot" if report[5]=="proot" else "chroot"
+    print("Waiting for native Cutefish",runtime,flush=True)
+    deadline=time.monotonic()+70
+    while not (tmp/"native-cutefish.ready").is_file():
+        assert time.monotonic()<deadline,"Native Cutefish did not signal readiness"
+        time.sleep(.25)
+    assert (tmp/"w"/"cutefish-0").is_socket(),"Missing nested Cutefish socket"
+
+    def point(x,y,buttons=0):
+        s.sendall(struct.pack(">BBHH",5,buttons,x,y))
+        time.sleep(.15)
+
+    def sharp_edges(image):
+        # Distinguish glyphs and dock icons from the smooth background.
+        gray=image.convert("L")
+        return sum(ImageChops.difference(gray,ImageChops.offset(gray,1,0)).histogram()[24:])
+
+    deadline=time.monotonic()+45
+    tick=0
+    while True:
+        point(140+tick,100)
+        before=frame()
+        top=before.crop((0,0,w,40))
+        dock=before.crop((0,h-76,w,h))
+        edges=sharp_edges(top),sharp_edges(dock)
+        visible=edges[0]>20 and edges[1]>60
+        if visible or time.monotonic()>=deadline:
+            before.save(tmp/"wayland.png")
+            top.save(tmp/"wayland-top-bar.png")
+            dock.save(tmp/"wayland-dock.png")
+            print("Native shell edge counts (menu, dock)",edges,flush=True)
+            assert visible,"Missing Cutefish menu or dock"
+            break
+        tick+=1
+        time.sleep(.75)
+
+    # Exercise two levels of input forwarding. Use a small script to avoid
+    # depending on the runner's layout for punctuation and shifted symbols.
+    (tmp/"cfcheck").write_text(
+        "set -eu\n"
+        f'printenv WAYLAND_DISPLAY > "$HOME/saved-{runtime}"\n'
+        "printenv WAYLAND_DISPLAY QT_QPA_PLATFORM > /tmp/nested.tmp\n"
+        "mv /tmp/nested.tmp /tmp/wlcheck\n")
+    time.sleep(3)
+    for attempt in range(3):
+        # A fresh terminal normally gets keyboard focus. Click the center
+        # of its content if window mapping raced the first command.
+        if attempt:
+            point(w//2,h//2)
+            point(w//2,h//2,1)
+            point(w//2,h//2)
+        type_command("sh /tmp/cfcheck")
+        deadline=time.monotonic()+10
+        while not (tmp/"wlcheck").is_file() and time.monotonic()<deadline:
+            time.sleep(.15)
+        point(156+attempt,95)
+        after=frame()
+        after.save(tmp/"wayland-after.png")
+        if (tmp/"wlcheck").is_file(): break
+        print("No terminal acknowledgement, retrying focus",attempt+1,flush=True)
+    assert (tmp/"wlcheck").is_file(),"No keyboard input in Cutefish terminal"
+    check=(tmp/"wlcheck").read_text().splitlines()
+    assert check==["cutefish-0","wayland"],check
+    print("Verified nested keyboard and file write",runtime,check,flush=True)
+
+    # Capture the pointer on opposite sides of the desktop. Exclude the
+    # terminal cursor and clock when checking that the pointer really moved.
+    point(92,121)
+    time.sleep(.6)
+    left=frame()
+    point(w-94,121)
+    time.sleep(.6)
+    right=frame()
+    right.save(tmp/"wayland-pointer.png")
+    movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
+    assert movement,"No pointer movement in the native shell capture"
+
+    (tmp/"cfcalc").write_text(
+        "set -eu\ncutefish-calculator &\npid=$!\nsleep 3\n"
+        "kill -0 \"$pid\"\ntouch /tmp/cfcalc.started\nwait \"$pid\"\n")
+    type_command("sh /tmp/cfcalc")
+    deadline=time.monotonic()+40
+    while True:
+        point(105,120)
+        calculator=frame()
+        diff=ImageChops.difference(right,calculator).convert("L")
+        changed=sum(diff.crop((0,45,w,h-80)).histogram()[20:])
+        launched=(tmp/"cfcalc.started").is_file() and changed>5000
+        if launched or time.monotonic()>=deadline:
+            calculator.save(tmp/"wayland-calculator.png")
+            print("Native Calculator window pixel changes",changed,flush=True)
+            assert launched,"Calculator did not stay alive and paint in Cutefish"
+            break
+        time.sleep(.7)
+    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+
+if native:
+    native_preview()
+    sys.exit(0)
+
 # A working terminal alone can mask missing layer-shell surfaces.
 # Wait for the bundled wallpaper and LXQt launcher outside the terminal.
 time.sleep(4)
@@ -131,11 +241,6 @@ for tick in range(35):
     time.sleep(.9)
 else:
     raise AssertionError(("Missing Wayland desktop surfaces",sky,launcher))
-def type_command(command):
-    for char in command+"\n":
-        for pressed in (1,0):
-            s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
-        time.sleep(.015)
 type_command("printenv WAYLAND_DISPLAY QT_QPA_PLATFORM > /tmp/wlcheck")
 for tick in range(60):
     if (tmp/"wlcheck").exists(): break
