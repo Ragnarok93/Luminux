@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive CCACHE_DIR=/cc CCACHE_MAXSIZE=1G
 trap 'ccache -s || true; chmod -R a+rX /cc' EXIT
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essential cmake python3 ccache ninja-build pkg-config curl gpg ca-certificates \
- libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
+ libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
  libxkbcommon-dev libinput-dev libudev-dev libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
  libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
 url=https://download.cutefish.org/debian
