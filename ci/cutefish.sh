@@ -49,7 +49,7 @@ grep '^Date: ' "${release[0]}"
 # APT verifies the archive hashes against the signed index. Read only control
 # fields from the resulting files and publish neither package payloads nor keys.
 packages=(cutefish-desktop cutefish-compositor cutefish-core cutefish-toolkit
-          cutefish-framework cutefish-filemanager cutefish-terminal)
+          cutefish-framework cutefish-filemanager cutefish-terminal cutefish-text-editor)
 apt-get download "${packages[@]}"
 {
     echo '## Cutefish nightly packages for Debian 13'
@@ -63,6 +63,8 @@ apt-get download "${packages[@]}"
         [[ ${#files[@]} == 1 ]]
         deb=${files[0]}
         [[ $(dpkg-deb --field "$deb" Package) == "$package" ]]
+        dpkg-deb -f "$deb" Package Depends >&2
+        dpkg-deb -c "$deb" | awk '/usr\/(bin|lib)\// && (/\.so/ || /\/bin\//) {print $6}' >&2
         arch=$(dpkg-deb --field "$deb" Architecture)
         version=$(dpkg-deb --field "$deb" Version)
         expected=arm64
