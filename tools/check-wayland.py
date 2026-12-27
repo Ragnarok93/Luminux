@@ -203,7 +203,7 @@ def native_preview():
     assert movement,"No pointer movement in the native shell capture"
 
     (tmp/"cfcalc").write_text(
-        "set -eu\ncutefish-calculator &\npid=$!\nsleep 3\n"
+        "set -eu\ntouch /tmp/cfcalc.entered\ncutefish-calculator > /tmp/cfcalc.log 2>&1 &\npid=$!\nsleep 3\n"
         "kill -0 \"$pid\"\ntouch /tmp/cfcalc.started\nwait \"$pid\"\n")
     type_command("sh /tmp/cfcalc")
     deadline=time.monotonic()+40
@@ -216,15 +216,29 @@ def native_preview():
         if launched or time.monotonic()>=deadline:
             calculator.save(tmp/"wayland-calculator.png")
             print("Native Calculator window pixel changes",changed,flush=True)
+            print("Calculator command accepted:",(tmp/"cfcalc.entered").exists(),"alive after 3 seconds:",(tmp/"cfcalc.started").exists(),flush=True)
+            if (tmp/"cfcalc.log").exists(): print((tmp/"cfcalc.log").read_text()[-500:],flush=True)
             assert launched,"Calculator did not stay alive and paint in Cutefish"
             break
         time.sleep(.7)
     print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
-    point(512,h-48)
-    point(512,h-48,1)
-    point(512,h-48)
-    time.sleep(2)
-    frame().save(tmp/"wayland-launchpad.png")
+    # Open the Apps tile and drain any queued frames before checking the
+    # four app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    point(488,h-48)
+    point(488,h-48,1)
+    point(488,h-48)
+    time.sleep(1)
+    for attempt in range(20):
+        point(100+attempt,300)
+        grid=frame()
+        grid.save(tmp/"wayland-launchpad.png")
+        labels=[sharp_edges(grid.crop((x-60,195,x+60,220))) for x in (215,385,555,725)]
+        if min(labels)>20:
+            print("Verified four Cutefish Launchpad entries",labels,flush=True)
+            break
+        time.sleep(.35)
+    else:
+        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
 
 if native:
     native_preview()
