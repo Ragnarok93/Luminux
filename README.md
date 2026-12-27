@@ -655,39 +655,47 @@ Both p95 update intervals rose.
 
 #### Debian 13 X11 pacing on 0.7.90
 
-The Galaxy S25 FE ran Debian 13 (glibc) under native chroot with shared
-Android process IDs on API 37. Xfce and KDE Plasma used Xvnc at 1920×1080
-with a 120 FPS target on the phone's 120 Hz display. Both sessions verified
-RADV Xclipse on renderD128, X11 Vulkan presentation and OpenGL via Mesa Zink.
-Android reported Vulkan hardware buffer import with the custom driver.
+The Galaxy S25 FE (Android API 37) ran Debian 13 (glibc) using Xvnc at
+1920×1080 with a 120 FPS target on the phone's 120 Hz display. Native
+chroot used shared Android process IDs. Plasma also ran under PRoot,
+which requires no root access. All three session reports verified RADV Xclipse
+on renderD128, X11 Vulkan presentation and OpenGL via Mesa Zink. Android
+reported Vulkan hardware buffer import with the custom driver.
 
-| Desktop | Demo | Updates/s | Phone completions/s | p95 interval | p99 interval | Intervals over 12.5 ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Xfce | Cube | 119.3 | 119.2 | 8.75 ms | 9.88 ms | 4/1130 |
-| Xfce | Gears | 119.1 | 119.2 | 8.86 ms | 10.00 ms | 6/1126 |
-| KDE Plasma | Cube | 118.9 | 119.0 | 9.00 ms | 9.90 ms | 3/1126 |
-| KDE Plasma | Gears | 119.1 | 119.2 | 8.80 ms | 9.62 ms | 2/1127 |
+| Desktop | Runtime | Demo | Updates/s | Phone completions/s | p95 interval | p99 interval | Intervals over 12.5 ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Xfce | chroot | Cube | 119.3 | 119.2 | 8.75 ms | 9.88 ms | 4/1130 |
+| Xfce | chroot | Gears | 119.1 | 119.2 | 8.86 ms | 10.00 ms | 6/1126 |
+| KDE Plasma | chroot | Cube | 118.9 | 119.0 | 9.00 ms | 9.90 ms | 3/1126 |
+| KDE Plasma | PRoot | Cube | 118.9 | 118.9 | 8.54 ms | 9.13 ms | 1/1122 |
+| KDE Plasma | chroot | Gears | 119.1 | 119.2 | 8.80 ms | 9.62 ms | 2/1127 |
+| KDE Plasma | PRoot | Gears | 119.7 | 119.7 | 8.52 ms | 9.10 ms | 0/1117 |
 
 Across both Xfce demos, the share of intervals over 12.5 ms fell from
 5.74% (127/2213) on 0.7.89 to 0.44% (10/2256) on 0.7.90. The mean delay
-before the next request fell to 0.03 ms in each demo. Waiting for the
-publication deadline now accounts for 3.11–3.20 ms on average across
-the four runs. The table includes that wait.
+before the next request fell to 0.03 ms in each demo. The intervals
+include the wait for the publication deadline.
+
+On Plasma, both runtimes delivered a median update interval of 8.33 ms
+in each demo. Only 1 of 2,239 intervals exceeded 12.5 ms under PRoot,
+compared with 5 of 2,253 under chroot. Neither runtime superseded any
+Plasma updates before submission. These short, capped runs show comparable
+delivery and cannot establish which runtime is faster under heavier loads.
 
 Each demo lasted about 9.5 seconds. These results measure desktop updates
-and presenter replies. Physical scanout, sustained performance, PRoot
-and Adreno need separate checks. Plasma's shell still uses Qt Quick software
+and presenter replies. Physical scanout, sustained performance and Adreno
+need separate checks. Plasma's shell still uses Qt Quick software
 rendering. The GPU checks cover the Linux graphics APIs used by applications.
-Audio was ready in both sessions. Neither session ran the playback test.
+All three sessions reported 48 kHz stereo ready. None ran the playback test.
 
 #### Next device checks
 
-To compare runtimes, save your work and end the current session. Choose
-**Start Xfce → PRoot compatibility mode** in the same Debian installation.
-Keep direct presentation on and
-use the same driver, 1080p resolution and 120 Hz display. Run both demos
-and **Play test sound**, then copy the results. This checks the existing
-desktop under PRoot. A fresh rootless install needs a separate test.
+In the Plasma PRoot session, use **GPU → Play test sound** and confirm
+you hear it. For the remaining Xfce comparison, save your work, end the
+session and choose **Start Xfce → PRoot compatibility mode** in Debian.
+Keep the driver, direct presentation, 1080p resolution and 120 Hz display
+unchanged. Run both demos and copy the results. A fresh installation on
+an unrooted device needs a separate test.
 
 For display comparisons, change only one setting at a time. Check for an
 actual Vulkan compositor separately from Vulkan hardware buffer import.
@@ -760,9 +768,9 @@ DNS configuration and a disposable copy for the chroot launch. A separate
 used one installation per distribution. It installed LXQt, Plasma and Xfce,
 then reopened LXQt on Debian. Ubuntu followed the reverse order and reopened
 Xfce. Both retained saved files.
-The Debian Xfce and KDE Plasma device results above cover X11 graphics
-in native chroot. Debian PRoot graphics, networking and audio playback
-still need device checks.
+The Debian device results above cover X11 graphics in Xfce under native
+chroot and KDE Plasma under both runtimes. Xfce under PRoot, Debian
+networking and audio playback still need device checks.
 
 The [0.7.90 Android build](https://github.com/Ragnarok93/Luminux/actions/runs/52181693490)
 passed 119 tests and verified the package name, version code and signing
