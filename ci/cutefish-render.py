@@ -124,6 +124,7 @@ before(
         if (!drawHeadless()) {
             CF_CRITICAL(cfWayland) << "Luminux failed to render the headless output";
             stop();
+            mainLoop()->quit();
             return;
         }
 """),

@@ -1,10 +1,10 @@
 name: Cutefish ARM64 nested shell
 on:
+  push:
+    branches: [feature/cutefish-native-shell]
+    paths: ['ci/cutefish-*', '.github/workflows/cutefish-native.yml']
   workflow_dispatch:
   workflow_call:
-  push:
-    branches: ['feature/cutefish-native-shell']
-    paths: ['ci/cutefish-*', '.github/workflows/cutefish-native.yml']
 permissions:
   contents: read
 jobs:
@@ -15,19 +15,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: native
+        with:
+          path: cf-out
+          key: cutefish-arm64-v1-${{ hashFiles('ci/cutefish-*', 'tools/fixtures.sh', '.github/workflows/cutefish-native.yml') }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.native.outputs.cache-hit != 'true'
         with:
           repository: cutefishos/cutefish-compositor
           ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
           path: upstream
           persist-credentials: false
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        if: steps.native.outputs.cache-hit != 'true'
         with:
           path: cc
           key: cutefish-cc-v1-${{ github.run_id }}
           restore-keys: cutefish-cc-v1-
-          save-always: true
       - name: Build Cutefish with the Luminux output on Debian ARM64
+        if: steps.native.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p cf-out/{guest,sources} cc
@@ -36,7 +43,9 @@ jobs:
           git -C upstream archive --format=tar.gz HEAD > cf-out/sources/compositor.tar.gz
           cp ci/cutefish-* .github/workflows/cutefish-native.yml tools/fixtures.sh cf-out/sources/
           docker run --rm -v "$PWD/cf-out:/out" -v "$PWD/cc:/cc" luminux-debian /bin/bash /out/sources/cutefish-build.sh
-          (cd cf-out/guest && sha256sum -c checksums)
+      - name: Verify the executable and bundled notices
+        working-directory: cf-out/guest
+        run: sha256sum -c checksums
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Cutefish-native

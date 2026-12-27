@@ -9,6 +9,7 @@
 #include <GLES2/gl2.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <linux/input-event-codes.h>
 #include <algorithm>
@@ -212,7 +213,8 @@ bool connectHost(cutefish::input::InputManager *input,int width,int height) {
     host.pixels.resize(bytes);
     for (auto &image:host.images) {
         int fd=memfd_create("luminux-cutefish",MFD_CLOEXEC);
-        if (fd<0 || ftruncate(fd,bytes)!=0) return false;
+        if (fd<0) return false;
+        if (ftruncate(fd,bytes)!=0) { close(fd); return false; }
         auto *ptr=mmap(nullptr,bytes,PROT_WRITE|PROT_READ,MAP_SHARED,fd,0);
         if (ptr==MAP_FAILED) { close(fd); return false; }
         image.data=static_cast<unsigned char *>(ptr);
@@ -245,6 +247,12 @@ void present(int width,int height) {
     if (!host.configured) return;
     for (auto &image:host.images) {
         if (image.held) continue;
+        // Attribute readback errors to this operation, not an earlier draw.
+        for (GLenum error=glGetError();error!=GL_NO_ERROR;error=glGetError()) {
+            static bool logged=false;
+            if (!logged) std::fprintf(stderr,"Luminux Cutefish scene GL error %#x\n",error);
+            logged=true;
+        }
         glPixelStorei(GL_PACK_ALIGNMENT,4);
         glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
         if (glGetError()!=GL_NO_ERROR) fail("pixel readback");
@@ -261,6 +269,13 @@ void present(int width,int height) {
         wl_surface_damage(host.surface,0,0,INT32_MAX,INT32_MAX);
         wl_surface_commit(host.surface);
         if (wl_display_flush(host.display)<0 && errno!=EAGAIN) fail("submit");
+        static bool submitted=false;
+        if (!submitted) {
+            const int fd=open("/tmp/cutefish.frame",O_CREAT|O_EXCL|O_CLOEXEC|O_WRONLY,0600);
+            if (fd<0) fail("first frame marker");
+            close(fd);
+            submitted=true;
+        }
         host.refresh=false;
         return;
     }
