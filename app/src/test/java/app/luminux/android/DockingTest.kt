@@ -131,6 +131,21 @@ class DockingTest {
         assertEquals(Mode.CHROOT,dockOptions(guest,prefs,120)?.mode)
     }
 
+    @Test fun cutefishDockAlwaysUsesDebianWaylandWithoutChangingTheX11Preference() {
+        val app=RuntimeEnvironment.getApplication()
+        val prefs=app.getSharedPreferences("dock-cutefish",Context.MODE_PRIVATE)
+        val id="linux-cutefish"
+        val item=Installed(File(app.filesDir,id),"Debian",Mode.PROOT,0,cutefishBase.sha)
+        prefs.edit().putString(DOCK_SYSTEM,id).putString(DOCK_MODE,Mode.PROOT.name)
+            .putString("resolution-$id",Resolution.HD.name).putBoolean("wayland-$id",false)
+            .putString("dock-environment-$id","CUTEFISH").putString("dock-profile-$id","DEBIAN").apply()
+        val options=checkNotNull(dockOptions(item,prefs,120))
+        assertEquals(DesktopEnvironment.CUTEFISH,options.environment)
+        assertTrue(options.wayland)
+        assertFalse(prefs.getBoolean("wayland-$id",true))
+        assertNull(dockOptions(item.copy(digest=images[2].sha),prefs,120))
+    }
+
     @Test fun desktopCompatibilityFollowsTheChosenImageAndSession() {
         val app=RuntimeEnvironment.getApplication()
         val prefs=app.getSharedPreferences("dock-profile-test",Context.MODE_PRIVATE)

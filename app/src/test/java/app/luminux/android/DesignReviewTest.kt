@@ -345,6 +345,33 @@ class DesignReviewTest {
         screen("16-xfce-options")
     }
 
+    @Test fun cutefishPresetExplainsTheDebianBaseAndSeparateNightlySetup() {
+        ui.onNodeWithText("Add desktop").performClick()
+        ui.onNodeWithText("CutefishOS").performScrollTo().performClick()
+        ui.onNodeWithText("This installs a separate Debian 13 base",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("PRoot").assertIsSelected()
+        screen("21-cutefish-setup")
+    }
+
+    @Test fun cutefishUsesWaylandAndPreservesOtherDebianChoices() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-fish"),"Debian",Mode.PROOT,0,images[1].sha,
+            initialEnvironment=DesktopEnvironment.CUTEFISH)
+        ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
+        ui.onNodeWithText("Cutefish preview").performScrollTo().assertIsSelected()
+        ui.onNodeWithText("Install Cutefish preview").performScrollTo().performClick()
+        ui.onNodeWithText("download.cutefish.org",substring=true).performScrollTo().assertIsDisplayed()
+        screen("22-cutefish-nightly")
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
+        ui.onNodeWithText("Wayland").assertIsSelected()
+        ui.onNodeWithText("X11").assertDoesNotExist()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("KDE Plasma").performScrollTo().performClick()
+        ui.onNodeWithText("Start KDE Plasma").performScrollTo().performClick()
+        ui.onNodeWithText("X11").assertIsSelected()
+        ui.onNodeWithText("Wayland").assertDoesNotExist()
+    }
+
     @Test fun debianLxqtOffersTheGlibcWaylandClientAndPixman() {
         val guest=Installed(File(ui.activity.filesDir,"linux-777777"),"Debian",Mode.PROOT,0,images[1].sha)
         ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
@@ -460,7 +487,9 @@ class DesignReviewTest {
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithText("Settings").performClick()
         ui.onNodeWithText("Dark").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("16").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("16").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("16 GB").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("16 GB").assertExists()
         screen("04-settings-dark")
         ui.onNodeWithText("Desktops").performClick()

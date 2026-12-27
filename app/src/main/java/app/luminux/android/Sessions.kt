@@ -90,8 +90,11 @@ object Sessions {
 
 class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command):
     TerminalSessionClient,TerminalViewClient {
+    private val aptCache=cmd.aptStage?.takeIf {
+        item.catalogProfile!=null && (task==Task.SETUP || task==Task.INSTALL)
+    }?.let { dir -> runCatching { AptCache(app,dir) }.getOrNull() }
     private val session=TerminalSession(cmd.args.first(),app.filesDir.path,cmd.args.toTypedArray(),
-        cmd.env.toTypedArray(),4000,this)
+        (if(aptCache!=null) cmd.env+"LUMINUX_APT_CACHE=1" else cmd.env).toTypedArray(),4000,this)
     var exit by mutableStateOf<Int?>(null)
     var terminal:TerminalView?=null
     val title=task.label(cmd.environment)
@@ -129,17 +132,26 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         watcher?.stopWatching()
         watcher=null
     }
-    fun releaseDownloads() {
-        cmd.aptStage?.let { dir -> CoroutineScope(Dispatchers.IO).launch { runCatching { removeTree(dir) } } }
+    fun releaseDownloads(success:Boolean=false) {
+        cmd.aptStage?.let { dir ->
+            CoroutineScope(Dispatchers.IO).launch {
+                try { runCatching { aptCache?.finish(success) } }
+                finally { runCatching { removeTree(dir) } }
+            }
+        }
         val mirror=cmd.downloads ?: return
         mirror.stop()
         CoroutineScope(Dispatchers.IO).launch {
-            transfer?.join()
-            runCatching { removeTree(mirror.directory()) }
+            try {
+                transfer?.join()
+                if(success) runCatching { mirror.remember() }
+            } finally { runCatching { removeTree(mirror.directory()) } }
         }
     }
     fun start() {
         cmd.downloads?.let { transfer=kotlin.concurrent.thread(name="Alpine download") { it.run() } }
+        // The guest uses ordinary APT if its cache observer is unavailable.
+        runCatching { aptCache?.start() }
         cmd.screen?.let(::watchDesktop)
         session.updateSize(88,26,9,18)
         media?.start()
@@ -186,7 +198,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     override fun onSessionFinished(finishedSession:TerminalSession) {
         stopWatching()
         cmd.lease?.close()
-        releaseDownloads()
+        releaseDownloads(!ending && finishedSession.exitStatus==0)
         exit=finishedSession.exitStatus
         showDesktop=false
         media?.stop()

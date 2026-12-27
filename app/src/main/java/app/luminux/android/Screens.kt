@@ -11,7 +11,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -157,9 +156,15 @@ fun Catalog(wide:Boolean, open:(Int)->Unit, pick:()->Unit) {
                 modifier=Modifier.clickable(onClick=pick)) { Forward() }
         }
     },right = {
+        Section("Desktop previews") {
+            val fish=distros.first { it.name==cutefishBase.name }
+            val supported=android.os.Build.VERSION.SDK_INT>=30
+            Item(fish.name,if(supported) "Debian 13 · Cutefish nightly apps on Wayland" else "Requires Android 11 or later",
+                fish.icon,fish.color,Modifier.clickable(enabled=supported) { open(cutefishPresetId) }) { if(supported) Forward() }
+        }
         Section("Not yet available") {
-            distros.filter { d -> images.none { it.name==d.name } }.forEach { d ->
-                Item(d.name,if (d.name=="CutefishOS") "Needs a compatible ARM64 image and display server" else "No verified image",d.icon,d.color)
+            distros.filter { d -> d.name!=cutefishBase.name && images.none { it.name==d.name } }.forEach { d ->
+                Item(d.name,"No verified image",d.icon,d.color)
             }
         }
     })
@@ -181,7 +186,7 @@ private fun Options(title:String, choices:List<Triple<String,String,ImageVector>
 
 @Composable
 fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, installer:Installer, wide:Boolean) {
-    val known=images.getOrNull(id)
+    val known=if(id==cutefishPresetId) cutefishBase else images.getOrNull(id)
     val selected=Mode.entries[mode]
     var driver by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableStateOf(CANVAS) }
     var sha by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -194,6 +199,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             Item(spec.name,if (known==null) "Local archive  ·  ARM64" else spec.release+"  ·  ARM64",
                 distros.find { it.name==spec.name }?.icon ?: Icons.Rounded.FolderOpen)
         }
+        if(known==cutefishBase) Note("This installs a separate Debian 13 base. Then choose Install Cutefish preview for signed nightly apps from download.cutefish.org. The preview uses labwc and an LXQt panel. The native Cutefish shell and dock are unavailable.")
         Options("Runtime",listOf(
             Triple("PRoot","No root required",Icons.Rounded.Shield),
             Triple("chroot","Requires root access",Icons.Rounded.Key)
@@ -229,8 +235,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
 }
 
 @Composable
-fun Settings(theme:Int, setTheme:(Int)->Unit, dynamic:Boolean, setDynamic:(Boolean)->Unit,
-             cache:Int, setCache:(Int)->Unit, wide:Boolean) {
+fun Settings(theme:Int, setTheme:(Int)->Unit, dynamic:Boolean, setDynamic:(Boolean)->Unit, wide:Boolean) {
     Split(wide,left = {
         Options("Appearance",listOf(
             Triple("System","Follow device theme",Icons.Rounded.BrightnessAuto),
@@ -244,23 +249,7 @@ fun Settings(theme:Int, setTheme:(Int)->Unit, dynamic:Boolean, setDynamic:(Boole
             }
         }
     }, right = {
-        Section("Storage cache") {
-            Column(Modifier.fillMaxWidth().background(colors.surface).padding(18.dp),
-                verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text("$cache GB",color=colors.primary,style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
-                Text("Internal storage for frequently used files",color=colors.onSurfaceVariant)
-                val sizes = listOf(2,4,6,8,10,12,16)
-                sizes.chunked(if (LocalDensity.current.fontScale > 1.25f) 2 else 4).forEach { row ->
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        row.forEach { size ->
-                            FilterChip(cache == size, { setCache(size) }, label={ Text("$size") },
-                                modifier=Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-        Note("Preview only. Changing this setting does not allocate storage.")
+        Section("Storage cache") { CacheSettings() }
     })
 }
 

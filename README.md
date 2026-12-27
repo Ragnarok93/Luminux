@@ -19,19 +19,18 @@ Alpine Xfce is unavailable because the panel and terminal stalled during
 image loading in the ARM64 PRoot test. The app leaves the image decoder's
 sandbox settings intact.
 
-The [Cutefish archive](https://download.cutefish.org/) provides Debian 13 ARM64
-packages and a nightly ISO. The [package check](.github/workflows/cutefish.yml)
-validates the archive key, signed index, checksums and package architectures
-without running installer scripts. Its [headless compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
-still needs a compatible frame capture and input path. Cutefish setup stays
-unavailable in both runtimes pending that work and a verified root filesystem.
+The **CutefishOS compatibility preview** uses Debian 13 on Wayland and
+requires Android 11 or later and 3 GiB free. The [nightly archive](https://download.cutefish.org/)
+is experimental. The native Cutefish shell, dock and display manager are
+unavailable. The upstream [headless compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
+needs a compatible frame capture and input backend.
 
 1. Download the signed APK from the latest successful main build under
    [Actions](https://github.com/Ragnarok93/Luminux/actions/workflows/android.yml).
    Extract the APK from the alpha ZIP. Install it over your existing copy to keep your systems.
 2. Choose **Add desktop**. Start with Alpine Linux for the smallest download,
    or choose Debian 13 slim or Ubuntu 24.04.5 LTS. These are separate base
-   systems. CutefishOS is pending a verified standalone ARM64 root filesystem.
+   systems. The CutefishOS preview preset creates its own Debian 13 installation.
 3. Select **PRoot** to run under the app identity without root. Choose **chroot**
    only if a root manager is already available. Choose a **Graphics driver**
    or keep **Android default**. Confirm the installation and
@@ -41,6 +40,25 @@ unavailable in both runtimes pending that work and a verified root filesystem.
    before committing a new installation. Select any installed system and tap
    **Run check** to repeat the test. To retry after a failure, dismiss the
    message and start the installation again.
+
+### Try the CutefishOS compatibility preview
+
+1. For an isolated test, choose **Catalog → Desktop previews → CutefishOS**.
+   Select PRoot or chroot and install the Debian base. An existing Debian 13
+   installation can also use the preview, but installing it adds dependencies
+   to that system.
+2. On **Desktops**, select the system, then **Cutefish preview → Install
+   Cutefish preview**. Luminux installs Debian libraries and downloads the
+   signed ARM64 nightly application bundle from **download.cutefish.org**.
+   Keep Luminux open. Setup runs under PRoot in both modes.
+3. Choose **Start Cutefish preview**. The Cutefish file manager manages
+   desktop icons. Terminal, Calculator and Text Editor use labwc and an
+   LXQt panel. Use the Android session controls to end the session.
+4. Repeat **Install Cutefish preview** for an update. Setup checks the signing
+   key, repository metadata, architecture, APT package hashes and required
+   libraries before switching the active bundle. It leaves the Debian APT
+   sources, login manager and OS identity alone. Debian's PulseAudio remains
+   the audio server. This preview does not boot the nightly live ISO.
 
 ### Use an installed system
 
@@ -686,12 +704,13 @@ Each demo lasted about 9.5 seconds. These results measure desktop updates
 and presenter replies. Physical scanout, sustained performance and Adreno
 need separate checks. Plasma's shell still uses Qt Quick software
 rendering. The GPU checks cover the Linux graphics APIs used by applications.
-All three sessions reported 48 kHz stereo ready. None ran the playback test.
+All three sessions reported 48 kHz stereo ready. The device tester also
+confirmed audible playback in Debian 13 Plasma under PRoot on the S25 FE
+after the 0.7.90 report. This confirmation covers that session only.
 
 #### Next device checks
 
-In the Plasma PRoot session, use **GPU → Play test sound** and confirm
-you hear it. For the remaining Xfce comparison, save your work, end the
+For the remaining Xfce comparison, save your work, end the
 session and choose **Start Xfce → PRoot compatibility mode** in Debian.
 Keep the driver, direct presentation, 1080p resolution and 120 Hz display
 unchanged. Run both demos and copy the results. A fresh installation on
@@ -726,9 +745,34 @@ with no attempt to reproduce original guest owners. The installer skips device
 nodes. Native desktops use a private device directory for the session.
 
 Systems live in app-private internal storage. Uninstalling the app or clearing
-its data removes all installations. External storage, cache allocation, backup,
-and migration remain future work. See
+its data removes all installations. External storage, backup and migration
+remain future work. See
 [third-party sources](THIRD_PARTY.md) for download and build provenance.
+
+[ARM64 Actions](https://github.com/Ragnarok93/Luminux/actions/runs/52185992802)
+installed the Cutefish preview on a clean Debian 13 catalog image under
+PRoot with hard links denied. Both PRoot and native chroot showed the
+Wayland desktop, accepted terminal input and launched Calculator. The test
+checked session cleanup, account isolation and a saved file. These runners
+used software rendering. Android hardware acceleration, audio and physical
+input still need separate preview tests.
+
+### Internal download cache
+
+Choose **Settings → Storage cache** to see usage and free space. The limit
+defaults to 8 GB. Choose 2, 4, 6, 8, 10, 12 or 16 GB. Space is used on demand,
+with oldest downloads evicted first. **Clear cache** removes reusable
+downloads. Installed systems, driver packages and home directories stay
+in place. Android can also reclaim these files. The limit excludes active
+installation staging, installed files, RAM and swap.
+
+Luminux checks the pinned SHA-256 on every catalog image reuse. Standard
+Alpine mirrors refresh their signed indexes and scope packages to the
+specific index. Debian and Ubuntu reuse only matching SHA-256 archives
+from a current APT plan. Ineligible, missing or damaged entries fall back
+to the normal download path. Package setup still needs network access.
+Imported rootfs archives and the separate Cutefish nightly payload stay
+outside this cache. New cache writes leave at least 512 MiB free.
 
 ### Testing
 

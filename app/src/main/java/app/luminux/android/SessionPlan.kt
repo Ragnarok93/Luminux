@@ -17,7 +17,8 @@ enum class Task(val title:String) {
 
 enum class DesktopEnvironment(val label:String,val token:String,val panel:String) {
     LXQT("LXQt","lxqt","lxqt-panel"), XFCE("Xfce","xfce","xfce4-panel"),
-    PLASMA("KDE Plasma","plasma","plasmashell")
+    PLASMA("KDE Plasma","plasma","plasmashell"),
+    CUTEFISH("Cutefish preview","cutefish","lxqt-panel")
 }
 
 // These are application profiles, never executable strings from an archive.
@@ -27,8 +28,16 @@ enum class DesktopProfile(val label:String,val token:String,val server:String,pr
     UBUNTU("Ubuntu 24.04","ubuntu","Xtigervnc",2);
 
     val musl get()=this==ALPINE
-    val environments get()=if(musl) listOf(DesktopEnvironment.LXQT) else DesktopEnvironment.entries
-    fun freeGiB(desktop:DesktopEnvironment)=if(desktop==DesktopEnvironment.PLASMA) 4 else baseFreeGiB
+    val environments get()=when(this) {
+        ALPINE -> listOf(DesktopEnvironment.LXQT)
+        DEBIAN -> DesktopEnvironment.entries
+        UBUNTU -> listOf(DesktopEnvironment.LXQT,DesktopEnvironment.XFCE,DesktopEnvironment.PLASMA)
+    }
+    fun freeGiB(desktop:DesktopEnvironment)=when(desktop) {
+        DesktopEnvironment.PLASMA -> 4
+        DesktopEnvironment.CUTEFISH -> 3
+        else -> baseFreeGiB
+    }
     fun driverAsset(choice:String):String {
         require(choice=="adreno" || choice=="xclipse")
         return if(musl) "guest/$choice.so" else "guest/glibc/$choice.so"
@@ -38,7 +47,8 @@ enum class DesktopProfile(val label:String,val token:String,val server:String,pr
         DEBIAN -> "guest/glibc/luminux-wl"
         UBUNTU -> null
     }
-    fun waylandAvailable(desktop:DesktopEnvironment)=waylandClient!=null && desktop==DesktopEnvironment.LXQT
+    fun waylandAvailable(desktop:DesktopEnvironment)=waylandClient!=null &&
+        (desktop==DesktopEnvironment.LXQT || desktop==DesktopEnvironment.CUTEFISH && this==DEBIAN)
     fun scriptHeader(desktop:DesktopEnvironment)="profile=$token\nenvironment=${desktop.token}\n"
 }
 
@@ -205,7 +215,11 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val alpine=profile==DesktopProfile.ALPINE
     val audio=desktop && options?.audio!=false
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
-    val wayland=desktop && options?.wayland==true
+    val cutefish=environment==DesktopEnvironment.CUTEFISH
+    if(cutefish && (desktop || task==Task.SETUP)) {
+        require(android.os.Build.VERSION.SDK_INT>=30) { "Cutefish requires Android 11 or later for Wayland." }
+    }
+    val wayland=desktop && (cutefish || options?.wayland==true)
     val direct=desktop && options?.direct==true
     require(!wayland || profile?.waylandAvailable(environment)==true) { "Use X11 for this desktop." }
     val vulkanComposition=wayland && alpine && options?.vulkanCompositor==true
@@ -236,7 +250,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         Task.INSTALL -> packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)
-            check(root.usableSpace>target.freeGiB(environment)*1024*MIB) {
+            val needed=target.freeGiB(environment)*1024*MIB
+            if(root.usableSpace<=needed) StorageCache(context).prepare(needed)
+            check(root.usableSpace>needed) {
                 "Free at least ${target.freeGiB(environment)} GiB before installing ${environment.label}."
             }
             target.scriptHeader(environment)+script("provision")
@@ -245,10 +261,17 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             val target=checkNotNull(profile)
             val hint="Run ${Task.SETUP.label(environment)} first."
             check(File(root,"usr/bin/${environment.panel}").isFile) { hint }
+            if(environment==DesktopEnvironment.LXQT) {
+                check(listOf("pcmanfm-qt","qterminal").all { File(root,"usr/bin/$it").isFile }) { hint }
+                if(!wayland) check(File(root,"usr/bin/openbox").isFile) { hint }
+            }
+            if(cutefish) check(listOf("filemanager","terminal","calculator","text-editor").all {
+                File(root,"opt/luminux-cutefish/current/usr/bin/cutefish-$it").isFile
+            }) { hint }
             if(wayland) {
                 require(android.os.Build.VERSION.SDK_INT>=30) { "Wayland requires Android 11 or later." }
                 check(listOf("labwc","wlr-randr").all { File(root,"usr/bin/$it").isFile }) {
-                    "Run Install LXQt once to add Wayland support. Your files are preserved."
+                    "Run ${Task.SETUP.label(environment)} once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
             target.scriptHeader(environment)+"wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
@@ -339,6 +362,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         useApt -> script("apt")+"\n"+checkNotNull(command)
         else -> command
     }
+    if(useApt || useMirror) PackageStaging.recover(context.cacheDir)
     val aptStage=if(useApt) {
         val dir=Files.createTempDirectory(context.cacheDir.toPath(),"apt-").toFile()
         try {
@@ -362,7 +386,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=Files.createTempDirectory(context.cacheDir.toPath(),"alpine-").toFile()
         try {
             argv.addAll(listOf("-b","${dir.path}:/tmp"))
-            AlpineMirror(dir)
+            AlpineMirror(dir,StorageCache(context))
         } catch(e:Exception) {
             removeTree(dir)
             throw e

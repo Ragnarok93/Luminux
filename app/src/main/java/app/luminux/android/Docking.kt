@@ -101,7 +101,8 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
     if(environment !in profile.environments) return null
     if(savedProfile!=null && savedProfile!=profile.name) return null
     if(item.catalogProfile==null && prefs.getString("profile-$id",null)!=profile.name) return null
-    val wayland=profile.waylandAvailable(environment) && prefs.getBoolean("wayland-"+id,false)
+    val wayland=profile.waylandAvailable(environment) &&
+        (environment==DesktopEnvironment.CUTEFISH || prefs.getBoolean("wayland-"+id,false))
     val direct=if(wayland) prefs.getBoolean("hardwareFrames-$id",true)
         else prefs.getBoolean("x11HardwareFrames-$id",false)
     return LaunchOptions(mode,resolution.standard,prefs.getBoolean("audio-"+id,true),

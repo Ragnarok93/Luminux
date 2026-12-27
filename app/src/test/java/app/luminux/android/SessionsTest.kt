@@ -20,7 +20,9 @@ class SessionsTest {
             assertEquals("guest/$driver.so",DesktopProfile.ALPINE.driverAsset(driver))
             for(profile in listOf(DesktopProfile.DEBIAN,DesktopProfile.UBUNTU)) {
                 assertEquals("guest/glibc/$driver.so",profile.driverAsset(driver))
-                assertEquals(DesktopEnvironment.entries,profile.environments)
+                assertEquals(profile==DesktopProfile.DEBIAN,DesktopEnvironment.CUTEFISH in profile.environments)
+                assertEquals(profile==DesktopProfile.DEBIAN,profile.waylandAvailable(DesktopEnvironment.CUTEFISH))
+                assertTrue(DesktopEnvironment.entries.filter { it!=DesktopEnvironment.CUTEFISH }.all { it in profile.environments })
                 assertEquals(4,profile.freeGiB(DesktopEnvironment.PLASMA))
                 assertEquals(2,profile.freeGiB(DesktopEnvironment.XFCE))
                 assertFalse(profile.waylandAvailable(DesktopEnvironment.PLASMA))

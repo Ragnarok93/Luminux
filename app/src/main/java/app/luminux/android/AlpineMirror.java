@@ -7,6 +7,8 @@ import org.json.JSONException;
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -27,12 +29,23 @@ public final class AlpineMirror implements Runnable {
     private static final Pattern PACKAGE = Pattern.compile(
         "(main|community)/aarch64/[a-zA-Z0-9][a-zA-Z0-9+_.~-]{0,220}\\.apk");
     private static final long MB = 1024L * 1024;
+    // Optional so the standalone ARM check can still run the exact mirror.
+    public interface Cache {
+        boolean restorePackage(String key, File target, long maxBytes);
+        void storePackage(String key, File source, long maxBytes, String sha256);
+    }
+    private final Cache cache;
+    private final Map<String,String> indexDigests = new HashMap<>();
+    private final Map<String,String> downloaded = new ConcurrentHashMap<>();
     private final Path root;
     private final AtomicLong total = new AtomicLong();
     private volatile boolean stopped;
     private volatile int preferred;
 
-    public AlpineMirror(File dir) throws IOException {
+    public AlpineMirror(File dir) throws IOException { this(dir, null); }
+
+    public AlpineMirror(File dir, Cache cache) throws IOException {
+        this.cache = cache;
         root = dir.toPath();
         for (String repo : new String[]{"main","community"}) {
             Files.createDirectory(root.resolve(repo));
@@ -74,10 +87,50 @@ public final class AlpineMirror implements Runnable {
         } finally { Files.deleteIfExists(temp); }
     }
 
+    private static MessageDigest sha256() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+
+    // Always retrieve fresh indexes. apk verifies both before emitting a plan.
+    // Pin each archive to its exact repository snapshot, even for republished
+    // packages with unchanged names. apk also checks archives during apk add.
+    static String packageKey(String path, String indexDigest) {
+        if (indexDigest == null || !PACKAGE.matcher(path).matches()) return null;
+        return "apk:" + SOURCES[0] + path + "#" + indexDigest;
+    }
+
+    // Only publish new archives after apk accepted the signed index and
+    // completed the transaction. A bad mirror response must not poison a retry.
+    public void remember() {
+        if (cache == null) return;
+        for (Map.Entry<String,String> entry : downloaded.entrySet()) {
+            String path = entry.getKey();
+            Path target = root.resolve(path);
+            if (!Files.isDirectory(root, NOFOLLOW_LINKS) ||
+                !Files.isDirectory(target.getParent().getParent(), NOFOLLOW_LINKS) ||
+                !Files.isDirectory(target.getParent(), NOFOLLOW_LINKS)) continue;
+            String key = packageKey(path, indexDigests.get(path.substring(0,path.indexOf('/'))));
+            if (key != null) cache.storePackage(key, target.toFile(), 256*MB, entry.getValue());
+        }
+    }
+
     private void download(String path) throws IOException {
         Path target = root.resolve(path);
         if (!Files.isDirectory(target.getParent().getParent(),NOFOLLOW_LINKS) ||
             !Files.isDirectory(target.getParent(),NOFOLLOW_LINKS)) throw new IOException("Missing staging folder");
+        check();
+        String repo = path.substring(0, path.indexOf('/'));
+        String key = packageKey(path, indexDigests.get(repo));
+        long max = path.endsWith(".apk") ? 256*MB : 32*MB;
+        if (cache != null && key != null && cache.restorePackage(key, target.toFile(), max)) {
+            check();
+            long bytes = Files.size(target);
+            if (bytes <= 0 || bytes > max || total.addAndGet(bytes) > 1024*MB ||
+                root.toFile().getUsableSpace() < 128*MB)
+                throw new FileSystemException("Download or storage limit");
+            return;
+        }
         int first = preferred;
         for (int attempt=0; attempt<SOURCES.length; attempt++) {
             check();
@@ -92,7 +145,7 @@ public final class AlpineMirror implements Runnable {
             try {
                 if (conn.getResponseCode() != 200) throw new ProtocolException("Repository unavailable");
                 long expected = conn.getContentLengthLong(), count = 0;
-                long max = path.endsWith(".apk") ? 256*MB : 32*MB;
+                MessageDigest digest = sha256();
                 try (InputStream in = conn.getInputStream();
                      OutputStream out = Files.newOutputStream(part,StandardOpenOption.WRITE,NOFOLLOW_LINKS)) {
                     byte[] buffer = new byte[65536];
@@ -103,10 +156,17 @@ public final class AlpineMirror implements Runnable {
                         if (count > max || total.addAndGet(n) > 1024*MB ||
                             root.toFile().getUsableSpace() < 128*MB)
                             throw new FileSystemException("Download or storage limit");
+                        digest.update(buffer,0,n);
                         out.write(buffer,0,n);
                     }
                 }
                 if (count == 0 || (expected >= 0 && count != expected)) throw new EOFException();
+                check();
+                StringBuilder sum = new StringBuilder(64);
+                for (byte b : digest.digest()) sum.append(String.format(Locale.ROOT, "%02x", b));
+                if (!path.endsWith(".apk")) indexDigests.put(repo, sum.toString());
+                else if (cache != null && key != null) downloaded.put(path, sum.toString());
+                check();
                 Files.move(part,target);
                 preferred = index;
                 return;
@@ -161,7 +221,7 @@ public final class AlpineMirror implements Runnable {
                     result = queue.poll(250,TimeUnit.MILLISECONDS);
                 } while (result == null);
                 result.get();
-                publish("progress","Downloaded " + (i+1) + " of " + paths.size() + " packages");
+                publish("progress","Prepared " + (i+1) + " of " + paths.size() + " packages");
             }
             publish("packages.ready","");
         } catch (Exception error) {

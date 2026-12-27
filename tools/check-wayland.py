@@ -10,7 +10,8 @@ for tick in range(300):
 report=(tmp/"graphics").read_text().splitlines()
 print("Wayland report",report,flush=True)
 assert report[2]=="labwc" and report[3].startswith("software-"), report
-debian=sys.argv[2:]==["--debian"]
+debian="--debian" in sys.argv[2:]
+cutefish="--cutefish" in sys.argv[2:]
 expected="no-drm" if report[5]=="proot" and not debian else "pixman"
 assert report[7:]==[expected,"wayland","shm"], report
 assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
@@ -124,8 +125,8 @@ for tick in range(35):
     before.save(tmp/"wayland.png")
     sky=before.getpixel((24,24))
     launcher=before.crop((0,h-30,32,h)).convert("L").getextrema()
-    if sky[2]>100 and sky[2]>sky[0]+30 and launcher[1]-launcher[0]>60:
-        print("Verified Wayland wallpaper and LXQt launcher",sky,launcher,tick,flush=True)
+    if (cutefish or sky[2]>100 and sky[2]>sky[0]+30) and launcher[1]-launcher[0]>60:
+        print("Verified Wayland background and panel",sky,launcher,tick,flush=True)
         break
     time.sleep(.9)
 else:
@@ -156,6 +157,14 @@ for x in (120,165,245,330,285,210,140,95):
     frame()
 print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
 assert partial>0
+if cutefish:
+    type_command("cutefish-calculator")
+    time.sleep(3)
+    calculator=frame()
+    calculator.save(tmp/"wayland-calculator.png")
+    assert sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>5000
+    print("Verified Cutefish terminal and graphical application launch",flush=True)
+    sys.exit(0)
 (tmp/"test-refresh-90-1.request").touch()
 for i in range(70):
     if (tmp/"test-refresh-90-1.done").exists(): break

@@ -1,12 +1,15 @@
 """Run the matrix's PRoot provision command with Android-style hard link denial."""
 import ctypes as c
 import errno
+import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def deny_links():
@@ -85,6 +88,37 @@ with tempfile.TemporaryDirectory() as temp:
         print("Reproduced dpkg-divert failure with Python dependencies still unpacked")
 
 subprocess.run([*command, provision], check=True)
+
+# Use a fresh private /tmp per request and the normal guest helper with
+# both distro APT versions. The first request downloads one small package.
+# The second can only succeed if APT accepts the verified staged archive.
+if os.environ["DESKTOP"] == "lxqt":
+    payload = None
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            request = command.copy()
+            request[next(i for i, arg in enumerate(request) if arg.endswith(":/tmp"))] = f"{stage}:/tmp"
+            script = Path("tools/apt.sh").read_text() + "\nLUMINUX_APT_CACHE=1\n"
+            flags = "-o Acquire::http::Proxy=http://127.0.0.1:1 -o Acquire::https::Proxy=http://127.0.0.1:1" if attempt else ""
+            script += f"install_apt --download-only --reinstall --no-install-recommends {flags} passwd"
+            with subprocess.Popen([*request, script]) as proc:
+                deadline = time.monotonic() + 60
+                while not (stage / "luminux-cache-1.go").is_file():
+                    assert proc.poll() is None and time.monotonic() < deadline, "No APT cache request"
+                    time.sleep(.05)
+                plan = (stage / "luminux-cache-1.plan").read_text()
+                item = re.search(r"^'https?://[^'\s]+' (passwd_[\w.%+~-]+_arm64\.deb) (\d+) SHA256:([a-fA-F0-9]{64})$", plan, re.M)
+                assert item, plan
+                name, count, sha = item.groups()
+                if attempt:
+                    assert len(payload) == int(count) and hashlib.sha256(payload).hexdigest() == sha
+                    (stage / name).write_bytes(payload)
+                (stage / "luminux-cache-1.ready").touch()
+                assert proc.wait(timeout=90) == 0
+                payload = (stage / name).read_bytes()
+                assert len(payload) == int(count) and hashlib.sha256(payload).hexdigest() == sha
+    print("Verified APT SHA-256 planning and offline archive reuse")
 subprocess.run([*command, """getent passwd 1000 && getent passwd messagebus && getent passwd pulse"""],
                check=True)
 if reproduce:

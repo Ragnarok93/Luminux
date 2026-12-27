@@ -177,6 +177,20 @@ Update pins only after checking upstream provenance and exercising the archive
 through both runtimes. Never fetch a mutable checksum from the download server
 as a substitute for the digest pinned in the signed APK.
 
+### CutefishOS compatibility preview
+
+The device fetches the optional [Debian 13 nightly](https://download.cutefish.org/)
+directly. The APK contains no Cutefish binaries, artwork or guest images.
+The isolated APT source uses `trixie-nightly main` signed by
+`5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7`. See the [upstream packaging](https://github.com/cutefishos/packaging/tree/4cbd29415a72fbdfaabe0d8644bee122be845544/debian)
+and [file manager desktop option](https://github.com/cutefishos/filemanager/blob/66cca9387b6fb4054b6923ac68abddfddfd0552a/src/app/main.cpp).
+The optional payload includes toolkit, framework, file manager, terminal,
+calculator, text editor, icons and wallpapers. Versions change nightly.
+The guest records the installed versions under
+`/opt/luminux-cutefish/current/packages` and the upstream copyright and
+license notices under `/opt/luminux-cutefish/current/usr/share/doc`.
+Debian supplies labwc, swaybg, LXQt panel, BusyBox and shared libraries.
+
 ### Session display and transfer tools
 
 The desktop profiles in `tools/provision.sh` install LXQt, Xfce or KDE Plasma components,

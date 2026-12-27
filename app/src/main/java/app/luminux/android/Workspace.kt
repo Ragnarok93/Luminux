@@ -74,7 +74,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val alpine=profile==DesktopProfile.ALPINE
     var environment by rememberSaveable(keyName) {
         mutableStateOf(profile?.environments?.firstOrNull { it.name==prefs.getString("environment-$id",null) }
-            ?: DesktopEnvironment.LXQT)
+            ?: item.initialEnvironment.takeIf { profile!=null && it in profile.environments } ?: DesktopEnvironment.LXQT)
     }
     val supportsWayland=profile?.waylandAvailable(environment)==true
     var driver by remember(prefs,id,item.driver){ mutableStateOf(savedDriver(context,item)) }
@@ -86,7 +86,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var preferWayland by rememberSaveable(keyName){
         mutableStateOf(android.os.Build.VERSION.SDK_INT>=30 && prefs.getBoolean("wayland-"+item.folder.name,false))
     }
-    val wayland=supportsWayland && preferWayland
+    val cutefish=environment==DesktopEnvironment.CUTEFISH
+    val wayland=supportsWayland && (cutefish || preferWayland)
     var waylandDirect by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("hardwareFrames-$id",true))
     }
@@ -171,11 +172,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     } else Text("${environment.label} runs in PRoot without Android root.")
                     Text("Display server",style=MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!wayland,{preferWayland=false},label={Text("X11")})
+                        if(!cutefish) FilterChip(!wayland,{preferWayland=false},label={Text("X11")})
                         if(supportsWayland) FilterChip(wayland,{preferWayland=true},enabled=android.os.Build.VERSION.SDK_INT>=30,
                             label={Text("Wayland")})
                     }
-                    if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
+                    if(cutefish) Text("Cutefish apps use Wayland with labwc and the LXQt panel. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
+                    else if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
                     else if(supportsWayland && android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
                     if(!wayland) X11Presentation(driver,launchX11Direct,launch=true) { launchX11Direct=it }
                     else if(useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,true)) {
@@ -236,7 +238,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
                 if(selected==Task.SETUP && profile!=null) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
-                    if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
+                    if(cutefish) Text("Luminux verifies the Cutefish signing key and nightly packages from download.cutefish.org. Files, Terminal, Calculator and Text Editor run on Debian 13 with labwc and the LXQt panel. The native Cutefish shell and dock are unavailable. Repeat setup to update the preview.")
+                    else if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
                     if(environment==DesktopEnvironment.PLASMA) Text("Starts the Plasma shell with Openbox, Dolphin and Konsole. System services and host power actions are unavailable.")
                     if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")
                 }
@@ -246,7 +249,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     prefs.edit().putString(driverKey(item),it).apply()
                     driver=it
                 }
-                if(session==null && profile!=null)
+                if(session==null && profile!=null && !cutefish)
                     X11Presentation(driver,x11Direct,launch=false,onChange=::setX11Direct)
                 if(session!=null) {
                     Text(when {
@@ -279,6 +282,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             for(option in DesktopProfile.entries.filterNot { it.musl }) {
                                 FilterChip(profile==option,{
                                     importProfile=if(profile==option) null else option
+                                    if(environment !in importProfile?.environments.orEmpty()) environment=DesktopEnvironment.LXQT
                                     if(importProfile==null) prefs.edit().remove("profile-$id").apply()
                                 },label={Text(option.label)})
                             }
@@ -288,10 +292,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         Text("Desktop environment",style=MaterialTheme.typography.titleMedium)
                         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             for(option in profile.environments) {
+                                if(option==DesktopEnvironment.CUTEFISH && android.os.Build.VERSION.SDK_INT<30) continue
                                 FilterChip(environment==option,{environment=option},label={Text(option.label)})
                             }
                         }
                         Text(when {
+                            cutefish -> "Wayland · Cutefish nightly apps on labwc"
                             supportsWayland -> "X11 or Wayland · Experimental"
                             else -> "X11 · Experimental"
                         },style=MaterialTheme.typography.bodyMedium)

@@ -13,6 +13,40 @@ import org.junit.rules.TemporaryFolder
 class InstallerTest {
     @get:Rule val temporary = TemporaryFolder()
     private val base get() = temporary.root
+    @Test fun staleDownloadCleanupLeavesOtherDirectoriesAndSymlinkTargetsAlone() {
+        val saved=File(base,"files").apply { mkdir() }
+        val marker=File(saved,"data").apply { writeText("mine") }
+        val unrelated=File(base,"apt-user").apply { mkdir() }
+        for(name in listOf("apt-12345","alpine-32555")) {
+            val stage=File(base,name).apply { mkdir() }
+            Files.createSymbolicLink(File(stage,"link").toPath(),saved.toPath())
+            File(stage,"payload").writeText("download")
+        }
+        PackageStaging.clean(base)
+        assertEquals(setOf(unrelated,saved),base.listFiles()!!.toSet())
+        assertEquals("mine",marker.readText())
+    }
+
+    @Test fun cutefishPresetKeepsDebianIdentityAndUsesSeparateInstallations() {
+        val registry=Registry(base)
+        val debian=images.single { it.profile==DesktopProfile.DEBIAN }
+        assertEquals(debian.sha,cutefishBase.sha)
+        assertEquals(debian.url,cutefishBase.url)
+        for(mode in Mode.entries) for(image in listOf(debian,cutefishBase)) {
+            registry.install(image,mode) { dir ->
+                check(File(dir,"rootfs").mkdir())
+                1L to image.sha
+            }
+        }
+        val installs=registry.list()
+        assertEquals(4,installs.map { it.folder }.distinct().size)
+        assertTrue(installs.all { it.catalogProfile==DesktopProfile.DEBIAN })
+        for(mode in Mode.entries) {
+            assertEquals(setOf(DesktopEnvironment.CUTEFISH,DesktopEnvironment.LXQT),
+                installs.filter { it.mode==mode }.map { it.initialEnvironment }.toSet())
+        }
+    }
+
     private fun tar(vararg members:Pair<String,String>):File {
         val f = temporary.newFile()
         TarArchiveOutputStream(f.outputStream()).use { tar ->

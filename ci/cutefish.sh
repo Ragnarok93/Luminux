@@ -49,7 +49,8 @@ grep '^Date: ' "${release[0]}"
 # APT verifies the archive hashes against the signed index. Read only control
 # fields from the resulting files and publish neither package payloads nor keys.
 packages=(cutefish-desktop cutefish-compositor cutefish-core cutefish-toolkit
-          cutefish-framework cutefish-filemanager cutefish-terminal)
+          cutefish-framework cutefish-filemanager cutefish-terminal cutefish-text-editor
+          cutefish-calculator cutefish-icon-theme cutefish-wallpapers)
 apt-get download "${packages[@]}"
 {
     echo '## Cutefish nightly packages for Debian 13'
@@ -63,15 +64,16 @@ apt-get download "${packages[@]}"
         [[ ${#files[@]} == 1 ]]
         deb=${files[0]}
         [[ $(dpkg-deb --field "$deb" Package) == "$package" ]]
+        dpkg-deb -f "$deb" Package Depends >&2
+        dpkg-deb -c "$deb" | awk '/usr\/(bin|lib)\// && (/\.so/ || /\/bin\//) {print $6}' >&2
         arch=$(dpkg-deb --field "$deb" Architecture)
         version=$(dpkg-deb --field "$deb" Version)
         expected=arm64
-        if [[ "$package" == cutefish-desktop ]]; then expected=all; fi
+        case "$package" in cutefish-desktop|cutefish-icon-theme|cutefish-wallpapers) expected=all ;; esac
         [[ "$arch" == "$expected" && "$version" =~ ^[0-9A-Za-z.+:~-]+$ ]]
         printf '| %s | %s | %s |\n' "$package" "$version" "$arch"
     done
     echo
-    echo '**Headless session support remains unverified.** No packages were installed or executed.'
-    echo 'A usable session still needs visible output and keyboard and pointer input in PRoot and chroot.'
+    echo 'This job checks archive data only. The ARM64 desktop matrix tests the labwc preview separately.'
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 sha256sum -- ./*.deb

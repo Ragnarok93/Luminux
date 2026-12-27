@@ -22,6 +22,12 @@ val images = listOf(
         "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",29936675,100784109,DesktopProfile.UBUNTU)
 )
 
+// This preset uses the very same pinned Debian archive. The signed nightly
+// application set is installed separately, after explicit confirmation.
+internal val cutefishBase = images.single { it.profile == DesktopProfile.DEBIAN }
+    .copy(name="CutefishOS", release="preview · Debian 13")
+internal val cutefishPresetId get() = images.size + 1 // images.size is reserved for imports
+
 const val MIB = 1048576L
 private const val RESERVE = 128 * MIB
 private fun space(dir: File, bytes: Long) {

@@ -94,7 +94,6 @@ fun Luminux(installer: Installer = viewModel()) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var theme by rememberSaveable { mutableIntStateOf(0) }
     var dynamic by rememberSaveable { mutableStateOf(false) }
-    var cache by rememberSaveable { mutableIntStateOf(8) }
     var info by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableIntStateOf(-1) }
     var runtime by rememberSaveable { mutableIntStateOf(0) }
@@ -178,7 +177,7 @@ fun Luminux(installer: Installer = viewModel()) {
                                 editing -> Setup(selected, runtime, { runtime = it }, source, installer, wide)
                                 page == 0 -> Home(wide, installer) { navigate(1) }
                                 page == 1 -> Catalog(wide, ::open) { picker.launch(arrayOf("*/*")) }
-                                else -> Settings(theme, { theme = it }, dynamic, { dynamic = it }, cache, { cache = it }, wide)
+                                else -> Settings(theme, { theme = it }, dynamic, { dynamic = it }, wide)
                             }
                         }
                     }

@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.luminux.android
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
+class CacheSettingsTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun compactLargeTextConfirmsEvictionAndClearing() {
+        val usage = mutableStateOf(CacheSnapshot(8, 3_000_000_000L, 5, 100_000_000L))
+        var clears = 0
+        var resized = 0
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            CacheControls(usage.value, false, { resized = it }, {
+                                clears++
+                                usage.value = usage.value.copy(entries = 0, usedBytes = 0L)
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("Available storage", substring = true).assertExists()
+        ui.onNodeWithText("2").performScrollTo().performClick()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle { assertEquals(0, resized) }
+        ui.onNodeWithText("2").performScrollTo().performClick()
+        ui.onNodeWithText("Reduce").performClick()
+        ui.runOnIdle { assertEquals(2, resized) }
+        ui.onNodeWithText("Clear cache").performScrollTo().performClick()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle { assertEquals(0, clears) }
+        ui.onNodeWithText("Clear cache").performScrollTo().performClick()
+        ui.onNodeWithText("Clear").performClick()
+        ui.onNodeWithText("Clear cache").assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(1, clears) }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun expandedSettingsPersistsLimitAndRefreshesOnReturn() {
+        fun waitForLimit(size: Int) {
+            ui.waitUntil(5000) { ui.onAllNodesWithText("$size GB").fetchSemanticsNodes().isNotEmpty() }
+        }
+        ui.onNodeWithText("Settings").performClick()
+        waitForLimit(8)
+        for (gb in listOf(2, 4, 6, 8, 10, 12, 16)) {
+            ui.onNodeWithContentDescription("$gb gigabytes").assertIsEnabled()
+        }
+        ui.onNodeWithText("Clear cache").assertIsNotEnabled()
+        ui.onNodeWithText("12").performScrollTo().performClick()
+        waitForLimit(12)
+        ui.onNodeWithText("Desktops").performClick()
+        val cache = StorageCache(ui.activity)
+        assertEquals(12, cache.snapshot().limitGB)
+        cache.setLimit(4)
+        ui.onNodeWithText("Settings").performClick()
+        waitForLimit(4)
+    }
+}
