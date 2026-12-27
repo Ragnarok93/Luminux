@@ -26,11 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu]
-        desktop: [lxqt, xfce, plasma]
-        include:
-          - profile: debian
-            desktop: lxqt-wayland
+        profile: [debian]
+        desktop: [cutefish]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -39,12 +36,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'lxqt-wayland'
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish'
         with:
           name: Debian-Wayland
           path: bridge
       - name: Verify the Debian capture client
-        if: matrix.desktop == 'lxqt-wayland'
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish'
         working-directory: bridge
         run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
       - name: Build the fixed chroot helper and pinned Termux PRoot

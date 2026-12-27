@@ -14,7 +14,8 @@ case "$profile" in
   *) exit 64 ;;
 esac || { echo "Desktop profile does not match the installed Linux release." >&2; exit 64; }
 case "$profile:$environment:${wayland:-off}" in
-  alpine:lxqt:on|debian:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
+  debian:cutefish:on|alpine:lxqt:on|debian:lxqt:on|*:lxqt:off|debian:xfce:off|ubuntu:xfce:off|debian:plasma:off|ubuntu:plasma:off) ;;
+  *:cutefish:*) echo "Cutefish preview requires Debian 13 and Wayland." >&2; exit 64 ;;
   alpine:*) echo "Use LXQt on Alpine." >&2; exit 64 ;;
   *) echo "This desktop requires X11." >&2; exit 64 ;;
 esac
@@ -131,6 +132,19 @@ if [ "$wayland" = on ]; then
   export XDG_RUNTIME_DIR=/tmp/w
   if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/labwc
+    if [ "$environment" = cutefish ]; then
+      cat > /tmp/labwc/rc.xml <<'RULES'
+<labwc_config>
+  <windowRules>
+    <windowRule identifier="cutefish-filemanager" title="Desktop" skipTaskbar="yes" skipWindowSwitcher="yes">
+      <action name="SetDecorations" decorations="none" />
+      <action name="Maximize" />
+      <action name="ToggleAlwaysOnBottom" />
+    </windowRule>
+  </windowRules>
+</labwc_config>
+RULES
+    fi
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt:labwc
     export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman
     export WLR_LIBINPUT_NO_DEVICES=1
@@ -821,6 +835,21 @@ if [ "$wayland" = on ]; then
   export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=LXQt:labwc QT_QPA_PLATFORM=wayland
   export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland,x11
   unset QT_X11_NO_MITSHM
+  if [ "$environment" = cutefish ]; then
+    cf=/opt/luminux-cutefish/current/usr
+    export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:$XDG_DATA_DIRS"
+    export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    wallpaper=$(find "$cf/share" -type f \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
+    if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
+    cutefish-filemanager --daemon --desktop-window &
+    manager=$!
+    lxqt-panel &
+    sleep 2
+    kill -0 "$manager" || { echo "Cutefish desktop failed to start." >&2; exit 1; }
+    cutefish-terminal &
+    wait "$server"
+    exit $?
+  fi
   pcmanfm-qt --desktop --profile=lxqt &
   lxqt-panel &
   sleep 1

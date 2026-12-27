@@ -175,12 +175,20 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
         # repository, and only the parent writes the evidence to the job.
         reader = ["/usr/bin/python3", "-u", "-"]
         reader.extend([directory, "--debian"] if wayland else ["--capture", directory, panel, expected])
+        cutefish = name.startswith("debian-cutefish-")
+        if cutefish:
+            reader.append("--cutefish")
         if lease:
             reader = ["sudo", "setpriv", "--clear-groups", "--reuid=11001", "--regid=11001", *reader]
         assert proc.poll() is None
         subprocess.run(probe, check=True)
         terminal = {"lxqt-panel": "qterminal", "xfce4-panel": "xfce4-terminal", "plasmashell": "konsole"}[panel]
-        subprocess.run(["pgrep", "-u", str(uid), "-x", terminal], check=True)
+        if cutefish:
+            # pgrep -x only matches the first 15 characters of process names.
+            for app in ("cutefish-filemanager", "cutefish-terminal"):
+                subprocess.run(["pgrep", "-u", str(uid), "-f", rf"(^|/){app}( |$)"], check=True)
+        else:
+            subprocess.run(["pgrep", "-u", str(uid), "-x", terminal], check=True)
         subprocess.run(["pgrep", "-u", str(uid), "-x", "labwc" if wayland else "openbox"], check=True)
         if wayland:
             # The bridge closes after its only viewer disconnects.
@@ -198,8 +206,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
         else:
             proc.send_signal(signal.SIGQUIT)
         status = proc.wait(timeout=20)
-    if wayland and not lease:
-        save_frames(directory, name)
+        if wayland and not lease:
+            save_frames(directory, name)
     if lease and not wayland:
         assert status == 0, status
     assert subprocess.run(probe).returncode == 1, "Panel survived session stop"
@@ -214,11 +222,11 @@ def save_frames(session, name):
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
-    wayland = environment == "lxqt-wayland"
+    wayland = environment in ("lxqt-wayland", "cutefish")
     if wayland:
         assert profile == "debian"
-        environment = "lxqt"
-    panel = {"lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
+        environment = environment.removesuffix("-wayland")
+    panel = {"cutefish": "lxqt-panel", "lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     name = f"{profile}-{environment}"
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
@@ -265,7 +273,7 @@ def check_profile(profile, environment):
             shutil.copy("bridge/luminux-wl", session)
         # Cover an absent device, a failed driver copy and a manifest that
         # the Vulkan loader cannot use. No vendor GPU is present on this VM.
-        choice = {"lxqt": "none", "plasma": "xclipse", "xfce": "adreno"}[environment]
+        choice = {"cutefish": "none", "lxqt": "none", "plasma": "xclipse", "xfce": "adreno"}[environment]
         expected = "software-no-node" if choice == "none" else "software-driver"
         if environment == "xfce":
             (session / "guest-vk.json").write_text("{}")
