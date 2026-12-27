@@ -20,7 +20,32 @@ class X11MetricsTest {
         assertTrue(text,text.contains("X11 avg/p95 (ms) · 2/2 timed"))
         assertTrue(text,text.contains("before request 1.50/2.00 · request to first byte 3.00/4.00"))
         assertTrue(text,text.contains("read/decode 4.50/6.00 · Android publish 6.00/8.00"))
+        assertFalse(text.contains("payload read"))
         assertFalse(text.contains("Wayland"))
+    }
+
+    @Test fun rawPayloadIsMeasuredPerUpdateWithinReadDecode() {
+        val run=demo()
+        run.pixel(10,X11Timing(0,ms,9*ms,8192,8,5*ms,3*ms))
+        run.pixel(20,X11Timing(11*ms,12*ms,18*ms,1024,1,3*ms,2*ms))
+        run.pixel(30,X11Timing(21*ms,22*ms,28*ms,3072,3,4*ms,ms))
+        val text=run.summary(30*ms)
+        assertTrue(text,text.contains("read/decode 6.00/6.00 · Android publish 2.00/2.00"))
+        assertTrue(text,text.contains("Within X11 read/decode · 2/2 timed · 2.0 KiB/update · 2.0 raw rectangles/update"))
+        assertTrue(text,text.contains("payload read 3.50/4.00 · unpack 1.50/2.00"))
+    }
+
+    @Test fun missingOrInvalidPayloadDoesNotDiscardTheOuterTiming() {
+        val run=demo()
+        run.pixel(0)
+        run.pixel(10,X11Timing(ms,2*ms,8*ms))
+        run.pixel(20,X11Timing(11*ms,12*ms,18*ms,1024,1,5*ms,2*ms))
+        run.pixel(30,X11Timing(21*ms,22*ms,28*ms,1024,1,-ms,2*ms))
+        run.pixel(40,X11Timing(31*ms,32*ms,38*ms,512,2,4*ms,2*ms))
+        val text=run.summary(40*ms)
+        assertTrue(text,text.contains("X11 avg/p95 (ms) · 4/4 timed"))
+        assertTrue(text,text.contains("Within X11 read/decode · 1/4 timed · 0.5 KiB/update · 2.0 raw rectangles/update"))
+        assertTrue(text,text.contains("payload read 4.00/4.00 · unpack 2.00/2.00"))
     }
 
     @Test fun incompleteOrOutOfOrderClocksKeepTheUpdateButSkipItsSplit() {

@@ -57,8 +57,19 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         output.write(byteArrayOf(3,if(incremental && hasFrame) 1 else 0,0,0,0,0,
             (size.width shr 8).toByte(),size.width.toByte(),(size.height shr 8).toByte(),size.height.toByte()))
     }
-    private val bytes=ByteArray(size.width*size.height*4)
+    // Read whole scanlines in bounded stripes, even when Xvnc sends one
+    // full-screen rectangle. Never pass an entire frame array to LocalSocket.
+    private val bytes=ByteArray(128*1024)
     private val words=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+    var measurePayload=false
+    var payloadBytes=0
+        private set
+    var rectangles=0
+        private set
+    var payloadReadNs=0L
+        private set
+    var unpackNs=0L
+        private set
     override var left=0
         private set
     override var top=0
@@ -67,8 +78,12 @@ internal class FrameReader(private val input:DataInputStream,private val output:
         private set
     override var bottom=0
         private set
-    override fun receive(pixels:IntArray):Boolean {
+    override fun receive(pixels:IntArray)=readUpdate(pixels,null)
+    fun receive(stage:X11Pixels)=readUpdate(null,stage)
+
+    private fun readUpdate(pixels:IntArray?,stage:X11Pixels?):Boolean {
         pixelUpdate=false
+        payloadBytes=0;rectangles=0;payloadReadNs=0;unpackNs=0
         left=size.width;top=size.height;right=0;bottom=0
         val type=input.readUnsignedByte()
         firstByteNs=System.nanoTime()
@@ -100,19 +115,42 @@ internal class FrameReader(private val input:DataInputStream,private val output:
             require(encoding==0 && w+x<=size.width && h+y<=size.height && w*h<=remaining)
             remaining-=w*h
             if(w==0 || h==0) return@repeat
-            hasFrame=true
+            if(!pixelUpdate) stage?.beginUpdate()
+            if(!hasFrame && (w!=size.width || h!=size.height)) pixels?.fill(0xff000000.toInt())
             pixelUpdate=true
+            rectangles++
+            payloadBytes+=w*h*4
             left=minOf(left,x);top=minOf(top,y)
             right=maxOf(right,x+w);bottom=maxOf(bottom,y+h)
-            input.readFully(bytes,0,w*h*4)
-            words.rewind()
-            repeat(h) { row ->
-                val start=(row+y)*size.width+x
-                words.get(pixels,start,w)
-                for(i in start until start+w) pixels[i]=pixels[i] or 0xff000000.toInt()
+            val stripeRows=bytes.size/(w*4)
+            var row=0
+            while(row<h) {
+                val rows=minOf(stripeRows,h-row)
+                val before=if(measurePayload) System.nanoTime() else 0L
+                input.readFully(bytes,0,w*rows*4)
+                val read=if(measurePayload) System.nanoTime() else 0L
+                if(stage!=null) stage.put(bytes,x,y+row,w,rows)
+                else unpackBitmap(checkNotNull(pixels),x,y+row,w,rows)
+                if(measurePayload) {
+                    payloadReadNs+=read-before
+                    unpackNs+=System.nanoTime()-read
+                }
+                row+=rows
             }
+            hasFrame=true
         }
         return true
+    }
+
+    private fun unpackBitmap(pixels:IntArray,x:Int,y:Int,w:Int,h:Int) {
+        words.rewind()
+        val length=if(w==size.width) w*h else w
+        val spans=if(w==size.width) 1 else h
+        repeat(spans) { row ->
+            val start=(row+y)*size.width+x
+            words.get(pixels,start,length)
+            for(i in start until start+length) pixels[i]=pixels[i] or 0xff000000.toInt()
+        }
     }
 }
 
@@ -195,12 +233,15 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         "Wayland · labwc · ${capturePath?.label ?: "Waiting for capture"} · Pipelined" else "X11 · Xvnc"
     internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
-        if(includeSelection || (wayland && driver==CANVAS)) when(driver) {
+        if(includeSelection || (wayland && driver==CANVAS) || (!wayland && driver!=CANVAS)) when(driver) {
             CANVAS -> presentation
             else -> "Android display · "+(if(driver==SYSTEM) "System" else "Custom")+" Vulkan selected · "+when {
                 hardware!=null -> "Hardware buffers"
                 !ready -> "Waiting for frames"
-                useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct) -> "Bitmap fallback"
+                useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct) ->
+                    "Bitmap fallback"+(fallbackReason?.let { " · $it" } ?: "")
+                !wayland && android.os.Build.VERSION.SDK_INT<33 -> "Bitmap · Direct presentation needs Android 13"
+                !wayland && !direct -> "Bitmap · Direct presentation off"
                 else -> "Bitmap"
             }
         } else null,
@@ -229,6 +270,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     }
 
     var presentation by mutableStateOf(if(driver==CANVAS) "Android default" else "Waiting for display…")
+    private var fallbackReason by mutableStateOf<String?>(null)
     var monitor by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     internal val controls=DesktopControls(checkNotNull(file.parentFile),scope)
@@ -270,6 +312,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         if(hardware!==source) return
         hardware=null
         frame=last
+        fallbackReason="Display layer unavailable"
         presentation="Display layer unavailable · Using bitmap"
         revision++
     }
@@ -296,20 +339,20 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                 var x11Pixels:X11Pixels?=null
                 fun backing()=pixels ?: IntArray(size.width*size.height).also { pixels=it }
                 fun configurePresenter() {
+                    fallbackReason=null
                     if(android.os.Build.VERSION.SDK_INT>=33 &&
                         useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,direct)) {
                         try {
-                            if(!wayland) {
-                                // Reserve the ordinary decoder backing first. If the
-                                // optional direct buffer won't fit, retain bitmap mode.
-                                backing()
-                                x11Pixels=try { X11Pixels(size) } catch(_:OutOfMemoryError) { return }
-                            }
+                            if(!wayland) x11Pixels=X11Pixels(size)
                             presenter=HardwareFrames(size,driver!=CANVAS)
                         }
-                        catch(_:Exception) { presentation="Hardware buffers unsupported · Using bitmap" }
-                        catch(_:LinkageError) { presentation="Native presenter unavailable · Using bitmap" }
-                        if(presenter==null) x11Pixels=null
+                        catch(_:OutOfMemoryError) { fallbackReason="Insufficient buffer memory" }
+                        catch(_:Exception) { fallbackReason="Hardware buffers unsupported" }
+                        catch(_:LinkageError) { fallbackReason="Native presenter unavailable" }
+                        if(presenter==null) {
+                            x11Pixels=null
+                            presentation="$fallbackReason · Using bitmap"
+                        }
                     } else if(wayland && driver==CANVAS) presentation="Android default · Bitmap"
                 }
                 configurePresenter()
@@ -353,9 +396,16 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         startNs=System.nanoTime()
                         demoMotion?.observe(reader.words,size.width)
                     } else {
-                        if(!reader.receive(backing())) continue
+                        val stage=x11Pixels
+                        if(reader is FrameReader) reader.measurePayload=demoMetrics!=null
+                        if(reader is FrameReader && stage!=null) {
+                            if(!reader.receive(stage)) continue
+                        } else if(!reader.receive(backing())) continue
                         startNs=System.nanoTime()
-                        if(reader.pixelUpdate) demoMotion?.observe(backing(),size.width)
+                        if(reader.pixelUpdate) {
+                            if(stage!=null) demoMotion?.observe(stage.words,size.width)
+                            else demoMotion?.observe(backing(),size.width)
+                        }
                     }
                     // Cursor shape updates may arrive alone or alongside X11
                     // pixels. Keep the overlay separate from buffer generations.
@@ -368,7 +418,6 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         directFrame=if(reader is WaylandFrames) active.publish(reader.mapped,reader.tag,reader.damage)
                         else {
                             val stage=checkNotNull(x11Pixels)
-                            stage.update(backing(),reader.left,reader.top,reader.right,reader.bottom)
                             active.publish(stage.mapped,64,stage.damage)
                         }
                         if(directFrame) {
@@ -381,9 +430,13 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                             if(driver!=CANVAS) frameWakeups.published()
                             rate.record(System.nanoTime(),targetRate)
                         } else {
-                            presentation="${active.failure} failed · Using bitmap"
+                            fallbackReason="${active.failure} failed"
+                            presentation="$fallbackReason · Using bitmap"
                             active.close()
                             presenter=null
+                            // This may be a partial update. Seed the entire bitmap
+                            // decoder from the latest complete image before switching.
+                            x11Pixels?.decode(backing())
                             x11Pixels=null
                         }
                     }
@@ -401,7 +454,8 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     if(wayland || directFrame) transfer.record(transferNs,copied)
                     if(reader.pixelUpdate) demoMetrics?.record(now,size,targetRate,transferNs,setupUs,
                         captureUs,wayland,rearmUs,capturePath,commitToReadyUs,
-                        x11=if(reader is FrameReader) X11Timing(reader.requestNs,reader.firstByteNs,startNs) else null)
+                        x11=if(reader is FrameReader) X11Timing(reader.requestNs,reader.firstByteNs,startNs,
+                            reader.payloadBytes,reader.rectangles,reader.payloadReadNs,reader.unpackNs) else null)
                     // The compositor can already fill the other slot. Pace
                     // releases so the server cannot outrun the selected cap.
                     val wait=clock.waitMillis(now,targetRate)

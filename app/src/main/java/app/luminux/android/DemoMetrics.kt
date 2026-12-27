@@ -5,7 +5,10 @@ import java.util.Locale
 
 // All timestamps use Android's monotonic clock. The first byte includes
 // waiting for damage and socket delivery, not just time inside Xvnc.
-internal data class X11Timing(val requestNs:Long,val firstByteNs:Long,val decodedNs:Long)
+internal data class X11Timing(
+    val requestNs:Long,val firstByteNs:Long,val decodedNs:Long,
+    val payloadBytes:Int=0,val rectangles:Int=0,val payloadReadNs:Long=0,val unpackNs:Long=0
+)
 
 private class X11Samples(capacity:Int) {
     private class Stage(capacity:Int) {
@@ -26,6 +29,11 @@ private class X11Samples(capacity:Int) {
     private val read=Stage(capacity)
     private val publish=Stage(capacity)
     private var count=0
+    private val payloadRead=Stage(capacity)
+    private val unpack=Stage(capacity)
+    private var payloadCount=0
+    private var payloadBytes=0L
+    private var rectangles=0L
 
     fun add(previous:Long,timing:X11Timing,now:Long) {
         val (request,firstByte,decoded)=timing
@@ -37,13 +45,29 @@ private class X11Samples(capacity:Int) {
         read.add(count,decoded-firstByte)
         publish.add(count,now-decoded)
         count++
+
+        // Raw reads and pixel unpacking are both inside read/decode. Headers
+        // and cursor handling can account for the remainder of that interval.
+        val elapsed=decoded-firstByte
+        if(timing.payloadBytes<=0 || timing.rectangles<=0 ||
+            timing.payloadReadNs !in 0L..elapsed || timing.unpackNs !in 0L..(elapsed-timing.payloadReadNs)) return
+        payloadRead.add(payloadCount,timing.payloadReadNs)
+        unpack.add(payloadCount,timing.unpackNs)
+        payloadBytes+=timing.payloadBytes
+        rectangles+=timing.rectangles
+        payloadCount++
     }
 
     fun describe(gaps:Int):String {
         if(count==0) return ""
-        return "\nX11 avg/p95 (ms) · $count/$gaps timed" +
+        val stages="\nX11 avg/p95 (ms) · $count/$gaps timed" +
             " · before request ${gap.describe(count)} · request to first byte ${wait.describe(count)}" +
             " · read/decode ${read.describe(count)} · Android publish ${publish.describe(count)}"
+        if(payloadCount==0) return stages
+        return stages + String.format(Locale.ROOT,
+            "\nWithin X11 read/decode · $payloadCount/$count timed · %.1f KiB/update · %.1f raw rectangles/update",
+            payloadBytes/1024.0/payloadCount,rectangles.toDouble()/payloadCount) +
+            " · avg/p95 (ms) · payload read ${payloadRead.describe(payloadCount)} · unpack ${unpack.describe(payloadCount)}"
     }
 }
 

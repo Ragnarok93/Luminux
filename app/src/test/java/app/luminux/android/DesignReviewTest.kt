@@ -274,6 +274,56 @@ class DesignReviewTest {
         ui.onNodeWithText("Native chroot").assertIsNotSelected()
     }
 
+    @Test fun x11PresentationFollowsTheInstallationAndSurvivesDriverChanges() {
+        val guest=Installed(File(ui.activity.filesDir,"linux-x11-001"),"Debian",Mode.CHROOT,0,images[1].sha)
+        val other=guest.copy(folder=File(ui.activity.filesDir,"linux-x11-002"),driver=SYSTEM)
+        val selected=androidx.compose.runtime.mutableStateOf(guest)
+        val prefs=ui.activity.getSharedPreferences("desktops",android.content.Context.MODE_PRIVATE)
+        val key="x11HardwareFrames-${guest.folder.name}"
+        ui.runOnIdle {
+            ui.activity.setContent {
+                androidx.compose.material3.MaterialTheme { SystemSheet(selected.value, {}, {}) }
+            }
+        }
+        fun setting()=ui.onNodeWithText("X11 direct presentation").performScrollTo()
+        fun driver(name:String) {
+            ui.onNodeWithText("Graphics driver").performScrollTo().performClick()
+            ui.onNodeWithText(name).performScrollTo().performClick()
+        }
+        setting().assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText("Choose System Vulkan",substring=true).assertIsDisplayed()
+        screen("22-x11-driver-hint")
+        driver("System Vulkan")
+        setting().assertIsEnabled().assertIsOff().performClick().assertIsOn()
+        ui.runOnIdle { check(prefs.getBoolean(key,false)) }
+        screen("23-x11-installed-setting")
+        driver("Android default")
+        setting().assertIsNotEnabled().assertIsOff()
+        driver("System Vulkan")
+        setting().assertIsEnabled().assertIsOn()
+        ui.runOnIdle { selected.value=other }
+        setting().assertIsEnabled().assertIsOff()
+        ui.runOnIdle { selected.value=guest }
+        setting().assertIsOn()
+        ui.onNodeWithText("Xfce").performScrollTo().performClick()
+        ui.onNodeWithText("Start Xfce").performScrollTo().performClick()
+        ui.onNodeWithText("Direct presentation").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.runOnIdle { check(prefs.getBoolean(key,false)) }
+        ui.onNodeWithText("Cancel").performClick()
+        setting().assertIsOn()
+        ui.onNodeWithText("Start Xfce").performScrollTo().performClick()
+        ui.onNodeWithText("Direct presentation").performScrollTo().assertIsOn().performClick().assertIsOff()
+        ui.onNodeWithContentDescription("Back").performClick()
+        setting().assertIsOn()
+        ui.runOnIdle { check(prefs.getBoolean(key,false)) }
+        setting().performClick().assertIsOff()
+        ui.runOnIdle {
+            check(!prefs.getBoolean(key,true))
+            check(!prefs.contains("hardwareFrames-${guest.folder.name}"))
+            check(!prefs.contains("x11HardwareFrames-${other.folder.name}"))
+        }
+    }
+
     @Test fun debianXfceUsesTheGuestServerAndKeepsAndroidDriverSelection() {
         val guest=Installed(File(ui.activity.filesDir,"linux-333333"),"Debian",Mode.CHROOT,0,images[1].sha,SYSTEM)
         ui.runOnIdle { ui.activity.setContent { androidx.compose.material3.MaterialTheme { SystemSheet(guest, {}, {}) } } }
@@ -375,7 +425,8 @@ class DesignReviewTest {
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().performClick()
         ui.onNodeWithText("Try Vulkan compositor").assertDoesNotExist()
         ui.onNodeWithText("X11").performScrollTo().performClick().assertIsSelected()
-        ui.onNodeWithText("Direct presentation").assertDoesNotExist()
+        ui.onNodeWithText("Direct presentation").performScrollTo().assertIsNotEnabled().assertIsOff()
+        ui.onNodeWithText("Choose System Vulkan",substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("720p").assertIsSelected()
         ui.onNodeWithText("Desktop audio").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("Try GPU acceleration").performScrollTo().assertIsOff().performClick().assertIsOn()

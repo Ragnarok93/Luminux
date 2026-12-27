@@ -32,13 +32,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
 @Composable
-private fun SettingSwitch(title:String,checked:Boolean,onChange:(Boolean)->Unit) {
+private fun SettingSwitch(title:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
-        .toggleable(checked,role=Role.Switch,onValueChange=onChange),
+        .toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=onChange),
         verticalAlignment=Alignment.CenterVertically) {
-        Text(title,Modifier.weight(1f),fontWeight=FontWeight.Medium)
-        Switch(checked,null)
+        Text(title,Modifier.weight(1f),fontWeight=FontWeight.Medium,
+            color=if(enabled) LocalContentColor.current else colors.onSurfaceVariant)
+        Switch(checked,null,enabled=enabled)
     }
+}
+
+@Composable
+private fun X11Presentation(driver:String,checked:Boolean,launch:Boolean,onChange:(Boolean)->Unit) {
+    val api=android.os.Build.VERSION.SDK_INT
+    val available=useHardwareFrames(api,false,driver,true)
+    SettingSwitch(if(launch) "Direct presentation" else "X11 direct presentation",
+        available && checked,enabled=available,onChange=onChange)
+    Text(when {
+        api<33 -> "X11 direct presentation requires Android 13 or later."
+        !available -> "Choose System Vulkan or an imported Vulkan driver under Graphics driver."
+        launch -> "Send changed regions to the Vulkan viewer using hardware buffers. Turn this off if you see missing or frozen areas."
+        else -> "Use hardware buffers for the next X11 session. Wayland has its own setting."
+    },style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,7 +77,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             ?: DesktopEnvironment.LXQT)
     }
     val supportsWayland=profile?.waylandAvailable(environment)==true
-    var driver by rememberSaveable(keyName){ mutableStateOf(savedDriver(context,item)) }
+    var driver by remember(prefs,id,item.driver){ mutableStateOf(savedDriver(context,item)) }
     var resolution by rememberSaveable(keyName) {
         mutableStateOf(Resolution.entries.find {it.name==prefs.getString(keyName,null)} ?: Resolution.HD)
     }
@@ -75,10 +90,14 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var waylandDirect by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("hardwareFrames-$id",true))
     }
-    var x11Direct by rememberSaveable(keyName) {
-        mutableStateOf(prefs.getBoolean("x11HardwareFrames-$id",false))
+    // The idle switch saves immediately. Launch edits are scoped to the dialog.
+    // Switching to Canvas suspends it without overwriting the Vulkan choice.
+    val x11Key="x11HardwareFrames-$id"
+    var x11Direct by remember(prefs,x11Key) { mutableStateOf(prefs.getBoolean(x11Key,false)) }
+    fun setX11Direct(value:Boolean) {
+        prefs.edit().putBoolean(x11Key,value).apply()
+        x11Direct=value
     }
-    val direct=if(wayland) waylandDirect else x11Direct
     var compositor by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("vkCompositor-"+item.folder.name,false))
     }
@@ -88,6 +107,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var dock by rememberSaveable(keyName) { mutableStateOf(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) }
     var names by remember { mutableStateOf("") }
     var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
+    var launchX11Direct by rememberSaveable(x11Key,action,x11Direct) { mutableStateOf(x11Direct) }
     fun open(task:Task) {
         dismiss()
         if(task==Task.SETUP || task==Task.DESKTOP) {
@@ -98,10 +118,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("audio-"+item.folder.name,audio)
             .putBoolean("wayland-"+item.folder.name,preferWayland)
             .putBoolean("hardwareFrames-$id",waylandDirect)
-            .putBoolean("x11HardwareFrames-$id",x11Direct)
             .putBoolean("vkCompositor-"+item.folder.name,compositor)
             .putBoolean("gpu-"+item.folder.name,gpu)
             .putBoolean("zink-"+item.folder.name,zink).apply {
+                if(!wayland && launchX11Direct!=x11Direct) putBoolean(x11Key,launchX11Direct)
                 if(dock) {
                     putString(DOCK_SYSTEM,item.folder.name)
                     putString(DOCK_MODE,mode.name)
@@ -113,6 +133,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
             }.apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
+        val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,environment,importProfile))
     }
     val selected=action
@@ -156,10 +177,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     }
                     if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
                     else if(supportsWayland && android.os.Build.VERSION.SDK_INT<30) Text("Wayland requires Android 11 or later.")
-                    if(useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,true)) {
-                        SettingSwitch("Direct presentation",direct) { if(wayland) waylandDirect=it else x11Direct=it }
-                        Text(if(!wayland) "Send changed regions to the Vulkan viewer using hardware buffers. Turn this off if you see missing or frozen areas."
-                            else if(driver==CANVAS) "Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer."
+                    if(!wayland) X11Presentation(driver,launchX11Direct,launch=true) { launchX11Direct=it }
+                    else if(useHardwareFrames(android.os.Build.VERSION.SDK_INT,wayland,driver,true)) {
+                        SettingSwitch("Direct presentation",waylandDirect) { waylandDirect=it }
+                        Text(if(driver==CANVAS) "Send hardware buffers to SurfaceControl. Turn this off to use the bitmap viewer."
                             else "Share hardware buffers with the Vulkan display driver. Turn off to use the bitmap viewer.",
                             style=MaterialTheme.typography.bodySmall)
                     }
@@ -225,6 +246,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     prefs.edit().putString(driverKey(item),it).apply()
                     driver=it
                 }
+                if(session==null && profile!=null)
+                    X11Presentation(driver,x11Direct,launch=false,onChange=::setX11Direct)
                 if(session!=null) {
                     Text(when {
                         session.ending -> "Ending session…"

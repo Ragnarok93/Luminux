@@ -237,22 +237,28 @@ stalls or a session becomes unstable, stop the session and turn off
 
 ### X11 direct presentation
 
-On Android 13 or later, choose **System Vulkan** or a compatible imported
-driver under **Graphics driver**. Open **Start Xfce** (or another X11 desktop)
-and enable **Direct presentation**. This experimental switch defaults off
-for X11. Each installation remembers separate X11 and Wayland settings,
-including when starting on a dock. **Android default** keeps Canvas for X11.
+On Android 13 or later, open the installation's settings and choose **System
+Vulkan** or a compatible imported driver under **Graphics driver**. Enable
+**X11 direct presentation** below the driver, or use **Direct presentation**
+when starting Xfce or another X11 desktop. The X11 switch defaults off.
+Each installation remembers separate X11 and Wayland settings, including
+when starting on a dock. **Android default** keeps Canvas for X11.
+Resume keeps the current mode. End the session and start a new one to
+change it.
 
-The guest still runs TigerVNC. Android decodes the incoming rectangles on
-a worker and keeps the latest image. For each hardware buffer it updates
-the 32×32 tiles covering all changed bounds since that buffer was last used.
-This avoids copying a full bitmap to the Vulkan service on every update.
+The guest still runs TigerVNC. Android reads raw rectangles in stripes
+of at most 128 KiB. In direct mode it writes the incoming BGRX pixels to
+one persistent image. The hardware buffer writer supplies opaque alpha
+and updates the union of 32×32 tiles touched since that buffer was last
+used. Separate rectangles can leave unchanged tiles between them.
+This avoids building a second full image as Android color integers.
 New buffers start with a complete picture. If the hardware path fails,
 Luminux can rebuild a bitmap from the current image. If artifacts persist,
 end the session and turn the switch off on the next launch.
 
-In **GPU → Copy test results**, check **Phone** for hardware buffer import,
-staging or a fallback. **Android pixel copy** counts writes to hardware
+In **GPU → Android display**, check whether Vulkan is using hardware
+buffers, bitmap mode or a fallback. Check **Phone** in **Copy test results**
+for hardware buffer import or staging. **Android pixel copy** counts writes to hardware
 buffers. It excludes RFB decoding, staging the source pixels and the final
 GPU copy. Compare the same demo with the switch off and on, keeping the
 runtime, driver, desktop, resolution and refresh target fixed.
@@ -515,6 +521,12 @@ to first byte** includes waiting for guest changes and socket delivery.
 ends at the bitmap update or hardware buffer publication. It excludes
 downstream presentation and physical scanout.
 
+**Within X11 read/decode** breaks out raw pixel reads (including waiting
+for data) and unpacking into the chosen viewer's image. The remaining time
+includes headers and cursor processing. The byte and rectangle averages
+exclude cursor data. Direct mode now updates its image during unpacking,
+so compare total update intervals across versions as well as stage times.
+
 **Update intervals** measures the gaps between consecutive updates within
 each test, including stalls. Compare p95 and p99 alongside average FPS.
 At a fixed 120 FPS target the late count includes intervals over 12.5 ms.
@@ -605,10 +617,21 @@ Mesa Zink over hardware Vulkan. The Xvnc viewer used bitmap staging.
 | X11 Vulkan cube | 117.7 | 117.8 | 13.47 ms | 63/1111 | 0 |
 | X11 OpenGL gears | 98.6 | 98.6 | 16.15 ms | 249/930 | 1 |
 
-The audio stream was ready. Playback and the new X11 hardware buffer
-path still need a device test. The two desktops used different guests,
-protocols and presenters, so these runs cannot isolate a single cause
-for the difference in update rates.
+On 0.7.88 the same Debian 13 Xfce configuration verified Linux RADV Xclipse
+and Zink in both runs. Android used a custom Vulkan driver with bitmap
+staging in the first run and Vulkan hardware buffer import in the second.
+
+| X11 demo | Android path | Updates/s | Phone completions/s | p95 interval | Intervals over 12.5 ms | Mean read/decode | Mean publish |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cube | Bitmap | 119.5 | 119.6 | 9.86 ms | 51/1127 | 3.87 ms | 0.44 ms |
+| Cube | Hardware buffers | 119.3 | 119.3 | 11.45 ms | 48/1116 | 3.78 ms | 0.43 ms |
+| Gears | Bitmap | 107.0 | 106.9 | 15.70 ms | 181/998 | 6.51 ms | 0.50 ms |
+| Gears | Hardware buffers | 118.3 | 118.1 | 12.60 ms | 57/1116 | 5.27 ms | 0.39 ms |
+
+Gears delivered more updates and fewer late intervals with hardware buffers
+in this pair of runs. Cube throughput was similar and its p95 interval
+increased. Both runs preceded the striped X11 reader. Audio was ready,
+with no sound test in these Debian sessions.
 
 These are short demo measurements. Sustained 120 FPS on the
 physical screen and Adreno behavior remain unverified.

@@ -28,22 +28,25 @@ class DockingTest {
             out.writeShort(0);out.writeShort(1)
             out.writeLong(0);out.writeInt(-239)
             pixel(size.width-1,size.height-1,0x336699)
+            pixel(10,12,0xabcdef)
         }
         val reader=FrameReader(DataInputStream(stream.toByteArray().inputStream()),DataOutputStream(ByteArrayOutputStream()),size)
         val pixels=IntArray(size.width*size.height)
         val stage=X11Pixels(size)
         reader.request(false)
-        assertTrue(reader.receive(pixels))
-        stage.update(pixels,reader.left,reader.top,reader.right,reader.bottom)
+        assertTrue(reader.receive(stage))
         reader.request(true)
-        assertFalse(reader.receive(pixels))
-        assertTrue(reader.receive(pixels))
+        assertFalse(reader.receive(stage))
+        assertTrue(reader.receive(stage))
         assertFalse(reader.pixelUpdate)
+        assertEquals(0,reader.payloadBytes)
+        assertEquals(0,reader.rectangles)
+        assertEquals(size.width*size.height,stage.damage.area)
         reader.request(true)
-        assertTrue(reader.receive(pixels))
+        assertTrue(reader.receive(stage))
         assertTrue(reader.firstByteNs>=reader.requestNs)
-        stage.update(pixels,reader.left,reader.top,reader.right,reader.bottom)
         assertEquals(32*16,stage.damage.area)
+        stage.decode(pixels)
         val bitmap=updateBitmap(null,pixels,size,reader)
         assertEquals(0xff112233.toInt(),bitmap.getPixel(0,0))
         assertEquals(0xff336699.toInt(),bitmap.getPixel(size.width-1,size.height-1))
@@ -51,7 +54,26 @@ class DockingTest {
         val restored=updateBitmap(old,pixels,size,reader)
         assertNotSame(old,restored)
         assertEquals(0xff112233.toInt(),restored.getPixel(0,0))
+        reader.request(true)
+        assertTrue(reader.receive(pixels))
         assertSame(restored,updateBitmap(restored,pixels,size,reader))
+        assertEquals(0xffabcdef.toInt(),restored.getPixel(10,12))
+        assertEquals(0xff112233.toInt(),restored.getPixel(0,0))
+        assertEquals(0xff336699.toInt(),restored.getPixel(size.width-1,size.height-1))
+    }
+
+    @Test fun x11VulkanSessionShowsTheSameModeInDetailsAndCopiedResults() {
+        val file=File(RuntimeEnvironment.getApplication().filesDir,"screen")
+        val size=Resolution.HD.standard
+        for(direct in listOf(false,true)) {
+            val link=DesktopLink(file,size,SYSTEM,direct=direct)
+            assertTrue(link.rateSummary().contains("Waiting for frames"))
+            link.frame=android.graphics.Bitmap.createBitmap(1,1,android.graphics.Bitmap.Config.ARGB_8888)
+            val status="System Vulkan selected · "+if(direct) "Bitmap fallback" else "Bitmap · Direct presentation off"
+            assertTrue(link.rateSummary().contains(status))
+            assertTrue(link.rateSummary(includeSelection=true).contains(status))
+            link.stop()
+        }
     }
 
     @Test fun failedVulkanOutputCannotReconnectBehindItsFallback() {
