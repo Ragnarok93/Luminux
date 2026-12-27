@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Only loaded for guest dpkg on filesystems where hard links are denied.
+// Used by guest dpkg and its helpers where Android denies hard links.
 // Package aliases and rollback files must survive moving from PRoot into
 // chroot, where symlinks containing Android host paths would be broken.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 int link(const char *from, const char *to) {
+    // Other programs run by maintainer scripts must keep real link
+    // semantics, in particular for locks and link count checks.
+    const char *name = program_invocation_short_name;
+    if (!name || (strcmp(name, "dpkg") && strcmp(name, "dpkg-divert") &&
+                  strcmp(name, "dpkg-statoverride")))
+        return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+
     int in = open(from, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (in < 0) return -1;
     int out = -1, error = 0;

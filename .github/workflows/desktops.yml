@@ -7,6 +7,7 @@ on:
       - 'tools/apt-links.c'
       - 'tools/apt.sh'
       - 'tools/check-apt-refresh.py'
+      - 'tools/check-apt-links.py'
       - 'tools/desktop.sh'
       - 'tools/check-profile.py'
       - 'tools/check-wayland.py'

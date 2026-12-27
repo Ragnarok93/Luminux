@@ -1,6 +1,4 @@
-# A private /tmp exists only for this package operation. Limit the glibc
-# loader option to dpkg itself. No changes to the installed package manager,
-# maintainer scripts, app environment or desktop sessions.
+# The app binds a private /tmp only for this package operation.
 set -eu
 
 refresh_apt() {
@@ -23,10 +21,26 @@ refresh_apt() {
     fi
 }
 
+install_apt() {
+    # A failed preinst may leave dependents unpacked but their library
+    # missing. Resolve that state before asking APT for the desktop. Never
+    # let the resolver drop installed packages as a shortcut to recovery.
+    if ! apt-get -q check; then
+        echo "Repairing incomplete package dependencies before installation."
+        apt-get -o Dpkg::Use-Pty=0 -y --no-remove --no-install-recommends --fix-broken install
+        apt-get -q check
+    fi
+    apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
+}
+
 if [ -f /tmp/luminux-apt.so ]; then
+    # Unlike ld.so --preload, this reaches dpkg-divert and dpkg-statoverride
+    # when maintainer scripts exec them, including by absolute path. Only
+    # dpkg's guest process tree inherits it. The library filters by program.
     cat > /tmp/luminux-dpkg <<'DPKG'
 #!/bin/sh
-exec /lib/ld-linux-aarch64.so.1 --preload /tmp/luminux-apt.so /usr/bin/dpkg "$@"
+export LD_PRELOAD=/tmp/luminux-apt.so
+exec /usr/bin/dpkg "$@"
 DPKG
     chmod 700 /tmp/luminux-dpkg
     printf '%s\n' 'Dir::Bin::dpkg "/tmp/luminux-dpkg";' > /tmp/luminux-apt.conf

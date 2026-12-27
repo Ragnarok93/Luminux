@@ -245,9 +245,10 @@ def check_profile(profile, environment):
             result = subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", mismatch],
                                     timeout=10, stderr=subprocess.PIPE)
             assert result.returncode == 64 and b"does not match" in result.stderr, result.stderr
-        # Exercise the Android hard-link fallback even on an ext4 runner.
+        # Exercise the guest installer with hard links denied as on Android.
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
-        subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
+        subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
+                        *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
     perl = guest / "usr/bin/perl"
     alias = guest / "usr/bin/perlthanks"
