@@ -16,6 +16,7 @@ on:
       - '.github/workflows/desktops.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
   wayland:
     uses: ./.github/workflows/debian-wayland.yml
@@ -27,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [debian]
-        desktop: [cutefish]
+        desktop: [cutefish-native]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -36,14 +37,29 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish'
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || matrix.desktop == 'cutefish-native'
         with:
           name: Debian-Wayland
           path: bridge
       - name: Verify the Debian capture client
-        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish'
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || matrix.desktop == 'cutefish-native'
         working-directory: bridge
         run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
+      - name: Wait for the pinned test shell build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch 52188590020 --exit-status --interval 20
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.desktop == 'cutefish-native'
+        with:
+          name: Cutefish-native
+          path: bridge
+          github-token: ${{ github.token }}
+          run-id: 52188590020
+      - name: Check the nested shell
+        if: matrix.desktop == 'cutefish-native'
+        working-directory: bridge
+        run: sha256sum -c checksums && chmod 700 cutefish-compositor
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail
