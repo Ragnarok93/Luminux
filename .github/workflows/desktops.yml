@@ -48,14 +48,14 @@ jobs:
       - name: Wait for the pinned test shell build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run watch 52188590020 --exit-status --interval 20
+        run: gh run watch 52189187606 --exit-status --interval 20
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: matrix.desktop == 'cutefish-native'
         with:
           name: Cutefish-native
           path: bridge
           github-token: ${{ github.token }}
-          run-id: 52188590020
+          run-id: 52189187606
       - name: Check the nested shell
         if: matrix.desktop == 'cutefish-native'
         working-directory: bridge

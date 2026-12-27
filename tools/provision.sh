@@ -116,7 +116,17 @@ exit 101'
         fi
         rm -f payload.tar
       done
+      # Cutefish resolves applications through fixed directories and some
+      # launchers hardcode /usr/bin. Keep relocated entries in the bundle.
+      mkdir "$bundle/launchers"
       for app in filemanager terminal text-editor calculator; do
+        entry="cutefish-$app.desktop"
+        source="$bundle/usr/share/applications/$entry"
+        if [ -f "$source" ]; then
+          sed -E '/^(OnlyShowIn|NotShowIn)=/d
+            /^\[Desktop Entry\]$/a OnlyShowIn=Cutefish;
+            s@^(Exec|TryExec)=(/usr/bin/)?cutefish-@\1=/opt/luminux-cutefish/current/usr/bin/cutefish-@' "$source" > "$bundle/launchers/$entry"
+        fi
         binary="$bundle/usr/bin/cutefish-$app"
         test -x "$binary"
         LD_LIBRARY_PATH="$bundle/usr/lib/aarch64-linux-gnu" ldd "$binary" > links

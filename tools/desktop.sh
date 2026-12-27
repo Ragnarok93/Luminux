@@ -704,7 +704,22 @@ if [ "${native_cutefish:-off}" = on ]; then
   cf=/opt/luminux-cutefish/current/usr
   [ -x /tmp/cutefish-compositor ] && [ -f "$cf/share/cutefish-compositor/shell/application-missing.svg" ] ||
     { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
-  mkdir -p Desktop
+  mkdir -p Desktop "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
+  # The toolkit's own registry and theme loader ignore XDG_DATA_DIRS.
+  # Only fill absent paths. Never replace user entries or preferences.
+  link_default() {
+    if [ -e "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then ln -sT "$1" "$2"; fi
+  }
+  link_default "$cf/share/icons/Cutefish" "$XDG_DATA_HOME/icons/Cutefish"
+  for app in terminal filemanager calculator text-editor; do
+    entry="cutefish-$app.desktop"
+    link_default "/opt/luminux-cutefish/current/launchers/$entry" "$XDG_DATA_HOME/applications/$entry"
+  done
+  prefs="$XDG_CONFIG_HOME/cutefish/services.conf"
+  background="$cf/share/backgrounds/cutefishos/default.jpg"
+  if [ -f "$background" ] && [ ! -e "$prefs" ] && [ ! -L "$prefs" ]; then
+    (set -C; printf '[Appearance]\nWallpaper=%s\n' "$background" > "$prefs")
+  fi
   export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
   export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Cutefish QT_QPA_PLATFORM=wayland
@@ -718,11 +733,11 @@ if [ "${native_cutefish:-off}" = on ]; then
     --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY" &
   nested=$!
   for tick in $(seq 1 120); do
-    if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then break; fi
+    if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ -f /tmp/cutefish.frame ]; then break; fi
     kill -0 "$nested" 2>/dev/null || break
     sleep .25
   done
-  if ! [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || ! timeout -k 1 30 wayland-info >/dev/null; then
+  if ! [ -f /tmp/cutefish.frame ] || ! [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || ! timeout -k 1 30 wayland-info >/dev/null; then
     echo "Native Cutefish could not start. Turn off Native Cutefish shell and dock and retry." >&2
     exit 1
   fi

@@ -220,6 +220,11 @@ def native_preview():
             break
         time.sleep(.7)
     print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+    point(512,h-48)
+    point(512,h-48,1)
+    point(512,h-48)
+    time.sleep(2)
+    frame().save(tmp/"wayland-launchpad.png")
 
 if native:
     native_preview()
