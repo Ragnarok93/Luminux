@@ -29,7 +29,7 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
        """    if (command.front().find('=') != std::string::npos)
         return false;
     std::vector<std::string> arguments{
-        "-u", "LUMINUX_REQUIRE_ZINK", "-u", "GALLIUM_DRIVER",
+        "-u", "LUMINUX_REQUIRE_ZINK", "-u", "NODEVICE_SELECT", "-u", "GALLIUM_DRIVER",
         "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
         "--", "LIBGL_ALWAYS_SOFTWARE=1"};
     arguments.insert(arguments.end(), command.begin(), command.end());""")

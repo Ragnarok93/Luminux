@@ -760,7 +760,9 @@ if [ "${native_cutefish:-off}" = on ]; then
         enable_zink
         # Require GL_RENDERER in the actual EGL context to identify hardware
         # Zink before accepting a frame. The outer GLX probe is independent.
-        export LUMINUX_REQUIRE_ZINK=1
+        # The ICD is already pinned. Mesa's implicit device selector can
+        # round-trip to cutefish-0 before its event loop is dispatching.
+        export NODEVICE_SELECT=1 LUMINUX_REQUIRE_ZINK=1
       else
         unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2 LUMINUX_REQUIRE_ZINK
         export LIBGL_ALWAYS_SOFTWARE=1
@@ -776,6 +778,7 @@ if [ "${native_cutefish:-off}" = on ]; then
       fi
       sleep .25
     done
+    cf_reason=timeout
     return 1
   }
   stop_attempt() {
@@ -796,7 +799,7 @@ if [ "${native_cutefish:-off}" = on ]; then
     echo "Cutefish did not verify Zink and a working first frame. Retrying with software EGL."
     stop_attempt
     cf_mode=software
-    cf_reason=failed
+    if [ "$cf_reason" != timeout ]; then cf_reason=failed; fi
   fi
   if [ "$cf_mode" = software ] && ! start_nested; then
     stop_attempt
