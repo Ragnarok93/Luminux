@@ -231,9 +231,11 @@ static int write_map(const char *path, const char *value) {
     int fd=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
     if (fd<0) return 0;
     ssize_t len=(ssize_t)strlen(value);
-    int ok=write(fd,value,len)==len;
+    ssize_t written=write(fd,value,len);
+    int error=written<0 ? errno : EIO;
     close(fd);
-    return ok;
+    if (written!=len) { errno=error; return 0; }
+    return 1;
 }
 
 // Test only the capabilities needed by the namespace sandbox, with the
@@ -247,11 +249,13 @@ static int browser_namespace_probe(void) {
         char u[64],g[64];
         snprintf(u,sizeof(u),"%u %u 1\n",(unsigned)uid,(unsigned)uid);
         snprintf(g,sizeof(g),"%u %u 1\n",(unsigned)gid,(unsigned)gid);
-        if (!uid || !gid || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1 ||
-            unshare(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET) ||
-            !write_map("/proc/self/setgroups","deny") ||
-            !write_map("/proc/self/uid_map",u) || !write_map("/proc/self/gid_map",g) ||
-            geteuid()!=uid || getegid()!=gid) _exit(1);
+        if (!uid || !gid || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) _exit(1);
+        if (unshare(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET))
+            fail("browser user, PID and network namespaces");
+        if (!write_map("/proc/self/setgroups","deny") ||
+            !write_map("/proc/self/uid_map",u) || !write_map("/proc/self/gid_map",g))
+            fail("browser UID/GID maps");
+        if (geteuid()!=uid || getegid()!=gid) _exit(1);
         _exit(0);
     }
     int status;

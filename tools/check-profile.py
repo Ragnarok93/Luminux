@@ -385,7 +385,6 @@ def check_profile(profile, environment):
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
     if browser:
-        subprocess.run(["bash", "tools/brave99.sh"], check=True)
         with tempfile.TemporaryDirectory() as stage:
             shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
             install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
