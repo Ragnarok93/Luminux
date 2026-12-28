@@ -29,7 +29,8 @@ BROWSERS = {
     "vivaldi-stable": Browser("Vivaldi", "vivaldi", Path("/opt/vivaldi/vivaldi-bin"), "stable"),
     "vivaldi-snapshot": Browser("Vivaldi Snapshot", "vivaldi", Path("/opt/vivaldi-snapshot/vivaldi-bin"), "snapshot"),
 }
-WAYLAND = ["--ozone-platform=wayland", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"]
+WAYLAND = ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
+           "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"]
 # Keep Wayland window compositing on SHM. ANGLE can still serve WebGL
 # through the verified guest Vulkan ICD without a Vulkan window surface.
 ANGLE = ["--use-gl=angle", "--use-angle=vulkan", "--disable-gpu-compositing"]
@@ -216,31 +217,109 @@ def prompt(browser_id, reason, can_retry, route):
     return dialog.exec()
 
 
-CHECK_PAGE = """<!doctype html><meta charset="utf-8"><title>Temporary session</title>
-<style>body{font:16px/1.45 sans-serif;background:#edf3ff;color:#26384f;margin:5vh 6vw}
-main{background:white;border-radius:24px;padding:24px 32px;max-width:680px;margin:auto}
-h1{font-size:26px;margin:.25em 0}b{color:#9b351a}small{color:#135cc3;font-weight:bold}
-p{margin:.7em 0}#gpu{background:#f2f6fc;padding:12px;border-radius:12px;overflow-wrap:anywhere}</style>
+CHECK_PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Temporary session</title>
+<style>
+body{font:16px/1.4 sans-serif;background:#edf3ff;color:#26384f;margin:3vh 5vw}
+main{background:white;border-radius:24px;padding:20px 26px;max-width:680px;margin:auto}
+h1{font-size:24px;margin:0 0 4px}b{color:#9b351a}small{color:#135cc3;font-weight:bold}
+label{display:block;margin:12px 0 4px;font-weight:bold}
+input,button{font:inherit;min-height:48px;border-radius:12px;padding:8px 16px}
+input{box-sizing:border-box;width:100%;background:#e6f4f1;border:1px solid #137763;color:#16342f}
+input::placeholder{color:#425c56}
+#gpu{margin:12px 0 8px;padding:10px 14px;border-radius:12px;white-space:pre-line;overflow-wrap:anywhere}
+#gpu.ready{background:#f2f6fc}
+section{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button{cursor:pointer;background:#135cc3;color:white;border:0;font-weight:bold}
+#retry{background:#edf3ff;color:#164a92}
+button:focus-visible,input:focus{outline:3px solid #135cc3;outline-offset:2px}
+footer{margin-top:12px;font-size:14px}
+</style>
 <main><small>LUMINUX · BROWSER_NAME ARM64</small><h1>Temporary session</h1>
 <b>The browser sandbox is off.</b> Only open trusted content. Avoid signing in or entering private information.
-<p id="gpu">Checking WebGL…</p>
-Close all windows to delete the temporary profile. The next launch will try the sandbox again.</main>
+<label for="keyboard">Type to test the keyboard</label>
+<input id="keyboard" type="text" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false"
+       placeholder="Tap here and type a few letters">
+<div id="gpu" role="status">Checking WebGL…</div>
+<section><button id="copy" disabled>Copy results</button><button id="retry">Test again</button>
+<span id="notice" role="status"></span></section>
+<footer>Close all windows to delete the temporary profile. The next launch will try the sandbox again.</footer></main>
 <script>
-function check(){
-  const gl=document.createElement("canvas").getContext("webgl");
-  if(!gl) return "WebGL unavailable";
-  const sample=new Uint8Array(4);
-  gl.clearColor(1,0,1,1);
-  gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,sample);
-  if(gl.isContextLost() || gl.getError() || String(sample)!=="255,0,255,255") return "WebGL pixel test failed";
+// Use only recognized driver labels. Never export a raw driver string or typed text.
+function rendererLabel(gl){
   const ext=gl.getExtension("WEBGL_debug_renderer_info");
-  const renderer=ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
-  return "WebGL pixel test passed · "+(renderer || "Renderer hidden by browser");
+  const name=ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+  if(!name) return "Renderer hidden";
+  if(/swiftshader|llvmpipe|softpipe|swrast|lavapipe|software|microsoft basic render|\bwarp\b/i.test(name))
+    return "Software rendering";
+  const device=/xclipse/i.test(name) ? "Xclipse" : /adreno|turnip/i.test(name) ? "Adreno" : "";
+  if(!device) return "Hardware unconfirmed";
+  return device+" reported"+(/vulkan/i.test(name) ? " · Vulkan" : "");
 }
-try { document.getElementById("gpu").textContent=check(); }
-catch(e) { document.getElementById("gpu").textContent="WebGL check unavailable"; }
-</script>"""
+
+function check(version){
+  const canvas=document.createElement("canvas");
+  canvas.width=canvas.height=4;
+  const gl=canvas.getContext(version===2 ? "webgl2" : "webgl",{antialias:false});
+  if(!gl) return "Unavailable";
+  try {
+    // Exercise a real shader draw. Check both the triangle and untouched background.
+    const program=gl.createProgram();
+    function attach(type,source){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,(version===2 ? "#version 300 es\n" : "")+source);
+      gl.compileShader(shader);
+      gl.attachShader(program,shader);
+    }
+    attach(gl.VERTEX_SHADER,(version===2 ? "in" : "attribute")+
+      " vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}");
+    attach(gl.FRAGMENT_SHADER,"precision mediump float; "+
+      (version===2 ? "out vec4 result; void main(){result" : "void main(){gl_FragColor")+
+      "=vec4(1.0,0.0,1.0,1.0);}");
+    gl.linkProgram(program);
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS)) return "Shader setup failed";
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1]),gl.STATIC_DRAW);
+    const p=gl.getAttribLocation(program,"p");
+    gl.enableVertexAttribArray(p);
+    gl.vertexAttribPointer(p,2,gl.FLOAT,false,0,0);
+    gl.clearColor(0,0,0,1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    const pixels=new Uint8Array(4*4*4);
+    gl.readPixels(0,0,4,4,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    if(gl.isContextLost() || gl.getError() || pixels[0]<253 || pixels[1]>2 || pixels[2]<253 ||
+       pixels[3]<253 || pixels[60]>2 || pixels[61]>2 || pixels[62]>2 || pixels[63]<253)
+      return "Pixel check failed";
+    return "Draw passed · "+rendererLabel(gl);
+  } finally {
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+}
+
+const gpu=document.getElementById("gpu"),copy=document.getElementById("copy"),notice=document.getElementById("notice");
+let results;
+function test(){
+  notice.textContent="";
+  results=[1,2].map(version=>{
+    const label="WebGL "+version+" · ";
+    try { return label+check(version); } catch { return label+"Check failed"; }
+  }).join("\n");
+  gpu.textContent=results;
+  gpu.className="ready";
+  copy.disabled=false;
+}
+copy.onclick=async ()=>{
+  try {
+    await navigator.clipboard.writeText("Luminux · BROWSER_NAME ARM64 · Temporary · Sandbox off\n"+results);
+    notice.textContent="Copied to the Linux clipboard.";
+  } catch { notice.textContent="Copy unavailable. Take a screenshot."; }
+};
+document.getElementById("retry").onclick=test;
+test();
+</script></html>"""
 
 
 def temporary(browser, route):

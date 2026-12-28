@@ -304,6 +304,43 @@ def native_preview():
                     pass
             return False
 
+        def check_text_click(family,surface):
+            marker=tmp/"cutefish-ime.request"
+            if not private:
+                shot=Image.open(tmp/f"wayland-{surface}.png").convert("RGB")
+                assert has_color(shot,(242,246,252),500), "Missing WebGL result"
+                # The local test page has a distinct input fill. Avoid hardcoding
+                # the position relative to the browser's toolbar and warning.
+                points=[(x,y) for y in range(0,h,4) for x in range(0,w,4)
+                        if shot.getpixel((x,y))==(230,244,241)]
+                assert len(points)>500,("Missing keyboard field",family,len(points))
+                x,y=[(min(v)+max(v))//2 for v in zip(*points)]
+                marker.unlink(missing_ok=True)
+                click(x,y)
+                time.sleep(.8)
+                print("Text field hint",family,runtime,x,y,marker.exists(),flush=True)
+                assert marker.is_file() and marker.stat().st_size==0
+                key(ord("t"),1)
+                key(ord("t"),0)
+                for dx in (20,21,22):
+                    point(x+dx,y)
+                    after=frame()
+                after.save(tmp/f"wayland-{surface}-typing.png")
+                # The placeholder disappears when the guest receives the key.
+                region=(x-300,y-12,x-65,y+12)
+                delta=ImageChops.difference(shot.crop(region),after.convert("RGB").crop(region))
+                assert sum(delta.convert("L").histogram()[24:])>100, "Field did not receive input"
+                marker.unlink(missing_ok=True)
+                click(x,y-55)
+                time.sleep(.8)
+                assert not marker.exists(), "Non-editable page text requested the keyboard"
+            marker.unlink(missing_ok=True)
+            click(500,94)  # Omnibox in the 1280x720 fixture.
+            time.sleep(.8)
+            print("Address bar hint",family,runtime,marker.exists(),flush=True)
+            assert marker.is_file() and marker.stat().st_size==0
+            print("Verified keyboard hints",family,runtime,flush=True)
+
         def check_launch(family,binary,surface):
             if private:
                 wait_for(surface+"-sandbox",lambda im: renderer(binary))
@@ -323,6 +360,7 @@ def native_preview():
                 assert status()[:2]==[family,"temporary"],status()
                 assert len(profiles())==1 and (profiles()[0]/"profile/Default").is_dir()
                 print("Verified",family,"temporary profile and local warning page",runtime,flush=True)
+            check_text_click(family,surface)
             key(0xffe3,1)
             key(ord("w"),1)
             key(ord("w"),0)
@@ -332,7 +370,7 @@ def native_preview():
                 time.sleep(.15)
             assert not profiles(),"Temporary profile survived browser close"
 
-        (tmp/"brave").write_text("luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
+        (tmp/"brave").write_text("/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
         type_command("sh /tmp/brave")
         check_launch("brave","/opt/brave.com/brave/brave","brave")
         time.sleep(1.5)

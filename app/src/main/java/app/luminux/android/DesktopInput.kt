@@ -6,6 +6,27 @@ import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+// A guest hint is useful only after a local primary click. Consume at most
+// one per click, including while Android's main thread is busy. A newer tap,
+// window focus loss or detachment invalidates even an already queued hint.
+internal class DesktopTextTap(private val now:()->Long={ android.os.SystemClock.uptimeMillis() }) {
+    private class Click(val at:Long,val show:()->Unit) {
+        val queued=AtomicBoolean()
+    }
+    private val current=AtomicReference<Click?>()
+    fun arm(show:()->Unit) { current.set(Click(now(),show)) }
+    fun cancel() { current.set(null) }
+    fun hint(post:(Runnable)->Unit) {
+        val tap=current.get() ?: return
+        if(!tap.queued.compareAndSet(false,true)) return
+        post(Runnable {
+            if(current.compareAndSet(tap,null) && now()-tap.at in 0L..1000L) tap.show()
+        })
+    }
+}
 
 // RFB uses X keysyms. Non-Latin-1 text uses the Unicode keysym range.
 internal fun desktopSymbol(point:Int):Int = when(point) {

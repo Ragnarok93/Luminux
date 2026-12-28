@@ -159,7 +159,7 @@ before(
         m_luminuxDirty = true;
     }));
 """),
-    ("        m_sessionController.notifyFramePresented();", """        luminux::pollHost();
+    ("        m_sessionController.notifyFramePresented();", """        luminux::pollHost(m_globals ? m_globals->inputMethod() : nullptr);
         if (!drawHeadless()) {
             CF_CRITICAL(cfWayland) << "Luminux failed to render the headless output";
             stop();

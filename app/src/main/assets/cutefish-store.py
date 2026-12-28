@@ -546,6 +546,8 @@ def launch_args(app):
         if app.id in BROWSERS:
             args = [] if app.id == "chromium" else ["--browser=" + app.id]
             launcher = BIN / ("luminux-chromium" if app.id == "chromium" else "luminux-browser")
+            if __file__ == "/tmp/luminux-store":
+                launcher = Path("/tmp/luminux-browser")
             if launcher.is_file():
                 return str(launcher), args
             raise StoreError("Run Install Cutefish preview to update the browser launcher.")

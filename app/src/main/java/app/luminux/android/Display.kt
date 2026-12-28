@@ -308,6 +308,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         demoMetrics=null
         return window.summary(System.nanoTime())
     }
+    internal val textTap=if(nativeCutefish && wayland) DesktopTextTap() else null
     private val events=Channel<ByteArray>(256)
     private val socket=LocalSocket()
     internal var cursor by mutableStateOf<GuestCursor?>(null)
@@ -598,7 +599,13 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest=RectF()
     private var boundsInView=Viewport(0,0,0,0)
-    init { isFocusableInTouchMode=true; isFocusable=true; contentDescription="Linux desktop" }
+    init {
+        // Render layers are display-only. The parent owns the IME connection.
+        descendantFocusability=FOCUS_BLOCK_DESCENDANTS
+        isFocusableInTouchMode=true
+        isFocusable=true
+        contentDescription="Linux desktop"
+    }
     override fun onDraw(canvas:Canvas) {
         canvas.drawColor(Color.BLACK)
         if(!presenting) link.frame?.let { canvas.drawBitmap(it,null,dest,paint) }
@@ -623,25 +630,36 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
         return DesktopInput(this,info,link::type).also { editor=it }
     }
     fun showKeyboard() {
-        if(!mirror) showSessionKeyboard()
+        if(mirror || !link.ready) return
+        cancelTextTap()
+        showSessionKeyboard()
     }
     private val checkCursor=Runnable {
-        if(isFocused && hasWindowFocus() && link.cursor?.text==true) showKeyboard()
+        if(hasWindowFocus() && link.cursor?.text==true) showKeyboard()
+    }
+    private fun cancelTextTap() {
+        if(!mirror) link.textTap?.cancel()
+        removeCallbacks(checkCursor)
     }
     override fun onDetachedFromWindow() {
         input.release()
-        removeCallbacks(checkCursor)
+        cancelTextTap()
         editor?.closeConnection()
         editor=null
         super.onDetachedFromWindow()
     }
-    private val input=GuestInput(this,link,{boundsInView}) {
-        if(!mirror) postDelayed(checkCursor,160)
+    private val input=GuestInput(this,link,{boundsInView},::cancelTextTap) {
+        if(!mirror && hasWindowFocus()) {
+            if(!link.wayland) postDelayed(checkCursor,160)
+            else link.textTap?.arm {
+                if(isAttachedToWindow && isShown && hasWindowFocus()) showKeyboard()
+            }
+        }
     }
     override fun onWindowFocusChanged(hasWindowFocus:Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if(!hasWindowFocus) {
-            removeCallbacks(checkCursor)
+            cancelTextTap()
             input.release()
         }
     }
@@ -652,7 +670,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     override fun onCapturedPointerEvent(event:MotionEvent)=input.captured(event)
     override fun onTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {
-            removeCallbacks(checkCursor)
+            cancelTextTap()
             if(!dest.contains(e.x,e.y)) return false
             editor?.finishComposingText()
         }

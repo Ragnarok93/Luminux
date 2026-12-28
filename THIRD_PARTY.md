@@ -34,7 +34,9 @@ build inputs. Preserve this artifact with any APK that is redistributed.
 
 [The graphics build](ci/graphics.sh) checks out
 [DroidDeck cc7a51d978](https://github.com/Droid-Deck/DroidDeck/tree/cc7a51d9788b640994cb42225d4af02f3749cba1/app/src/main/cpp)
-by full commit ID. Luminux compiles the Wayland compositor's
+by full commit ID. If the original remote is unavailable, the build fetches
+[the same revision from a fork](https://github.com/The412Banner/DroidDeck/tree/cc7a51d9788b640994cb42225d4af02f3749cba1/app/src/main/cpp)
+and verifies the commit ID before use. Luminux compiles the Wayland compositor's
 `waylandcomp/src/vk_loader.c` and header under DroidDeck's GPL-3.0 terms,
 together with its vendored AdrenoTools and linker library (BSD-2-Clause,
 Billy Laws, see individual notices). [Adaptations](ci/graphics/adapt.py)

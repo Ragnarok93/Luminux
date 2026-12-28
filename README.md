@@ -43,6 +43,11 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
+**Upgrading from 0.7.99?** Save your work, end the session, install the APK
+over Luminux and restart the native Cutefish shell. The session loads its
+compositor, Store and browser launcher from the APK. Your installed Debian
+packages and browser profile stay in place.
+
 **Upgrading from 0.7.98 or earlier?** Save your work, end the session and
 install the new APK over Luminux. On your existing Debian system, repeat
 **Install Cutefish preview** once to rebuild the ARM64 catalog and update the
@@ -186,8 +191,15 @@ keeps running. If Android Brave is unavailable, Luminux requests the default
 browser. No address or profile is sent.
 
 **Security warning.** Only after a sandbox error, **Open once without sandbox**
-offers a fresh temporary profile. The local start page checks WebGL with a
-pixel readback. Even with this profile, malicious pages could access Linux
+offers a fresh temporary profile. The local start page tests WebGL 1 and 2
+automatically. Each test draws a triangle and checks pixels inside and
+outside it. **Draw passed** confirms rendering. Look for **Xclipse reported**
+or **Adreno reported** to identify the GPU. A hidden or unrecognized renderer
+leaves hardware acceleration unconfirmed. **Copy results** copies the two
+results and browser information to the Linux clipboard, excluding anything
+you type in the keyboard test field.
+
+Even with this profile, malicious pages could access Linux
 files, Luminux data and any exposed GPU device. Avoid signing in, entering
 private information or visiting untrusted sites. Use the Android browser for
 everyday browsing. Close all browser windows to let the launcher delete the
@@ -358,8 +370,8 @@ currently use X11.
   notifications. This path runs without Xvnc or a separate Android viewer.
   The compositor defaults to Pixman. Android can present frames through
   hardware buffers or use the bitmap viewer. The Vulkan cube tries native
-  Wayland first. The OpenGL gears use Xwayland. Use the toolbar keyboard button
-  for touch typing. The virtual keyboard currently uses a US layout.
+  Wayland first. The OpenGL gears use Xwayland. Use the keyboard button
+  for touch typing in labwc. The virtual keyboard currently uses a US layout.
   To return to X11, end the session and choose **X11** at launch.
 - **X11** (default). Both runtimes use TigerVNC through an app-private Unix socket with X11
 and VNC TCP listeners disabled. Each launch creates a fresh X11 cookie in the
@@ -547,10 +559,12 @@ Connect or disconnect one during a session. After disconnecting the last one,
 tap a text field to type on screen again. A mouse alone keeps touch typing available.
 This applies only inside Luminux and leaves Android's keyboard preferences unchanged.
 
-On X11, tap a Linux text field or QTerminal
-to bring up Android's keyboard. Luminux looks for the text cursor sent by
-Xvnc after a finger tap. Apps with custom cursors or a slow response may
-need the keyboard button on the toolbar. Tap the side arrow to reveal it.
+In the native Cutefish shell, tap a field or click it with the primary
+mouse button. Luminux checks for a text cursor or a focused Wayland text
+input at the tapped line. On X11 it checks the text cursor sent by Xvnc.
+Some apps use custom cursors or respond slowly. If the keyboard stays
+closed, use **Show keyboard** below the side arrow in immersive landscape
+or on the toolbar. This button also works in the LXQt Wayland session.
 Android's Back gesture dismisses the keyboard. The desktop fits above it.
 Linux owns the selection and cursor. Suggestions and fullscreen text editing
 are disabled and some input methods or complex scripts may have limitations.

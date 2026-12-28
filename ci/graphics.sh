@@ -13,7 +13,12 @@ git -C "$work" init -q
 git -C "$work" remote add origin https://github.com/Droid-Deck/DroidDeck.git
 git -C "$work" config remote.origin.promisor true
 git -C "$work" config remote.origin.partialclonefilter blob:none
-git -C "$work" fetch --no-tags --depth=1 --filter=blob:none origin "$rev"
+# The original remote can be unavailable. Fetch only the identical pinned
+# revision from a public fork, including for the partial clone's lazy blobs.
+if ! git -C "$work" fetch --no-tags --depth=1 --filter=blob:none origin "$rev"; then
+  git -C "$work" remote set-url origin https://github.com/The412Banner/DroidDeck.git
+  git -C "$work" fetch --no-tags --depth=1 --filter=blob:none origin "$rev"
+fi
 test "$(git -C "$work" rev-parse FETCH_HEAD)" = "$rev"
 cpp=app/src/main/cpp
 git -C "$work" checkout -q FETCH_HEAD -- LICENSE "$cpp/adrenotools" "$cpp/waylandcomp/src/vk_loader."{c,h}

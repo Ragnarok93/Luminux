@@ -724,6 +724,11 @@ fun Workspace(console:Console) {
                 FilledTonalIconButton({controls=true},Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.ArrowBack,"Show session controls")
                 }
+                if(!LocalPhysicalKeyboard.current) {
+                    FilledTonalIconButton({screen?.showKeyboard()},Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Keyboard,"Show keyboard")
+                    }
+                }
                 GraphicsButton(nativeCutefish) { details=true }
                 FilledTonalIconButton({console.confirmEnd=true},Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.PowerSettingsNew,"End session")

@@ -113,6 +113,13 @@ class AptPlanTest {
                 val dir=checkNotNull(command.screen)
                 assertFalse(File(dir,"cutefish-store.py").exists())
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
+                for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py")) {
+                    val staged=File(dir,name)
+                    if(flag=="on" && item.hasCutefishStore()) {
+                        assertTrue(staged.canExecute())
+                        assertArrayEquals(context.assets.open(asset).use { it.readBytes() },staged.readBytes())
+                    } else assertFalse(staged.exists())
+                }
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
                 assertTrue("export LUMINUX_CATALOG_INSTALL=1" in script)

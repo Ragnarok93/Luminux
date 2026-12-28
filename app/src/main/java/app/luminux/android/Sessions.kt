@@ -170,13 +170,23 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         val main=Handler(Looper.getMainLooper())
         watcher=object:FileObserver(directory.path,FileObserver.CLOSE_WRITE) {
             override fun onEvent(event:Int,path:String?) {
-                if(path=="end-session.request") main.post { desktopRequest(path) }
+                // Cutefish sends a close notification only. Never read guest
+                // text, coordinates, filenames or commands for keyboard input.
+                if(path=="cutefish-ime.request" && cmd.nativeCutefish) {
+                    desktop?.textTap?.hint { action ->
+                        main.post {
+                            if(Sessions.visible===this@Console && showDesktop && exit==null &&
+                                !ending && !confirmEnd && cutefishInbox?.pending==null) action.run()
+                        }
+                    }
+                } else if(path=="end-session.request") main.post { desktopRequest(path) }
                 else if(path!=null && path.startsWith("luminux-") && path.endsWith(".request"))
                     cutefishInbox?.offer(path,main)
             }
         }.also { it.startWatching() }
     }
     private fun stopWatching() {
+        desktop?.textTap?.cancel()
         cutefishInbox?.clear()
         watcher?.stopWatching()
         watcher=null

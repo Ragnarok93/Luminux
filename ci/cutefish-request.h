@@ -43,23 +43,28 @@ inline constexpr Panel screen{
     "display", "/tmp/luminux-display.request", "Open display settings",
     "Adjust your device display in Android. Use the Luminux toolbar to resize the desktop."};
 
-// A close on the fixed, session-private file prompts the foreground Android
-// UI for confirmation. It carries no data. Never truncate an existing file.
-inline bool requestPanel(const Panel& panel)
+// A close on a fixed, session-private file signals the foreground Android
+// UI. It carries no data. Never truncate an existing file.
+inline bool requestMarker(const char *path)
 {
     struct stat info {};
-    if (::lstat(panel.request, &info) == 0) {
+    if (::lstat(path, &info) == 0) {
         if (!S_ISREG(info.st_mode) || info.st_size != 0 || info.st_nlink != 1)
             return false;
     } else if (errno != ENOENT) {
         return false;
     }
-    const int fd = ::open(panel.request, O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    const int fd = ::open(path, O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0)
         return false;
     const bool valid = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode)
             && info.st_size == 0 && info.st_nlink == 1;
     return ::close(fd) == 0 && valid;
+}
+
+inline bool requestPanel(const Panel& panel)
+{
+    return requestMarker(panel.request);
 }
 
 } // namespace luminux_android
