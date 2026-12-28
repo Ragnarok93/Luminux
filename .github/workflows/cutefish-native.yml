@@ -24,6 +24,13 @@ jobs:
           ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
           path: upstream
           persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          repository: cutefishos/settings
+          ref: af7816e4c4ed0f44afbb34aed36d8de6eacf1cf3
+          path: settings
+          persist-credentials: false
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         if: steps.native.outputs.cache-hit != 'true'
         with:
@@ -38,9 +45,10 @@ jobs:
           bash tools/fixtures.sh 9ecb
           docker import app/build/fixtures/9ecb* luminux-debian
           git -C upstream archive --format=tar.gz HEAD > cf-out/sources/compositor.tar.gz
+          git -C settings archive --format=tar.gz HEAD > cf-out/sources/settings.tar.gz
           cp ci/cutefish-* .github/workflows/cutefish-native.yml tools/fixtures.sh cf-out/sources/
           docker run --rm -v "$PWD/cf-out:/out" -v "$PWD/cc:/cc" luminux-debian /bin/bash /out/sources/cutefish-build.sh
-      - name: Verify the executable and bundled notices
+      - name: Verify the executables and bundled notices
         working-directory: cf-out/guest
         run: sha256sum -c checksums
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
