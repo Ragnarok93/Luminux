@@ -196,7 +196,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
                         }
                         if(storeReady==false) {
-                            Text("Run Install Cutefish preview again to add Android device controls and the Debian app catalog. Your existing desktop is still available.",
+                            Text("Run Install Cutefish preview again on this Debian system to update the ARM64 catalog and Chromium launcher. Your files and desktop settings are kept.",
                                 style=MaterialTheme.typography.bodyMedium)
                         }
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
@@ -260,9 +260,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         style=MaterialTheme.typography.bodySmall)
                     if(!cutefish) Text("Upgrading an existing desktop? Run ${Task.SETUP.label(environment)} once to add the desktop tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
-                    Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
+                    Text("Luminux uses PRoot for maintenance on this installation. Package scripts can change Linux files without Android root. Keep Luminux open until it finishes.")
                     if(selected==Task.REFRESH && cutefish) Text("Also updates the Debian catalog in the Cutefish App Store when available.")
-                    if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
+                    if(item.mode==Mode.CHROOT) Text("Your terminal stays in chroot. Apps use the same files in whichever runtime you select at desktop launch.",fontWeight=FontWeight.Medium)
                 }
                 if(selected==Task.INSTALL) {
                     Text("Package names",style=MaterialTheme.typography.labelLarge)
@@ -285,7 +285,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
                     if(cutefish) {
                         Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Choose the native shell at launch or keep the default LXQt panel.")
-                        Text(if(known) "The App Store includes offline apps and a searchable Debian catalog. Installing repository packages requires internet access and closes the desktop after confirmation."
+                        Text(if(known) "The App Store includes offline apps and a searchable catalog of ARM64 Debian packages. Repository installs need internet access and close the desktop after confirmation."
                             else "The App Store includes offline apps. Use the terminal for repository packages on a custom image.")
                         Text("Wi-Fi and Bluetooth open Android settings after confirmation. Other system services may be unavailable.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
@@ -637,7 +637,11 @@ fun Workspace(console:Console) {
                 IconButton({leave()}) {Icon(Icons.Rounded.ArrowBack,"Minimize session",tint=colors.onSurface)}
                 Column(Modifier.weight(1f)){
                     Text(console.item.name,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.onSurface,fontWeight=FontWeight.Bold)
-                    Text(if(ended) "Exit ${console.exit}" else console.title+" · "+console.mode.label,
+                    val runtime=when(console.task) {
+                        Task.REFRESH,Task.SETUP,Task.INSTALL -> "${console.mode.label} maintenance"
+                        else -> console.mode.label
+                    }
+                    Text(if(ended) "Exit ${console.exit}" else console.title+" · "+runtime,
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                 }
                 if(phone && !ended && console.showDesktop && link?.ready==true && !LocalPhysicalKeyboard.current) {

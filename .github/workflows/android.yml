@@ -142,6 +142,7 @@ jobs:
       - name: Check packaged executables
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          unzip -p "$apk" assets/cutefish-chromium.py | cmp - app/src/main/assets/cutefish-chromium.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
           unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl

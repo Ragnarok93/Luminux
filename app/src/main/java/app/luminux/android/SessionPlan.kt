@@ -91,7 +91,7 @@ internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 // Older bundles can still start. Only use this marker for the update hint.
 internal fun Installed.hasCutefishStore():Boolean {
     val bundle=File(folder,"rootfs/opt/luminux-cutefish/current")
-    return listOf("usr/bin/luminux-store","store/debian.sqlite3").all {
+    return listOf("usr/bin/luminux-store","store/debian.sqlite3","usr/bin/luminux-chromium").all {
         Files.isRegularFile(File(bundle,it).toPath(),NOFOLLOW_LINKS)
     }
 }
@@ -424,6 +424,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             }
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
+                stageAsset("cutefish-chromium.py")
                 stageAsset("guest/glibc/cutefish-settings")
             }
             // Test on app storage, before calling any package scripts. Use

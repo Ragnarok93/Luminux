@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package app.luminux.android
 
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings as AndroidSettings
@@ -40,6 +41,35 @@ class CutefishRequestsTest {
         }
         for(word in listOf("intent","admin","location","network/","Wifi","wifi.request.","bluetooth-extra"))
             assertNull(CutefishRequest.parse("luminux-$word.request",true))
+    }
+
+    @Test fun browserRequestOnlyLaunchesTheBrowserWithNoGuestData() {
+        val dir=temp.newFolder()
+        val inbox=CutefishInbox(dir,false)
+        val name="luminux-browser.request"
+        val file=File(dir,name)
+        for(bad in listOf("luminux-Browser.request","luminux-browser-other.request","$name.extra","../$name"))
+            assertNull(CutefishRequest.parse(bad,true))
+        file.writeText("do not send")
+        assertNull(inbox.readMarker(name))
+        assertTrue(file.delete())
+        Files.createSymbolicLink(file.toPath(),temp.newFile().toPath())
+        assertNull(inbox.readMarker(name))
+        assertTrue(file.delete())
+        assertTrue(file.createNewFile())
+        assertSame(CutefishRequest.Browser,inbox.readMarker(name))
+        val intent=CutefishRequest.Browser.intent()
+        val selector=checkNotNull(intent.selector)
+        assertEquals(setOf(Intent.CATEGORY_LAUNCHER),intent.categories)
+        assertEquals(setOf(Intent.CATEGORY_APP_BROWSER),selector.categories)
+        for(part in listOf(intent,selector)) {
+            assertEquals(Intent.ACTION_MAIN,part.action)
+            assertNull(part.data)
+            assertNull(part.extras)
+            assertNull(part.clipData)
+            assertNull(part.component)
+            assertNull(part.getPackage())
+        }
     }
 
     @Test fun requireASingleConcreteDebianNameFromAKnownSystem() {

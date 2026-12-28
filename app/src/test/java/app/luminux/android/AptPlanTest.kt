@@ -46,11 +46,11 @@ class AptPlanTest {
         }
     }
 
-    @Test fun cutefishOnlyStagesTheStoreForSetupInThePrivateAptDirectory() {
+    @Test fun cutefishOnlyStagesTheStoreAndBrowserForSetupInThePrivateAptDirectory() {
         val context=packageContext()
-        val asset="cutefish-store.py"
-        val packaged=context.assets.open(asset).use { it.readBytes() }
-        assertTrue(packaged.isNotEmpty())
+        val scripts=listOf("cutefish-store.py","cutefish-chromium.py").associateWith { asset ->
+            context.assets.open(asset).use { it.readBytes() }.also { assertTrue(it.isNotEmpty()) }
+        }
         for(mode in Mode.entries) {
             val folder=File(context.filesDir,"store-$mode")
             check(File(folder,"rootfs/etc").mkdirs())
@@ -69,18 +69,19 @@ class AptPlanTest {
                         assertTrue("\nrefresh_apt\nif [ -x /opt/luminux-cutefish/current/usr/bin/luminux-store ]; then" in script)
                         assertTrue(script.indexOf(refresh)>script.indexOf("\nrefresh_apt\n"))
                     }
-                    val file=File(stage,asset)
+                    for((asset,packaged) in scripts) {
+                        val file=File(stage,asset)
+                        if(task==Task.SETUP) {
+                            assertArrayEquals(packaged,file.readBytes())
+                            assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(file.toPath()))
+                        } else assertFalse(file.exists())
+                        assertFalse(File(folder,"rootfs/tmp/$asset").exists())
+                    }
                     val settings=File(stage,"cutefish-settings")
                     if(task==Task.SETUP) {
                         assertTrue(settings.length()>0)
                         assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(settings.toPath()))
-                        assertArrayEquals(packaged,file.readBytes())
-                        assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(file.toPath()))
-                    } else {
-                        assertFalse(file.exists())
-                        assertFalse(settings.exists())
-                    }
-                    assertFalse(File(folder,"rootfs/tmp/$asset").exists())
+                    } else assertFalse(settings.exists())
                 } finally { removeTree(stage) }
             }
         }
@@ -111,6 +112,7 @@ class AptPlanTest {
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
                 assertFalse(File(dir,"cutefish-store.py").exists())
+                assertFalse(File(dir,"cutefish-chromium.py").exists())
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
                 assertTrue("export LUMINUX_CATALOG_INSTALL=1" in script)
@@ -140,6 +142,11 @@ class AptPlanTest {
             assertFalse(item.hasCutefishStore())
             val db=File(root,"opt/luminux-cutefish/current/store/debian.sqlite3")
             check(db.parentFile!!.mkdirs() && db.createNewFile())
+            assertFalse(item.hasCutefishStore())
+            val launcher=File(bundle,"bin/luminux-chromium")
+            Files.createSymbolicLink(launcher.toPath(),db.toPath())
+            assertFalse(item.hasCutefishStore())
+            check(launcher.delete() && launcher.createNewFile())
             assertTrue(item.hasCutefishStore())
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
@@ -161,6 +168,7 @@ class AptPlanTest {
                         assertEquals(Mode.PROOT,command.mode)
                         assertTrue("${stage.path}:/tmp" in command.args)
                         assertFalse(File(stage,"cutefish-store.py").exists())
+                        assertFalse(File(stage,"cutefish-chromium.py").exists())
                         assertFalse(command.env.any { it.startsWith("LD_PRELOAD=") || it.startsWith("APT_CONFIG=") })
                         val script=command.args.last()
                         assertTrue(script.contains("install_apt()"))
@@ -186,6 +194,9 @@ class AptPlanTest {
             try {
                 assertEquals(Mode.PROOT,command.mode)
                 assertTrue("-0" in command.args)
+                val rootAt=command.args.indexOf("-r")
+                assertTrue(rootAt>=0)
+                assertEquals(File(folder,"rootfs").path,command.args[rootAt+1])
                 assertEquals(listOf("luminux-install",pkg),command.args.takeLast(2))
                 val script=command.args.dropLast(2).last()
                 assertTrue(script.endsWith(storePackageScript))

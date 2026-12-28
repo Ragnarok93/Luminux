@@ -235,15 +235,19 @@ downloads `featherpad`, `qalculate-qt`, `qps` and `sgt-puzzles` from the
 guest's signed Debian repositories. It stages selected executables, icons
 and package documentation for offline use.
 
-The Store builds a local SQLite index from the guest's APT metadata.
-Curated listings and search use that index. When available, Debian's
-DEP-11 archives provide artwork for featured apps and search results. These icons and the
-Debian packages are downloaded on the device and stay outside the APK.
-After user confirmation and desktop shutdown, the
-[installer](app/src/main/java/app/luminux/android/SessionPlan.kt)
-refreshes APT and installs the requested package and dependencies in
-the guest. Use `dpkg-query -W` and `/usr/share/doc/<package>/copyright`
-in Debian to identify installed versions and their license terms.
+The Store indexes ARM64 packages from Debian's signed APT metadata in
+SQLite. Debian's DEP-11 archives supply available icons. The device downloads
+these icons and packages separately from the APK. After confirmation and
+desktop shutdown, the [installer](tools/apt.sh) uses PRoot to install a
+version-pinned ARM64 target in the same guest without Android root. APT can
+include architecture-independent dependencies. Use `dpkg-query -W` and
+`/usr/share/doc/<package>/copyright` in Debian to check versions and licenses.
+
+The APK includes Luminux's [Chromium launcher](app/src/main/assets/cutefish-chromium.py)
+under GPL-3.0-or-later. Debian supplies the optional `chromium` browser
+and its notices in `/usr/share/doc/chromium/copyright`. The compositor's
+`LICENSE.chromium` covers code in that component. The optional Android
+browser action opens a separate app already installed on the phone.
 
 Versions depend on the repository date. For the Cutefish nightly and
 staged offline apps, find the package names and versions in

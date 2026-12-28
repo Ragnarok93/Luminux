@@ -246,6 +246,66 @@ def native_preview():
     assert check==["cutefish-0","wayland"],check
     print("Verified nested keyboard and file write",runtime,check,flush=True)
 
+    def click(x,y):
+        point(x,y)
+        point(x,y,1)
+        point(x,y)
+
+    if "--chromium" in sys.argv:
+        # Exercise the installed Debian package through Cutefish itself.
+        def wait_for(label,ready):
+            for i in range(100):
+                point(82+i%8,282)
+                shot=frame()
+                if i>=4 and ready(shot):
+                    # Let the window animation settle and the confirmation
+                    # timer finish, then drain both pending frame slots.
+                    time.sleep(1.5 if label=="warning" else .45)
+                    for x in (86,85,84):
+                        point(x,282)
+                        shot=frame()
+                    assert ready(shot),(label,runtime)
+                    shot.save(tmp/f"wayland-{label}.png")
+                    return
+            shot.save(tmp/f"wayland-{label}.png")
+            raise AssertionError(("Missing Chromium surface",label,runtime))
+
+        def has_color(shot,rgb,minimum):
+            return sum(pixel==rgb for pixel in shot.convert("RGB").resize((320,180),Image.Resampling.NEAREST).getdata())>=minimum
+
+        def key(code,down):
+            s.sendall(struct.pack(">BBHI",4,down,0,code))
+            time.sleep(.15)
+
+        def profiles():
+            return list(tmp.glob("luminux-once-*"))
+
+        click(26,16)
+        click(85,108)
+        wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
+        click(1052,494)  # Open Chromium on Discover.
+        wait_for("warning",lambda im: has_color(im,(255,237,227),800))
+        assert not profiles() and not (tmp/"luminux-browser.request").exists()
+        print("Verified sandbox warning before consent",runtime,flush=True)
+        for code in (0xff09,0x20):  # Tab from Close, then explicitly activate Open once.
+            key(code,1)
+            key(code,0)
+        wait_for("browser",lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
+        assert len(profiles())==1
+        profile=profiles()[0]
+        assert (profile/"profile/Default").is_dir()
+        print("Verified temporary Chromium profile and rendered local warning page",runtime,flush=True)
+        key(0xffe3,1)
+        key(ord("w"),1)
+        key(ord("w"),0)
+        key(0xffe3,0)
+        for i in range(100):
+            if not profiles(): break
+            time.sleep(.15)
+        assert not profiles(),"Temporary profile survived Chromium close"
+        print("Verified Chromium profile removal",runtime,flush=True)
+        return
+
     def final_pointer(previous,x,y):
         # At most two GPU readbacks can precede the final movement.
         # After draining those, it must reach the viewer without another
@@ -364,11 +424,6 @@ def native_preview():
 
     # Trigger actual shell actions and inspect their surfaces, including
     # switching pages while the same Settings instance already owns its bus.
-    def click(x,y):
-        point(x,y)
-        point(x,y,1)
-        point(x,y)
-
     def snapshot(label,ready):
         time.sleep(.85)
         for i in range(40):

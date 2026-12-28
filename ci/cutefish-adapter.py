@@ -25,6 +25,7 @@ change(shell, '    m_headless =\n', '''    const auto size = backend::HeadlessBa
 # shell, just as for Terminal in desktop.sh. Pass the original argv without
 # interpreting .desktop data as shell commands or env assignments.
 launcher = "src/shell/common/app_launcher.cpp"
+change(launcher, '#include <chrono>', '#include <chrono>\n#include <unistd.h>')
 change(launcher, "    const std::vector<std::string> arguments(command.begin() + 1, command.end());",
        """    if (command.front().find('=') != std::string::npos)
         return false;
@@ -32,7 +33,14 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         "-u", "LUMINUX_REQUIRE_ZINK", "-u", "NODEVICE_SELECT", "-u", "GALLIUM_DRIVER",
         "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
         "--", "LIBGL_ALWAYS_SOFTWARE=1"};
-    arguments.insert(arguments.end(), command.begin(), command.end());""")
+    const char *browser = "/opt/luminux-cutefish/current/usr/bin/luminux-chromium";
+    if ((command.front() == "/usr/bin/chromium" || command.front() == "chromium")
+        && ::access(browser, X_OK) == 0) {
+        arguments.emplace_back(browser);
+        arguments.insert(arguments.end(), command.begin() + 1, command.end());
+    } else {
+        arguments.insert(arguments.end(), command.begin(), command.end());
+    }""")
 change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
        'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
 

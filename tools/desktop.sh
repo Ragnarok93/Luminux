@@ -1017,6 +1017,12 @@ if [ "$wayland" = on ]; then
     # The LXQt menu filters out OnlyShowIn=Cutefish entries even on a
     # composite XDG_CURRENT_DESKTOP. Use distinct IDs for session-only
     # copies, so neither the native symlinks nor other desktops change.
+    # Override only this LXQt session's desktop ID. Keep the original
+    # localized names, icon and actions without editing Debian's files.
+    if [ -x "$cf/bin/luminux-chromium" ] && [ -x /usr/bin/chromium ] &&
+       [ -f /usr/share/applications/chromium.desktop ]; then
+      sed -E "s@^Exec=(/usr/bin/)?chromium( |$)@Exec=$cf/bin/luminux-chromium\\2@" /usr/share/applications/chromium.desktop > /tmp/luminux-share/applications/chromium.desktop
+    fi
     for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
       [ -f "$source" ] || continue
       sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"

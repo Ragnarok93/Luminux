@@ -179,6 +179,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
         cutefish = name.startswith("debian-cutefish-")
         if native:
             reader.append("--cutefish-native")
+            if name.startswith("debian-cutefish-native-chromium-"):
+                reader.append("--chromium")
         elif cutefish:
             reader.append("--cutefish")
         if lease:
@@ -228,6 +230,9 @@ def save_frames(session, name):
 
 
 def check_repository(proot, shell):
+    import hashlib
+    import re
+
     # Use the same installer as an approved Android request, never an
     # in-session root service. The package is outside the featured set.
     install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
@@ -248,12 +253,25 @@ api = runpy.run_path('{store}')
 {script}
 PY""")
 
-        check("""
+        check(r"""
+import sqlite3
+from io import StringIO
+
+# A foreign variant must never shadow the native version of the same app.
+records = "".join(f"Package: sample\nVersion: 1\nArchitecture: {arch}\n"
+                  f"Filename: pool/sample_1_{arch}.deb\nSize: 64\nSHA256: {'a' * 64}\n\n"
+                  for arch in ("amd64", "arm64", "i386", "all", "armhf"))
+rows = list(api["package_rows"](StringIO(records)))
+assert len(rows) == 1 and rows[0][-1] == "arm64", rows
+with sqlite3.connect(api["INDEX"].as_uri() + "?mode=ro", uri=True) as db:
+    assert db.execute("SELECT DISTINCT architecture FROM packages").fetchall() == [("arm64",)]
+assert all(a.id != "debian-archive-keyring" for a in api["repository"]("debian-archive-keyring"))
 apps = api["repository"]()
 assert len(apps) >= 90
+assert all(a.architecture == "arm64" for a in apps)
 assert {a.category for a in apps} == set(api["FEATURED"])
-assert {"firefox-esr", "krita", "vlc", "libreoffice-writer"} <= {a.id for a in apps}
-print("Verified", len(apps), "featured Debian apps across all eight categories", flush=True)
+assert {"chromium", "firefox-esr", "krita", "vlc", "libreoffice-writer"} <= {a.id for a in apps}
+print("Verified", len(apps), "featured ARM64 Debian apps across all eight categories", flush=True)
 app = api["repository"]("galculator")[0]
 assert app.id == "galculator" and app.version and app.size > 0 and app.id not in api["PICKS"]
 assert not app.installed
@@ -269,8 +287,21 @@ os.environ["LUMINUX_CATALOG_INSTALL"] = "1"
 api["perform"](app, "install")
 assert marker.read_bytes() == b""
 """)
-        guest("0:0", install, "luminux-no-such-package-001", code=100)
-        guest("0:0", install, "galculator")
+        for rejected in ("chromium:amd64", "debian-archive-keyring", "luminux-no-such-package-001"):
+            guest("0:0", install, rejected, code=100)
+        # Simulate an empty Android cache. Verify the actual downloaded
+        # archive against the same SHA-256 acquisition plan Android reads.
+        folder = Path(stage)
+        (folder / "luminux-cache-1.ready").touch()
+        guest("0:0", "LUMINUX_APT_CACHE=1\n" + install, "galculator")
+        plan = (folder / "luminux-cache-1.plan").read_text()
+        match = re.search(r"^'https?://[^'\s]+' (galculator_[\w.%+~-]+_arm64\.deb) (\d+) SHA256:([a-fA-F0-9]{64})$",
+                          plan, re.M)
+        assert match, plan
+        name, size, digest = match.groups()
+        payload = (folder / name).read_bytes()
+        assert len(payload) == int(size) and hashlib.sha256(payload).hexdigest() == digest
+        print("Verified ARM64-only package selection and signed APT cache plan", flush=True)
         guest("0:0", store + " --refresh-index")
         check("""
 app = api["repository"]("galculator")[0]
@@ -284,12 +315,13 @@ print("Verified repository search, request, unavailable package rejection, insta
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
-    native = environment == "cutefish-native"
+    browser = environment == "cutefish-chromium"
+    native = environment == "cutefish-native" or browser
     wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
         assert profile == "debian"
         environment = environment.removesuffix("-wayland")
-    name = f"{profile}-{environment}"
+    name = "debian-cutefish-native-chromium" if browser else f"{profile}-{environment}"
     if native:
         environment = "cutefish"
         # pgrep -x matches the first 15 bytes of the kernel process name.
@@ -346,12 +378,60 @@ def check_profile(profile, environment):
         # Exercise the guest installer with hard links denied as on Android.
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
         if environment == "cutefish":
+            shutil.copyfile("app/src/main/assets/cutefish-chromium.py", Path(stage) / "cutefish-chromium.py")
             shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
             shutil.copyfile("bridge/cutefish-settings", Path(stage) / "cutefish-settings")
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
-    if environment == "cutefish":
+    if browser:
+        with tempfile.TemporaryDirectory() as stage:
+            shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
+            install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
+            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install,
+                            "luminux-install", "chromium"], check=True, timeout=420)
+            with (guest / "usr/lib/chromium/chromium").open("rb") as binary:
+                header = binary.read(20)
+            assert header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\xb7\0"
+            print("Verified Chromium ELF64 AArch64 executable", flush=True)
+            validate = r"""
+import os, runpy
+from pathlib import Path
+bin_dir = Path('/opt/luminux-cutefish/current/usr/bin')
+store = runpy.run_path(str(bin_dir / "luminux-store"))
+launcher = str(bin_dir / "luminux-chromium")
+app = store["repository"]("chromium")[0]
+assert app.id == "chromium" and app.architecture == "arm64" and app.installed
+assert store["launch_args"](app) == (launcher, [])
+browser = runpy.run_path(launcher)
+assert browser["arm64"]()
+assert browser["standard_args"](["--no-sandbox", "--user-data-dir=/home/luminux", "javascript:bad",
+                                 "https://example.org", "--incognito"]) == ["https://example.org", "--incognito"]
+# Simulate a successful secure startup, cancellation, a non-sandbox
+# failure, and the Android browser handoff. No URL or flag crosses it.
+api = browser["main"].__globals__
+assert os.geteuid() != 0
+calls = []
+api["run"] = lambda args, env: (calls.append(args) or ("", False))
+def unexpected(*args):
+    raise AssertionError("Unexpected prompt or unsafe retry")
+api["prompt"] = api["temporary"] = unexpected
+assert browser["main"]() == 0 and calls == [[]]
+api["run"] = lambda args, env: ("test", True)
+api["prompt"] = lambda reason, retry: 0
+assert browser["main"]() == 1
+api["run"] = lambda args, env: ("test", False)
+api["prompt"] = lambda reason, retry: 2
+assert browser["main"]() == 1
+assert not Path("/tmp/luminux-browser.request").exists()
+api["prompt"] = lambda reason, retry: 1
+assert browser["main"]() == 0
+assert Path("/tmp/luminux-browser.request").read_bytes() == b""
+print("Verified Store launcher routing, sandbox-first arguments, cancellation and Android browser request")
+"""
+            subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell,
+                            "-ec", "python3 - <<'PY'\n" + validate + "\nPY"], check=True, timeout=60)
+    elif environment == "cutefish":
         # Run the same offline backend as the GUI, under the desktop user.
         with tempfile.TemporaryDirectory() as stage:
             checks = """
@@ -392,8 +472,15 @@ def check_profile(profile, environment):
     assert not alias.samefile(tool) and alias.read_bytes() == tool.read_bytes()
     assert os.access(alias, os.X_OK)
     original = (guest / "etc/passwd").read_bytes()
-    with tempfile.TemporaryDirectory() as stage:
-        session = Path(stage)
+    # Exercise PRoot's AF_UNIX path translation with an Android-length
+    # private directory, particularly Chromium's profile singleton socket.
+    with tempfile.TemporaryDirectory() as scratch:
+        session = Path(scratch)
+        if browser:
+            size = len(f"/data/user/0/app.luminux.android/files/display-{uuid.uuid4()}")
+            session = session / ("d" * (size - len(scratch) - 1))
+            session.mkdir(mode=0o700)
+        stage = str(session)
         (session / "shm").mkdir()
         stage_bridge(session)
         # Cover an absent device, a failed driver copy and a manifest that
@@ -407,7 +494,7 @@ def check_profile(profile, environment):
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
-        if native:
+        if native and not browser:
             data = home / ".local/share"
             assert (data / "luminux-store/featherpad/app").is_file()
             assert (data / "applications/luminux-store-featherpad.desktop").is_file()
@@ -455,6 +542,7 @@ def check_profile(profile, environment):
             assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
         assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
         assert not (home / "saved-chroot").exists()
+    if native and not browser:
         assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
         assert not (home / ".local/share/luminux-store/featherpad").exists()
         check_repository(proot, shell)

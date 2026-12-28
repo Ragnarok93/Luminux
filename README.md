@@ -43,11 +43,12 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.96 or earlier?** Save your work, end the session and
-install the new APK over Luminux. Repeat **Install Cutefish preview** once
-on your existing Debian system to update Settings and build the searchable
-App Store catalog. Updating the APK alone leaves the old guest bundle in
-place. You can keep your Debian installation and home directory.
+**Upgrading from 0.7.97 or earlier?** Save your work, end the session and
+install the new APK over Luminux. On your existing Debian system, repeat
+**Install Cutefish preview** once to rebuild the ARM64 catalog and add the
+Chromium launcher. **Refresh packages** alone cannot update the launcher.
+You can keep your Debian installation, home directory and installed ARM64
+Chromium package.
 
 1. For an isolated test, choose **Catalog → Desktop previews → CutefishOS**.
    Select PRoot or chroot and install the Debian base. An existing Debian 13
@@ -96,6 +97,10 @@ Alarm audio still needs a device check. Save your work before confirming
 
 #### App Store
 
+The Store lists Debian packages built for ARM64. APT can also install
+architecture-independent dependencies such as fonts and shared data.
+Luminux does not include FEX or offer x86-only packages here.
+
 - **Discover** shows popular Debian apps such as Firefox ESR, LibreOffice
   Writer, Krita and VLC when available. Browse by category or type at least
   two characters into **Apps or packages** to search the wider catalog by
@@ -114,9 +119,14 @@ Alarm audio still needs a device check. Save your work before confirming
 from the Luminux catalog, select **Install** and check the package name in
 the Android prompt. Choose **Cancel** to keep working. Once you have saved
 your work, choose **End session and install**. Luminux waits for the desktop
-to exit, refreshes the package lists online and installs the current package
-and its dependencies under PRoot, including on chroot systems. Package
-scripts can change files in that Linux installation. Keep Luminux open.
+to exit, refreshes the package lists online, installs the package and its
+dependencies, then verifies the ARM64 version. Keep Luminux open until it
+finishes.
+
+**Why PRoot maintenance?** PRoot lets package scripts update files in this
+same Debian installation without giving them Android root. When you start
+the desktop again, your apps use the runtime you select, including native
+chroot.
 
 After a successful install, tap **Done** and **Start Cutefish preview** again.
 Search for the package and choose **Open** if it has a desktop launcher.
@@ -133,6 +143,24 @@ Offline apps stay in `~/.local/share/luminux-store` with launchers in
 by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
+
+#### Chromium
+
+Choose **Open** in the Store or start Chromium from the dock or Launchpad.
+The launcher checks the ARM64 executable and tries to start Chromium on
+Wayland with software rendering and its browser sandbox enabled. The
+desktop can still use GPU acceleration.
+
+If Chromium cannot start, choose **Android browser** and confirm **Open
+browser** in Luminux. Your phone opens its own browser while the desktop
+keeps running. Luminux sends no web address or browser profile.
+
+**Security warning.** If the Linux sandbox fails, **Open once without
+sandbox** starts a temporary profile on a local warning page. A malicious
+page could access Linux files and Luminux data even with a fresh profile.
+Avoid signing in, entering private information or visiting untrusted sites.
+Use the Android browser for everyday browsing. The next launch tries the
+sandbox again.
 
 #### Native shell graphics
 
