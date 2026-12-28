@@ -27,6 +27,8 @@ os.ftruncate(fd,capacity)
 fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
 pixels=mmap.mmap(fd,capacity,access=mmap.ACCESS_READ)
 s.sendmsg([b"W"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))])
+# Like Android, negotiate while the final EGL candidate may still be starting.
+if native: s.sendall(b"\x0c")
 rows=(h+31)//32
 full=(1<<((w+31)//32))-1
 slots=[None]*3
@@ -188,7 +190,6 @@ def native_preview():
 
     # Use Android's continuous stream from the first frame. Drain both
     # initial slots, then move without releasing either one.
-    s.sendall(b"\x0c")
     frame()
     point(242,100)
     frame()
@@ -296,27 +297,30 @@ def native_preview():
     point(215,150)
     point(215,150,1)
     point(215,150)
+    def alive():
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
+                              stdout=subprocess.DEVNULL).returncode==0
+    # A process and a changing launch animation can precede the app's
+    # first surface. Keep returning credits until the keypad itself paints.
     deadline=time.monotonic()+40
-    while True:
+    visible_since=None
+    while time.monotonic()<deadline:
         point(105+(frames%4),120)
         calculator=frame()
-        diff=ImageChops.difference(right,calculator).convert("L")
-        changed=sum(diff.crop((0,45,w,h-80)).histogram()[20:])
-        def alive():
-            return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
-                                  stdout=subprocess.DEVNULL).returncode==0
-        if alive() and changed>5000:
-            time.sleep(3)
-            point(106,121)
-            calculator=frame()
-            calculator.save(tmp/"wayland-calculator.png")
-            assert alive() and sum(ImageChops.difference(right,calculator).convert("L")
-                                   .crop((0,45,w,h-80)).histogram()[20:])>5000
-            break
-        if time.monotonic()>=deadline:
-            calculator.save(tmp/"wayland-calculator.png")
-            raise AssertionError("Calculator did not paint after opening from Launchpad")
-        time.sleep(.5)
+        pad=calculator.crop((510,245,770,574))
+        bright=sum(pad.convert("L").histogram()[180:])
+        edges=sharp_edges(pad)
+        if alive() and bright>45000 and edges>150:
+            if visible_since is None: visible_since=time.monotonic()
+            if time.monotonic()-visible_since>=3:
+                print("Verified stable Calculator keypad",runtime,bright,edges,flush=True)
+                calculator.save(tmp/"wayland-calculator.png")
+                break
+        else:
+            visible_since=None
+    else:
+        calculator.save(tmp/"wayland-calculator.png")
+        raise AssertionError(("Missing stable Calculator keypad",bright,edges,alive()))
     # A series of small cursor movements must not require full readbacks.
     for i in range(12):
         point(107+3*i,122)

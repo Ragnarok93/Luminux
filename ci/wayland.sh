@@ -151,8 +151,52 @@ static void check_screencopy(void) {
     puts("Verified sealed screencopy comparison, sparse updates, heartbeat and full refresh");
 }
 #endif
+// Bad or interrupted direct submissions must start a fresh parent history
+// without releasing the preceding image underneath an Android consumer.
+static void check_cutefish(void) {
+    int fd=memfd_create("test-direct",MFD_ALLOW_SEALING);
+    CHECK(fd>=0 && ftruncate(fd,2*SLOT_BYTES)==0);
+    memory=fd;
+    CHECK(connect_cutefish()==-1);
+    CHECK(fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK)==0);
+    CHECK(connect_cutefish()==-1);
+    CHECK(ftruncate(fd,SLOT_BYTES)==0 && fcntl(fd,F_ADD_SEALS,F_SEAL_GROW)==0);
+    CHECK(connect_cutefish()==-1);
+    close(fd);
+    width=1920;
+    height=1080;
+    for (int test=0;test<5;test++) {
+        int pair[2];
+        CHECK(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK,0,pair)==0);
+        shell_fd=pair[0];
+        path=CUTEFISH_DIRECT;
+        held=1;
+        slot=pending=1;
+        initial=queued=0;
+        uint32_t msg[]={1,1856,1024,64,56,39};
+        if (test==0) msg[0]=0;          // wrong slot
+        if (test==1) msg[3]++;          // outside frame
+        if (test==2) msg[4]=0;          // empty damage
+        if (test==4) {
+            held=3;
+            pending=0;
+            cutefish_event(POLLHUP);
+        } else {
+            size_t len=sizeof(msg)-(test==3);
+            CHECK(send(pair[1],msg,len,0)==(ssize_t)len);
+            cutefish_event(POLLIN);
+        }
+        CHECK(shell_fd<0 && path==WLR_RECOVERY && initial && queued==pending);
+        CHECK(slot==1 && held==(test==4 ? 3 : 1) && !release_slot);
+        close(pair[1]);
+    }
+    slot=held=bad_damage=0;
+    path=WLR_SHM;
+    puts("Verified direct buffer seals, malformed frame rejection and retained credits");
+}
 int main(void) {
     check_waits();
+    check_cutefish();
 #ifdef LUMINUX_COMPARE_WLR_SHM
     check_screencopy();
 #endif
