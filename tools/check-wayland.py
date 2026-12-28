@@ -202,24 +202,21 @@ def native_preview():
     movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
     assert movement,"No pointer movement in the native shell capture"
 
-    (tmp/"cfcalc").write_text(
-        "set -eu\ncutefish-calculator &\npid=$!\nsleep 3\n"
-        "kill -0 \"$pid\"\ntouch /tmp/cfcalc.started\nwait \"$pid\"\n")
-    type_command("sh /tmp/cfcalc")
-    deadline=time.monotonic()+40
-    while True:
-        point(105,120)
-        calculator=frame()
-        diff=ImageChops.difference(right,calculator).convert("L")
-        changed=sum(diff.crop((0,45,w,h-80)).histogram()[20:])
-        launched=(tmp/"cfcalc.started").is_file() and changed>5000
-        if launched or time.monotonic()>=deadline:
-            calculator.save(tmp/"wayland-calculator.png")
-            print("Native Calculator window pixel changes",changed,flush=True)
-            assert launched,"Calculator did not stay alive and paint in Cutefish"
-            break
-        time.sleep(.7)
-    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+    # Verify that a live output change reaches the inner timer and wl_output.
+    status=(tmp/"cutefish.status").read_text().splitlines()
+    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "disabled"),status
+    assert "llvmpipe" in status[2].lower() and status[3]=="120",status
+    for rate in (90,60,120):
+        request=tmp/f"test-refresh-{rate}-{rate}"
+        request.with_suffix(".request").touch()
+        for attempt in range(100):
+            values=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+            if request.with_suffix(".done").exists() and values[0]==rate: break
+            time.sleep(.15)
+        assert values[0]==rate and request.with_suffix(".done").exists(),(rate,values)
+        print("Applied nested refresh",runtime,values,flush=True)
+    # Exercise the visible launcher instead of starting a background job
+    # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
     # four app labels. The fixed layout here is the 1280 x 720 CI fixture.
     point(488,h-48)
@@ -231,12 +228,48 @@ def native_preview():
         grid=frame()
         grid.save(tmp/"wayland-launchpad.png")
         labels=[sharp_edges(grid.crop((x-60,195,x+60,220))) for x in (215,385,555,725)]
-        if min(labels)>20:
+        if min(labels)>50 and grid.getpixel((380,154))[2]>200:
             print("Verified four Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
     else:
         raise AssertionError(("Missing Cutefish Launchpad entries",labels))
+
+    import subprocess
+    point(215,150)
+    point(215,150,1)
+    point(215,150)
+    deadline=time.monotonic()+40
+    while True:
+        point(105,120)
+        calculator=frame()
+        diff=ImageChops.difference(right,calculator).convert("L")
+        changed=sum(diff.crop((0,45,w,h-80)).histogram()[20:])
+        def alive():
+            return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
+                                  stdout=subprocess.DEVNULL).returncode==0
+        if alive() and changed>5000:
+            time.sleep(3)
+            point(106,121)
+            calculator=frame()
+            calculator.save(tmp/"wayland-calculator.png")
+            assert alive() and sum(ImageChops.difference(right,calculator).convert("L")
+                                   .crop((0,45,w,h-80)).histogram()[20:])>5000
+            break
+        if time.monotonic()>=deadline:
+            calculator.save(tmp/"wayland-calculator.png")
+            raise AssertionError("Calculator did not paint after opening from Launchpad")
+        time.sleep(.5)
+    # A series of small cursor movements must not require full readbacks.
+    for i in range(12):
+        point(107+3*i,122)
+        frame()
+    rate,sent,dirty,read,maximum=map(int,(tmp/"cutefish.stats").read_text().splitlines())
+    print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
+          "Wayland capture",frames,partial,copied,flush=True)
+    assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
+    assert partial>0 and copied<frames*w*h
+    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
 
 if native:
     native_preview()

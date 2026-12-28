@@ -247,7 +247,7 @@ def check_profile(profile, environment):
     if wayland:
         desktop = "wayland=on\n" + desktop
     if native:
-        desktop = "native_cutefish=on\n" + desktop
+        desktop = "native_cutefish=on\nrefresh=120\n" + desktop
 
     def stage_bridge(directory):
         if wayland:

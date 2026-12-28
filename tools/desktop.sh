@@ -583,6 +583,13 @@ output_request() {
         geometry=$next_geometry
         refresh=$next_refresh
         output_scale=$next_scale
+        if [ "${native_cutefish:-off}" = on ]; then
+          # The parent accepted this mode. Publish it without exposing a
+          # partial value to the compositor, including during reconnect.
+          rate_file=$(mktemp /tmp/cf-rate.XXXXXXXX) &&
+            printf '%s\n' "$refresh" > "$rate_file" &&
+            mv -Tf "$rate_file" /tmp/cutefish.rate || return 1
+        fi
         result=done
       fi
     elif [ "${option%-*}" = /tmp/test-scale ]; then
@@ -727,21 +734,81 @@ if [ "${native_cutefish:-off}" = on ]; then
   # Only the outer labwc talks to the Android bridge. The inner compositor
   # has one private parent, no hardware seat and no mode-setting privileges.
   parent=$WAYLAND_DISPLAY
-  unset DISPLAY XAUTHORITY GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
-  export WAYLAND_DISPLAY=cutefish-0 LIBGL_ALWAYS_SOFTWARE=1
-  LUMINUX_GEOMETRY="$geometry" LUMINUX_PARENT_DISPLAY="$parent" /tmp/cutefish-compositor \
-    --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY" &
-  nested=$!
-  for tick in $(seq 1 120); do
-    if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ -f /tmp/cutefish.frame ]; then break; fi
-    kill -0 "$nested" 2>/dev/null || break
-    sleep .25
-  done
-  if ! [ -f /tmp/cutefish.frame ] || ! [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || ! timeout -k 1 30 wayland-info >/dev/null; then
+  unset DISPLAY XAUTHORITY
+  export WAYLAND_DISPLAY=cutefish-0
+  cf_mode=software
+  cf_reason=disabled
+  if [ "$gpu" = auto ]; then
+    cf_reason=unverified
+    if [ "${zink:-on}" = off ]; then
+      cf_reason=zink-off
+    elif { [ "$vk_status" = xclipse ] || [ "$vk_status" = adreno ]; } &&
+         [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ] && hardware_vk; then
+      cf_mode=zink
+      cf_reason=verified
+    fi
+  fi
+  start_nested() {
+    (
+      export LUMINUX_REFRESH="$refresh" LUMINUX_GEOMETRY="$geometry" LUMINUX_PARENT_DISPLAY="$parent"
+      if [ "$cf_mode" = zink ]; then
+        enable_zink
+        # Require GL_RENDERER in the actual EGL context to identify hardware
+        # Zink before accepting a frame. The outer GLX probe is independent.
+        export LUMINUX_REQUIRE_ZINK=1
+      else
+        unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2 LUMINUX_REQUIRE_ZINK
+        export LIBGL_ALWAYS_SOFTWARE=1
+      fi
+      exec /tmp/cutefish-compositor --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY"
+    ) &
+    nested=$!
+    for tick in $(seq 1 120); do
+      kill -0 "$nested" 2>/dev/null || return 1
+      if [ -s /tmp/cutefish.frame ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+        timeout -k 1 6 wayland-info >/dev/null || return 1
+        kill -0 "$nested" 2>/dev/null && return 0
+      fi
+      sleep .25
+    done
+    return 1
+  }
+  stop_attempt() {
+    if kill -0 "$nested" 2>/dev/null; then
+      kill "$nested" 2>/dev/null || true
+      for tick in $(seq 1 20); do
+        kill -0 "$nested" 2>/dev/null || break
+        sleep .1
+      done
+      kill -KILL "$nested" 2>/dev/null || true
+    fi
+    wait "$nested" 2>/dev/null || true
+    # Only pre-client retries in this session's private runtime directory.
+    rm -f "$XDG_RUNTIME_DIR/cutefish-0" "$XDG_RUNTIME_DIR/cutefish-0.lock" \
+          /tmp/cutefish.frame /tmp/cutefish.frame.new /tmp/cutefish.stats /tmp/cutefish.stats.new
+  }
+  if [ "$cf_mode" = zink ] && ! start_nested; then
+    echo "Cutefish did not verify Zink and a working first frame. Retrying with software EGL."
+    stop_attempt
+    cf_mode=software
+    cf_reason=failed
+  fi
+  if [ "$cf_mode" = software ] && ! start_nested; then
+    stop_attempt
     echo "Native Cutefish could not start. Turn off Native Cutefish shell and dock and retry." >&2
     exit 1
   fi
-  echo "Native Cutefish on $WAYLAND_DISPLAY · software EGL · $geometry"
+  {
+    printf '%s\n%s\n' "$cf_mode" "$cf_reason"
+    head -n 1 /tmp/cutefish.frame
+    printf '%s\n' "$refresh"
+  } > /tmp/cutefish.status.tmp
+  mv -Tf /tmp/cutefish.status.tmp /tmp/cutefish.status
+  echo "Native Cutefish on $WAYLAND_DISPLAY · $cf_mode · $geometry · $refresh Hz target"
+  # No DMA-BUF protocol is exposed on the nested socket. Keep native
+  # applications on the tested shared memory path independently of the shell.
+  unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
+  export LIBGL_ALWAYS_SOFTWARE=1
   cutefish-terminal &
   : > /tmp/native-cutefish.ready
   while kill -0 "$server" 2>/dev/null && kill -0 "$nested" 2>/dev/null; do sleep .5; done
