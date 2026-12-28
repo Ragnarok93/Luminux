@@ -202,31 +202,11 @@ def native_preview():
     movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
     assert movement,"No pointer movement in the native shell capture"
 
-    (tmp/"cfcalc").write_text(
-        "set -eu\ntouch /tmp/cfcalc.entered\ncutefish-calculator > /tmp/cfcalc.log 2>&1 &\npid=$!\nsleep 3\n"
-        "kill -0 \"$pid\"\ntouch /tmp/cfcalc.started\nwait \"$pid\"\n")
-    type_command("sh /tmp/cfcalc")
-    deadline=time.monotonic()+40
-    while True:
-        point(105,120)
-        calculator=frame()
-        diff=ImageChops.difference(right,calculator).convert("L")
-        changed=sum(diff.crop((0,45,w,h-80)).histogram()[20:])
-        launched=(tmp/"cfcalc.started").is_file() and changed>5000
-        if launched or time.monotonic()>=deadline:
-            calculator.save(tmp/"wayland-calculator.png")
-            print("Native Calculator window pixel changes",changed,flush=True)
-            print("Calculator command accepted:",(tmp/"cfcalc.entered").exists(),"alive after 3 seconds:",(tmp/"cfcalc.started").exists(),flush=True)
-            if (tmp/"cfcalc.log").exists(): print((tmp/"cfcalc.log").read_text()[-500:],flush=True)
-            assert launched,"Calculator did not stay alive and paint in Cutefish"
-            break
-        time.sleep(.7)
-    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
     # Open the Apps tile and drain any queued frames before checking the
     # four app labels. The fixed layout here is the 1280 x 720 CI fixture.
-    point(488,h-48)
-    point(488,h-48,1)
-    point(488,h-48)
+    point(523,h-48)
+    point(523,h-48,1)
+    point(523,h-48)
     time.sleep(1)
     for attempt in range(20):
         point(100+attempt,300)
@@ -239,6 +219,27 @@ def native_preview():
         time.sleep(.35)
     else:
         raise AssertionError(("Missing Cutefish Launchpad entries",labels))
+
+    import subprocess
+    def app(name, x, original):
+        point(x,150)
+        point(x,150,1)
+        point(x,150)
+        for i in range(30):
+            point(100+i,300)
+            after=frame()
+            painted=sum(ImageChops.difference(original,after).convert("L").crop((0,45,w,h-80)).histogram()[20:])
+            after.save(tmp/("wayland-"+name+".png"))
+            proc = subprocess.run(["pgrep","-u",str(os.getuid()),"-f","(^|/)cutefish-"+name+"( |$)"],stdout=subprocess.DEVNULL)
+            if proc.returncode==0 and painted>20000:
+                time.sleep(2)
+                point(103,301)
+                frame().save(tmp/("wayland-"+name+".png"))
+                print("Verified direct Launchpad click in",runtime,name,painted,flush=True)
+                return
+            time.sleep(.5)
+        raise AssertionError(("Cannot open from Launchpad",runtime,name,painted))
+    app("calculator",215,right)
 
 if native:
     native_preview()
