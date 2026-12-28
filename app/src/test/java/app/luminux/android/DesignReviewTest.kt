@@ -374,7 +374,8 @@ class DesignReviewTest {
         ui.runOnIdle { check(savedDriver(ui.activity,alpine)==SYSTEM) }
         ui.onNodeWithText("Install packages").performScrollTo().assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.OnClick)
-        ui.onNodeWithText("Your normal terminal stays in chroot.",substring=true).assertExists()
+        ui.onNodeWithText("PRoot for maintenance on this installation",substring=true).assertExists()
+        ui.onNodeWithText("Your terminal stays in chroot.",substring=true).assertExists()
         ui.onNodeWithText("Continue").assertIsNotEnabled()
         ui.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.SetText) {
             it(AnnotatedString("nano git"))

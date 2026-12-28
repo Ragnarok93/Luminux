@@ -394,6 +394,43 @@ def check_profile(profile, environment):
                 header = binary.read(20)
             assert header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\xb7\0"
             print("Verified Chromium ELF64 AArch64 executable", flush=True)
+            validate = r"""
+import os, runpy
+from pathlib import Path
+bin_dir = Path('/opt/luminux-cutefish/current/usr/bin')
+store = runpy.run_path(str(bin_dir / "luminux-store"))
+launcher = str(bin_dir / "luminux-chromium")
+app = store["repository"]("chromium")[0]
+assert app.id == "chromium" and app.architecture == "arm64" and app.installed
+assert store["launch_args"](app) == (launcher, [])
+browser = runpy.run_path(launcher)
+assert browser["arm64"]()
+assert browser["standard_args"](["--no-sandbox", "--user-data-dir=/home/luminux", "javascript:bad",
+                                 "https://example.org", "--incognito"]) == ["https://example.org", "--incognito"]
+# Simulate a successful secure startup, cancellation, a non-sandbox
+# failure, and the Android browser handoff. No URL or flag crosses it.
+api = browser["main"].__globals__
+assert os.geteuid() != 0
+calls = []
+api["run"] = lambda args, env: (calls.append(args) or ("", False))
+def unexpected(*args):
+    raise AssertionError("Unexpected prompt or unsafe retry")
+api["prompt"] = api["temporary"] = unexpected
+assert browser["main"]() == 0 and calls == [[]]
+api["run"] = lambda args, env: ("test", True)
+api["prompt"] = lambda reason, retry: 0
+assert browser["main"]() == 1
+api["run"] = lambda args, env: ("test", False)
+api["prompt"] = lambda reason, retry: 2
+assert browser["main"]() == 1
+assert not Path("/tmp/luminux-browser.request").exists()
+api["prompt"] = lambda reason, retry: 1
+assert browser["main"]() == 0
+assert Path("/tmp/luminux-browser.request").read_bytes() == b""
+print("Verified Store launcher routing, sandbox-first arguments, cancellation and Android browser request")
+"""
+            subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell,
+                            "-ec", "python3 - <<'PY'\n" + validate + "\nPY"], check=True, timeout=60)
     elif environment == "cutefish":
         # Run the same offline backend as the GUI, under the desktop user.
         with tempfile.TemporaryDirectory() as stage:

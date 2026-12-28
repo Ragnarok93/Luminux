@@ -155,3 +155,4 @@ jobs:
           for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do
             unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
           done
+# Check ARM64 Chromium window, consent, cleanup and package messaging

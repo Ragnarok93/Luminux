@@ -15,7 +15,7 @@ BROWSER = Path("/usr/lib/chromium/chromium")
 WAYLAND = ["--ozone-platform=wayland", "--disable-gpu", "--disable-dev-shm-usage",
            "--no-first-run", "--no-default-browser-check"]
 SANDBOX = (b"no usable sandbox", b"suid sandbox", b"setuid sandbox",
-           b"failed to move to new namespace", b"namespace sandbox", b"zygote_host_impl_linux")
+           b"failed to move to new namespace", b"namespace sandbox", b"credentials::movetonewusernamespace")
 
 
 def arm64():
@@ -150,15 +150,16 @@ h1{font-size:28px;margin:.4em 0}b{color:#9b351a}small{color:#135cc3;font-weight:
 
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    if os.geteuid() == 0 or not arm64():
-        prompt("A non-root desktop and the Debian ARM64 Chromium package are required.", False)
-        return 1
     env = os.environ.copy()
     for key in ("LD_LIBRARY_PATH", "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "VK_DRIVER_FILES",
                 "VK_ICD_FILENAMES", "LUMINUX_REQUIRE_ZINK", "NODEVICE_SELECT", "LIBGL_KOPPER_DRI2"):
         env.pop(key, None)
-    reason, can_retry = run(standard_args(sys.argv[1:]), env)
+    if os.geteuid() == 0 or not arm64():
+        reason, can_retry = "A non-root desktop and the Debian ARM64 Chromium package are required.", False
+    else:
+        reason, can_retry = run(standard_args(sys.argv[1:]), env)
     while reason:
+        print("Luminux Chromium:", reason, file=sys.stderr, flush=True)
         choice = prompt(reason, can_retry)
         if choice == 1:
             try:
@@ -168,7 +169,10 @@ def main():
                 return 1
         if choice != 2 or not can_retry:
             return 1
-        reason, _ = temporary(env)
+        try:
+            reason, _ = temporary(env)
+        except OSError:
+            reason = "Chromium couldn’t create or clean up its temporary profile. End this session and check storage."
         can_retry = False
     return 0
 
