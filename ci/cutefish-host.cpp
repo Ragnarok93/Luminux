@@ -272,21 +272,12 @@ void pollHost() {
         host.refresh=host.reconfigure=true;
     }
 }
-bool needsFrame() { return host.refresh; }
+bool needsFrame() {
+    return host.refresh && (!host.direct.active() || host.direct.resumeParent() || host.direct.slot()>=0);
+}
 
-static void report(int rate);
-bool beginDraw(int rate) {
-    // Preserve scene damage until a slot is available. A slow receiver
-    // must not force GL work for frames that cannot be submitted.
-    if (host.direct.active() && !host.direct.resumeParent()) {
-        if (host.direct.slot()<0) {
-            ++host.deferred;
-            report(rate);
-            return false;
-        }
-        host.drawStart=Clock::now();
-    }
-    return true;
+void beginDraw() {
+    if (host.direct.active()) host.drawStart=Clock::now();
 }
 
 bool checkRenderer() {
@@ -376,6 +367,13 @@ void present(int width,int height,int x,int y,int w,int h,int rate) {
         return;
     }
     if (host.direct.active() && !host.direct.resumeParent()) {
+        // Keep painting the retained target while Android owns both slots.
+        // Delay only readback and transfer, retaining all intervening damage.
+        if (host.direct.slot()<0) {
+            if (!changed.empty()) ++host.deferred;
+            report(rate);
+            return;
+        }
         // Repair the slot since its previous use, but send only the
         // change since the immediately preceding Android submission.
         auto &image=host.slots[host.direct.slot()];
