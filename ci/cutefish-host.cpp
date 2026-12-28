@@ -20,11 +20,26 @@
 #include <cstring>
 #include <set>
 #include <vector>
+#include <string>
+#include <cctype>
+#include <arm_neon.h>
 
 namespace luminux {
 namespace {
 using Clock = std::chrono::steady_clock;
+struct Box {
+    int x=0, y=0, w=0, h=0;
+    bool empty() const { return w<=0 || h<=0; }
+    void add(Box b) {
+        if (b.empty()) return;
+        if (empty()) { *this=b; return; }
+        const int right=std::max(x+w,b.x+b.w), bottom=std::max(y+h,b.y+b.h);
+        x=std::min(x,b.x); y=std::min(y,b.y);
+        w=right-x; h=bottom-y;
+    }
+};
 struct Image {
+    Box repair;
     wl_buffer *buffer{};
     unsigned char *data{};
     bool held{};
@@ -46,6 +61,12 @@ struct Host {
     xdg_toplevel *toplevel{};
     int width{}, height{}, availableWidth{}, availableHeight{}, pendingWidth{}, pendingHeight{};
     Image images[2];
+    Box pending;
+    bool reconfigure=true;
+    std::string renderer;
+    unsigned long long frames=0, partial=0, pixelsRead=0;
+    Clock::time_point reportTime{};
+    int lastRate=0;
     std::vector<unsigned char> pixels;
     std::set<uint32_t> keys, buttons;
     bool configured{}, refresh{true}, synthShift{};
@@ -148,7 +169,7 @@ const wl_registry_listener globals{
             return wl_registry_bind(registry,name,&type,v);
         };
         if (!std::strcmp(interface,"wl_compositor") && version>=3)
-            host.compositor=static_cast<wl_compositor *>(bind(wl_compositor_interface,3));
+            host.compositor=static_cast<wl_compositor *>(bind(wl_compositor_interface,std::min(version,4u)));
         else if (!std::strcmp(interface,"wl_shm"))
             host.shm=static_cast<wl_shm *>(bind(wl_shm_interface,1));
         else if (!std::strcmp(interface,"wp_viewporter"))
@@ -171,6 +192,7 @@ const xdg_surface_listener windowEvents{
             host.availableHeight=host.pendingHeight;
         }
         wp_viewport_set_destination(host.viewport,host.availableWidth,host.availableHeight);
+        host.reconfigure=true;
         host.configured=true;
         host.refresh=true;
     }
@@ -212,6 +234,7 @@ bool connectHost(cutefish::input::InputManager *input,int width,int height) {
     const int bytes=width*height*4;
     host.pixels.resize(bytes);
     for (auto &image:host.images) {
+        image.repair={0,0,width,height};
         int fd=memfd_create("luminux-cutefish",MFD_CLOEXEC);
         if (fd<0) return false;
         if (ftruncate(fd,bytes)!=0) { close(fd); return false; }
@@ -241,42 +264,112 @@ void pollHost() {
     } else wl_display_cancel_read(host.display);
 }
 bool needsFrame() { return host.refresh; }
-void present(int width,int height) {
+
+bool checkRenderer() {
+    auto *value=reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+    if (!value || !*value) return false;
+    host.renderer=value;
+    std::string name=host.renderer;
+    for (char &ch:name) ch=std::tolower(static_cast<unsigned char>(ch));
+    const char *requested=std::getenv("LUMINUX_REQUIRE_ZINK");
+    if (requested && !std::strcmp(requested,"1")) {
+        if (name.find("zink")==std::string::npos) return false;
+        for (const char *sw:{"llvmpipe","lavapipe","softpipe","swiftshader","swrast","software"})
+            if (name.find(sw)!=std::string::npos) return false;
+    }
+    if (host.renderer.size()>150) host.renderer.resize(150);
+    for (char &ch:host.renderer) if (ch<' ' || ch>'~') ch=' ';
+    return true;
+}
+
+// Only app-owned session paths, never follow a link or overwrite its target.
+static bool publish(const char *name, const char *value) {
+    const std::string tmp=std::string(name)+".new";
+    int fd=open(tmp.c_str(),O_CREAT|O_EXCL|O_CLOEXEC|O_WRONLY,0600);
+    if (fd<0) return false;
+    const ssize_t bytes=static_cast<ssize_t>(std::strlen(value));
+    const bool ok=write(fd,value,bytes)==bytes;
+    if (close(fd)==0 && ok && rename(tmp.c_str(),name)==0) return true;
+    unlink(tmp.c_str());
+    return false;
+}
+
+static void report(int rate) {
+    const auto now=Clock::now();
+    if (rate==host.lastRate && now-host.reportTime<std::chrono::seconds(1)) return;
+    host.reportTime=now;
+    host.lastRate=rate;
+    char sample[160];
+    std::snprintf(sample,sizeof(sample),"%d\n%llu\n%llu\n%llu\n%llu\n",rate,host.frames,
+                  host.partial,host.pixelsRead,host.frames*host.width*host.height);
+    publish("/tmp/cutefish.stats",sample);
+}
+
+static void readPixels(Image &image, Box rect) {
+    for (int i=0;i<16;++i) {
+        if (glGetError()==GL_NO_ERROR) break;
+        if (i==15) fail("scene GL error");
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT,4);
+    glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,
+                 GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
+    if (glGetError()!=GL_NO_ERROR) fail("pixel readback");
+    // Convert only the stale area of this free buffer. Reverse GL row
+    // order and swizzle RGBA to little-endian XRGB in one pass.
+    for (int row=0;row<rect.h;++row) {
+        auto *dst=image.data+4*(host.width*(rect.y+row)+rect.x);
+        const auto *src=host.pixels.data()+4*rect.w*(rect.h-1-row);
+        int i=0;
+        for (;i+16<=rect.w;i+=16) {
+            auto rgba=vld4q_u8(src+4*i);
+            std::swap(rgba.val[0],rgba.val[2]);
+            rgba.val[3]=vdupq_n_u8(255);
+            vst4q_u8(dst+4*i,rgba);
+        }
+        for (;i<rect.w;++i) {
+            dst[4*i]=src[4*i+2]; dst[4*i+1]=src[4*i+1];
+            dst[4*i+2]=src[4*i]; dst[4*i+3]=255;
+        }
+    }
+}
+
+void present(int width,int height,int x,int y,int w,int h,int rate) {
     if (width!=host.width || height!=host.height) fail("geometry");
-    host.refresh=true;
-    if (!host.configured) return;
+    const Box full{0,0,width,height};
+    Box changed{x,y,w,h};
+    if (host.reconfigure || x<0 || y<0 || w<0 || h<0 || w>width || h>height ||
+        x>width-w || y>height-h) changed=full;
+    host.reconfigure=false;
+    // pending is the delta since the last submission. A particular buffer
+    // may be older, including when both are owned by the parent compositor.
+    host.pending.add(changed);
+    for (auto &image:host.images) image.repair.add(changed);
+    host.refresh=!host.pending.empty();
+    if (!host.configured || !host.refresh) {
+        if (host.frames) report(rate);
+        return;
+    }
     for (auto &image:host.images) {
         if (image.held) continue;
-        // Attribute readback errors to this operation, not an earlier draw.
-        for (GLenum error=glGetError();error!=GL_NO_ERROR;error=glGetError()) {
-            static bool logged=false;
-            if (!logged) std::fprintf(stderr,"Luminux Cutefish scene GL error %#x\n",error);
-            logged=true;
-        }
-        glPixelStorei(GL_PACK_ALIGNMENT,4);
-        glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
-        if (glGetError()!=GL_NO_ERROR) fail("pixel readback");
-        // GL's origin is bottom left. XRGB is stored as B,G,R,X on ARM64.
-        for (int y=0;y<height;++y) {
-            auto *dst=image.data+4*width*y;
-            const auto *src=host.pixels.data()+4*width*(height-1-y);
-            for (int i=0;i<4*width;i+=4) {
-                dst[i]=src[i+2]; dst[i+1]=src[i+1]; dst[i+2]=src[i]; dst[i+3]=255;
-            }
-        }
+        const Box repair=image.repair, delta=host.pending;
+        readPixels(image,repair);
         image.held=true;
         wl_surface_attach(host.surface,image.buffer,0,0);
-        wl_surface_damage(host.surface,0,0,INT32_MAX,INT32_MAX);
+        if (wl_surface_get_version(host.surface)>=4)
+            wl_surface_damage_buffer(host.surface,delta.x,delta.y,delta.w,delta.h);
+        else
+            wl_surface_damage(host.surface,0,0,INT32_MAX,INT32_MAX);
         wl_surface_commit(host.surface);
         if (wl_display_flush(host.display)<0 && errno!=EAGAIN) fail("submit");
-        static bool submitted=false;
-        if (!submitted) {
-            const int fd=open("/tmp/cutefish.frame",O_CREAT|O_EXCL|O_CLOEXEC|O_WRONLY,0600);
-            if (fd<0) fail("first frame marker");
-            close(fd);
-            submitted=true;
-        }
+        image.repair={};
+        host.pending={};
         host.refresh=false;
+        ++host.frames;
+        host.pixelsRead+=repair.w*repair.h;
+        if (repair.w*repair.h<width*height) ++host.partial;
+        if (host.frames==1 && !publish("/tmp/cutefish.frame",(host.renderer+"\n").c_str()))
+            fail("first frame marker");
+        report(rate);
         return;
     }
 }

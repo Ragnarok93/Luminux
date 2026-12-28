@@ -61,6 +61,9 @@ typedef struct zwlr_screencopy_frame_v1 Frame;
 // A bit covers 32 columns. The negotiated bounds cap the payload at 272 B.
 static uint64_t tiles[34];
 static unsigned previous, with_tiles, changed, bad_damage, dynamic, retries;
+#ifdef LUMINUX_COMPARE_WLR_SHM
+static const uint8_t *pair_view;
+#endif
 static void capture_next(void);
 static uint64_t now_us(void) {
     struct timespec t;
@@ -148,6 +151,61 @@ static void configure(void *data,Frame *f,uint32_t fmt,uint32_t w,uint32_t h,uin
     else zwlr_screencopy_frame_v1_copy_with_damage(f,buffers[slot]);
 }
 static void flags(void *data,Frame *f,uint32_t value) { flipped=value&1; }
+#ifdef LUMINUX_COMPARE_WLR_SHM
+// On Debian the legacy screencopy protocol can return whole-output damage
+// for a tiny change. Both slots already contain complete consecutive images.
+// Reading the previous slot alongside Android needs no new image or writes.
+static const uint8_t *map_pair(int fd) {
+    int seals=fcntl(fd,F_GET_SEALS);
+    struct stat st;
+    if (seals<0 || !(seals&F_SEAL_SHRINK) || fstat(fd,&st) || st.st_size<2*SLOT_BYTES)
+        return NULL;
+    void *p=mmap(NULL,2*SLOT_BYTES,PROT_READ,MAP_SHARED,fd,0);
+    return p==MAP_FAILED ? NULL : p;
+}
+static void narrow_full_damage(unsigned rows,uint64_t full) {
+    if (!pair_view || !paired || (path!=WLR_SHM && path!=WLR_RECOVERY)) return;
+    for (unsigned i=0;i<rows;i++) if (tiles[i]!=full) return;
+    uint64_t exact[34]={0};
+    unsigned dirty=0;
+    const unsigned limit=(rows*((width+31)/32)+1)/2;
+    const uint8_t *a=pair_view,*b=a+SLOT_BYTES;
+    for (unsigned y=0;y<height;y++,a+=width*4,b+=width*4) {
+        // Compare each contiguous run of still-clean tiles as a single
+        // span. Only split a run when there is a difference on this line.
+        uint64_t todo=full & ~exact[y/32];
+        while (todo) {
+            unsigned first=__builtin_ctzll(todo);
+            unsigned next=first+__builtin_ctzll(~(todo>>first));
+            todo&=~UINT64_C(0)<<next;
+            unsigned end=next*32<width ? next*32 : width;
+            if (!memcmp(a+first*128,b+first*128,(end-first*32)*4)) continue;
+            for (unsigned i=first;i<next;i++) {
+                unsigned len=end-i*32;
+                if (next>first+1 && !memcmp(a+i*128,b+i*128,len<32 ? len*4 : 128)) continue;
+                exact[y/32]|=UINT64_C(1)<<i;
+                // Keep full damage for broad changes and stop scanning.
+                if (++dirty>=limit) return;
+            }
+        }
+    }
+    // Empty masks mean "unknown" to the receiver. A conservative single
+    // tile keeps the existing heartbeat and credit/release protocol intact.
+    if (!dirty) exact[0]=1;
+    memcpy(tiles,exact,rows*sizeof(*tiles));
+}
+#endif
+static void finish_damage(unsigned reply) {
+    unsigned rows=(height+31)/32;
+    uint64_t full=(UINT64_C(1)<<((width+31)/32))-1;
+    int reset=initial || previous!=reply || flipped || bad_damage;
+    if (reset || !changed) {
+        for (unsigned i=0;i<rows;i++) tiles[i]=full;
+    }
+#ifdef LUMINUX_COMPARE_WLR_SHM
+    if (!reset) narrow_full_damage(rows,full);
+#endif
+}
 // Headless wlroots timestamps the output commit before its capture
 // callbacks. Only split the wait when both clocks agree on the interval.
 static int32_t delivery_time(uint32_t hi,uint32_t lo,uint32_t ns,uint64_t end) {
@@ -158,12 +216,13 @@ static int32_t delivery_time(uint32_t hi,uint32_t lo,uint32_t ns,uint64_t end) {
     return (int32_t)(end-commit);
 }
 static void publish(uint32_t a,uint32_t b,uint32_t c) {
-    uint64_t ready_time=paired ? now_us() : 0;
     unsigned char reply=0x40 | flipped | (format==WL_SHM_FORMAT_XBGR8888 || format==WL_SHM_FORMAT_ABGR8888 ? 2:0);
     if (probe) {
         puts(dmabuf ? "dmabuf" : "shm");
         exit(0);
     }
+    if (with_tiles) finish_damage(reply);
+    uint64_t ready_time=paired ? now_us() : 0;
     unsigned char packet[20+sizeof(tiles)]={reply};
     size_t length=1;
     if (dynamic) packet[length++]=height==720 ? 0 : height==900 ? 1 : 2;
@@ -188,10 +247,6 @@ static void publish(uint32_t a,uint32_t b,uint32_t c) {
     }
     if (with_tiles) {
         unsigned rows=(height+31)/32;
-        if (initial || previous!=reply || flipped || !changed || bad_damage) {
-            uint64_t full=(UINT64_C(1)<<((width+31)/32))-1;
-            for (unsigned i=0;i<rows;i++) tiles[i]=full;
-        }
         memcpy(packet+length,tiles,rows*sizeof(uint64_t)); // ARM64 little endian
         length+=rows*sizeof(uint64_t);
     }
@@ -658,6 +713,9 @@ int main(int argc,char **argv) {
     struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
     CHECK(c && c->cmsg_type==SCM_RIGHTS && c->cmsg_len==CMSG_LEN(sizeof(int)));
     memcpy(&memory,CMSG_DATA(c),sizeof(int));
+#ifdef LUMINUX_COMPARE_WLR_SHM
+    pair_view=map_pair(memory);
+#endif
     struct pollfd fds[]={{wl_display_get_fd(d),POLLIN,0},{client,POLLIN,0}};
     for(;;) {
         CHECK(wl_display_dispatch_pending(d)>=0);
