@@ -160,7 +160,11 @@ static void check_cutefish(void) {
     CHECK(connect_cutefish()==-1);
     CHECK(fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK)==0);
     CHECK(connect_cutefish()==-1);
-    CHECK(ftruncate(fd,SLOT_BYTES)==0 && fcntl(fd,F_ADD_SEALS,F_SEAL_GROW)==0);
+    close(fd);
+    fd=memfd_create("test-direct-small",MFD_ALLOW_SEALING);
+    CHECK(fd>=0 && ftruncate(fd,SLOT_BYTES)==0);
+    memory=fd;
+    CHECK(fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW)==0);
     CHECK(connect_cutefish()==-1);
     close(fd);
     width=1920;
