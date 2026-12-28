@@ -83,6 +83,68 @@ change(menu, '''    menu.addItem(tr("Settings"), [shell] { shell->openSettings()
 change("src/shell/dock/dock_model.cpp", '"cutefish-settings",     "cutefish-clock",',
        '"cutefish-settings",     "luminux-store",        "cutefish-clock",')
 
+# Android owns the radios. Open the same confirmation as the native
+# Settings page from both the icon and the detail area of a card.
+center = "src/shell/controlcenter/control_center_view.cpp"
+change(center, '#include "shell/controlcenter/control_center_view.h"',
+       '#include "shell/controlcenter/control_center_view.h"\n#include "luminux_request.h"')
+for card, panel, old_handler, detail in [
+    ("wireless", "wifi", "m_services.enableWireless(!m_wireless->isChecked());", "Wireless"),
+    ("bluetooth", "bluetooth", "m_services.setBluetoothEnabled(!m_services.bluetoothEnabled());", "Bluetooth")
+]:
+    change(center, f'''    m_{card}->onClicked = [this] {{ {old_handler} }};
+    m_{card}->setHasDetail(true);
+    m_{card}->onDetail = [this] {{
+        m_detailSource = m_{card};
+        if (on{detail}Detail)
+            on{detail}Detail();
+    }};''', f'''    m_{card}->setHasDetail(true);
+    m_{card}->onClicked = m_{card}->onDetail = [this] {{
+        m_{card}->setStatus(luminux_android::requestPanel(luminux_android::{panel})
+                ? tr("Android") : tr("Unavailable"));
+    }};''')
+
+change(center, '''    m_wireless->setChecked(m_services.wirelessHardwareEnabled() && m_services.wirelessEnabled());
+    const std::string network = m_services.wirelessName();
+    m_wireless->setStatus(!m_wireless->isChecked() ? tr("Off") : !network.empty() ? network : tr("On"));
+
+    m_bluetooth->setChecked(m_services.bluetoothEnabled());
+    m_bluetooth->setStatus(m_bluetooth->isChecked() ? tr("On") : tr("Off"));''',
+       '''    m_wireless->setStatus(tr("Android"));
+    m_bluetooth->setStatus(tr("Android"));''')
+change(center, '''    const bool bluetooth = m_services.bluetoothAvailable();
+    m_bluetooth->setVisible(bluetooth);
+    if (m_separate) {
+        m_wireless->setVisible(m_services.wirelessHardwareEnabled());
+        m_ethernet->setVisible(false);
+        return;
+    }
+
+    const NetworkDevices devices = m_services.networkDevices();
+    const bool ethernet = devices.ethernet != NetworkDevices::Ethernet::NoCarrier;
+    m_wireless->setVisible(devices.wifi);
+    m_ethernet->setVisible(ethernet && !(devices.wifi && bluetooth));
+    m_ethernet->setChecked(devices.ethernet == NetworkDevices::Ethernet::Connected);
+    m_ethernet->setStatus(ethernetStatus(devices.ethernet));''',
+       '''    m_wireless->setVisible(true);
+    m_bluetooth->setVisible(true);
+    m_ethernet->setVisible(false);
+    if (m_separate)
+        return;''')
+
+# Never report the guest service's default "On" as the phone's sensor state.
+for device in ("camera", "microphone"):
+    change(center,
+           f"m_{device}->onClicked = [this] {{ m_services.set{device.title()}Enabled(!m_{device}->isChecked()); }};",
+           f"""m_{device}->onClicked = [this] {{
+        m_{device}->setStatus(luminux_android::requestPanel(luminux_android::privacy)
+                ? tr("Android") : tr("Unavailable"));
+    }};""")
+    change(center,
+           f'''    m_{device}->setChecked(m_services.{device}Enabled());
+    m_{device}->setStatus(m_{device}->isChecked() ? tr("On") : tr("Off"));''',
+           f'    m_{device}->setStatus(tr("Android"));')
+
 # PowerActions::confirm() dispatches logout only after the native alert.
 # Stop this compositor's event loop. Luminux owns teardown of its guest.
 power = "src/shell/menubar/power_actions.cpp"

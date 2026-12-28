@@ -43,11 +43,11 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.95 or earlier?** Save your work, end the session and
+**Upgrading from 0.7.96 or earlier?** Save your work, end the session and
 install the new APK over Luminux. Repeat **Install Cutefish preview** once
-on your existing Debian system to add Settings, the new apps and the store.
-Updating the APK alone leaves the old guest bundle in place. Keep your
-Debian installation and home directory.
+on your existing Debian system to update Settings and build the searchable
+App Store catalog. Updating the APK alone leaves the old guest bundle in
+place. You can keep your Debian installation and home directory.
 
 1. For an isolated test, choose **Catalog → Desktop previews → CutefishOS**.
    Select PRoot or chroot and install the Debian base. An existing Debian 13
@@ -55,8 +55,9 @@ Debian installation and home directory.
    to that system.
 2. On **Desktops**, select the system, then **Cutefish preview → Install
    Cutefish preview**. Luminux downloads the nightly apps from
-   **download.cutefish.org** and the libraries and offline app catalog from
-   Debian. Keep Luminux open and online. Setup runs under PRoot in both modes.
+   **download.cutefish.org** and the libraries and offline apps from Debian.
+   It builds a local catalog from the guest's APT package lists.
+   Keep Luminux open and online. Setup runs under PRoot in both modes.
    It checks the signing key, repository metadata, architecture, package
    hashes and required libraries before switching the active bundle.
    Debian keeps its APT sources, login manager, OS identity and PulseAudio.
@@ -66,34 +67,72 @@ Debian installation and home directory.
    for touch typing and the Android session controls to end the session.
    To recover from a failed shell launch, turn off the switch and start again.
 
-#### Native shell and apps
+#### Desktop and device settings
 
-Open the top-left menu for **About**, **Settings** or **App Store**.
-About describes the Linux guest. Settings opens to **Appearance**.
-In the compatibility panel, open **Applications** and search for **App Store**.
-Hardware controls and pages that require system services may be unavailable.
-Use Android to manage the phone. Clock alarms and Calendar reminders run
-only while this desktop is active. Alarm audio still needs a device check.
-Save your work before confirming **Log Out**,
-which closes the apps in this desktop and ends the Linux session.
+In the native shell, open the top-left menu for **About**, **Settings** or
+**App Store**. About describes the Linux guest. Settings opens to
+**Appearance**. With the LXQt panel, search for **App Store** or **Settings**
+under **Applications**.
 
-In the **Luminux App Store**, search by name or browse these tabs.
+Android manages the phone's radios. In Cutefish **Settings**, select **Wi-Fi**
+or **Bluetooth** and choose the button to open that setting. In the native
+shell you can also click either card in **Control Center**. Choose **Open
+settings** when Luminux asks, then join a network or pair a device in
+Android. Return to Luminux to resume the running desktop. The cards show
+**Android** because the guest cannot read the radios' current state.
 
-- **Bundled** opens Settings, Files, Terminal, Text Editor, Calculator,
-  Clock, Calendar, System Monitor, Preview and Video Player.
-- **Discover** offers nine optional apps offline. Choose **Install** and
-  then **Open** to try FeatherPad, Qalculate!, Qps or one of six puzzle
-  games. For other Debian packages, use **Install packages** in Luminux.
-- **Installed** includes the bundled apps and your store installs.
-  **Remove** asks for confirmation and keeps documents and preferences.
-  Setup manages the bundled apps separately.
+**Network**, **Sound**, **Display** and **Privacy** also have Android shortcuts
+alongside their Linux controls. **Network → VPN** opens Android VPN settings.
+For **Hotspot**, select tethering in the Android network settings that open.
+The Camera and Microphone cards lead to Android privacy settings. They do
+not pass camera or microphone input into Linux. For direct access from Luminux,
+open **Session details → Android settings** and select **Wi-Fi** or
+**Bluetooth**. Some Linux controls require services unavailable in a nested
+desktop.
 
-The store runs as your Linux user. It places optional apps under
-`~/.local/share/luminux-store` and launchers under `~/.local/share/applications`.
-It checks the executable and launcher against the installation receipt before
-opening or removing an app. Refreshing the catalog with **Install Cutefish
-preview** leaves installed copies in your home directory. To pick up a
-newer version of an optional app, remove it and install it again.
+Clock alarms and Calendar reminders run only while this desktop is active.
+Alarm audio still needs a device check. Save your work before confirming
+**Log Out**, which closes the apps in this desktop and ends the Linux session.
+
+#### App Store
+
+- **Discover** shows popular Debian apps such as Firefox ESR, LibreOffice
+  Writer, Krita and VLC when available. Browse by category or type at least
+  two characters into **Apps or packages** to search the wider catalog by
+  package name or description. Select a result to see its source, package
+  name, version and download size before dependencies.
+- **Cutefish** opens the bundled apps, including Files, Terminal, Text Editor,
+  Calculator, Clock, Calendar, System Monitor, Preview and Video Player.
+- **Offline** lets you install and open FeatherPad, Qalculate!, Qps and
+  puzzle games without a connection or a desktop restart. **Remove** asks
+  for confirmation and keeps documents and preferences.
+- **Installed** shows bundled apps, installed offline apps and installed
+  Debian picks, plus other installed Debian apps with desktop launchers.
+  Search for installed command-line packages by name.
+
+**Installing from Debian closes this desktop.** On a Debian 13 system created
+from the Luminux catalog, select **Install** and check the package name in
+the Android prompt. Choose **Cancel** to keep working. Once you have saved
+your work, choose **End session and install**. Luminux waits for the desktop
+to exit, refreshes the package lists online and installs the current package
+and its dependencies under PRoot, including on chroot systems. Package
+scripts can change files in that Linux installation. Keep Luminux open.
+
+After a successful install, tap **Done** and **Start Cutefish preview** again.
+Search for the package and choose **Open** if it has a desktop launcher.
+Some packages require a terminal, X11 or additional services. Use APT to
+remove Debian packages. On imported systems, use the terminal for Debian
+package installation too.
+
+Browsing and search work offline after setup. To update the Debian catalog,
+end the desktop, select **Cutefish preview** and choose **Refresh packages**
+in Luminux. If the index fails to update, repeat **Install Cutefish preview**.
+
+Offline apps stay in `~/.local/share/luminux-store` with launchers in
+`~/.local/share/applications`
+by default. The store checks both against the installation receipt before
+opening or removing a local copy. To update an offline app, repeat
+**Install Cutefish preview**, then remove and reinstall the app in the store.
 
 #### Native shell graphics
 

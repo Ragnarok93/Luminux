@@ -186,12 +186,25 @@ as a substitute for the digest pinned in the signed APK.
 
 ### CutefishOS compatibility preview
 
-The APK includes an adapted [Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
-for Debian ARM64 (Copyright 2026 Reion Wong). The upstream notices are
-packaged under `assets/licenses/cutefish/` (LICENSE, LICENSE.chromium,
-LICENSE.sommelier and LICENSE.apsl). GitHub Actions archives the pinned
-source, toolkit and framework package hashes, adapter and build scripts
-under `Cutefish/` in the Android build's native sources artifact.
+The APK includes adapted Debian ARM64 builds of the
+[Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
+and [Cutefish Settings](https://github.com/cutefishos/settings/tree/af7816e4c4ed0f44afbb34aed36d8de6eacf1cf3)
+(Copyright 2026 Reion Wong). The APK packages upstream notices under
+`assets/licenses/cutefish/`. See `LICENSE`, `LICENSE.chromium`,
+`LICENSE.sommelier` and `LICENSE.apsl` for the compositor and
+`SETTINGS-LICENSE` for Settings (BSD-3-Clause). The [ARM64 workflow](.github/workflows/cutefish-native.yml)
+archives both pinned sources, toolkit and framework package hashes,
+adapters and build scripts under `Cutefish/` in the Android build's native
+sources artifact.
+
+The [Settings adapter](ci/cutefish-settings.py) and [shell adapter](ci/cutefish-adapter.py)
+use a [shared Luminux helper](ci/cutefish-request.h) to request Android
+settings from the guest. Luminux supplies these additions under
+GPL-3.0-or-later. Wi-Fi and Bluetooth in Settings and Control Center use
+fixed, empty files in the session's private temporary directory.
+The [Android handler](app/src/main/java/app/luminux/android/CutefishRequests.kt)
+asks for confirmation before opening the corresponding system settings.
+
 Luminux adds a Wayland parent surface, input forwarding, a live refresh
 clock and retained EGL output with partial pixel readback to the no-DRM
 backend. The adapter can also write to sealed shared memory supplied by
@@ -207,10 +220,12 @@ The isolated APT source uses `trixie-nightly main` signed by
 `5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7`. See the [upstream packaging](https://github.com/cutefishos/packaging/tree/4cbd29415a72fbdfaabe0d8644bee122be845544/debian)
 and [file manager desktop option](https://github.com/cutefishos/filemanager/blob/66cca9387b6fb4054b6923ac68abddfddfd0552a/src/app/main.cpp).
 The [installer](tools/provision.sh) stages the toolkit, framework, icons,
-wallpapers, shell data, Files, Terminal, Calculator, Text Editor, Settings,
-Clock, Calendar, System Monitor, Preview and Video Player. From
-`cutefish-core` it takes only the user preference service, its resources
-and notices. The shell adapter adds a store shortcut and routes confirmed
+wallpapers, shell data, Files, Terminal, Calculator, Text Editor, Clock,
+Calendar, System Monitor, Preview and Video Player. It keeps the nightly
+Settings resources and translations and installs the APK's adapted Settings
+executable in the bundle. From `cutefish-core` it takes only the user
+preference service, its resources and notices. The shell adapter adds a
+store shortcut and routes confirmed
 logout to the nested compositor.
 
 The APK includes the [Luminux App Store](app/src/main/assets/cutefish-store.py)
@@ -218,11 +233,20 @@ source under GPL-3.0-or-later. Debian 13 supplies Python, PyQt6, labwc,
 swaybg, LXQt panel, BusyBox and shared libraries in the guest. Setup
 downloads `featherpad`, `qalculate-qt`, `qps` and `sgt-puzzles` from the
 guest's signed Debian repositories. It stages selected executables, icons
-and package documentation for offline use. These Debian packages are
-downloaded on the device and stay outside the APK.
+and package documentation for offline use.
 
-Versions depend on the repository date. For both the Cutefish nightly and
-the Debian store catalog, find the package names and versions in
+The Store builds a local SQLite index from the guest's APT metadata.
+Curated listings and search use that index. When available, Debian's
+DEP-11 archives provide artwork for featured apps and search results. These icons and the
+Debian packages are downloaded on the device and stay outside the APK.
+After user confirmation and desktop shutdown, the
+[installer](app/src/main/java/app/luminux/android/SessionPlan.kt)
+refreshes APT and installs the requested package and dependencies in
+the guest. Use `dpkg-query -W` and `/usr/share/doc/<package>/copyright`
+in Debian to identify installed versions and their license terms.
+
+Versions depend on the repository date. For the Cutefish nightly and
+staged offline apps, find the package names and versions in
 `/opt/luminux-cutefish/current/packages` and each package's copyright
 and license notices under `/opt/luminux-cutefish/current/usr/share/doc`.
 Check those notices and the corresponding source requirements before

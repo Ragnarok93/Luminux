@@ -1,7 +1,13 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Luminux App Store. Only unpack the offline apps prepared by desktop setup."""
+"""Luminux App Store. Browse Debian packages and manage local applications."""
 import argparse
+import contextlib
+import functools
+import sqlite3
+import subprocess
+import tarfile
+import tempfile
 import hashlib
 import json
 import os
@@ -21,6 +27,304 @@ PRIVATE = DATA / "luminux-store"
 MAX_APP = 128 * 1024 * 1024
 
 
+# Built from the guest's APT lists. Package names never become shell code.
+INDEX = STORE / "debian.sqlite3"
+SAFE_PACKAGE = re.compile(r"[a-z0-9][a-z0-9.+-]{0,78}[a-z0-9]")
+FEATURED = {
+    "Internet": """firefox-esr Firefox ESR
+chromium Chromium
+thunderbird Thunderbird
+filezilla FileZilla
+transmission-gtk Transmission
+qbittorrent qBittorrent
+remmina Remmina
+epiphany-browser GNOME Web
+geary Geary
+liferea Liferea
+pidgin Pidgin
+evolution Evolution
+falkon Falkon
+gajim Gajim""",
+    "Productivity": """libreoffice-writer LibreOffice Writer
+libreoffice-calc LibreOffice Calc
+libreoffice-impress LibreOffice Impress
+libreoffice-draw LibreOffice Draw
+libreoffice-math LibreOffice Math
+abiword AbiWord
+gnumeric Gnumeric
+okular Okular
+evince Evince
+xournalpp Xournal++
+zim Zim
+ghostwriter Ghostwriter
+calibre Calibre
+keepassxc KeePassXC
+gnucash GnuCash
+simple-scan Document Scanner
+scribus Scribus
+pdfarranger PDF Arranger
+foliate Foliate""",
+    "Graphics": """inkscape Inkscape
+krita Krita
+blender Blender
+gimp GIMP
+darktable darktable
+rawtherapee RawTherapee
+mypaint MyPaint
+gwenview Gwenview
+shotwell Shotwell
+digikam digiKam
+kolourpaint KolourPaint
+tuxpaint Tux Paint
+freecad FreeCAD
+imagemagick ImageMagick
+drawing Drawing""",
+    "Audio & Video": """vlc VLC
+audacity Audacity
+kdenlive Kdenlive
+shotcut Shotcut
+mpv mpv
+rhythmbox Rhythmbox
+elisa Elisa
+strawberry Strawberry
+lmms LMMS
+handbrake HandBrake
+ffmpeg FFmpeg
+easytag EasyTAG
+soundconverter Sound Converter
+celluloid Celluloid
+ardour Ardour
+parole Parole
+openshot-qt OpenShot""",
+    "Development": """geany Geany
+kate Kate
+gitg Gitg
+thonny Thonny
+qtcreator Qt Creator
+gedit Text Editor
+meld Meld
+sqlitebrowser DB Browser for SQLite
+git Git
+vim Vim
+neovim Neovim
+idle IDLE
+emacs-gtk GNU Emacs
+codeblocks Code::Blocks
+kdevelop KDevelop
+mousepad Mousepad
+godot3 Godot""",
+    "Education": """stellarium Stellarium
+marble Marble
+gcompris-qt GCompris
+kalzium Kalzium
+kstars KStars
+kgeography KGeography
+octave GNU Octave
+speedcrunch SpeedCrunch
+wxmaxima wxMaxima
+step Step
+anki Anki
+klavaro Klavaro""",
+    "Games": """wesnoth Battle for Wesnoth
+supertux SuperTux
+supertuxkart SuperTuxKart
+openttd OpenTTD
+0ad 0 A.D.
+gnome-chess Chess
+gnome-sudoku Sudoku
+gnome-mines Mines
+aisleriot AisleRiot
+gnome-mahjongg Mahjongg
+neverball Neverball
+hedgewars Hedgewars
+frozen-bubble Frozen Bubble
+quadrapassel Quadrapassel
+lbreakouthd LBreakoutHD
+extremetuxracer Extreme Tux Racer""",
+    "Utilities": """ark Ark
+file-roller Archive Manager
+qterminal QTerminal
+tilix Tilix
+thunar Thunar
+dolphin Dolphin
+pcmanfm-qt PCManFM-Qt
+baobab Disk Usage Analyzer
+kcalc KCalc
+gnome-calculator Calculator
+gnome-system-monitor System Monitor
+htop htop
+btop btop
+mc Midnight Commander
+nano GNU nano
+tmux tmux
+gcolor3 Color Picker
+catfish Catfish
+kcharselect KCharSelect""",
+}
+PICKS = {line.split(" ", 1)[0]: (line.split(" ", 1)[1], category)
+         for category, group in FEATURED.items() for line in group.splitlines()}
+LEAD = ("firefox-esr", "libreoffice-writer", "inkscape", "vlc", "krita",
+        "chromium", "thunderbird", "blender", "audacity", "gimp")
+
+
+def package_rows(lines):
+    values = {}
+    for line in lines:
+        if line == "\n":
+            name = values.get("Package", "")
+            if (SAFE_PACKAGE.fullmatch(name) and values.get("Architecture") in ("all", "arm64")
+                    and values.get("SHA256") and values.get("Filename", "").endswith(".deb")
+                    and values.get("Size", "").isdigit() and values.get("Version")):
+                yield (name, values["Version"][:112], values.get("Section", "")[:64],
+                       values.get("Description", name)[:300], int(values["Size"]))
+            values.clear()
+        elif not line.startswith((" ", "\t")):
+            key, _, value = line.partition(": ")
+            if key in ("Package", "Architecture", "Version", "Section", "Description",
+                       "Filename", "Size", "SHA256"):
+                values[key] = value.strip()
+
+
+def write_packages(path):
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=MEMORY")
+        db.execute("CREATE TABLE packages(name TEXT PRIMARY KEY, version TEXT, section TEXT,"
+                   " summary TEXT, bytes INTEGER) WITHOUT ROWID")
+        with subprocess.Popen(["apt-cache", "dumpavail"], stdout=subprocess.PIPE,
+                              encoding="utf-8", errors="replace", env=dict(os.environ, LC_ALL="C")) as proc:
+            db.executemany("INSERT OR REPLACE INTO packages VALUES (?,?,?,?,?)", package_rows(proc.stdout))
+            if proc.wait():
+                raise StoreError("Could not read the guest APT index.")
+        count = db.execute("SELECT count(*) FROM packages").fetchone()[0]
+        if not count:
+            raise StoreError("The APT index is empty. Refresh packages and retry.")
+        db.commit()
+        return count
+
+
+def build_index(root, refresh=False):
+    # Publish only a complete index. Readers and interrupted refreshes keep
+    # the previous version, and no journal sidecars are needed at runtime.
+    target = Path(root)
+    with tempfile.NamedTemporaryFile(dir=target, delete=False) as f:
+        temporary = Path(f.name)
+    try:
+        count = write_packages(temporary)
+        temporary.chmod(0o644)
+        temporary.replace(target / "debian.sqlite3")
+    finally:
+        temporary.unlink(missing_ok=True)
+    if refresh:
+        print(f"Updated App Store with {count} Debian packages.")
+        return
+    icons = target / "icons"
+    icons.mkdir()
+    # Use Debian's artwork for search results as well as the featured apps.
+    # Limit storage and derive every output name from a valid package ID.
+    remaining = 24 * 1024 * 1024
+    saved = 0
+    for archive in Path("/var/lib/apt/lists").glob("*_dep11_icons-64x64.tar.gz"):
+        if archive.is_symlink() or archive.stat().st_size > 32 * 1024 * 1024:
+            continue
+        try:
+            with tarfile.open(archive, "r|gz") as source:
+                for member in source:
+                    key = member.name.removeprefix("./").partition("_")[0]
+                    if (not SAFE_PACKAGE.fullmatch(key) or not member.isfile() or not member.name.endswith(".png")
+                            or not 32 <= member.size <= min(131072, remaining) or saved >= 4096):
+                        continue
+                    icon = icons / (key + ".png")
+                    if icon.exists():
+                        continue
+                    data = source.extractfile(member).read(member.size)
+                    if (data[:8] == b"\x89PNG\r\n\x1a\n" and
+                            all(0 < int.from_bytes(data[i:i+4], "big") <= 128 for i in (16, 20))):
+                        icon.write_bytes(data)
+                        remaining -= len(data)
+                        saved += 1
+        except (tarfile.TarError, EOFError, OSError):
+            continue
+    print(f"Indexed {count} Debian packages and {saved} application icons.")
+
+
+@functools.lru_cache(maxsize=1)
+def installed_packages():
+    # Read once, after returning from the manager's separate package session.
+    result = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n"],
+                            capture_output=True, text=True, timeout=15)
+    return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" installed")}
+
+
+def launcher_for(package):
+    for suffix in ("", ":arm64"):
+        entries = Path("/var/lib/dpkg/info") / (package + suffix + ".list")
+        if not entries.is_file():
+            continue
+        for filename in entries.read_text(errors="replace").splitlines():
+            path = Path(filename)
+            if path.parent != Path("/usr/share/applications") or path.suffix != ".desktop" or not path.is_file():
+                continue
+            if not any(line.lower() in ("hidden=true", "nodisplay=true", "terminal=true")
+                       for line in path.read_text(errors="replace").splitlines()):
+                return str(path)
+    return None
+
+
+def from_row(row):
+    key, version, section, summary, size = row
+    name, category = PICKS.get(key, (key, "Debian"))
+    return App(key, name, summary, key, category, False, True, version, size, section)
+
+
+def repository(query=None):
+    if not INDEX.is_file():
+        return []
+    with contextlib.closing(sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        if query is None:
+            featured = {r[0]: from_row(r) for r in db.execute(
+                "SELECT * FROM packages WHERE name IN (" + ",".join("?" for _ in PICKS) + ")", tuple(PICKS))}
+            return [featured[key] for key in dict.fromkeys((*LEAD, *PICKS)) if key in featured]
+        key = query.strip().casefold()[:96]
+        if len(key) < 2:
+            return []
+        rows = db.execute("""SELECT * FROM packages
+            WHERE instr(name, ?1) OR instr(lower(summary), ?1)
+            ORDER BY name=?1 DESC, instr(name, ?1)=1 DESC, instr(name, ?1)>0 DESC, length(name), name
+            LIMIT 48""", (key,))
+        return [from_row(row) for row in rows]
+
+
+@functools.lru_cache(maxsize=1)
+def installed_desktop_apps():
+    # Include GUI apps installed via search or apt, without listing every
+    # dependency on the Installed page or scanning package files at startup.
+    result = subprocess.run(["dpkg-query", "-S", "/usr/share/applications/*.desktop"],
+                            capture_output=True, text=True, timeout=20)
+    packages = {line.partition(":")[0] for line in result.stdout.splitlines()}
+    with contextlib.closing(sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        found = []
+        for name in sorted(packages & installed_packages()):
+            row = db.execute("SELECT * FROM packages WHERE name=?", (name,)).fetchone()
+            if row and launcher_for(name):
+                found.append(from_row(row))
+        return found
+
+
+def request_install(app):
+    if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
+            or not any(row.id == app.id for row in repository(app.id))):
+        raise StoreError("This package must be installed from the terminal.")
+    # No content, commands, intents, or URLs cross the session boundary.
+    path = "/tmp/luminux-install-" + app.id + ".request"
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size or info.st_nlink != 1:
+            raise StoreError("Could not request installation.")
+    finally:
+        os.close(fd)
+
+
 @dataclass(frozen=True)
 class App:
     id: str
@@ -29,6 +333,25 @@ class App:
     icon: str
     category: str = "Cutefish"
     bundled: bool = True
+    repo: bool = False
+    version: str = ""
+    size: int = 0
+    section: str = ""
+    details: str = ""
+
+    @property
+    def source(self):
+        return "Debian 13" if self.repo else ("Cutefish" if self.bundled else "Offline")
+
+    @property
+    def installed(self):
+        if self.repo:
+            return self.id in installed_packages()
+        return self.bundled or (self.binary.is_file() and self.launcher.is_file())
+
+    @property
+    def can_open(self):
+        return not self.repo or bool(launcher_for(self.id))
 
     @property
     def directory(self):
@@ -44,6 +367,9 @@ class App:
 
     @property
     def icon_path(self):
+        if self.repo:
+            icon = STORE / "icons" / (self.id + ".png")
+            return str(icon) if icon.is_file() else self.icon
         if not self.bundled:
             for filename in ("icon.png", "icon.svg"):
                 path = STORE / self.id / filename
@@ -76,7 +402,7 @@ BUILTINS = (
 
 def catalog():
     entries = json.loads((STORE / "catalog.json").read_text(encoding="utf8"))
-    apps = {}
+    apps = {app.id: app for app in repository()}
     reserved = {app.id for app in BUILTINS}
     for item in entries:
         key, name = item["id"], item["name"]
@@ -174,6 +500,11 @@ def remove(app):
 
 
 def launch_args(app):
+    if app.repo:
+        desktop = launcher_for(app.id) if app.installed else None
+        if not desktop:
+            raise StoreError("No desktop launcher is available for this package.")
+        return "/usr/bin/gio", ["launch", desktop]
     if not app.bundled:
         verify(app)
     return str(app.binary), ["-m", "appearance"] if app.id == "settings" else []
@@ -183,6 +514,10 @@ def perform(app, action):
     if action == "open":
         executable, args = launch_args(app)
         os.execv(executable, [executable, *args])
+    if app.repo:
+        if action != "install":
+            raise StoreError("Use APT to remove Debian packages.")
+        return request_install(app)
     if app.bundled:
         raise StoreError("Bundled apps are managed by Cutefish setup.")
     if action == "install":
@@ -192,10 +527,135 @@ def perform(app, action):
 
 
 def window(apps):
-    from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer
-    from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
-    from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                                 QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+    from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
+    from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
+    from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
+                                 QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                                 QVBoxLayout, QWidget)
+
+    qt = QApplication(sys.argv[:1])
+    qt.setApplicationName("App Store")
+    qt.setDesktopFileName("luminux-store")
+    QIcon.setThemeName("Cutefish")
+    qt.setWindowIcon(QIcon(str(STORE / "luminux-store.svg")))
+
+    # Small, purpose-drawn sidebar symbols mirror the panels in Cutefish Settings.
+    sections = {
+        "Discover": ("#167aff", "M10 4Q11 12 18 12Q11 13 10 20Q9 13 3 12Q9 11 10 4Z M18 3V9M15 6H21"),
+        "Installed": ("#18b776", "M5 5H19V19H5Z M8 12L11 15L16 9"),
+        "Offline": ("#ee932b", "M12 4V15M7 10L12 15L17 10M5 15V19H19V15"),
+        "Cutefish": ("#07b8d6", "M4 6Q15 18 21 12Q15 5 4 18M16 12H16.2"),
+        "Internet": ("#1786ff", "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0M4 12H20M12 4Q5 12 12 20Q19 12 12 4"),
+        "Productivity": ("#ff9138", "M4 8H20V19H4ZM9 8V5H15V8M4 12H20M12 12V14"),
+        "Graphics": ("#cc5cf4", "M4 5H20V19H4ZM5 17L10 11L16 18M13 14L16 11L20 16M15 8H15.5"),
+        "Audio & Video": ("#ff557a", "M9 17V7L19 5V15M9 17a2.6 2.2 0 1 0 -5.2 0a2.6 2.2 0 1 0 5.2 0M19 15a2.6 2.2 0 1 0 -5.2 0a2.6 2.2 0 1 0 5.2 0"),
+        "Development": ("#59617b", "M8 8L4 12L8 16M16 8L20 12L16 16M14 5L10 19"),
+        "Education": ("#7164ed", "M12 7Q8 4 4 6V18Q8 16 12 19Q16 16 20 18V6Q16 4 12 7V19"),
+        "Games": ("#16bca1", "M8 7H16Q20 7 21 16Q21 21 16 16H8Q3 21 3 16Q4 7 8 7M7 11.5H11M9 9.5V13.5M15 12H15.2M17 10H17.2"),
+        "Utilities": ("#8691a2", "M4 8H9M15 8H20M4 16H12M18 16H20M9 8a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M12 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"),
+    }
+
+    def svg(content, width=24, height=24, scale=2):
+        result = QPixmap()
+        result.loadFromData((f'<svg xmlns="http://www.w3.org/2000/svg" width="{width*scale}" '
+                             f'height="{height*scale}" viewBox="0 0 {width} {height}">{content}</svg>').encode())
+        return result
+
+    def tile(color, path):
+        return QIcon(svg(f'<rect width="24" height="24" rx="6" fill="{color}"/>'
+                         f'<path fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" '
+                         f'stroke-linejoin="round" d="{path}"/>'))
+
+    tiles = {name: tile(*value) for name, value in sections.items()}
+    magnifier = QIcon(svg('<g stroke="#848b96" stroke-width="2" fill="none">'
+                          '<circle cx="10" cy="10" r="6"/><path d="M14 14L20 20"/></g>'))
+
+    def label(text, style="", elide=False):
+        widget = (ShortLabel if elide else QLabel)()
+        widget.setTextFormat(Qt.TextFormat.PlainText)
+        widget.setText(text)
+        widget.setObjectName(style)
+        if elide:
+            widget.original = text
+            widget.setToolTip(text)
+            widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        return widget
+
+    class ShortLabel(QLabel):
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.setText(self.fontMetrics().elidedText(self.original, Qt.TextElideMode.ElideRight, self.width()))
+
+    def layout(parent, direction=QVBoxLayout, margin=(0, 0, 0, 0), spacing=0):
+        box = direction(parent)
+        box.setContentsMargins(*margin)
+        box.setSpacing(spacing)
+        return box
+
+    def frame(name):
+        widget = QFrame()
+        widget.setObjectName(name)
+        return widget
+
+    def icon_for(app, size):
+        key = str(app.icon_path)
+        icon = QIcon(key) if key.startswith("/") else QIcon.fromTheme(key)
+        pixmap = icon.pixmap(size, size)
+        if pixmap.isNull():
+            pixmap = tiles.get(app.category, tiles["Utilities"]).pixmap(size, size)
+        widget = QLabel()
+        widget.setFixedSize(size, size)
+        widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        widget.setPixmap(pixmap)
+        return widget
+
+    # Original vector art. The tablet pen stays at its natural proportions as
+    # the window is resized. No remote promotional assets or network activity.
+    art = svg("""
+        <defs>
+          <linearGradient id="sky" x1="0" y1="1" x2="1" y2="0">
+            <stop stop-color="#4943c7"/><stop offset=".56" stop-color="#8575fa"/><stop offset="1" stop-color="#58d3f4"/>
+          </linearGradient>
+          <linearGradient id="ink">
+            <stop stop-color="#6756dd"/><stop offset=".32" stop-color="#f775c2"/>
+            <stop offset=".64" stop-color="#ff956f"/><stop offset="1" stop-color="#ffdf75"/>
+          </linearGradient>
+          <linearGradient id="pen" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#fff"/><stop offset=".5" stop-color="#eff6ff"/><stop offset="1" stop-color="#abb6ec"/>
+          </linearGradient>
+        </defs>
+        <rect width="850" height="148" fill="url(#sky)"/>
+        <path fill="#4650cf" d="M200 160Q410 78 611 137T870 25V148Z"/>
+        <path fill="#56c5ff" d="M425 160C503 87 488 5 628 48S790 149 862 19V170Z"/>
+        <path fill="#c1faf8" d="M409 151C513 77 456 27 577 29C457 2 492 87 409 151"/>
+        <path fill="#9963f8" d="M270 175C514 140 442 42 613 82S766 89 862 30V170Z"/>
+        <path fill="url(#ink)" d="M298 153C513 100 476 15 599 56S710 117 760 84C742 130 666 129 606 109S438 172 298 153Z"/>
+        <path fill="#ffbd95" d="M443 154C554 66 600 101 659 126C512 87 497 170 443 154"/>
+        <path fill="#ebedff" d="M599 83Q644 101 670 96Q650 106 599 83M469 22l2 8 7 2-7 2-2 8-2-8-7-2 7-2Z
+          M691 23l2 11 9 2-9 2-2 11-2-11-9-2 9-2ZM794 71l2 9 7 2-7 2-2 9-2-9-7-2 7-2Z"/>
+        <g transform="translate(663 107) rotate(-30)">
+          <rect x="24" y="-8" width="191" height="20" rx="10" fill="#2b2564" opacity=".2"/>
+          <path fill="url(#pen)" d="M4 0L35-11H203a11 11 0 0 1 0 22H35Z"/>
+          <path d="M0 0L18-5V5Z" fill="#312e52"/>
+          <path fill="#594bc4" d="M181-11h5v22h-5Z"/>
+          <rect x="45" y="-3" width="32" height="5" rx="2" fill="#9da9dd"/>
+        </g>""", 850, 148)
+
+    class Feature(QPushButton):
+        def paintEvent(self, event):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(self.rect()), 15, 15)
+            p.setClipPath(path)
+            p.fillRect(self.rect(), QColor("#4943c7"))
+            if not art.isNull():
+                width = max(500, min(self.width(), 850))
+                p.drawPixmap(self.width() - width, 0, width, self.height(), art)
+            if self.hasFocus() or self.underMouse():
+                p.fillRect(self.rect(), QColor(0, 0, 55, 30))
+            p.end()
 
     class Transaction(QThread):
         def __init__(self, app, action):
@@ -205,30 +665,24 @@ def window(apps):
         def run(self):
             try:
                 if self.action == "open":
-                    started, _ = QProcess.startDetached(*launch_args(self.app))
+                    executable, args = launch_args(self.app)
+                    if self.app.repo:
+                        # gio returns after dispatch. Starting gio alone says
+                        # nothing about whether the desktop entry succeeded.
+                        result = subprocess.run([executable, *args], timeout=15,
+                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.DEVNULL, start_new_session=True)
+                        started = result.returncode == 0
+                    else:
+                        started, _ = QProcess.startDetached(executable, args)
                     if not started:
                         raise StoreError(f"Could not open {self.app.name}.")
                 else:
                     perform(self.app, self.action)
-            except (OSError, StoreError) as error:
-                self.error = str(error) if isinstance(error, StoreError) else error.strerror or "App operation failed."
+            except (OSError, StoreError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+                self.error = str(error) if isinstance(error, StoreError) else "App operation failed."
 
-    def label(text, style=""):
-        widget = QLabel()
-        widget.setTextFormat(Qt.TextFormat.PlainText)
-        widget.setText(text)
-        widget.setObjectName(style)
-        return widget
-
-    def row_icon(app):
-        icon = QIcon(app.icon_path) if app.icon_path.startswith("/") else QIcon.fromTheme(app.icon_path)
-        widget = label(app.name[:1], "badge")
-        widget.setFixedSize(48, 48)
-        widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        if not icon.isNull():
-            widget.setObjectName("icon")
-            widget.setPixmap(icon.pixmap(46, 46))
-        return widget
+    allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
 
     class Store(QWidget):
         def __init__(self):
@@ -236,98 +690,304 @@ def window(apps):
             self.job = None
             self.setObjectName("store")
             self.setWindowTitle("App Store")
-            self.resize(816, 556)
-            self.setMinimumSize(610, 380)
-            layout = QVBoxLayout(self)
-            layout.setContentsMargins(24, 18, 24, 14)
-            layout.setSpacing(12)
-            header = QHBoxLayout()
-            header.addWidget(label("App Store", "title"))
-            header.addStretch()
+            self.resize(984, 556)
+            self.setMinimumSize(644, 404)
+            root = layout(self, QHBoxLayout)
+            side = frame("side")
+            side.setFixedWidth(192)
+            root.addWidget(side)
+            rail = layout(side, margin=(11, 13, 11, 10))
             self.search = QLineEdit()
-            self.search.setAccessibleName("Search apps")
-            self.search.setPlaceholderText("Search apps")
+            self.search.setAccessibleName("Search apps and Debian packages")
+            self.search.setPlaceholderText("Apps or packages")
+            self.search.setToolTip("Search apps and Debian command-line packages")
             self.search.setClearButtonEnabled(True)
-            self.search.setMinimumWidth(220)
-            header.addWidget(self.search)
-            layout.addLayout(header)
-            tabs = QHBoxLayout()
+            self.search.addAction(magnifier, QLineEdit.ActionPosition.LeadingPosition)
+            self.search.setFixedHeight(30)
+            rail.addWidget(self.search)
+            rail.addSpacing(12)
             self.group = QButtonGroup(self)
-            for index, name in enumerate(("Discover", "Installed", "Bundled")):
-                button = QPushButton(name)
+            self.group.setExclusive(True)
+            links = QWidget()
+            nav = layout(links)
+            for name, icon in tiles.items():
+                if name == "Internet":
+                    nav.addSpacing(14)
+                    nav.addWidget(label("Categories", "caption"))
+                    nav.addSpacing(6)
+                button = QPushButton(icon, " " + name.replace("&", "&&"))
+                button.setAccessibleName(name)
+                button.setObjectName("nav")
+                button.setIconSize(QSize(24, 24))
                 button.setCheckable(True)
-                button.setChecked(index == 0)
-                self.group.addButton(button, index)
-                tabs.addWidget(button)
-            tabs.addStretch()
-            tabs.addWidget(label("Offline catalog", "muted"))
-            layout.addLayout(tabs)
-            self.scroll = QScrollArea()
-            self.scroll.setWidgetResizable(True)
-            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-            layout.addWidget(self.scroll, 1)
-            self.status = label("Apps are installed for your account in this desktop.", "muted")
-            self.status.setWordWrap(True)
-            layout.addWidget(self.status)
-            self.search.textChanged.connect(self.refresh)
-            self.group.idClicked.connect(self.select_tab)
+                button.setChecked(name == "Discover")
+                button.setFixedHeight(35)
+                button.clicked.connect(lambda checked, title=name: self.select(title))
+                self.group.addButton(button)
+                nav.addWidget(button)
+            nav.addStretch()
+            self.scroller(rail).setWidget(links)
+
+            right = QWidget()
+            root.addWidget(right, 1)
+            body = layout(right)
+            header = QWidget()
+            header.setFixedHeight(56)
+            top = layout(header, QHBoxLayout, (22, 0, 22, 0))
+            self.heading = label("Discover", "heading")
+            top.addWidget(self.heading)
+            top.addStretch()
+            self.count = label("", "sub")
+            top.addWidget(self.count)
+            body.addWidget(header)
+            self.scroll = self.scroller(body)
+            self.status = label("", "status", True)
+            self.status.setFixedHeight(35)
+            body.addWidget(self.status)
+
+            self.debounce = QTimer(self)
+            self.debounce.setSingleShot(True)
+            self.debounce.timeout.connect(self.refresh)
+            self.search.textChanged.connect(lambda: self.debounce.start(200))
+            self.search.returnPressed.connect(self.refresh)
             QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
             QShortcut(QKeySequence.StandardKey.Refresh, self, activated=self.refresh)
+            QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.search.clear)
+            self.expire = QTimer(self)
+            self.expire.setSingleShot(True)
+            self.expire.timeout.connect(self.hint)
+            self.current = "Discover"
             self.refresh()
 
-        def select_tab(self):
+        @staticmethod
+        def scroller(parent):
+            area = QScrollArea()
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            area.setWidgetResizable(True)
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            parent.addWidget(area, 1)
+            return area
+
+        def select(self, title):
+            self.current = title
             self.search.clear()
             self.refresh()
 
+        def hint(self, message=""):
+            self.expire.stop()
+            if not message:
+                if self.current == "Offline" and not self.search.text():
+                    message = "Available without a connection. Installs apply only to your Linux account."
+                elif self.current == "Cutefish" and not self.search.text():
+                    message = "These apps are included with the Cutefish desktop."
+                elif not allow_install:
+                    message = "Use the terminal to install Debian packages on this imported system."
+                else:
+                    message = "Save your work before approving a Debian install in Luminux. Approval ends this session."
+            self.status.original = message
+            self.status.setToolTip(message)
+            self.status.setText(self.status.fontMetrics().elidedText(
+                message, Qt.TextElideMode.ElideRight, max(200, self.status.width() - 44)))
+
+        def highlight(self, app):
+            banner = Feature()
+            banner.setFixedHeight(148)
+            banner.setAccessibleName("View Krita")
+            banner.setCursor(Qt.CursorShape.PointingHandCursor)
+            banner.clicked.connect(lambda: self.details(app))
+            box = layout(banner, margin=(22, 15, 10, 14), spacing=2)
+            for text, style in (("FEATURED APP", "kicker"), ("Krita", "featureName"),
+                                ("Digital painting and illustration", "featureText")):
+                box.addWidget(label(text, style))
+            box.addStretch()
+            more = label("View app", "more")
+            more.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            more.setFixedSize(86, 27)
+            box.addWidget(more)
+            for widget in banner.findChildren(QLabel):
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            return banner
+
         def refresh(self):
-            content = QWidget()
-            rows = QVBoxLayout(content)
-            rows.setContentsMargins(0, 0, 6, 0)
-            rows.setSpacing(8)
+            self.debounce.stop()
             query = self.search.text().strip().casefold()
-            tab = self.group.checkedId()
-            for app in apps.values():
-                installed = app.bundled or (app.binary.is_file() and app.launcher.is_file())
-                if query not in f"{app.name} {app.category} {app.description} {app.id}".casefold():
-                    continue
-                if not query and ((tab == 0 and app.bundled) or (tab == 1 and not installed)
-                                  or (tab == 2 and not app.bundled)):
-                    continue
-                card = QFrame()
-                card.setObjectName("card")
-                line = QHBoxLayout(card)
-                line.setContentsMargins(16, 11, 16, 11)
-                line.setSpacing(14)
-                line.addWidget(row_icon(app))
-                detail = QVBoxLayout()
-                detail.setSpacing(4)
-                title = QHBoxLayout()
-                title.setSpacing(10)
-                title.addWidget(label(app.name, "name"))
-                title.addWidget(label(app.category, "muted"))
-                title.addStretch()
-                detail.addLayout(title)
-                caption = label(app.description, "muted")
-                caption.setWordWrap(True)
-                detail.addWidget(caption)
-                line.addLayout(detail, 1)
-                if installed and not app.bundled:
-                    line.addWidget(self.button(app, "Remove"))
-                line.addWidget(self.button(app, "Open" if installed else "Install"))
-                rows.addWidget(card)
-            if rows.count() == 0:
-                empty = label("No matching apps" if query else "No apps here yet", "muted")
-                empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                rows.addWidget(empty)
+            section = self.current
+            self.heading.setText("Search results" if query else section)
+            choices = list(apps.values())
+            error = ""
+            if query:
+                choices = [a for a in choices if query in
+                           f"{a.name} {a.id} {a.category} {a.description}".casefold()]
+                if len(query) > 1:
+                    try:
+                        seen = {a.id for a in choices if a.repo}
+                        choices.extend(a for a in repository(query) if a.id not in seen)
+                    except (OSError, StoreError, ValueError, sqlite3.Error):
+                        error = "Debian search unavailable. Refresh the package lists in Luminux."
+                choices.sort(key=lambda a: (a.id != query, not a.name.casefold().startswith(query),
+                                            a.id == query and not a.installed))
+            elif section == "Installed":
+                choices = [a for a in choices if a.installed]
+                try:
+                    seen = {a.id for a in choices if a.repo}
+                    choices.extend(a for a in installed_desktop_apps() if a.id not in seen)
+                except (OSError, sqlite3.Error, subprocess.SubprocessError):
+                    error = "Could not list additional Debian applications."
+            elif section == "Cutefish":
+                choices = [a for a in choices if a.bundled]
+            elif section == "Offline":
+                choices = [a for a in choices if not a.repo and not a.bundled]
+            elif section == "Discover":
+                choices = [a for a in choices if a.repo]
+            else:
+                choices = [a for a in choices if a.category == section]
+            content = QWidget()
+            rows = layout(content, margin=(22, 0, 22, 16))
+            featured = not query and section == "Discover"
+            count = len(choices)
+            self.count.setText(("Debian 13  ·  " if featured else "") +
+                               (f"{count} picks" if featured else f"{count} result" + ("s" if count != 1 else "")))
+            if featured:
+                hero = next((a for a in choices if a.id == "krita"), None)
+                if hero:
+                    rows.addWidget(self.highlight(hero))
+                title = label("Popular apps", "groupHeading")
+                title.setFixedHeight(46)
+                rows.addWidget(title)
+            if not choices:
+                rows.addStretch()
+                tip = label("No matches. Try another app or package name." if query else "No apps in this category.", "sub")
+                tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                rows.addWidget(tip)
+            else:
+                columns = 2 if featured and self.width() >= 875 else 1
+                # Bounded groups keep the white surfaces and fine separators
+                # of Settings while letting discovery scroll through all apps.
+                stride = 6 if featured else 12
+                for start in range(0, len(choices), stride):
+                    if start == stride and featured:
+                        title = label("More from Debian", "groupHeading")
+                        title.setFixedHeight(46)
+                        rows.addWidget(title)
+                    elif start:
+                        rows.addSpacing(12)
+                    group = frame("group")
+                    grid = layout(group, QGridLayout)
+                    for col in range(columns):
+                        grid.setColumnStretch(col, 1)
+                    for i, app in enumerate(choices[start:start + stride]):
+                        row, col = divmod(i, columns)
+                        if row:
+                            divider = frame("divider")
+                            divider.setFixedHeight(1)
+                            grid.addWidget(divider, row * 2 - 1, col)
+                        grid.addWidget(self.row(app, columns == 2), row * 2, col)
+                    rows.addWidget(group)
             rows.addStretch()
             self.scroll.setWidget(content)
+            self.scroll.verticalScrollBar().setValue(0)
+            self.hint(error)
 
-        def button(self, app, action):
-            button = QPushButton(action)
-            button.setAccessibleName(f"{action} {app.name}")
-            button.setObjectName("remove" if action == "Remove" else "primary")
-            button.clicked.connect(lambda: self.request(app, action.lower()))
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            if (event.oldSize().isValid() and (event.oldSize().width() >= 875) != (self.width() >= 875)
+                    and self.current == "Discover" and not self.search.text()):
+                self.refresh()
+
+        def row(self, app, compact):
+            item = QWidget()
+            item.setFixedHeight(69)
+            line = layout(item, QHBoxLayout, (8, 0, 14, 0), 6)
+            info = QPushButton()
+            info.setAccessibleName(f"Details for {app.name}")
+            info.setToolTip(app.description)
+            info.setObjectName("info")
+            info.setFixedHeight(61)
+            info.setMinimumWidth(1)
+            info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            info.clicked.connect(lambda: self.details(app))
+            line.addWidget(info, 1)
+            contents = layout(info, QHBoxLayout, (6, 0, 0, 0), 12)
+            contents.addWidget(icon_for(app, 44))
+            detail = QVBoxLayout()
+            detail.setSpacing(3)
+            detail.addStretch()
+            detail.addWidget(label(app.name, "name", True))
+            subtitle = app.category if compact else app.description
+            if self.search.text() or self.current == "Installed":
+                subtitle = f"{app.source}  ·  {subtitle}"
+            detail.addWidget(label(subtitle, "sub", True))
+            detail.addStretch()
+            contents.addLayout(detail, 1)
+            for widget in info.findChildren(QLabel):
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            if app.installed and not app.bundled and not app.repo:
+                line.addWidget(self.action(app, "Remove"))
+            line.addWidget(self.action(app))
+            return item
+
+        def action(self, app, title=""):
+            if not title:
+                if app.installed:
+                    title = "Open" if app.can_open else "Installed"
+                else:
+                    title = "Use terminal" if app.repo and not allow_install else "Install"
+            button = QPushButton(title)
+            button.setAccessibleName(f"{title} {app.name}")
+            button.setObjectName("remove" if title == "Remove" else "action")
+            button.setFixedHeight(29)
+            if title == "Installed":
+                button.setEnabled(False)
+            elif title == "Use terminal":
+                button.clicked.connect(lambda: self.details(app))
+            else:
+                button.clicked.connect(lambda: self.request(app, title.lower()))
             return button
+
+        def details(self, app):
+            dialog = QDialog(self)
+            dialog.setWindowTitle(app.name)
+            dialog.setMinimumWidth(382)
+            dialog.setMaximumWidth(498)
+            box = layout(dialog, margin=(24, 20, 24, 20), spacing=12)
+            head = QHBoxLayout()
+            head.addWidget(icon_for(app, 64))
+            head.addSpacing(9)
+            names = QVBoxLayout()
+            names.addWidget(label(app.name, "groupHeading", True))
+            names.addWidget(label(app.source, "sub"))
+            head.addLayout(names, 1)
+            box.addLayout(head)
+            text = label((app.details or app.description)[:520])
+            text.setWordWrap(True)
+            box.addWidget(text)
+            if app.repo:
+                size = f"   ·   {app.size / 1048576:.1f} MiB" if app.size else ""
+                base = label(f"{app.id}   {app.version}{size}", "sub")
+                base.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                base.setWordWrap(True)
+                box.addWidget(base)
+                box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
+                if not app.installed:
+                    note = ("Save your work first. Approving the install in Luminux closes this session. "
+                            "Dependencies may require additional space." if allow_install else
+                            "Copy the package name above to install it in the terminal.")
+                    explain = label(note, "sub")
+                    explain.setWordWrap(True)
+                    box.addWidget(explain)
+            actions = QHBoxLayout()
+            actions.addStretch()
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.reject)
+            close.setDefault(True)
+            actions.addWidget(close)
+            if app.installed or allow_install or not app.repo:
+                button = self.action(app)
+                button.clicked.connect(dialog.accept)
+                actions.addWidget(button)
+            box.addLayout(actions)
+            dialog.exec()
+            dialog.deleteLater()
 
         def request(self, app, action):
             if self.job:
@@ -338,8 +998,8 @@ def window(apps):
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if choice != QMessageBox.StandardButton.Yes:
                     return
-            progress = {"install": "Installing", "remove": "Removing", "open": "Opening"}
-            self.status.setText(f"{progress[action]} {app.name}…")
+            progress = {"install": "Requesting" if app.repo else "Installing", "remove": "Removing", "open": "Opening"}
+            self.hint(f"{progress[action]} {app.name}…")
             self.scroll.setEnabled(False)
             self.job = Transaction(app, action)
             self.job.finished.connect(self.completed)
@@ -348,12 +1008,16 @@ def window(apps):
         def completed(self):
             job, self.job = self.job, None
             self.scroll.setEnabled(True)
-            if job.action != "open":
+            if job.action != "open" and not job.app.repo:
                 position = self.scroll.verticalScrollBar().value()
                 self.refresh()
                 QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
             result = {"install": "installed", "remove": "removed", "open": "launched"}
-            self.status.setText(job.error or f"{job.app.name} {result[job.action]}")
+            message = f"{job.app.name} {result[job.action]}"
+            if job.app.repo and job.action == "install":
+                message = f"Check Luminux for the install request for {job.app.name}."
+            self.hint(job.error or message)
+            self.expire.start(6000)
             job.deleteLater()
 
         def closeEvent(self, event):
@@ -362,47 +1026,88 @@ def window(apps):
             else:
                 super().closeEvent(event)
 
-    qt = QApplication(sys.argv[:1])
-    qt.setApplicationName("App Store")
-    qt.setDesktopFileName("luminux-store")
-    QIcon.setThemeName("Cutefish")
-    qt.setWindowIcon(QIcon(str(STORE / "luminux-store.svg")))
     prefs = QSettings(str(Path.home() / ".config/cutefish/services.conf"), QSettings.Format.IniFormat)
-    dark = prefs.value("Appearance/DarkMode", qt.palette().window().color().lightness() < 128, type=bool)
-    if dark:
-        bg, card, fg, muted, soft, accent, on, red = (
-            "#1d1c23", "#2b2a34", "#f3f0fa", "#c7c3d5", "#403c50", "#c8b7ff", "#281650", "#ffb5b0")
-    else:
-        bg, card, fg, muted, soft, accent, on, red = (
-            "#f4f3fa", "#ffffff", "#211d2b", "#605c70", "#e7e1f8", "#6445aa", "#ffffff", "#a52e31")
-    qt.setStyleSheet(f"""
-        QWidget {{ color:{fg}; font-size:14px; }}
-        #store, QScrollArea, QScrollArea > QWidget > QWidget, QMessageBox {{ background:{bg}; }}
-        #title {{ font-size:26px; font-weight:bold; }}
-        #name {{ font-size:16px; font-weight:bold; }}
-        #muted {{ color:{muted}; font-size:13px; }}
-        #card {{ background:{card}; border-radius:16px; }}
-        #badge {{ background:{soft}; color:{accent}; font-size:24px; border-radius:14px; }}
-        QLineEdit, QPushButton {{ background:{card}; padding:7px 14px; min-height:20px;
-            border:2px solid transparent; border-radius:16px; }}
-        QPushButton {{ font-weight:bold; }}
-        QPushButton:hover, QPushButton:checked {{ background:{soft}; color:{accent}; }}
-        QPushButton#primary {{ background:{accent}; color:{on}; min-width:54px; }}
-        QPushButton#remove {{ color:{red}; }}
-        QLineEdit:focus, QPushButton:focus, QPushButton#primary:hover {{ border-color:{fg}; }}
-    """)
+    default_dark = qt.palette().window().color().lightness() < 128
+    active_dark = None
+
+    def apply_theme():
+        nonlocal active_dark
+        prefs.sync()
+        dark = prefs.value("Appearance/DarkMode", default_dark, type=bool)
+        if active_dark == dark:
+            return
+        active_dark = dark
+        if dark:
+            bg, rail, card, fg, muted, divider, hover, chosen, accent, tint, remove = (
+                "#1d1d1e", "#28292b", "#2c2c2e", "#f4f5f6", "#b7bbc4", "#414246", "#37383b",
+                "#484a4f", "#75baff", "#233e5b", "#ff918d")
+        else:
+            bg, rail, card, fg, muted, divider, hover, chosen, accent, tint, remove = (
+                "#f5f6fa", "#e3e7ec", "#ffffff", "#232631", "#656c7d", "#e9ebef", "#eff2f6",
+                "#cdd2d9", "#0964d4", "#eaf2ff", "#c93640")
+        qt.setStyleSheet(f"""
+            QWidget {{ color:{fg}; font-size:13px; }}
+            #store, QDialog {{ background:{bg}; }}
+            QScrollArea, QScrollArea > QWidget > QWidget {{ background:transparent; }}
+            #side {{ background:{rail}; }}
+            #group {{ background:{card}; border-radius:14px; }}
+            #divider {{ background:{divider}; margin-left:62px; margin-right:14px; }}
+            #caption {{ color:{muted}; font-size:12px; font-weight:600; padding-left:8px; }}
+            #heading {{ font-size:21px; font-weight:700; }}
+            #groupHeading {{ font-size:16px; font-weight:600; }}
+            #name {{ font-size:14px; font-weight:600; }}
+            #sub, #status {{ font-size:12px; color:{muted}; }}
+            #status {{ padding:0 22px; border-top:1px solid {divider}; }}
+            #kicker {{ font-size:11px; color:#e6e4ff; font-weight:600; letter-spacing:1px; }}
+            #featureName {{ color:white; font-size:27px; font-weight:700; }}
+            #featureText {{ color:white; font-size:13px; }}
+            #more {{ border-radius:13px; color:#393589; background:white; font-weight:600; font-size:12px; }}
+            QLineEdit {{ border-radius:15px; padding:0 6px; border:1px solid transparent;
+                         background:{card}; selection-background-color:#207bff; selection-color:white; }}
+            QPushButton {{ background:{card}; border-radius:12px; padding:4px 12px;
+                           border:1px solid transparent; }}
+            QPushButton:hover {{ background:{hover}; }}
+            QPushButton#nav {{ padding:0 6px; text-align:left; background:transparent; border-radius:9px; }}
+            QPushButton#nav:hover, QPushButton#info:hover {{ background:{hover}; }}
+            QPushButton#nav:checked {{ background:{chosen}; }}
+            QPushButton#info {{ background:transparent; padding:0; }}
+            QPushButton#action {{ min-width:52px; font-size:12px; font-weight:600; padding:0 10px;
+                                  border-radius:14px; color:{accent}; background:{tint}; }}
+            QPushButton#action:hover {{ color:white; background:#1574eb; }}
+            QPushButton#action:disabled {{ color:{muted}; background:{bg}; }}
+            QPushButton#remove {{ color:{remove}; font-size:12px; padding:0 7px; }}
+            QLineEdit:focus, QPushButton:focus {{ border-color:{accent}; }}
+            QScrollBar:vertical {{ background:transparent; width:8px; }}
+            QScrollBar::handle:vertical {{ background:{chosen}; border-radius:4px; min-height:32px; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; }}
+        """)
+
+    apply_theme()
     store = Store()
+    palette_timer = QTimer(store)
+    palette_timer.timeout.connect(apply_theme)
+    palette_timer.start(2000)
     store.show()
     return qt.exec()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Luminux offline desktop apps")
+    parser = argparse.ArgumentParser(description="Luminux App Store")
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--index", metavar="DIRECTORY")
+    actions.add_argument("--refresh-index", action="store_true")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
     try:
+        if vars(args).pop("refresh_index"):
+            build_index(STORE, refresh=True)
+            return 0
+        index = vars(args).pop("index")
+        if index:
+            build_index(index)
+            return 0
         apps = catalog()
         for action, key in vars(args).items():
             if key is not None:
@@ -411,7 +1116,7 @@ def main():
                 perform(apps[key], action)
                 return 0
         return window(apps)
-    except (StoreError, OSError, KeyError, TypeError, ValueError) as error:
+    except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1
 

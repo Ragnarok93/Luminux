@@ -62,6 +62,38 @@ install_apt() {
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
 }
 
+# APT supports names that can also be patterns or removal operations. Only
+# proceed for one real binary with a current signed index entry, and give
+# install_apt a single, version-pinned argument. $1 is argv, never script text.
+install_store_package() {
+    export DEBIAN_FRONTEND=noninteractive
+    refresh_apt
+    requested="$1"
+    unavailable() {
+        echo "This app is unavailable in the current Debian repositories. Refresh Cutefish setup to update the catalog." >&2
+        exit 100
+    }
+    apt-cache pkgnames "$requested" | grep -Fx -- "$requested" >/dev/null || unavailable
+    version=$(apt-cache --no-all-versions show "$requested" | awk -v requested="$requested" '
+        BEGIN { RS=""; FS="\n" }
+        {
+            name=version=arch=file=hash=""
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /^Package: /) name=substr($i,10)
+                if ($i ~ /^Architecture: /) arch=substr($i,15)
+                if ($i ~ /^Version: /) version=substr($i,10)
+                if ($i ~ /^Filename: /) file=substr($i,11)
+                if ($i ~ /^SHA256: /) hash=substr($i,9)
+            }
+            if (name==requested && (arch=="all" || arch=="arm64") && file!="" && length(hash)==64) {
+                print version
+                exit
+            }
+        }')
+    test -n "$version" || unavailable
+    install_apt --no-install-recommends "$requested=$version"
+}
+
 # Only called after Cutefish's key and isolated archive have been selected.
 nightly() {
     apt-get -o Dir::Etc::SourceList="$work/sources.list" -o Dir::Etc::SourceParts=- \

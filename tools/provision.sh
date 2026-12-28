@@ -44,7 +44,7 @@ else
       libegl1 libgles2 libheif1 libtiff6 libwayland-egl1 libwebpdemux2 libxkbcommon0 libicu76 \
       libabsl20240722 libharfbuzz-subset0 libhwy1t64 liblcms2-2 libopenjp2-7 libpipewire-0.3-0t64 \
       libical3t64 tzdata libmpv2 libcrypt1 libxcursor1 libva2 libavcodec61 libavformat61 libavutil59 libswscale8 \
-      python3-pyqt6 libqt6printsupport6 libhunspell-1.7-0 libqalculate23 libgtk-3-0t64 liblxqt2 \
+      python3-pyqt6 libglib2.0-bin qtwayland5 libqt6printsupport6 libhunspell-1.7-0 libqalculate23 libgtk-3-0t64 liblxqt2 \
       libseat1 libinput10 libpam0g libxcb-composite0 libxcb-shape0 libarchive13t64 libfuse3-4 liblzfse1 libmtp9t64 libsmbclient0 libssh-4 libzip5 libfile-mimeinfo-perl
   elif [ "$environment" = lxqt ]; then
     set -- "$@" openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icon-theme
@@ -54,6 +54,21 @@ else
     if [ "$profile" = debian ]; then set -- "$@" qt6-svg-plugins; fi
   else
     set -- "$@" openbox xfce4-panel xfce4-settings xfce4-appfinder xfce4-terminal xfdesktop4 thunar adwaita-icon-theme
+  fi
+  if [ "$environment" = cutefish ]; then
+    # Request Debian's signed AppStream artwork for this setup only.
+    # Keep the private dpkg configuration if hard links are unavailable.
+    export APT_CONFIG=/tmp/luminux-apt.conf
+    cat >> "$APT_CONFIG" <<'ICONS'
+Acquire::IndexTargets::deb::LuminuxIcons {
+    MetaKey "$(COMPONENT)/dep11/icons-64x64.tar";
+    ShortDescription "App icons";
+    Description "$(RELEASE)/$(COMPONENT) App icons";
+    KeepCompressed "true";
+    KeepCompressedAs "gz";
+    Optional "true";
+};
+ICONS
   fi
   refresh_apt
   policy=/usr/sbin/policy-rc.d
@@ -129,6 +144,9 @@ exit 101'
       # Cutefish resolves applications through fixed directories and some
       # launchers hardcode /usr/bin. Keep relocated entries in the bundle.
       mkdir "$bundle/launchers"
+      # Keep the nightly translations and artwork, with the APK's pinned
+      # Settings client for the host-managed connection and device pages.
+      install -m 755 /tmp/cutefish-settings "$bundle/usr/bin/cutefish-settings"
       for app in filemanager terminal text-editor calculator clock calendar preview settings system-monitor video-player services; do
         entry="cutefish-$app.desktop"
         source="$bundle/usr/share/applications/$entry"
@@ -193,6 +211,7 @@ exit 101'
 CATALOG
       install -m 755 /tmp/cutefish-store.py "$bundle/usr/bin/luminux-store"
       python3 -c 'from PyQt6 import QtWidgets'
+      python3 "$bundle/usr/bin/luminux-store" --index "$bundle/store"
       cat > "$bundle/store/luminux-store.svg" <<'ICON'
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>

@@ -400,13 +400,51 @@ def native_preview():
     click(510,150)
     snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
     print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+    def marker(name):
+        return tmp/("luminux-"+name+".request")
+
+    def confirm(name):
+        path=marker(name)
+        for _ in range(40):
+            if path.is_file() and not path.is_symlink() and path.read_bytes()==b"":
+                path.unlink()
+                return
+            time.sleep(.1)
+        raise AssertionError(("Missing Android request",name,runtime))
+
+    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),("privacy",581)):
+        click(282,y)
+        snapshot(panel,lambda im: True)
+        click(630,128)
+        confirm(panel)
+    print("Verified Wi-Fi, Bluetooth, Internet, display, sound and privacy requests",runtime,flush=True)
+    for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
+        click(1094,15)
+        snapshot("controls",lambda im:min(im.getpixel((1134,175))[:3])>175)
+        click(x,y)
+        confirm(panel)
+        click(104,188)
+    print("Verified Control Center actions",runtime,flush=True)
+
     menu(108)
-    store=snapshot("store",lambda im: running(r"/luminux-store( |$)") and
-                   im.getpixel((917,218))[2]>im.getpixel((917,218))[1]+60)
-    click(945,224)
+    def discover(im):
+        r,g,b=im.getpixel((525,214))[:3]
+        return b>r+65 and r<155 and running(r"/luminux-store( |$)")
+    store=snapshot("store",discover)
+    click(680,355)
+    confirm("install-firefox-esr")
+    click(230,98)
+    type_command("galculator")
+    snapshot("search",lambda im: not discover(im))
+    click(1055,161)
+    confirm("install-galculator")
+    print("Verified featured and searched Debian install requests",runtime,flush=True)
+    click(225,212)
+    snapshot("offline",lambda im:True)
+    click(1055,161)
     installed=snapshot("installed",lambda im:
-                       sharp_edges(im.crop((807,205,895,244)))>45)
-    click(945,224)
+                       sharp_edges(im.crop((928,145,1010,179)))>45)
+    click(1055,161)
     def launched(im):
         delta=ImageChops.difference(installed,im).convert("L")
         return (running(r"luminux-store/featherpad/app( |$)") and
@@ -513,10 +551,19 @@ if cutefish:
         shot.save(tmp/f"wayland-{app}.png")
         (tmp/f"close-{app}").touch()
         print("Verified bundled app launch",app,flush=True)
-    time.sleep(3)
-    calculator=frame()
+    # Closing the player and launching Calculator produce separate frames.
+    # Wait for a mapped application, not a single queued terminal repaint.
+    time.sleep(2)
+    for tick in range(45):
+        s.sendall(struct.pack(">BBHH",5,0,90+tick,80))
+        time.sleep(.16)
+        calculator=frame()
+        if sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>25000:
+            break
+    else:
+        calculator.save(tmp/"wayland-calculator.png")
+        raise AssertionError("Calculator window did not appear")
     calculator.save(tmp/"wayland-calculator.png")
-    assert sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>5000
     print("Verified Cutefish terminal and graphical application launch",flush=True)
     # LXQt can hide desktop entries even when the native shell lists them.
     # Exercise the actual Applications search in the compatibility session.
@@ -538,10 +585,19 @@ if cutefish:
                           stdout=subprocess.DEVNULL).returncode==0: break
     else:
         raise AssertionError("App Store unavailable from the LXQt panel")
-    time.sleep(2)
-    panel_store=frame()
+    time.sleep(1)
+    for tick in range(50):
+        s.sendall(struct.pack(">BBHH",5,0,90+tick,80))
+        time.sleep(.2)
+        panel_store=frame()
+        small=panel_store.resize((160,90)).convert("RGB")
+        if (sum(b>r+75 and b>180 for r,g,b in small.getdata())>380 and
+                sum(ImageChops.difference(calculator,panel_store).convert("L").histogram()[30:])>40000):
+            break
+    else:
+        panel_store.save(tmp/"wayland-panel-store.png")
+        raise AssertionError("App Store did not show Discover")
     panel_store.save(tmp/"wayland-panel-store.png")
-    assert sum(ImageChops.difference(calculator,panel_store).convert("L").histogram()[30:])>40000
     print("Verified App Store launch from LXQt panel search",flush=True)
     sys.exit(0)
 (tmp/"test-refresh-90-1.request").touch()

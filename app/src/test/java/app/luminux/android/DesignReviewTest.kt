@@ -261,6 +261,8 @@ class DesignReviewTest {
         ui.onNodeWithText("Software EGL · llvmpipe · Zink startup failed",substring=true).assertIsDisplayed()
         ui.onNodeWithText("Display statistics · Direct Cutefish frames").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { checkNotNull(console.desktop).noteCapturePath(WaylandCapturePath.WLR_FALLBACK) }
+        ui.onNodeWithText("Wi-Fi").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Bluetooth").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Display statistics · Outer labwc session").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Outer labwc · Native Wayland Vulkan").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Compare cube pacing").assertDoesNotExist()
@@ -271,6 +273,56 @@ class DesignReviewTest {
         ui.onNodeWithText("Play test sound").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Done").performClick()
         ui.runOnIdle { console.stop() }
+    }
+
+    @Test fun cutefishRearmsAfterSettingsAndKeepsOnlyAnApprovedInstallOnPause() {
+        val activity=ui.activity
+        val folder=File(activity.filesDir,"linux-fish-requests").apply { mkdirs() }
+        val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val lease=holdSession(folder)
+        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        val marker=File(folder,"luminux-install-kate.request").apply { createNewFile() }
+        lateinit var console:Console
+        ui.runOnIdle {
+            console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,
+                Mode.CHROOT,lease=lease,wayland=true,
+                environment=DesktopEnvironment.CUTEFISH,profile=DesktopProfile.DEBIAN))
+            checkNotNull(console.desktop).frame=Bitmap.createBitmap(128,72,Bitmap.Config.ARGB_8888)
+            Sessions.live[folder]=console
+            Sessions.visible=console
+        }
+        try {
+            val inbox=checkNotNull(console.cutefishInbox)
+            fun roundTrip() {
+                val epoch=activity.resumeEpoch
+                ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+                ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ui.runOnIdle { check(activity.resumeEpoch>epoch && inbox.pending==null) }
+            }
+            // A request that has not been approved expires on pause.
+            ui.runOnIdle { inbox.offer(marker.name,main) }
+            ui.onNodeWithText("Install kate?").assertIsDisplayed()
+            roundTrip()
+            ui.onNodeWithText("Install kate?").assertDoesNotExist()
+            ui.runOnIdle { inbox.offer(marker.name,main) }
+            ui.onNodeWithText("Install kate?").assertIsDisplayed()
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("End session and install").assertIsEnabled().performClick()
+            roundTrip()
+            ui.onNodeWithText("Preparing to install kate").assertIsDisplayed()
+            ui.onNodeWithText("Return to desktops").assertDoesNotExist()
+            ui.runOnIdle {
+                Sessions.resume()
+                check(Sessions.visible===console && console.approvedInstall?.name=="kate")
+                check(!lease.channel.isOpen && console.ending && console.exit==null && !Sessions.opening)
+            }
+        } finally {
+            ui.runOnIdle {
+                Sessions.visible=null
+                Sessions.live.remove(folder)
+                console.stop()
+            }
+        }
     }
 
     @Test fun desktopImeTransmitsCompositionAndEditsOnce() {
@@ -415,8 +467,8 @@ class DesignReviewTest {
         ui.onNodeWithText("Install Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText("Native Cutefish shell and dock").assertDoesNotExist()
         ui.onNodeWithText("download.cutefish.org",substring=true).performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("Debian apps offline",substring=true).performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("system services are unavailable",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("a searchable Debian catalog",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Wi-Fi and Bluetooth open Android settings",substring=true).performScrollTo().assertIsDisplayed()
         screen("22-cutefish-nightly")
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
@@ -424,7 +476,7 @@ class DesignReviewTest {
         ui.onNodeWithText("X11").assertDoesNotExist()
         val shell="Native Cutefish shell and dock"
         val frames="Direct Cutefish frames"
-        val upgrade="once to add Settings, About and the Luminux App Store"
+        val upgrade="again to add Android device controls and the Debian app catalog"
         ui.waitUntil(5000) { ui.onAllNodesWithText(upgrade,substring=true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(upgrade,substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(frames).assertDoesNotExist()
@@ -445,6 +497,9 @@ class DesignReviewTest {
         ui.onNodeWithText("Cancel").performClick()
         val store=File(guest.folder,"rootfs/opt/luminux-cutefish/current/usr/bin/luminux-store")
         check(store.parentFile!!.mkdirs() && store.createNewFile())
+        check(!guest.hasCutefishStore())
+        val catalog=File(guest.folder,"rootfs/opt/luminux-cutefish/current/store/debian.sqlite3")
+        check(catalog.parentFile!!.mkdirs() && catalog.createNewFile())
         ui.runOnIdle {
             ui.activity.getSharedPreferences("desktops",android.content.Context.MODE_PRIVATE)
                 .edit().putBoolean(nativeCutefishKey(guest.folder.name),true)

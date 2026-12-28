@@ -1,0 +1,157 @@
+package app.luminux.android
+
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.provider.Settings as AndroidSettings
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.delay
+
+// Linux never supplies Android actions, extras or a command line. The only
+// variable input is one literal Debian binary package name.
+internal sealed interface CutefishRequest {
+    enum class Panel(val token:String,val label:String,val settings:String):CutefishRequest {
+        WIFI("wifi","Wi-Fi",AndroidSettings.ACTION_WIFI_SETTINGS),
+        BLUETOOTH("bluetooth","Bluetooth",AndroidSettings.ACTION_BLUETOOTH_SETTINGS),
+        NETWORK("network","Internet",AndroidSettings.ACTION_WIRELESS_SETTINGS),
+        VPN("vpn","VPN",AndroidSettings.ACTION_VPN_SETTINGS),
+        HOTSPOT("hotspot","network settings for Hotspot",AndroidSettings.ACTION_WIRELESS_SETTINGS),
+        PRIVACY("privacy","Privacy",AndroidSettings.ACTION_PRIVACY_SETTINGS),
+        SOUND("sound","Sound",AndroidSettings.ACTION_SOUND_SETTINGS),
+        DISPLAY("display","Display",AndroidSettings.ACTION_DISPLAY_SETTINGS);
+
+        fun actions()=buildList {
+            if(Build.VERSION.SDK_INT>=29) when(this@Panel) {
+                WIFI -> add(AndroidSettings.Panel.ACTION_WIFI)
+                NETWORK -> add(AndroidSettings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                SOUND -> add(AndroidSettings.Panel.ACTION_VOLUME)
+                else -> Unit
+            }
+            add(settings)
+            add(AndroidSettings.ACTION_SETTINGS)
+        }
+
+        fun open(activity:MainActivity) {
+            if(!activity.resumed) return
+            // Manufacturers can omit a panel or restrict its use.
+            for(action in actions()) {
+                if(runCatching { activity.startActivity(Intent(action)) }.isSuccess) return
+            }
+            Toast.makeText(activity,"Open $label in Android Settings.",Toast.LENGTH_LONG).show()
+        }
+    }
+
+    data class Install(val name:String):CutefishRequest
+
+    companion object {
+        private val binaryName=Regex("[a-z0-9][a-z0-9.+-]{0,78}[a-z0-9]")
+        fun valid(name:String)=binaryName.matches(name)
+
+        fun parse(filename:String,catalog:Boolean):CutefishRequest? {
+            Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
+            if(!catalog || !filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
+            val name=filename.removePrefix("luminux-install-").removeSuffix(".request")
+            return if(valid(name)) Install(name) else null
+        }
+    }
+}
+
+// Issue a fresh token whenever the visible desktop becomes interactive.
+// An event already queued on the main looper cannot survive a pause, an
+// overlapping request or a change to another installation.
+internal class CutefishInbox(private val directory:File,private val catalog:Boolean) {
+    @Volatile private var token:AtomicBoolean?=null
+    var pending by mutableStateOf<CutefishRequest?>(null)
+        private set
+
+    fun arm() { if(pending==null) token=AtomicBoolean(false) }
+    fun clear() { token=null; pending=null }
+
+    internal fun readMarker(filename:String):CutefishRequest? {
+        val request=CutefishRequest.parse(filename,catalog) ?: return null
+        val attributes=runCatching {
+            Files.readAttributes(File(directory,filename).toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)
+        }.getOrNull() ?: return null
+        return request.takeIf { attributes.isRegularFile && attributes.size()==0L }
+    }
+
+    // FileObserver thread. No guest file is read or followed.
+    fun offer(filename:String,main:Handler) {
+        val current=token ?: return
+        if(current.get()) return
+        val request=readMarker(filename) ?: return
+        if(current.compareAndSet(false,true)) main.post {
+            if(token===current) {
+                token=null
+                pending=request
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CutefishDeviceControls() {
+    val activity=LocalActivity.current as? MainActivity ?: return
+    Text("Android settings",style=MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        for(panel in listOf(CutefishRequest.Panel.WIFI,CutefishRequest.Panel.BLUETOOTH))
+            OutlinedButton({panel.open(activity)},Modifier.weight(1f).heightIn(min=48.dp),
+                contentPadding=PaddingValues(horizontal=6.dp)) { Text(panel.label) }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+internal fun CutefishPrompt(console:Console) {
+    val inbox=console.cutefishInbox ?: return
+    val activity=LocalActivity.current as? MainActivity ?: return
+    if(!activity.resumed || Sessions.visible!==console || console.desktop?.ready!=true ||
+        console.exit!=null || console.ending || console.confirmEnd) return
+    // A quick trip through a Settings panel may pause and resume between
+    // Compose frames. Re-arm even if no frame observed resumed=false.
+    DisposableEffect(inbox,activity.resumeEpoch) {
+        inbox.arm()
+        onDispose { inbox.clear() }
+    }
+    val request=inbox.pending ?: return
+    fun dismiss() { inbox.clear(); inbox.arm() }
+    // Never let a queued click on a Linux window approve a package operation.
+    var canConfirm by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(request) { delay(450); canConfirm=true }
+    val panel=request as? CutefishRequest.Panel
+    val install=request as? CutefishRequest.Install
+    AlertDialog(
+        onDismissRequest=::dismiss,
+        title={Text(if(panel!=null) "Open Android ${panel.label}?" else "Install ${install?.name}?")},
+        text={Text(if(panel!=null) {
+            "Cutefish asked to open ${panel.label} on this device. Your desktop will keep running."
+        } else {
+            "Save your work first. All apps in ${console.item.name} will close. Luminux will refresh the Debian package lists and install ${install?.name} and its dependencies with PRoot. Package scripts can change this Linux system. Android root is not required."
+        },Modifier.verticalScroll(rememberScrollState()))},
+        confirmButton={Button({
+            if(activity.resumed && Sessions.visible===console && inbox.pending===request &&
+                !console.ending && console.exit==null && !console.confirmEnd) {
+                if(panel!=null) {
+                    dismiss()
+                    panel.open(activity)
+                } else if(install!=null) console.installAfterExit(install)
+            }
+        },enabled=canConfirm && !Sessions.opening) {
+            Text(if(panel!=null) "Open settings" else "End session and install")
+        }},
+        dismissButton={TextButton(::dismiss) { Text("Cancel") }}
+    )
+}

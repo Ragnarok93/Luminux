@@ -57,12 +57,12 @@ jobs:
         working-directory: bridge
         run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'cutefish-native'
+        if: matrix.desktop == 'cutefish-native' || matrix.desktop == 'cutefish'
         with:
           name: Cutefish-native
           path: bridge
       - name: Check the nested shell
-        if: matrix.desktop == 'cutefish-native'
+        if: matrix.desktop == 'cutefish-native' || matrix.desktop == 'cutefish'
         working-directory: bridge
         run: sha256sum -c checksums && chmod 700 cutefish-compositor
       - name: Build the fixed chroot helper and pinned Termux PRoot
