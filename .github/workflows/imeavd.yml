@@ -35,7 +35,7 @@ jobs:
       - name: Attach a synthetic Wayland session to the real desktop view and watcher in an unsigned fixture
         run: |
           set -eu
-          mkdir -p build/sources app/src/main/assets/licenses
+          mkdir -p build/sources app/src/main/assets/licenses app/src/main/jniLibs/arm64-v8a
           bash tools/terminal.sh
           mv app/src/main/jniLibs build/arm64-only
           python3 - <<'PY'
