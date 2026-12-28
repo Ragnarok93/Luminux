@@ -73,17 +73,17 @@ def check_retained():
         start=slot*slot_bytes
         assert pixels[start:start+len(data)]==data,("Overwrote an unreleased image",slot)
 
-def cutefish_frame(mode=0,first=False):
+def cutefish_frame(mode=0,first=False,recovery=False):
     if len(retained)==2:
         check_retained()
         release,_=retained.pop(0)
         s.sendall(bytes([10+release]))
     slot=1-retained[0][0] if retained else 0
-    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==0 else 3)
+    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==0 and not recovery else 3)
     check_retained()
     if not retained: assert rearm==0
     retained.append((slot,data))
-    if mode==0: assert tag==64,tag
+    if mode==0 and not recovery: assert tag==64,tag
     if first: assert min(masks)==(1<<(modes[mode][0]//32))-1,masks
     image=Image.frombytes("RGB",modes[mode],data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
     return image,masks
@@ -338,6 +338,20 @@ def native_preview():
 
     # Change geometry with both 720p slots still owned by the viewer.
     # The first parent capture must refresh every tile of the new mode.
+    change_output("scale-125",51)
+    time.sleep(1)
+    check_retained()
+    point(240,150)
+    scaled,_=cutefish_frame(0,True,True)
+    for attempt in range(15):
+        scaled.save(tmp/"wayland-cutefish-scaled.png")
+        delta=ImageChops.difference(last.resize((320,180)),scaled.resize((320,180))).convert("L")
+        if sum(delta.histogram()[30:])<320*180//50: break
+        point(245+attempt,150)
+        scaled,_=cutefish_frame(0,False,True)
+    else:
+        raise AssertionError("Missing Cutefish desktop after 125% scale")
+    print("Verified 125% scale recovery with unchanged physical dimensions",runtime,flush=True)
     change_output("mode-900",52)
     time.sleep(1)
     check_retained()
@@ -357,6 +371,19 @@ def native_preview():
     point(1440,150)
     right,_=cutefish_frame(1)
     assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
+    change_output("mode-1080",53)
+    time.sleep(1)
+    point(420,200)
+    large,_=cutefish_frame(2,True)
+    for attempt in range(15):
+        large.save(tmp/"wayland-cutefish-1080.png")
+        delta=ImageChops.difference(last.resize((320,180)),large.resize((320,180))).convert("L")
+        if sum(delta.histogram()[30:])<320*180//50: break
+        point(425+attempt,200)
+        large,_=cutefish_frame(2)
+    else:
+        raise AssertionError("Missing Cutefish desktop after 1080p")
+    print("Verified viewport up to 1080p",runtime,flush=True)
     assert alive(),"Calculator exited during display recovery"
     check_retained()
     s.sendall(bytes(10+slot for slot,_ in retained))
