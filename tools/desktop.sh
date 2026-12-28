@@ -285,6 +285,9 @@ if [ "$wayland" = on ]; then
   fi
   (
     if [ "$composition" = vulkan ]; then export LD_LIBRARY_PATH=/tmp/compositor; fi
+    if [ "${native_cutefish:-off}:${cutefish_direct:-off}" = on:on ]; then
+      exec /tmp/luminux-wl "$geometry" --cutefish
+    fi
     exec /tmp/luminux-wl "$geometry"
   ) &
   server=$!
@@ -580,6 +583,11 @@ output_request() {
     if [ "$wayland" = on ]; then
       if timeout -k 1 4 wlr-randr --output "$wl_output" \
           --custom-mode "${next_geometry}@${next_refresh}Hz" --scale "$next_scale"; then
+        if [ "${native_cutefish:-off}:${cutefish_direct:-off}" = on:on ] &&
+           [ "$geometry:$output_scale" != "$next_geometry:$next_scale" ]; then
+          # Use the parent viewport for subsequent live size or scale changes.
+          mkdir /tmp/cutefish.scaled 2>/dev/null || true
+        fi
         geometry=$next_geometry
         refresh=$next_refresh
         output_scale=$next_scale
@@ -755,6 +763,7 @@ if [ "${native_cutefish:-off}" = on ]; then
   fi
   start_nested() {
     (
+      if [ "${cutefish_direct:-off}" = on ]; then export LUMINUX_CUTEFISH_DIRECT=1; fi
       export LUMINUX_REFRESH="$refresh" LUMINUX_GEOMETRY="$geometry" LUMINUX_PARENT_DISPLAY="$parent"
       if [ "$cf_mode" = zink ]; then
         enable_zink
@@ -793,7 +802,7 @@ if [ "${native_cutefish:-off}" = on ]; then
     wait "$nested" 2>/dev/null || true
     # Only pre-client retries in this session's private runtime directory.
     rm -f "$XDG_RUNTIME_DIR/cutefish-0" "$XDG_RUNTIME_DIR/cutefish-0.lock" \
-          /tmp/cutefish.frame /tmp/cutefish.frame.new /tmp/cutefish.stats /tmp/cutefish.stats.new
+          /tmp/cutefish.frames /tmp/cutefish.frame /tmp/cutefish.frame.new /tmp/cutefish.stats /tmp/cutefish.stats.new
   }
   if [ "$cf_mode" = zink ] && ! start_nested; then
     echo "Cutefish did not verify Zink and a working first frame. Retrying with software EGL."

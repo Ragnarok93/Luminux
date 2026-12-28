@@ -24,6 +24,7 @@ ldconfig
 tar -xzf /out/sources/compositor.tar.gz
 cp /out/sources/cutefish-host.cpp src/core/luminux_host.cpp
 cp /out/sources/cutefish-host.h src/core/luminux_host.h
+cp /out/sources/cutefish-direct.h src/core/cutefish-direct.h
 protocols=/usr/share/wayland-protocols/stable
 wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/luminux-xdg.h
 wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
