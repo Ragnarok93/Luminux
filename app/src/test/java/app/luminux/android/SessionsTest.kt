@@ -35,6 +35,33 @@ class SessionsTest {
         assertEquals("Install KDE Plasma",Task.SETUP.label(DesktopEnvironment.PLASMA))
     }
 
+    @Test fun browserLaunchReportsAreStrictAndNeverConfirmAccelerationOrIsolation() {
+        val good="chromium normal zink private\n"
+        val report=checkNotNull(BrowserReport.parse(good))
+        assertEquals("Chromium",report.name)
+        assertTrue(report.detail.contains("Sandbox requested"))
+        assertTrue(report.detail.contains("chrome://sandbox"))
+        assertTrue(report.detail.contains("ANGLE/Zink requested"))
+        assertTrue(report.detail.contains("Shared memory compositing"))
+        assertTrue(report.detail.contains("chrome://gpu"))
+        assertFalse(report.detail.contains("verified",ignoreCase=true))
+        val retry=checkNotNull(BrowserReport.parse("brave temporary retry shared\n"))
+        assertEquals("Brave",retry.name)
+        assertTrue(retry.detail.contains("Sandbox off"))
+        assertTrue(retry.detail.contains("Shared Android process IDs"))
+        assertTrue(retry.detail.contains("Software rendering retry"))
+        val blocked=checkNotNull(BrowserReport.parse("vivaldi blocked software proot\n"))
+        assertEquals("Vivaldi",blocked.name)
+        assertTrue(blocked.detail.contains("PRoot"))
+        assertTrue(blocked.detail.contains("sandbox unavailable"))
+        assertTrue(checkNotNull(BrowserReport.parse("brave android software proot\n")).detail.contains("Android browser requested"))
+        assertTrue(checkNotNull(BrowserReport.parse("brave failed software proot\n")).detail.contains("Launch failed"))
+        for(bad in listOf("",good.dropLast(1),good+good,good.replace("\n","\r\n"),
+            good.replace("chromium","browser"),good.replace("normal","verified"),good.replace("zink","gpu"),
+            good.replace("private","/private/session"),good.replace(" ","  "),good.replace(" ","\u0000"),
+            "a".repeat(512)+"\n")) assertNull(BrowserReport.parse(bad))
+    }
+
     @Test fun nativeWaylandDoesNotImplyGpuComposition() {
         val gpu="zink\nMesa Zink\nlabwc\nxclipse\nRADV Xclipse, type: IntegratedGpu\nshared\ngears\n"
         val software=gpu+"pixman\nwayland\nshm\n"
@@ -543,6 +570,9 @@ class SessionsTest {
         val helper=GuestRuntime(File("/lib"),temp.root)
         val token=java.util.UUID.randomUUID()
         assertTrue(helper.chroot(temp.root,"desktop",token).last().endsWith(" $token"))
+        assertTrue(helper.chroot(temp.root,"desktop-browser",token,RenderNode.FIRST).last().endsWith(" $token 128"))
+        assertThrows(IllegalArgumentException::class.java){helper.chroot(temp.root,"desktop-browser")}
+        assertThrows(IllegalArgumentException::class.java){helper.chroot(temp.root,"desktop-browser extra",token)}
         assertThrows(IllegalArgumentException::class.java){helper.chroot(temp.root,"desktop")}
         assertThrows(IllegalArgumentException::class.java){helper.chroot(temp.root,"shell",token)}
         assertThrows(IllegalArgumentException::class.java){helper.chroot(File("/tmp/name x"),"desktop",token)}

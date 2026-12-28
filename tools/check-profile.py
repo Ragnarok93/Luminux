@@ -385,6 +385,7 @@ def check_profile(profile, environment):
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
     if browser:
+        subprocess.run(["bash", "tools/brave99.sh"], check=True)
         with tempfile.TemporaryDirectory() as stage:
             shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
             install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
@@ -404,30 +405,66 @@ app = store["repository"]("chromium")[0]
 assert app.id == "chromium" and app.architecture == "arm64" and app.installed
 assert store["launch_args"](app) == (launcher, [])
 browser = runpy.run_path(launcher)
-assert browser["arm64"]()
-assert browser["standard_args"](["--no-sandbox", "--user-data-dir=/home/luminux", "javascript:bad",
+assert browser["arm64"](browser["BROWSERS"]["chromium"].path)
+assert browser["standard_args"](["--no-sandbox", "--disable-gpu-sandbox", "--disable-seccomp-filter-sandbox",
+                                 "--user-data-dir=/home/luminux", "javascript:bad",
                                  "https://example.org", "--incognito"]) == ["https://example.org", "--incognito"]
-# Simulate a successful secure startup, cancellation, a non-sandbox
-# failure, and the Android browser handoff. No URL or flag crosses it.
+from unittest.mock import patch
+import sys
+with patch.dict(store["launch_args"].__globals__, installed_packages=lambda: set(store["BROWSERS"]),
+                launcher_for=lambda name: "simulated.desktop"):
+    apps = store["catalog"]()
+    for key in store["BROWSERS"]:
+        if key != "chromium":
+            assert store["launch_args"](apps[key]) == (str(bin_dir/"luminux-browser"), ["--browser="+key])
 api = browser["main"].__globals__
 assert os.geteuid() != 0
+assert not any("sandbox" in flag for flag in api["WAYLAND"] + api["ANGLE"])
+assert "--disable-gpu" not in api["WAYLAND"] + api["ANGLE"]
+assert set(api["BROWSERS"]) == set(store["BROWSERS"])
 calls = []
-api["run"] = lambda args, env: (calls.append(args) or ("", False))
+def capture(b, args, env, route):
+    calls.append((b.family,args,route,env))
+    return "", "ok"
 def unexpected(*args):
     raise AssertionError("Unexpected prompt or unsafe retry")
+api["run"] = capture
 api["prompt"] = api["temporary"] = unexpected
-assert browser["main"]() == 0 and calls == [[]]
-api["run"] = lambda args, env: ("test", True)
-api["prompt"] = lambda reason, retry: 0
+sys.argv = [launcher, "--no-sandbox"]
+assert browser["main"]() == 0 and calls[-1][:3] == ("chromium", [], "software")
+api["gpu_candidate"] = lambda: True
+os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
+os.environ["CHROME_DEVEL_SANDBOX"] = "/untrusted"
+api["arm64"] = lambda path: True
+for key in api["BROWSERS"]:
+    sys.argv = [launcher, "--browser="+key, "--disable-gpu-sandbox"]
+    assert browser["main"]() == 0
+    fam, args, route, env = calls[-1]
+    assert fam == api["BROWSERS"][key].family and args == [] and route == "zink"
+    assert env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json" and env["GALLIUM_DRIVER"] == "zink"
+    assert "LIBGL_ALWAYS_SOFTWARE" not in env and "CHROME_DEVEL_SANDBOX" not in env
+sys.argv = [launcher, "--browser=/tmp/untrusted"]
+assert browser["main"]() == 64
+sys.argv = [launcher]
+calls.clear()
+def gpu_failure(*args):
+    capture(*args)
+    return ("GPU failed", "gpu") if len(calls)==1 else ("", "ok")
+api["run"] = gpu_failure
+assert browser["main"]() == 0 and [c[2] for c in calls]==["zink","retry"]
+assert "VK_DRIVER_FILES" not in calls[1][-1]
+api["run"] = lambda *args: ("sandbox failure", "sandbox")
+api["prompt"] = lambda *args: 0
 assert browser["main"]() == 1
-api["run"] = lambda args, env: ("test", False)
-api["prompt"] = lambda reason, retry: 2
+api["run"] = lambda *args: ("profile failure", "error")
+api["prompt"] = lambda *args: 2
 assert browser["main"]() == 1
 assert not Path("/tmp/luminux-browser.request").exists()
-api["prompt"] = lambda reason, retry: 1
-assert browser["main"]() == 0
-assert Path("/tmp/luminux-browser.request").read_bytes() == b""
-print("Verified Store launcher routing, sandbox-first arguments, cancellation and Android browser request")
+api["prompt"] = lambda *args: 1
+assert browser["main"]() == 0 and Path("/tmp/luminux-browser.request").read_bytes() == b""
+sys.argv = [launcher, "--browser=brave-browser"]
+assert browser["main"]() == 0 and Path("/tmp/luminux-brave.request").read_bytes() == b""
+print("Verified browser routing, privacy, sandbox-first arguments, protected GPU retry and Android requests")
 """
             subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell,
                             "-ec", "python3 - <<'PY'\n" + validate + "\nPY"], check=True, timeout=60)
@@ -526,7 +563,7 @@ print("Verified Store launcher routing, sandbox-first arguments, cancellation an
         with (session / "lease").open("wb") as lease:
             fcntl.lockf(lease, fcntl.LOCK_EX, 1)
             subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-            check_desktop(["sudo", helper, "desktop", root, token], panel, session, name + "-chroot",
+            check_desktop(["sudo", helper, "desktop-browser" if environment == "cutefish" else "desktop", root, token], panel, session, name + "-chroot",
                           "software-disabled", wayland, lease)
     finally:
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)

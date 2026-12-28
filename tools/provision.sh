@@ -210,6 +210,7 @@ exit 101'
 ]
 CATALOG
       install -m 755 /tmp/cutefish-chromium.py "$bundle/usr/bin/luminux-chromium"
+      install -m 755 /tmp/cutefish-chromium.py "$bundle/usr/bin/luminux-browser"
       install -m 755 /tmp/cutefish-store.py "$bundle/usr/bin/luminux-store"
       python3 -c 'from PyQt6 import QtWidgets'
       python3 "$bundle/usr/bin/luminux-store" --index "$bundle/store"

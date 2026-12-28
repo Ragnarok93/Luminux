@@ -57,8 +57,8 @@ class CutefishRequestsTest {
         assertNull(inbox.readMarker(name))
         assertTrue(file.delete())
         assertTrue(file.createNewFile())
-        assertSame(CutefishRequest.Browser,inbox.readMarker(name))
-        val intent=CutefishRequest.Browser.intent()
+        assertSame(CutefishRequest.Browser.DEFAULT,inbox.readMarker(name))
+        val intent=CutefishRequest.Browser.DEFAULT.intents { throw AssertionError("No package lookup") }.single()
         val selector=checkNotNull(intent.selector)
         assertEquals(setOf(Intent.CATEGORY_LAUNCHER),intent.categories)
         assertEquals(setOf(Intent.CATEGORY_APP_BROWSER),selector.categories)
@@ -70,6 +70,39 @@ class CutefishRequestsTest {
             assertNull(part.component)
             assertNull(part.getPackage())
         }
+    }
+
+    @Test fun braveIsAFixedOptionalTargetWithTheDefaultBrowserAsFallback() {
+        val dir=temp.newFolder()
+        val inbox=CutefishInbox(dir,false)
+        val name="luminux-brave.request"
+        for(bad in listOf("luminux-Brave.request","luminux-brave-beta.request","$name.extra","../$name"))
+            assertNull(CutefishRequest.parse(bad,true))
+        val file=File(dir,name)
+        file.writeText("https://example.org")
+        assertNull(inbox.readMarker(name))
+        file.writeText("")
+        val brave=CutefishRequest.Browser.BRAVE
+        assertSame(brave,inbox.readMarker(name))
+        val packages=mutableListOf<String>()
+        val intents=brave.intents { pkg ->
+            packages.add(pkg)
+            Intent(Intent.ACTION_VIEW).setClassName(pkg,"BraveActivity").putExtra("unsafe","data")
+        }
+        assertEquals(listOf("com.brave.browser"),packages)
+        assertEquals(2,intents.size)
+        val first=intents.first()
+        assertEquals("com.brave.browser",first.component?.packageName)
+        assertEquals(Intent.ACTION_MAIN,first.action)
+        assertEquals(setOf(Intent.CATEGORY_LAUNCHER),first.categories)
+        assertNull(first.extras)
+        assertNull(first.data)
+        assertNull(first.clipData)
+        val fallback=brave.intents { null }.single()
+        assertEquals(setOf(Intent.CATEGORY_APP_BROWSER),fallback.selector?.categories)
+        assertTrue(intents.last().filterEquals(fallback))
+        assertTrue(brave.intents { Intent().setClassName("other.app","Main") }.single().filterEquals(fallback))
+        assertTrue(brave.intents { throw SecurityException() }.single().filterEquals(fallback))
     }
 
     @Test fun requireASingleConcreteDebianNameFromAKnownSystem() {

@@ -25,9 +25,49 @@ static void drop(const struct stat *st) {
         setresuid(st->st_uid,st->st_uid,st->st_uid) || geteuid()!=st->st_uid) fail("drop privileges");
 }
 
+// An opt-in launch prepares a disposable mount/PID tree. Until the
+// unprivileged probe succeeds no Linux executable has run. EOF before
+// commitment therefore permits exactly one ordinary, read-only proc launch
+// using the original pinned descriptors. Never retry a started desktop.
+static int try_browser_root(const char *path, const char *id, int *root, int *temp,
+                            const struct stat *st) {
+    int notify[2];
+    if (access("/proc/self/ns/user",F_OK) || access("/proc/self/ns/pid",F_OK) ||
+        access("/proc/self/ns/net",F_OK) || pipe2(notify,O_CLOEXEC)) return -1;
+    pid_t candidate=fork();
+    if (candidate==0) {
+        close(notify[0]);
+        int next_temp=-1;
+        int next_root=desktop_root(path,id,&next_temp);
+        if (!same_directory(next_root,*root) || !same_directory(next_temp,*temp)) _exit(125);
+        *root=browser_root_mount(next_root);
+        *temp=next_temp;
+        return notify[1];
+    }
+    close(notify[1]);
+    if (candidate<0) { close(notify[0]); return -1; }
+    char ready;
+    ssize_t n;
+    do { n=read(notify[0],&ready,1); } while (n<0 && errno==EINTR);
+    close(notify[0]);
+    if (n<0) fail("read browser namespace probe");
+    if (n>0) drop(st);
+    int status;
+    while (waitpid(candidate,&status,0)<0) if (errno!=EINTR) fail("browser namespace wait");
+    if (n>0) _exit(result(status));
+    return -1;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3 || geteuid()!=0) return 125;
-    int desktop = !strcmp(argv[1],"desktop");
+    int requested = !strcmp(argv[1],"desktop-browser");
+    int desktop = requested || !strcmp(argv[1],"desktop");
+    // Never permit a host directory or mount descriptor to become guest
+    // standard input/output, including when the caller closed a stream.
+    if (requested) for (int i=0;i<3;++i) {
+        struct stat stream;
+        if (fstat(i,&stream) || S_ISDIR(stream.st_mode)) return 125;
+    }
     const char *render=NULL;
     if (desktop && argc==5) {
         if (strcmp(argv[4],"128")==0) render="renderD128";
@@ -46,39 +86,56 @@ int main(int argc, char **argv) {
     if (fd < 0) fail("open rootfs");
     struct stat st;
     if (fstat(fd, &st) || st.st_uid % 100000 < 10000 || st.st_gid != st.st_uid) return 125;
-    int shared = 0;
+    int shared = 0, notify = -1;
     if (desktop) {
+        if (requested) {
+            notify=try_browser_root(path,argv[3],&fd,&temp,&st);
+            if (notify<0) fputs("Browser namespaces unavailable. Keeping standard chroot.\n",stderr);
+        }
         if (unshare(CLONE_NEWPID)) {
             // Android kernels built without PID namespaces report EINVAL.
             // Never treat a permission denial as missing kernel support.
-            if (errno != EINVAL) fail("private PID namespace unavailable");
+            if (notify>=0 || errno != EINVAL) fail("private PID namespace unavailable");
             shared = 1;
         }
         pid_t child = fork();
         if (child<0) fail("namespace fork");
         if (child) {
+            if (notify>=0) close(notify);
             drop(&st);
             int status;
             while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
             return result(status);
         }
-        private_mounts(fd,temp,render,shared);
+        private_mounts(fd,temp,render,shared,notify>=0);
     }
-    if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
+    if (notify>=0) enter_browser_root(fd);
+    else if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
+    if (notify>=0) close_browser_fds(notify);
     drop(&st);
     if (probe) {
         puts("LUMINUX_READY");
         return 0;
     }
     // No inherited root-manager descriptors or environment in the guest.
-    long max = sysconf(_SC_OPEN_MAX);
-    if (max < 0) return 125;
-    for (long i=3; i<max; ++i) close((int)i);
+    if (notify<0) {
+        long max = sysconf(_SC_OPEN_MAX);
+        if (max < 0) return 125;
+        for (long i=3; i<max; ++i) close((int)i);
+    }
     char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL};
+                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL,NULL};
     if (desktop) {
         env[6] = shared ? "LUMINUX_PIDS=shared" : "LUMINUX_PIDS=private";
+        if (notify>=0) {
+            if (!browser_namespace_probe() || write(notify,"Y",1)!=1) return 125;
+            close(notify);
+            env[7]="LUMINUX_BROWSER_NS=ready";
+            fputs("Native chroot: browser namespace probe passed, process-only procfs\n",stderr);
+        } else if (requested) {
+            env[7]="LUMINUX_BROWSER_NS=unavailable";
+        }
         return supervise(env,shared);
     }
     if (shell) {

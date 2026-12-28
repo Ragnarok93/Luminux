@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <queries>
+        <package android:name="com.brave.browser" />
+    </queries>
     <application android:theme="@style/AppTheme" android:label="Luminux"
         android:icon="@drawable/ic_luminux" android:allowBackup="false" android:supportsRtl="true">
         <service android:name=".DisplayService" android:exported="false" android:process=":graphics" />

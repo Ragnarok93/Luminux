@@ -33,10 +33,34 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         "-u", "LUMINUX_REQUIRE_ZINK", "-u", "NODEVICE_SELECT", "-u", "GALLIUM_DRIVER",
         "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
         "--", "LIBGL_ALWAYS_SOFTWARE=1"};
-    const char *browser = "/opt/luminux-cutefish/current/usr/bin/luminux-chromium";
-    if ((command.front() == "/usr/bin/chromium" || command.front() == "chromium")
-        && ::access(browser, X_OK) == 0) {
+    // Only redirect exact vendor commands. Never send another browser to a
+    // 0.7.98 launcher, which understands Chromium only.
+    const auto &exe = command.front();
+    const std::string name = exe.rfind("/usr/bin/", 0) == 0 ? exe.substr(9) : exe;
+    std::string id;
+    if (name == "chromium" || exe == "/usr/lib/chromium/chromium")
+        id = "chromium";
+    else if (name == "brave-browser" || name == "brave-browser-stable"
+             || exe == "/opt/brave.com/brave/brave-browser" || exe == "/opt/brave.com/brave/brave")
+        id = "brave-browser";
+    else if (name == "brave-browser-beta" || exe == "/opt/brave.com/brave-beta/brave-browser"
+             || exe == "/opt/brave.com/brave-beta/brave")
+        id = "brave-browser-beta";
+    else if (name == "brave-browser-nightly" || exe == "/opt/brave.com/brave-nightly/brave-browser"
+             || exe == "/opt/brave.com/brave-nightly/brave")
+        id = "brave-browser-nightly";
+    else if (name == "vivaldi" || name == "vivaldi-stable" || exe == "/opt/vivaldi/vivaldi"
+             || exe == "/opt/vivaldi/vivaldi-bin")
+        id = "vivaldi-stable";
+    else if (name == "vivaldi-snapshot" || exe == "/opt/vivaldi-snapshot/vivaldi-snapshot"
+             || exe == "/opt/vivaldi-snapshot/vivaldi-bin")
+        id = "vivaldi-snapshot";
+    const char *browser = id == "chromium" ? "/opt/luminux-cutefish/current/usr/bin/luminux-chromium"
+                                            : "/opt/luminux-cutefish/current/usr/bin/luminux-browser";
+    if (!id.empty() && ::access(browser, X_OK) == 0) {
         arguments.emplace_back(browser);
+        if (id != "chromium")
+            arguments.emplace_back("--browser=" + id);
         arguments.insert(arguments.end(), command.begin() + 1, command.end());
     } else {
         arguments.insert(arguments.end(), command.begin(), command.end());

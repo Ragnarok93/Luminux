@@ -196,7 +196,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
                         }
                         if(storeReady==false) {
-                            Text("Run Install Cutefish preview again on this Debian system to update the ARM64 catalog and Chromium launcher. Your files and desktop settings are kept.",
+                            Text("Run Install Cutefish preview again to update the ARM64 catalog and browser launcher for Chromium, Brave and Vivaldi. Your files and desktop settings are kept.",
                                 style=MaterialTheme.typography.bodyMedium)
                         }
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
@@ -404,6 +404,12 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             kotlinx.coroutines.delay(1000)
         }
     }
+    val browserReport by produceState<BrowserReport?>(null,media) {
+        if(media.browserReports) while(true) {
+            value=media.readBrowserReport()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
     val copyScope=rememberCoroutineScope()
     var launching by remember(media) { mutableStateOf(false) }
     val compareAvailable=link?.wayland==true && media.wayland?.gpuCompositor==true
@@ -431,9 +437,10 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             if(link!=null) IconButton({
                 copyScope.launch {
                     val stats=media.readCutefishStats()
+                    val browser=media.readBrowserReport()
                     val copied=runCatching {
                         val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                        val report=media.testSummary(link.size,version,requestedHz,stats,link.capturePath)+"\n"+link.rateSummary(includeSelection=true)
+                        val report=media.testSummary(link.size,version,requestedHz,stats,link.capturePath,browser)+"\n"+link.rateSummary(includeSelection=true)
                         val clip=android.content.ClipData.newPlainText("Luminux tests",report)
                         context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
                     }.isSuccess
@@ -453,6 +460,11 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 Text("Display statistics · ${link?.capturePath.cutefishSource()}",style=MaterialTheme.typography.bodyMedium)
                 Text("The clock is a target. To see the cube and gears, turn off Native Cutefish shell and dock at the next launch.",
                     style=MaterialTheme.typography.bodyMedium)
+                HorizontalDivider()
+            }
+            browserReport?.let {
+                Text("Last browser launch · ${it.name}",style=MaterialTheme.typography.titleMedium)
+                Text(it.detail,style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
             if(console.cutefishInbox!=null) CutefishDeviceControls()

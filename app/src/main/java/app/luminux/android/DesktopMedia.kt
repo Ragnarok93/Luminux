@@ -257,6 +257,46 @@ internal fun cutefishStats(raw:String):CutefishStats? {
         asyncFenceUs=values[12],asyncCoalesced=values[13])
 }
 
+// A launcher can report a request or failure. Only the browser itself can
+// confirm its sandbox and the renderer it actually used. Keep all exported
+// strings local to the app, even when the Linux installation is untrusted.
+internal class BrowserReport private constructor(val name:String,val detail:String) {
+    companion object {
+        fun parse(raw:String):BrowserReport? {
+            if(raw.length>48 || !raw.endsWith('\n')) return null
+            val fields=raw.dropLast(1).split(' ')
+            if(fields.size!=4) return null
+            val name=when(fields[0]) {
+                "chromium" -> "Chromium"
+                "brave" -> "Brave"
+                "vivaldi" -> "Vivaldi"
+                else -> return null
+            }
+            val result=when(fields[1]) {
+                "normal" -> "Sandbox requested · Check chrome://sandbox"
+                "blocked" -> "Browser sandbox unavailable"
+                "temporary" -> "Sandbox off · Temporary profile"
+                "failed" -> "Launch failed"
+                "android" -> "Android browser requested"
+                else -> return null
+            }
+            val renderer=when(fields[2]) {
+                "zink" -> "ANGLE/Zink requested · Shared memory compositing · Check chrome://gpu"
+                "software" -> "Software rendering requested"
+                "retry" -> "Software rendering retry"
+                else -> return null
+            }
+            val runtime=when(fields[3]) {
+                "private" -> "Private process IDs"
+                "shared" -> "Shared Android process IDs"
+                "proot" -> "PRoot"
+                else -> return null
+            }
+            return BrowserReport(name,"$runtime · $result\n$renderer")
+        }
+    }
+}
+
 private fun readGuestReport(file:File):String {
     val fd=Os.open(file.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
     try {
@@ -277,6 +317,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                             profile:DesktopProfile?=null,environment:DesktopEnvironment=DesktopEnvironment.LXQT,
                             val nativeCutefish:Boolean=false,private val zink:Boolean=true) {
     val desktopLabel=profile?.let { "${it.label} · ${environment.label} · "+if(it.musl) "musl" else "glibc" }
+    val browserReports=profile==DesktopProfile.DEBIAN && environment==DesktopEnvironment.CUTEFISH
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     var runtime by mutableStateOf<String?>(null)
@@ -340,9 +381,16 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         }
     }
 
+    suspend fun readBrowserReport():BrowserReport? {
+        if(!browserReports) return null
+        return withContext(Dispatchers.IO) {
+            runCatching { BrowserReport.parse(readGuestReport(File(dir,"browser.status"))) }.getOrNull()
+        }
+    }
+
     // Only app-defined labels. Never copy guest strings, logs, device names or user paths.
     fun testSummary(size:DesktopSize,version:String,requestedHz:Int?=null,stats:CutefishStats?=null,
-                    capturePath:WaylandCapturePath?=null):String=buildString {
+                    capturePath:WaylandCapturePath?=null,browser:BrowserReport?=null):String=buildString {
         appendLine("Luminux $version · Android API ${android.os.Build.VERSION.SDK_INT}")
         appendLine("${runtime ?: "Runtime pending"} · ${size.geometry}")
         desktopLabel?.let { appendLine(it) }
@@ -352,6 +400,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             appendLine("Cube and gears · Unavailable in the nested shell")
             appendLine("Display statistics · ${capturePath.cutefishSource()}")
         }
+        if(browserReports && browser!=null) appendLine("Last browser launch · ${browser.name} · ${browser.detail}")
         gpuPath?.let { appendLine("Graphics · $it") }
         fun report(label:String,value:GraphicsReport?) {
             appendLine("${probeLabel(label)} · "+(value?.let { it.verdict+" · "+it.detail } ?: "Pending"))

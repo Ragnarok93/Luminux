@@ -3,6 +3,9 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/mount.h>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
 #include <sys/wait.h>
 #include <limits.h>
 #include <dirent.h>
@@ -111,7 +114,29 @@ static void render_device(const char *name) {
     close(fd);
 }
 
-static void private_mounts(int root, int temp, const char *render, int shared) {
+static int same_directory(int a, int b) {
+    struct stat x,y;
+    return !fstat(a,&x) && !fstat(b,&y) && S_ISDIR(x.st_mode) &&
+           x.st_dev==y.st_dev && x.st_ino==y.st_ino;
+}
+
+// Only inside a second MS_PRIVATE namespace. Give the pinned installation
+// its own mount for pivot_root. A non-recursive bind deliberately excludes
+// all host submounts. No scratch directories are created in Android or Linux.
+static int browser_root_mount(int root) {
+    char target[64], source[64];
+    int stage=directory(AT_FDCWD,"/mnt");
+    struct stat st;
+    if (fstat(stage,&st) || st.st_uid || (st.st_mode&0022)) _exit(125);
+    fd_path(stage,target);
+    fd_path(root,source);
+    if (mount(source,target,NULL,MS_BIND,NULL)) fail("private browser root mount");
+    int mounted=directory(AT_FDCWD,"/mnt");
+    if (!same_directory(root,mounted)) _exit(125);
+    return mounted;
+}
+
+static void private_mounts(int root, int temp, const char *render, int shared, int browser) {
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
@@ -137,6 +162,19 @@ static void private_mounts(int root, int temp, const char *render, int shared) {
         fd_path(directory(root,"proc"),target);
         if (mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|restricted,NULL))
             fail("read-only session proc");
+    } else if (browser) {
+        // Chromium writes UID and GID maps for its own child processes.
+        // Expose ONLY tasks in this new PID namespace. In particular no
+        // host sysctls, hardware controls or global procfs data are mounted.
+        if (getpid()!=1 || mount("proc",target,"proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,"subset=pid"))
+            fail("private process-only procfs");
+        int proc=directory(root,"proc");
+        struct stat st;
+        struct statfs fs;
+        if (fstatfs(proc,&fs) || fs.f_type!=PROC_SUPER_MAGIC ||
+            fstatat(proc,"sys",&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT ||
+            fstatat(proc,"cpuinfo",&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT ||
+            fstatat(proc,"self/uid_map",&st,AT_SYMLINK_NOFOLLOW)) _exit(125);
     } else if (mount("proc",target,"proc",restricted,NULL)) {
         fail("private proc");
     }
@@ -159,6 +197,66 @@ static void private_mounts(int root, int temp, const char *render, int shared) {
         "newinstance,ptmxmode=0666,mode=0620") || symlink("pts/ptmx","ptmx") ||
         mkdir("shm",0755) || mount("tmpfs","shm","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,
         "mode=1777,size=64m")) fail("private terminals");
+}
+
+// The current root must be the mount namespace root for Linux to permit
+// unprivileged user namespaces. The old tree never survives as a guest path.
+static void enter_browser_root(int root) {
+    if (fchdir(root) || syscall(SYS_pivot_root,".",".") || umount2(".",MNT_DETACH) ||
+        chdir("/") || !same_directory(root,directory(AT_FDCWD,"/")))
+        fail("private browser root transition");
+}
+
+// Close even inherited descriptors above a reduced RLIMIT_NOFILE. This
+// process is single-threaded and /proc is the verified PID-only mount.
+static void close_browser_fds(int notify) {
+    DIR *fds=opendir("/proc/self/fd");
+    if (!fds) fail("list browser supervisor descriptors");
+    for (;;) {
+        errno=0;
+        struct dirent *entry=readdir(fds);
+        if (!entry) {
+            if (errno) fail("read browser supervisor descriptors");
+            break;
+        }
+        char *end;
+        long n=strtol(entry->d_name,&end,10);
+        if (*end || n<=2 || n>INT_MAX || n==dirfd(fds) || n==notify) continue;
+        if (close((int)n)) fail("close browser supervisor descriptor");
+    }
+    if (closedir(fds)) fail("close browser supervisor directory");
+}
+
+static int write_map(const char *path, const char *value) {
+    int fd=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return 0;
+    ssize_t len=(ssize_t)strlen(value);
+    int ok=write(fd,value,len)==len;
+    close(fd);
+    return ok;
+}
+
+// Test only the capabilities needed by the namespace sandbox, with the
+// exact desktop credentials. Never exec guest code inside the probe.
+static int browser_namespace_probe(void) {
+    pid_t pid=fork();
+    if (pid<0) return 0;
+    if (!pid) {
+        uid_t uid=getuid();
+        gid_t gid=getgid();
+        char u[64],g[64];
+        snprintf(u,sizeof(u),"%u %u 1\n",(unsigned)uid,(unsigned)uid);
+        snprintf(g,sizeof(g),"%u %u 1\n",(unsigned)gid,(unsigned)gid);
+        if (!uid || !gid || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1 ||
+            unshare(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET) ||
+            !write_map("/proc/self/setgroups","deny") ||
+            !write_map("/proc/self/uid_map",u) || !write_map("/proc/self/gid_map",g) ||
+            geteuid()!=uid || getegid()!=gid) _exit(1);
+        _exit(0);
+    }
+    int status;
+    while (waitpid(pid,&status,0)<0) if (errno!=EINTR) return 0;
+    return WIFEXITED(status) && WEXITSTATUS(status)==0;
 }
 
 // Android holds a POSIX write lock for the session lifetime. Stop and app

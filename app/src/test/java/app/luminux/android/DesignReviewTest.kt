@@ -238,7 +238,10 @@ class DesignReviewTest {
             media.applyShellReport("zink\nverified\nZink RADV Xclipse /private/session\n120\n")
             val stats=checkNotNull(cutefishStats("90\n10\n9\n1152000\n9216000\n4\n800\n6200\n2\n"))
             link.noteCapturePath(WaylandCapturePath.CUTEFISH_DIRECT)
-            val accelerated=media.testSummary(link.size,"test",90,stats,link.capturePath)
+            val browser=checkNotNull(BrowserReport.parse("brave normal zink shared\n"))
+            val accelerated=media.testSummary(link.size,"test",90,stats,link.capturePath,browser)
+            check("Last browser launch · Brave · Shared Android process IDs · Sandbox requested" in accelerated)
+            check("ANGLE/Zink requested" in accelerated && "chrome://gpu" in accelerated)
             check("Display statistics · Direct Cutefish frames" in accelerated)
             check("0.20 ms draw · 1.55 ms readback · 4 timed · 2 deferred" in accelerated)
             check("Display statistics · Outer labwc" !in accelerated)
@@ -307,6 +310,13 @@ class DesignReviewTest {
             ui.onNodeWithText("End session and install").assertDoesNotExist()
             ui.onNodeWithText("Cancel").performClick()
             ui.onNodeWithText("Open Android browser?").assertDoesNotExist()
+            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
+            val brave=File(folder,"luminux-brave.request").apply { createNewFile() }
+            ui.runOnIdle { inbox.offer(brave.name,main) }
+            ui.onNodeWithText("Open Brave on Android?").assertIsDisplayed()
+            ui.onNodeWithText("default browser",substring=true).assertExists()
+            ui.onNodeWithText("End session and install").assertDoesNotExist()
+            ui.onNodeWithText("Cancel").performClick()
             ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
             // A request that has not been approved expires on pause.
             ui.runOnIdle { inbox.offer(marker.name,main) }
@@ -490,7 +500,7 @@ class DesignReviewTest {
         ui.onNodeWithText("X11").assertDoesNotExist()
         val shell="Native Cutefish shell and dock"
         val frames="Direct Cutefish frames"
-        val upgrade="update the ARM64 catalog and Chromium launcher"
+        val upgrade="update the ARM64 catalog and browser launcher"
         ui.waitUntil(5000) { ui.onAllNodesWithText(upgrade,substring=true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(upgrade,substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(frames).assertDoesNotExist()
@@ -514,13 +524,14 @@ class DesignReviewTest {
         check(!guest.hasCutefishStore())
         val catalog=File(guest.folder,"rootfs/opt/luminux-cutefish/current/store/debian.sqlite3")
         check(catalog.parentFile!!.mkdirs() && catalog.createNewFile())
-        // A 0.7.97 bundle still needs a setup pass for the new launcher.
+        // A 0.7.98 bundle still needs a setup pass for the browser launcher.
+        check(File(store.parentFile,"luminux-chromium").createNewFile())
         check(!guest.hasCutefishStore())
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText(upgrade,substring=true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(upgrade,substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Cancel").performClick()
-        check(File(store.parentFile,"luminux-chromium").createNewFile())
+        check(File(store.parentFile,"luminux-browser").createNewFile())
         ui.runOnIdle {
             ui.activity.getSharedPreferences("desktops",android.content.Context.MODE_PRIVATE)
                 .edit().putBoolean(nativeCutefishKey(guest.folder.name),true)

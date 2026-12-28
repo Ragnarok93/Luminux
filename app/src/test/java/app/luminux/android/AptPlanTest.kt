@@ -147,10 +147,28 @@ class AptPlanTest {
             Files.createSymbolicLink(launcher.toPath(),db.toPath())
             assertFalse(item.hasCutefishStore())
             check(launcher.delete() && launcher.createNewFile())
+            assertFalse(item.hasCutefishStore())
+            val browser=File(bundle,"bin/luminux-browser")
+            Files.createSymbolicLink(browser.toPath(),launcher.toPath())
+            assertFalse(item.hasCutefishStore())
+            check(browser.delete() && browser.createNewFile())
             assertTrue(item.hasCutefishStore())
+            Files.delete(launcher.toPath())
+            assertFalse(item.hasCutefishStore())
+            check(launcher.createNewFile())
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
             verify(defaults,"off")
+            File(root,"etc/passwd").writeText("root:x:0:0:root:/root:/bin/sh\n")
+            val rooted=item.copy(mode=Mode.CHROOT)
+            for(env in listOf(DesktopEnvironment.CUTEFISH,DesktopEnvironment.LXQT)) {
+                val options=defaults.copy(mode=Mode.CHROOT,environment=env,wayland=true)
+                val command=plan(context,rooted,Task.DESKTOP,"",options)
+                try {
+                    val action=if(env==DesktopEnvironment.CUTEFISH) "desktop-browser" else "desktop"
+                    assertTrue(" $action " in command.args.last())
+                } finally { command.lease?.close() }
+            }
         } finally { removeTree(short) }
     }
 

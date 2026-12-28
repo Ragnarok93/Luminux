@@ -26,6 +26,14 @@ DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 APPS = DATA / "applications"
 PRIVATE = DATA / "luminux-store"
 MAX_APP = 128 * 1024 * 1024
+BROWSERS = {
+    "chromium": "Chromium",
+    "brave-browser": "Brave",
+    "brave-browser-beta": "Brave Beta",
+    "brave-browser-nightly": "Brave Nightly",
+    "vivaldi-stable": "Vivaldi",
+    "vivaldi-snapshot": "Vivaldi Snapshot",
+}
 
 
 # Built from the guest's APT lists. Package names never become shell code.
@@ -279,7 +287,7 @@ def launcher_for(package):
 
 def from_row(row):
     key, version, section, summary, size, architecture = row
-    name, category = PICKS.get(key, (key, "Debian"))
+    name, category = (BROWSERS[key], "Internet") if key in BROWSERS else PICKS.get(key, (key, "Debian"))
     return App(key, name, summary, key, category, False, True, version, size, section,
                architecture=architecture)
 
@@ -364,6 +372,8 @@ class App:
 
     @property
     def source(self):
+        if self.repo and self.id in BROWSERS and self.id != "chromium":
+            return f"{self.id} · {self.architecture.upper()}"
         return f"Debian 13 · {self.architecture.upper()}" if self.repo else ("Cutefish" if self.bundled else "Offline")
 
     @property
@@ -426,6 +436,12 @@ BUILTINS = (
 def catalog():
     entries = json.loads((STORE / "catalog.json").read_text(encoding="utf8"))
     apps = {app.id: app for app in repository()}
+    # Locally installed ARM64 browser packages may have no APT candidate.
+    # Expose Open in Installed and search without creating an install target.
+    for key, name in BROWSERS.items():
+        if key not in apps and key in installed_packages() and launcher_for(key):
+            apps[key] = App(key, name, "Installed ARM64 web browser.", key, "Internet",
+                            bundled=False, repo=True, architecture="arm64")
     reserved = {app.id for app in BUILTINS}
     for item in entries:
         key, name = item["id"], item["name"]
@@ -527,8 +543,12 @@ def launch_args(app):
         desktop = launcher_for(app.id) if app.installed else None
         if not desktop:
             raise StoreError("No desktop launcher is available for this package.")
-        if app.id == "chromium":
-            return str(BIN / "luminux-chromium"), []
+        if app.id in BROWSERS:
+            args = [] if app.id == "chromium" else ["--browser=" + app.id]
+            launcher = BIN / ("luminux-chromium" if app.id == "chromium" else "luminux-browser")
+            if launcher.is_file():
+                return str(launcher), args
+            raise StoreError("Run Install Cutefish preview to update the browser launcher.")
         return "/usr/bin/gio", ["launch", desktop]
     if not app.bundled:
         verify(app)
@@ -867,7 +887,7 @@ def window(apps):
             elif section == "Offline":
                 choices = [a for a in choices if not a.repo and not a.bundled]
             elif section == "Discover":
-                choices = [a for a in choices if a.repo]
+                choices = [a for a in choices if a.repo and a.version]
             else:
                 choices = [a for a in choices if a.category == section]
             content = QWidget()
@@ -1045,8 +1065,8 @@ def window(apps):
                 QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
             result = {"install": "installed", "remove": "removed", "open": "launched"}
             message = f"{job.app.name} {result[job.action]}"
-            if job.action == "open" and job.app.repo and job.app.id == "chromium":
-                message = "Starting Chromium on Wayland…"
+            if job.action == "open" and job.app.repo and job.app.id in BROWSERS:
+                message = f"Starting {job.app.name} on Wayland…"
             if job.app.repo and job.action == "install":
                 message = f"Check Luminux for the install request for {job.app.name}."
             self.hint(job.error or message)
