@@ -27,7 +27,7 @@ jobs:
     uses: ./.github/workflows/cutefish-native.yml
   desktop:
     needs: [wayland, native]
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -73,7 +73,7 @@ jobs:
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
           make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
-          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          gcc -O2 -Wall -Werror -DFORCE_PID_ERROR=EINVAL tools/chroot.c tools/test-pid-namespace.c -Wl,--wrap=unshare -o "$RUNNER_TEMP/chroot-helper"
       - name: Extract the catalog ARM64 root filesystem
         run: |
           set -euo pipefail
