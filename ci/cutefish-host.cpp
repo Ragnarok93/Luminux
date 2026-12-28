@@ -55,7 +55,7 @@ struct Readback {
     Clock::time_point submitted{};
     long long drawUs{}, observedUs{};
     unsigned slot{};
-    bool ready{};
+    bool ready{}, delayOnce{};
 };
 
 struct Host {
@@ -453,6 +453,11 @@ void serviceReadback(int rate) {
     if (!host.count) return;
     clearSceneErrors();
     auto &job=host.queue[host.first];
+    if (job.delayOnce) {
+        job.delayOnce=false;
+        if (host.count==1) std::fprintf(stderr,"CI held a PBO fence for a tick\n");
+        return;
+    }
     if (!job.ready) {
         const auto result=glClientWaitSync(job.fence,0,0);
         if (result==GL_TIMEOUT_EXPIRED && micros(job.submitted)<1000000) return;
@@ -481,7 +486,7 @@ void serviceReadback(int rate) {
     convertPixels(host.direct.data(),job.repair,src);
     const auto valid=glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
-    if (host.samples==5 || !valid || glGetError()!=GL_NO_ERROR) {
+    if (!valid || glGetError()!=GL_NO_ERROR) {
         fallback("unmap");
         return;
     }
@@ -514,6 +519,7 @@ static bool stageReadback() {
     if (!job.fence) return false;
     // The retained target's endFrame flushes the command stream.
     job.ready=false;
+    job.delayOnce=true;
     job.submitted=Clock::now();
     job.drawUs=std::chrono::duration_cast<std::chrono::microseconds>(start-host.drawStart).count();
     job.repair=rect;

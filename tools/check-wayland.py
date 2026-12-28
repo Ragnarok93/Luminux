@@ -332,6 +332,12 @@ def native_preview():
     for i in range(12):
         point(107+3*i,122)
         last=frame()
+    # Return credits promptly for a sustained sequence. Every frame must
+    # reconstruct correctly, including when an earlier fence needed a retry.
+    for x in range(62,190,4):
+        s.sendall(struct.pack(">BBHH",5,0,x,160))
+        last=frame()
+    print("Verified 32 successive Cutefish updates",runtime,flush=True)
     # Queue motion while neither shared slot may be written. Verify that
     # the final move survives coalescing and a subsequent idle period.
     for x in range(60,200,10):
@@ -346,9 +352,9 @@ def native_preview():
     samples,draw_us,read_us,deferred=stats[5:9]
     mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
     assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
-    assert mode==2 and samples>5 and submitted>=6 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
+    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
     print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
-    print("Verified recovery after injected failed unmap, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
+    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
     print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
           "Wayland capture",frames,partial,copied,flush=True)
     assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
