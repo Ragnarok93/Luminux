@@ -482,12 +482,53 @@ for x in (120,165,245,330,285,210,140,95):
 print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
 assert partial>0
 if cutefish:
-    type_command("cutefish-calculator")
+    # Use the real desktop user and bus. Check the entry point used by the
+    # Bundled tab, including the dynamically loaded libraries after startup.
+    (tmp/"checkapps").write_text("""set -eu
+        store="$XDG_DATA_HOME/applications/luminux-store.desktop"
+        test -x "$(sed -n 's/^Exec=//p' "$store")"
+        test -s "$(sed -n 's/^Icon=//p' "$store")"
+        for app in clock calendar system-monitor text-editor preview video-player; do
+            luminux-store --open "$app" &
+            pid=$!
+            sleep 2
+            kill -0 "$pid"
+            : > "/tmp/show-$app"
+            while [ ! -f "/tmp/close-$app" ]; do sleep .1; done
+            kill "$pid"
+            wait "$pid" || true
+        done
+        exec cutefish-calculator
+    """)
+    type_command("sh /tmp/checkapps")
+    for app in ("clock","calendar","system-monitor","text-editor","preview","video-player"):
+        for _ in range(90):
+            if (tmp/f"show-{app}").is_file(): break
+            time.sleep(.12)
+        assert (tmp/f"show-{app}").is_file(),("Bundled app failed to start",app)
+        for i in range(3):
+            s.sendall(struct.pack(">BBHH",5,0,90+i,80))
+            time.sleep(.12)
+            shot=frame()
+        shot.save(tmp/f"wayland-{app}.png")
+        (tmp/f"close-{app}").touch()
+        print("Verified bundled app launch",app,flush=True)
     time.sleep(3)
     calculator=frame()
     calculator.save(tmp/"wayland-calculator.png")
     assert sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>5000
     print("Verified Cutefish terminal and graphical application launch",flush=True)
+    for state in (0,1,0):
+        s.sendall(struct.pack(">BBHH",5,state,60,704))
+        time.sleep(.15)
+    time.sleep(.8)
+    frame().save(tmp/"wayland-panel.png")
+    for char in "app store":
+        for state in (1,0):
+            s.sendall(struct.pack(">BBHI",4,state,0,ord(char)))
+        time.sleep(.1)
+    time.sleep(.8)
+    frame().save(tmp/"wayland-panel-search.png")
     sys.exit(0)
 (tmp/"test-refresh-90-1.request").touch()
 for i in range(70):

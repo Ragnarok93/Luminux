@@ -302,6 +302,7 @@ def window(apps):
                 detail = QVBoxLayout()
                 detail.setSpacing(4)
                 title = QHBoxLayout()
+                title.setSpacing(10)
                 title.addWidget(label(app.name, "name"))
                 title.addWidget(label(app.category, "muted"))
                 title.addStretch()
@@ -365,7 +366,7 @@ def window(apps):
     qt.setApplicationName("App Store")
     qt.setDesktopFileName("luminux-store")
     QIcon.setThemeName("Cutefish")
-    qt.setWindowIcon(QIcon.fromTheme("system-software-install"))
+    qt.setWindowIcon(QIcon(str(STORE / "luminux-store.svg")))
     prefs = QSettings(str(Path.home() / ".config/cutefish/services.conf"), QSettings.Format.IniFormat)
     dark = prefs.value("Appearance/DarkMode", qt.palette().window().color().lightness() < 128, type=bool)
     if dark:

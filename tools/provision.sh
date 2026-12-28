@@ -193,12 +193,26 @@ exit 101'
 CATALOG
       install -m 755 /tmp/cutefish-store.py "$bundle/usr/bin/luminux-store"
       python3 -c 'from PyQt6 import QtWidgets'
+      cat > "$bundle/store/luminux-store.svg" <<'ICON'
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#a490ff"/><stop offset="1" stop-color="#5a38bd"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="32" fill="url(#tile)"/>
+  <path d="M45 48V39a19 19 0 0 1 38 0v9" stroke="white" stroke-width="8" fill="none"/>
+  <path d="M30 46Q31 41 37 41H91Q97 41 98 46L104 94Q105 105 94 105H34Q23 105 24 94Z" fill="white"/>
+  <path d="M64 57V88M49 73L64 88 79 73" fill="none" stroke="#7255d6" stroke-width="8"
+        stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
+ICON
       cat > "$bundle/launchers/luminux-store.desktop" <<'STORE'
 [Desktop Entry]
 Type=Application
 OnlyShowIn=Cutefish;
 Name=App Store
-Icon=system-software-install
+Icon=/opt/luminux-cutefish/current/store/luminux-store.svg
 Exec=/opt/luminux-cutefish/current/usr/bin/luminux-store
 Categories=System;PackageManager;
 Terminal=false
