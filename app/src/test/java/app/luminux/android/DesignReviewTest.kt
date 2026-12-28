@@ -83,9 +83,15 @@ class DesignReviewTest {
         val imageRight=(root.width+root.height*16f/9)/2
         val toolbar=ui.onNodeWithContentDescription("Show session controls")
         val gpu=ui.onNodeWithText("GPU")
-        for(button in listOf(toolbar,gpu,power)) {
+        val keyboard=ui.onNodeWithContentDescription("Show keyboard")
+        for(button in listOf(toolbar,keyboard,gpu,power)) {
             check(button.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left>=imageRight)
         }
+        keyboard.performClick()
+        ui.runOnIdle { devices=1; monitor.onInputDeviceAdded(1) }
+        keyboard.assertDoesNotExist()
+        ui.runOnIdle { devices=0; monitor.onInputDeviceRemoved(1) }
+        keyboard.assertIsDisplayed()
         // The test must be accessible from a running desktop with no Back event.
         gpu.performClick()
         ui.onNodeWithText("Linux Vulkan").assertIsDisplayed()
@@ -159,7 +165,6 @@ class DesignReviewTest {
         ui.runOnIdle { check(!console.ending && lease.channel.isOpen) }
         ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Stop").assertIsDisplayed()
-        val keyboard=ui.onNodeWithContentDescription("Show keyboard")
         keyboard.assertIsDisplayed().performClick()
         ui.runOnIdle {
             devices=1

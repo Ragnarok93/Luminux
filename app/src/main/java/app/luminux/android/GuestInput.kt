@@ -76,11 +76,15 @@ internal class TwoFingerGesture(private val threshold:Float) {
 }
 
 internal class GuestInput(private val view:View,private val link:DesktopLink,
-                          private val viewport:()->Viewport,private val tap:()->Unit) {
+                          private val viewport:()->Viewport,private val cancelTap:()->Unit,
+                          private val tap:()->Unit) {
     private val slop=ViewConfiguration.get(view.context).scaledTouchSlop
     private val gesture=TwoFingerGesture((view.resources.displayMetrics.density*24).coerceAtLeast(1f))
     private val held=mutableMapOf<Pair<Int,Int>,Int>()
     private var mouseMask=0
+    private var primaryClick=false
+    private var primaryX=0f
+    private var primaryY=0f
     private var startX=0f
     private var startY=0f
     private var drag=false
@@ -117,6 +121,8 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
 
     fun release() {
         cancelled=true
+        primaryClick=false
+        cancelTap()
         scroll=0f
         if(mouseMask!=0) send(0)
         for(code in held.values.toSet()) link.key(code,false)
@@ -128,12 +134,21 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
         if(active) {
             x=link.pointerX.toFloat()
             y=link.pointerY.toFloat()
-        } else if(mouseMask!=0) send(0)
+        } else if(mouseMask!=0) {
+            primaryClick=false
+            cancelTap()
+            send(0)
+        }
     }
 
     private fun mouse(e:MotionEvent,captured:Boolean):Boolean {
         val action=e.actionMasked
-        if(action==MotionEvent.ACTION_CANCEL) { send(0); return true }
+        if(action==MotionEvent.ACTION_CANCEL) {
+            primaryClick=false
+            cancelTap()
+            send(0)
+            return true
+        }
         val rect=viewport()
         if(captured) {
             val relative=e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
@@ -157,13 +172,30 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
             if(!captured && link.controls.captureOnClick && view.hasWindowFocus()) view.requestPointerCapture()
         }
         if(action==MotionEvent.ACTION_SCROLL) {
+            primaryClick=false
+            cancelTap()
             scroll+=e.getAxisValue(MotionEvent.AXIS_VSCROLL)
             val amount=scroll.toInt()
             scroll-=amount
             wheel(amount)
             return true
         }
-        send(if(action==MotionEvent.ACTION_UP) 0 else pointerButtons(e.buttonState))
+        // Android may deliver both BUTTON_RELEASE and UP. Arm exactly once,
+        // before forwarding the release so a quick Wayland reply cannot race it.
+        val mask=if(action==MotionEvent.ACTION_UP) 0 else pointerButtons(e.buttonState)
+        if(mouseMask==0 && mask!=0) {
+            cancelTap()
+            primaryClick=mask==1
+            primaryX=x
+            primaryY=y
+        }
+        if(mask>1 || abs(x-primaryX)*rect.width>slop*link.size.width ||
+            abs(y-primaryY)*rect.height>slop*link.size.height) primaryClick=false
+        if(mask==0 && mouseMask!=0) {
+            if(primaryClick && (action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_BUTTON_RELEASE)) tap()
+            primaryClick=false
+        }
+        send(mask)
         return true
     }
 
@@ -226,9 +258,11 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
             send(if(action==MotionEvent.ACTION_UP) 0 else 1)
         } else if(action==MotionEvent.ACTION_UP) {
             val secondary=e.eventTime-e.downTime>=ViewConfiguration.getLongPressTimeout()
+            if(!secondary && (e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER ||
+                e.getToolType(0)==MotionEvent.TOOL_TYPE_STYLUS ||
+                (e.getToolType(0)==MotionEvent.TOOL_TYPE_UNKNOWN && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)))) tap()
             send(if(secondary) 4 else 1)
             send(0)
-            if(!secondary && e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER) tap()
         }
         return true
     }
