@@ -1013,8 +1013,14 @@ if [ "$wayland" = on ]; then
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
     if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
-    export XDG_CURRENT_DESKTOP=LXQt:Cutefish:labwc
     prepare_cutefish
+    # The LXQt menu filters out OnlyShowIn=Cutefish entries even on a
+    # composite XDG_CURRENT_DESKTOP. Use distinct IDs for session-only
+    # copies, so neither the native symlinks nor other desktops change.
+    for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
+      [ -f "$source" ] || continue
+      sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"
+    done
     start_cutefish_services
     cutefish-filemanager --daemon --desktop-window &
     manager=$!

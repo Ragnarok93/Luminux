@@ -56,7 +56,7 @@ class App:
             "[Desktop Entry]\nType=Application\n"
             f"Name={self.name}\nIcon={self.icon_path}\n"
             f"Exec={BIN}/luminux-store --open {self.id}\n"
-            "Terminal=false\nOnlyShowIn=Cutefish;\nCategories=Utility;\n"
+            "Terminal=false\nOnlyShowIn=Cutefish;LXQt;\nCategories=Utility;\n"
         ).encode()
 
 

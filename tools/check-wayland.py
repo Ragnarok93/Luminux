@@ -518,17 +518,31 @@ if cutefish:
     calculator.save(tmp/"wayland-calculator.png")
     assert sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>5000
     print("Verified Cutefish terminal and graphical application launch",flush=True)
+    # LXQt can hide desktop entries even when the native shell lists them.
+    # Exercise the actual Applications search in the compatibility session.
+    import subprocess
     for state in (0,1,0):
         s.sendall(struct.pack(">BBHH",5,state,60,704))
         time.sleep(.15)
-    time.sleep(.8)
-    frame().save(tmp/"wayland-panel.png")
+    time.sleep(.6)
     for char in "app store":
         for state in (1,0):
             s.sendall(struct.pack(">BBHI",4,state,0,ord(char)))
-        time.sleep(.1)
-    time.sleep(.8)
+        time.sleep(.08)
+    time.sleep(.7)
     frame().save(tmp/"wayland-panel-search.png")
+    type_command("")
+    for attempt in range(30):
+        time.sleep(.25)
+        if subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"/luminux-store( |$)"],
+                          stdout=subprocess.DEVNULL).returncode==0: break
+    else:
+        raise AssertionError("App Store unavailable from the LXQt panel")
+    time.sleep(2)
+    panel_store=frame()
+    panel_store.save(tmp/"wayland-panel-store.png")
+    assert sum(ImageChops.difference(calculator,panel_store).convert("L").histogram()[30:])>40000
+    print("Verified App Store launch from LXQt panel search",flush=True)
     sys.exit(0)
 (tmp/"test-refresh-90-1.request").touch()
 for i in range(70):
