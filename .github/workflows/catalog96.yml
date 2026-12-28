@@ -1,0 +1,22 @@
+name: Check Debian ARM64 software catalog
+on: 
+  push:
+    paths: ['.github/workflows/catalog96.yml']
+permissions:
+  contents: read
+jobs:
+  debian:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie-slim
+    steps:
+      - name: Inspect signed repository entries
+        run: |
+          apt-get update -qq
+          for p in featherpad qps qimgv qview qalculate-qt libmpv2 gnome-2048 sgt-puzzles drawing mtpaint gcolor3 galculator gpicview gnome-chess xournal l3afpad gnome-mines gtk-4-examples qpdfview cherrytree qlipper ksnip qownnotes qutebrowser hexchat gnome-calculator gtkterm qpdfview gnome-font-viewer xfce4-screenshooter gtkhash; do
+            echo "APP $p"
+            apt-cache show "$p" 2>/dev/null | grep -E '^(Package|Depends|Size):' || true
+            case "$p" in
+              featherpad|qps|qalculate-qt|sgt-puzzles|mtpaint|gcolor3|galculator|l3afpad|gtkhash|gnome-mines|qview|gpicview|gnome-2048)
+               if apt-get download "$p"; then dpkg-deb -c "$p"_*.deb |awk '/usr\/(games|bin)\// || /\/.*(scalable\/apps|pixmaps)\// {print $6}'| head -50; fi;;
+            esac
+          done
