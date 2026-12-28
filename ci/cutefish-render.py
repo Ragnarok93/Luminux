@@ -22,6 +22,8 @@ def before(file, *insertions):
 
 before(
     "src/render/egl_renderer.h",
+    ("    void releaseTarget(EglRenderTarget *target);",
+     "    bool bindForReadback() { return m_context->isCurrent() || makeContextCurrent(); }\n"),
     ("    static std::unique_ptr<EglRenderer> create(gbm_device *device, uint32_t format);",
      "    static std::unique_ptr<EglRenderer> createSurfaceless();\n"),
 )
@@ -96,6 +98,10 @@ before(
     ("bool CompositorShell::initHeadless()", """bool CompositorShell::drawHeadless()
 {
     auto &renderer = *m_luminuxRenderer;
+    // Service the last frame even if the scene is now completely idle.
+    if (!renderer.bindForReadback())
+        return false;
+    luminux::serviceReadback(m_headless->refreshRate());
     const auto &model = m_outputModel;
     const double now = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -161,7 +167,9 @@ before(
             return;
         }
 """),
-    ("    m_backend.reset();", """    if (m_luminuxTarget) {
+    ("    m_backend.reset();", """    if (m_luminuxRenderer && m_luminuxRenderer->bindForReadback())
+        luminux::releaseReadback();
+    if (m_luminuxTarget) {
         m_luminuxRenderer->releaseTarget(m_luminuxTarget.get());
         m_luminuxTarget.reset();
     }

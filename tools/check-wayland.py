@@ -246,14 +246,21 @@ def native_preview():
     assert check==["cutefish-0","wayland"],check
     print("Verified nested keyboard and file write",runtime,check,flush=True)
 
-    # Capture the pointer on opposite sides of the desktop. Exclude the
-    # terminal cursor and clock when checking that the pointer really moved.
-    point(92,121)
-    time.sleep(.6)
-    left=frame()
-    point(w-94,121)
-    time.sleep(.6)
-    right=frame()
+    def final_pointer(previous,x,y):
+        # The first credit can return an older GPU readback. After the
+        # last input, its successor must reach the viewer without another
+        # pointer event. Check a wallpaper area outside the clock and apps.
+        point(x,y)
+        box=(x-5,y-5,x+35,y+35)
+        for _ in range(2):
+            current=frame()
+            diff=ImageChops.difference(previous.crop(box),current.crop(box))
+            if sum(diff.convert("L").histogram()[30:])>20:
+                return current
+        raise AssertionError(("Last pointer update missing after idle",x,y))
+
+    left=final_pointer(after,92,121)
+    right=final_pointer(left,w-94,121)
     right.save(tmp/"wayland-pointer.png")
     movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
     assert movement,"No pointer movement in the native shell capture"
@@ -325,11 +332,23 @@ def native_preview():
     for i in range(12):
         point(107+3*i,122)
         last=frame()
+    # Queue motion while neither shared slot may be written. Verify that
+    # the final move survives coalescing and a subsequent idle period.
+    for x in range(60,200,10):
+        s.sendall(struct.pack(">BBHH",5,0,x,190))
+        time.sleep(.025)
+    check_retained()
+    last=final_pointer(last,165,245)
+    print("Verified final pointer after backpressure with no further input",runtime,flush=True)
     stats=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+    assert len(stats)==14,stats
     rate,sent,dirty,read,maximum=stats[:5]
-    samples,draw_us,read_us,deferred=stats[5:]
+    samples,draw_us,read_us,deferred=stats[5:9]
+    mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
     assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
-    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:],flush=True)
+    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
+    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
+    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
     print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
           "Wayland capture",frames,partial,copied,flush=True)
     assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h

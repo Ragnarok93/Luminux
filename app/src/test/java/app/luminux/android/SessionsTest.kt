@@ -102,6 +102,43 @@ class SessionsTest {
         }
     }
 
+    @Test fun cutefishPboDistinguishesQueuedFramesFromCompletedSamples() {
+        val common="120\n56\n40\n50000000\n51609600\n"
+        val measured=common+"4\n4920\n5800\n2\n"
+        val pbo=checkNotNull(cutefishStats(measured+"1\n5\n3000\n9000\n3\n"))
+        assertEquals(CutefishReadback.PBO,pbo.mode)
+        val detail=pbo.summary()
+        assertTrue(detail.contains("GLES PBO"))
+        assertTrue(detail.contains("1.23 ms draw · 1.45 ms map and convert · 4 timed · 2 deferred"))
+        assertTrue(detail.contains("5 queued · 0.60 ms enqueue · 2.25 ms to fence detection (includes polling) · 3 coalesced"))
+        assertFalse(detail.contains("ms readback"))
+        val pending=checkNotNull(cutefishStats(common+"0\n0\n0\n0\n1\n1\n1230\n0\n0\n")).summary()
+        assertTrue(pending.contains("1 queued · 1.23 ms enqueue"))
+        assertFalse(pending.contains("fence detection"))
+        assertFalse(pending.contains("ms draw"))
+        val sync=checkNotNull(cutefishStats(measured+"0\n0\n0\n0\n0\n")).summary()
+        assertTrue(sync.contains("Synchronous"))
+        assertTrue(sync.contains("1.45 ms readback"))
+        assertFalse(sync.contains("PBO"))
+        val fallback=checkNotNull(cutefishStats(measured+"2\n2\n900\n2300\n1\n")).summary()
+        assertTrue(fallback.contains("Synchronous fallback"))
+        assertTrue(fallback.contains("1.23 ms draw"))
+        assertTrue(fallback.contains("2 queued · 0.45 ms enqueue · 1 coalesced"))
+        assertFalse(fallback.contains("fence detection") || fallback.contains("ms readback") ||
+            fallback.contains("map and convert"))
+        assertFalse(checkNotNull(cutefishStats(measured)).summary().contains("Synchronous"))
+    }
+
+    @Test fun cutefishRejectsMalformedAndInconsistentAsyncCounters() {
+        val measured="120\n56\n40\n50000000\n51609600\n4\n4920\n5800\n2\n"
+        for(extra in listOf("1\n5\n3000\n9000\n", "1\n5\n3000\n9000\n3", "1\n5\n3\n9\n3\n4\n",
+            "3\n0\n0\n0\n0\n","4294967297\n5\n0\n0\n0\n","0\n5\n0\n0\n0\n",
+            "1\n3\n0\n0\n0\n","2\n0\n0\n100\n0\n","1\n5\n-1\n0\n0\n",
+            "1\n5\n0\n18446744073709551615\n0\n","1\n5\n0\n0\nnone\n")) {
+            assertNull(cutefishStats(measured+extra))
+        }
+    }
+
     @Test fun directFramesPreserveTheChosenPresenterAndRequireAndroid13() {
         assertTrue(useHardwareFrames(33,true,CANVAS,true))
         assertTrue(useHardwareFrames(37,true,CANVAS,true))

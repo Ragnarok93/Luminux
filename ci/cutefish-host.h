@@ -4,6 +4,8 @@ namespace cutefish::input { class InputManager; }
 namespace luminux {
 bool connectHost(cutefish::input::InputManager *input, int width, int height);
 void pollHost();
+void serviceReadback(int rate);
+void releaseReadback();
 bool needsFrame();
 void beginDraw();
 bool checkRenderer();
