@@ -52,7 +52,15 @@ if shared:
     denied = subprocess.run(["sudo", helper.removesuffix("-EINVAL")+"-EPERM", "desktop", root, token],
                             timeout=10, capture_output=True, text=True)
     assert denied.returncode == 125 and "private PID namespace unavailable" in denied.stderr, denied.stderr
-    print("Verified permission denial stops native launch")
+    browser = subprocess.run(["sudo", helper, "desktop-browser", root, token],
+                             timeout=15, capture_output=True, text=True)
+    assert browser.returncode == 125 and "Keeping standard chroot" in browser.stderr, browser.stderr
+    assert "No active Luminux session" in browser.stderr, browser.stderr
+    denied = subprocess.run(["sudo", helper.removesuffix("-EINVAL")+"-EPERM", "desktop-browser", root, token],
+                            timeout=15, capture_output=True, text=True)
+    assert denied.returncode == 125 and "private PID namespace unavailable" in denied.stderr, denied.stderr
+    assert "No active Luminux session" not in denied.stderr, denied.stderr
+    print("Verified browser namespace fallback on missing PID support and refusal on permission denial")
 if Path("/data/user/0").is_symlink():
     check_missing_lock(root.resolve(strict=True))
     print("Verified both Android path spellings reach the session lease check")

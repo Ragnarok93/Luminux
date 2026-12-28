@@ -11,6 +11,10 @@ on:
       - 'tools/check-apt-refresh.py'
       - 'tools/check-apt-links.py'
       - 'tools/desktop.sh'
+      - 'tools/desktop.h'
+      - 'tools/chroot.c'
+      - 'tools/check-brave.sh'
+      - 'tools/test-pid-namespace.c'
       - 'tools/check-profile.py'
       - 'tools/check-wayland.py'
       - 'ci/wayland.*'
@@ -27,7 +31,9 @@ jobs:
     uses: ./.github/workflows/cutefish-native.yml
   desktop:
     needs: [wayland, native]
-    runs-on: ubuntu-24.04-arm
+    # Use a runner that allows Chromium to create its own nested namespaces.
+    # A second job exercises kernels with only shared Android process IDs.
+    runs-on: ${{ matrix.desktop == 'cutefish-chromium' && 'ubuntu-22.04-arm' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -43,6 +49,8 @@ jobs:
             desktop: cutefish-native
           - profile: debian
             desktop: cutefish-chromium
+          - profile: debian
+            desktop: cutefish-chromium-shared
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -82,7 +90,11 @@ jobs:
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
           make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
           gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
-          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          options=()
+          if [[ "$DESKTOP" == cutefish-chromium-shared ]]; then
+            options=(-DFORCE_PID_ERROR=EINVAL tools/test-pid-namespace.c -Wl,--wrap=unshare)
+          fi
+          gcc -O2 -Wall -Werror tools/chroot.c "${options[@]}" -o "$RUNNER_TEMP/chroot-helper"
       - name: Extract the catalog ARM64 root filesystem
         run: |
           set -euo pipefail

@@ -100,7 +100,7 @@ class AptPlanTest {
             check(File(root,"etc").mkdirs())
             check(File(root,"usr/bin").mkdirs())
             check(File(bundle,"bin").mkdirs())
-            for(tool in listOf("lxqt-panel","labwc","wlr-randr")) File(root,"usr/bin/$tool").createNewFile()
+            for(tool in listOf("lxqt-panel","labwc","wlr-randr","pcmanfm-qt","qterminal")) File(root,"usr/bin/$tool").createNewFile()
             for(app in listOf("filemanager","terminal","calculator","text-editor"))
                 File(bundle,"bin/cutefish-$app").createNewFile()
             val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120)
@@ -147,10 +147,28 @@ class AptPlanTest {
             Files.createSymbolicLink(launcher.toPath(),db.toPath())
             assertFalse(item.hasCutefishStore())
             check(launcher.delete() && launcher.createNewFile())
+            assertFalse(item.hasCutefishStore())
+            val browser=File(bundle,"bin/luminux-browser")
+            Files.createSymbolicLink(browser.toPath(),launcher.toPath())
+            assertFalse(item.hasCutefishStore())
+            check(browser.delete() && browser.createNewFile())
             assertTrue(item.hasCutefishStore())
+            Files.delete(launcher.toPath())
+            assertFalse(item.hasCutefishStore())
+            check(launcher.createNewFile())
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
             verify(defaults,"off")
+            File(root,"etc/passwd").writeText("root:x:0:0:root:/root:/bin/sh\n")
+            val rooted=item.copy(mode=Mode.CHROOT)
+            for(env in listOf(DesktopEnvironment.CUTEFISH,DesktopEnvironment.LXQT)) {
+                val options=defaults.copy(mode=Mode.CHROOT,environment=env,wayland=true)
+                val command=plan(context,rooted,Task.DESKTOP,"",options)
+                try {
+                    val action=if(env==DesktopEnvironment.CUTEFISH) "desktop-browser" else "desktop"
+                    assertTrue(" $action " in command.args.last())
+                } finally { command.lease?.close() }
+            }
         } finally { removeTree(short) }
     }
 

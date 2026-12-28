@@ -54,18 +54,30 @@ internal sealed interface CutefishRequest {
         }
     }
 
-    object Browser:CutefishRequest {
-        // Open Android's browser task. Do not forward a guest URL, profile,
-        // package name, activity or extras, even when Chromium was given one.
-        fun intent():Intent=Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,Intent.CATEGORY_APP_BROWSER)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    enum class Browser:CutefishRequest {
+        DEFAULT, BRAVE;
+
+        // Only Android can supply the activity. A guest cannot send a URL,
+        // package name, profile, or intent extras through either marker.
+        fun intents(lookup:(String)->Intent?):List<Intent> = buildList {
+            if(this@Browser==BRAVE) {
+                val component=runCatching { lookup("com.brave.browser")?.component }.getOrNull()
+                if(component?.packageName=="com.brave.browser") {
+                    add(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,Intent.CATEGORY_APP_BROWSER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
 
         fun open(activity:MainActivity) {
             if(!activity.resumed) return
-            if(runCatching { activity.startActivity(intent()) }.isFailure) {
-                Toast.makeText(activity,"Couldn’t open an Android browser. Open one from your phone’s app list.",
-                    Toast.LENGTH_LONG).show()
+            for(intent in intents(activity.packageManager::getLaunchIntentForPackage)) {
+                if(runCatching { activity.startActivity(intent) }.isSuccess) return
             }
+            Toast.makeText(activity,"Couldn’t open an Android browser. Open one from your phone’s app list.",
+                Toast.LENGTH_LONG).show()
         }
     }
 
@@ -76,7 +88,8 @@ internal sealed interface CutefishRequest {
         fun valid(name:String)=binaryName.matches(name)
 
         fun parse(filename:String,catalog:Boolean):CutefishRequest? {
-            if(filename=="luminux-browser.request") return Browser
+            if(filename=="luminux-browser.request") return Browser.DEFAULT
+            if(filename=="luminux-brave.request") return Browser.BRAVE
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
             if(!catalog || !filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
             val name=filename.removePrefix("luminux-install-").removeSuffix(".request")
@@ -151,14 +164,16 @@ internal fun CutefishPrompt(console:Console) {
         onDismissRequest=::dismiss,
         title={Text(when(request) {
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
-            CutefishRequest.Browser -> "Open Android browser?"
+            is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
             is CutefishRequest.Install -> "Install ${request.name}?"
         })},
         text={Text(when(request) {
             is CutefishRequest.Panel ->
                 "Cutefish asked to open ${request.label} on this device. Your desktop will keep running."
-            CutefishRequest.Browser ->
-                "If Chromium can’t start in Linux, you can use your phone’s browser separately. Your desktop will keep running. Luminux won’t send a web address."
+            is CutefishRequest.Browser ->
+                (if(request==CutefishRequest.Browser.BRAVE) "If Brave is unavailable, Android will open your default browser instead. "
+                else "You can use your phone’s browser separately. ")+
+                "Your desktop will keep running. Luminux won’t send a web address."
             is CutefishRequest.Install ->
                 "Save your work. All apps in this ${console.mode.label} session will close.\n\n"+
                 "Luminux will refresh Debian’s package lists and install the ARM64 package and its dependencies in ${console.item.name}. PRoot lets package scripts update Linux files without Android root.\n\n"+
@@ -172,9 +187,9 @@ internal fun CutefishPrompt(console:Console) {
                         dismiss()
                         request.open(activity)
                     }
-                    CutefishRequest.Browser -> {
+                    is CutefishRequest.Browser -> {
                         dismiss()
-                        CutefishRequest.Browser.open(activity)
+                        request.open(activity)
                     }
                     is CutefishRequest.Install -> console.installAfterExit(request)
                 }
@@ -182,7 +197,7 @@ internal fun CutefishPrompt(console:Console) {
         },enabled=canConfirm && !Sessions.opening) {
             Text(when(request) {
                 is CutefishRequest.Panel -> "Open settings"
-                CutefishRequest.Browser -> "Open browser"
+                is CutefishRequest.Browser -> "Open browser"
                 is CutefishRequest.Install -> "End session and install"
             })
         }},

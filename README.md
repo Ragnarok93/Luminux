@@ -43,10 +43,10 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.97 or earlier?** Save your work, end the session and
+**Upgrading from 0.7.98 or earlier?** Save your work, end the session and
 install the new APK over Luminux. On your existing Debian system, repeat
-**Install Cutefish preview** once to rebuild the ARM64 catalog and add the
-Chromium launcher. **Refresh packages** alone cannot update the launcher.
+**Install Cutefish preview** once to rebuild the ARM64 catalog and update the
+browser launcher. **Refresh packages** alone cannot update the launcher.
 You can keep your Debian installation, home directory and installed ARM64
 Chromium package.
 
@@ -144,23 +144,54 @@ by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
 
-#### Chromium
+#### Chromium, Brave and Vivaldi
 
-Choose **Open** in the Store or start Chromium from the dock or Launchpad.
-The launcher checks the ARM64 executable and tries to start Chromium on
-Wayland with software rendering and its browser sandbox enabled. The
-desktop can still use GPU acceleration.
+After updating the preview, use **Open** in the Store, the dock or Launchpad.
+The launcher supports Debian Chromium and recognizes separately installed
+ARM64 Brave (stable, beta, nightly) and Vivaldi (stable, snapshot). It checks
+the executable and runs it as the desktop user on Wayland. It adds no vendor
+repositories. Running a vendor script yourself from a terminal may use
+different options.
 
-If Chromium cannot start, choose **Android browser** and confirm **Open
-browser** in Luminux. Your phone opens its own browser while the desktop
-keeps running. Luminux sends no web address or browser profile.
+**Browser sandbox.** Each launch starts with the browser’s own protections.
+On supported native chroot systems, Luminux prepares a private filesystem
+root, detaches the old root and exposes only processes in the session’s
+private PID namespace through procfs. This lets the browser create its own
+user, network and PID namespaces. The helper drops privileges before
+probing namespace support or starting Linux software. If preparation fails
+before startup, the usual chroot rules apply. Android’s security settings
+stay unchanged. Shared Android process IDs and PRoot can prevent the browser
+from starting its Linux sandbox.
 
-**Security warning.** If the Linux sandbox fails, **Open once without
-sandbox** starts a temporary profile on a local warning page. A malicious
-page could access Linux files and Luminux data even with a fresh profile.
-Avoid signing in, entering private information or visiting untrusted sites.
-Use the Android browser for everyday browsing. The next launch tries the
-sandbox again.
+**Graphics.** Enable **Try GPU acceleration** and choose a compatible Linux
+driver. When the guest verifies hardware Vulkan on Xclipse or Adreno,
+the launcher requests ANGLE Vulkan for WebGL. This is independent of the
+Cutefish Zink switch. Browser windows use shared memory. If the driver is
+unavailable or the GPU process fails at startup, the normal launcher can
+use software rendering while keeping sandbox checks enabled. On supported
+browser versions, the launcher asks Chromium to reject GPU processes that
+cannot enable seccomp after driver initialization. If that happens, check
+**Last browser launch** and the browser’s own GPU diagnostics.
+
+**Verification.** In **Session details**, see **Last browser launch** for
+the requested mode. In Chromium, open `chrome://sandbox` to check namespace
+and seccomp protection. In `chrome://gpu`, check WebGL and the GL renderer.
+Brave also accepts `brave://sandbox` and `brave://gpu`. A successful desktop
+GPU test alone cannot verify browser acceleration. SwiftShader and llvmpipe
+are software renderers.
+
+**If startup fails**, choose **Android browser** or **Brave on Android** and
+confirm **Open browser**. The phone opens its own app while the desktop
+keeps running. If Android Brave is unavailable, Luminux requests the default
+browser. No address or profile is sent.
+
+**Security warning.** Only after a sandbox error, **Open once without sandbox**
+offers a fresh temporary profile. The local start page checks WebGL with a
+pixel readback. Even with this profile, malicious pages could access Linux
+files, Luminux data and any exposed GPU device. Avoid signing in, entering
+private information or visiting untrusted sites. Use the Android browser for
+everyday browsing. Close all browser windows to let the launcher delete the
+temporary profile. The next launch tries the sandbox again.
 
 #### Native shell graphics
 

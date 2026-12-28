@@ -91,7 +91,7 @@ internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 // Older bundles can still start. Only use this marker for the update hint.
 internal fun Installed.hasCutefishStore():Boolean {
     val bundle=File(folder,"rootfs/opt/luminux-cutefish/current")
-    return listOf("usr/bin/luminux-store","store/debian.sqlite3","usr/bin/luminux-chromium").all {
+    return listOf("usr/bin/luminux-store","store/debian.sqlite3","usr/bin/luminux-chromium","usr/bin/luminux-browser").all {
         Files.isRegularFile(File(bundle,it).toPath(),NOFOLLOW_LINKS)
     }
 }
@@ -381,7 +381,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             val account=mappedAccount(passwd.toFile().readText(),android.os.Process.myUid())
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
-            return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
+            val action=if(cutefish && profile==DesktopProfile.DEBIAN) "desktop-browser" else "desktop"
+            return Command(manager.chroot(root,action,id,node), listOf("PATH=$path","TERM=xterm-256color"),
                 dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
                 environment=environment,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
         } catch(e:Exception) {

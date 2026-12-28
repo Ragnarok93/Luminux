@@ -221,6 +221,10 @@ def native_preview():
     # depending on the runner's layout for punctuation and shifted symbols.
     (tmp/"cfcheck").write_text(
         "set -eu\n"
+        "if [ \"${LUMINUX_BROWSER_NS:-}\" = ready ]; then\n"
+        "  test ! -e /proc/sys && test ! -e /proc/cpuinfo && test -f /proc/self/uid_map || exit 1\n"
+        "fi\n"
+        "echo ${LUMINUX_BROWSER_NS:-unavailable} >/tmp/ns-state\n"
         f'printenv WAYLAND_DISPLAY > "$HOME/saved-{runtime}"\n'
         "printenv WAYLAND_DISPLAY QT_QPA_PLATFORM > /tmp/nested.tmp\n"
         "mv /tmp/nested.tmp /tmp/wlcheck\n")
@@ -260,7 +264,7 @@ def native_preview():
                 if i>=4 and ready(shot):
                     # Let the window animation settle and the confirmation
                     # timer finish, then drain both pending frame slots.
-                    time.sleep(1.5 if label=="warning" else .45)
+                    time.sleep(1.5 if label.endswith("warning") else .45)
                     for x in (86,85,84):
                         point(x,282)
                         shot=frame()
@@ -268,10 +272,10 @@ def native_preview():
                     shot.save(tmp/f"wayland-{label}.png")
                     return
             shot.save(tmp/f"wayland-{label}.png")
-            raise AssertionError(("Missing Chromium surface",label,runtime))
+            raise AssertionError(("Missing browser surface",label,runtime))
 
         def has_color(shot,rgb,minimum):
-            return sum(pixel==rgb for pixel in shot.convert("RGB").resize((320,180),Image.Resampling.NEAREST).getdata())>=minimum
+            return sum(pixel==rgb for pixel in shot.convert("RGB").resize((320,180),getattr(Image,"Resampling",Image).NEAREST).getdata())>=minimum
 
         def key(code,down):
             s.sendall(struct.pack(">BBHI",4,down,0,code))
@@ -280,30 +284,63 @@ def native_preview():
         def profiles():
             return list(tmp.glob("luminux-once-*"))
 
+        private=(tmp/"ns-state").read_text().strip()=="ready"
+        print("Browser user namespace support",runtime,private,flush=True)
+        def status():
+            report_file=tmp/"browser.status"
+            return report_file.read_text().split() if report_file.exists() else []
+        # Verify a real renderer in a nested PID namespace with seccomp
+        # rather than trusting the command line or the startup probe.
+        import re, subprocess
+        def renderer(binary):
+            for pid in subprocess.run(["pgrep","-u",str(os.getuid()),"-f","--","^"+re.escape(binary)+" .*--type=renderer"],
+                                       capture_output=True,text=True).stdout.split():
+                try:
+                    details=dict(line.split(":",1) for line in Path("/proc",pid,"status").read_text().splitlines())
+                    if (len(details["NSpid"].split())>=3 and details["Seccomp"].strip()=="2"
+                            and details["NoNewPrivs"].strip()=="1"):
+                        return True
+                except (KeyError,OSError):
+                    pass
+            return False
+
+        def check_launch(family,binary,surface):
+            if private:
+                wait_for(surface+"-sandbox",lambda im: renderer(binary))
+                assert status()==[family,"normal","software","private"],status()
+                assert not profiles()
+                print("Verified",family,"renderer with seccomp and nested private PIDs",runtime,flush=True)
+            else:
+                wait_for(surface+"-warning",lambda im: has_color(im,(255,237,227),800))
+                assert status()[:2]==[family,"blocked"],status()
+                assert not profiles() and not (tmp/"luminux-browser.request").exists()
+                assert not (tmp/"luminux-brave.request").exists()
+                print("Verified",family,"sandbox warning before consent",runtime,flush=True)
+                for code in (0xff09,0x20):  # Tab from Close, then explicitly activate Open once.
+                    key(code,1)
+                    key(code,0)
+                wait_for(surface,lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
+                assert status()[:2]==[family,"temporary"],status()
+                assert len(profiles())==1 and (profiles()[0]/"profile/Default").is_dir()
+                print("Verified",family,"temporary profile and local warning page",runtime,flush=True)
+            key(0xffe3,1)
+            key(ord("w"),1)
+            key(ord("w"),0)
+            key(0xffe3,0)
+            for i in range(100):
+                if not profiles(): break
+                time.sleep(.15)
+            assert not profiles(),"Temporary profile survived browser close"
+
+        (tmp/"brave").write_text("luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
+        type_command("sh /tmp/brave")
+        check_launch("brave","/opt/brave.com/brave/brave","brave")
+        time.sleep(1.5)
         click(26,16)
         click(85,108)
         wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
         click(1052,494)  # Open Chromium on Discover.
-        wait_for("warning",lambda im: has_color(im,(255,237,227),800))
-        assert not profiles() and not (tmp/"luminux-browser.request").exists()
-        print("Verified sandbox warning before consent",runtime,flush=True)
-        for code in (0xff09,0x20):  # Tab from Close, then explicitly activate Open once.
-            key(code,1)
-            key(code,0)
-        wait_for("browser",lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
-        assert len(profiles())==1
-        profile=profiles()[0]
-        assert (profile/"profile/Default").is_dir()
-        print("Verified temporary Chromium profile and rendered local warning page",runtime,flush=True)
-        key(0xffe3,1)
-        key(ord("w"),1)
-        key(ord("w"),0)
-        key(0xffe3,0)
-        for i in range(100):
-            if not profiles(): break
-            time.sleep(.15)
-        assert not profiles(),"Temporary profile survived Chromium close"
-        print("Verified Chromium profile removal",runtime,flush=True)
+        check_launch("chromium","/usr/lib/chromium/chromium","browser")
         return
 
     def final_pointer(previous,x,y):

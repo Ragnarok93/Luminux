@@ -405,6 +405,15 @@ if [ "$reason" != accelerated ] && { [ "$vk_status" = xclipse ] || [ "$vk_status
     head -c 1000 /tmp/zink.txt || true
   fi
 fi
+# This opt-in must survive both shell and Store process launches.
+# Only expose an acceleration candidate after the Linux presentation tests.
+unset LUMINUX_BROWSER_GPU
+if [ "$environment" = cutefish ] && [ "$gpu" = auto ] &&
+   [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ]; then
+  case "$vk_status" in
+    adreno|xclipse) export LUMINUX_BROWSER_GPU="$vk_status" ;;
+  esac
+fi
 echo "Luminux Vulkan: $vk_status $vk_device"
 printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$reason" "$renderer" "$xserver" "$vk_status" "$vk_device" "${LUMINUX_PIDS:-proot}" > /tmp/graphics.tmp
 if command -v glxgears >/dev/null; then echo gears; else echo none; fi >> /tmp/graphics.tmp
@@ -1014,15 +1023,36 @@ if [ "$wayland" = on ]; then
     wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
     if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
     prepare_cutefish
+    # Keep localized labels, icons, links and actions. Override only this
+    # session's exact browser desktop IDs, never the package's original.
+    for id in chromium brave-browser brave-browser-stable brave-browser-beta brave-browser-nightly \
+              vivaldi vivaldi-stable vivaldi-snapshot; do
+      entry="/usr/share/applications/$id.desktop"
+      [ -f "$entry" ] || continue
+      case "$id" in
+        chromium) package=chromium; command='(/usr/bin/)?chromium|/usr/lib/chromium/chromium' ;;
+        brave-browser|brave-browser-stable)
+          package=brave-browser; command='(/usr/bin/)?brave-browser(-stable)?|/opt/brave[.]com/brave/brave(-browser)?' ;;
+        brave-browser-beta|brave-browser-nightly)
+          package=$id; command="(/usr/bin/)?$id|/opt/brave[.]com/brave-${id##*-}/brave(-browser)?" ;;
+        vivaldi|vivaldi-stable)
+          package=vivaldi-stable; command='(/usr/bin/)?vivaldi(-stable)?|/opt/vivaldi/vivaldi(-bin)?' ;;
+        vivaldi-snapshot)
+          package=$id; command='(/usr/bin/)?vivaldi-snapshot|/opt/vivaldi-snapshot/vivaldi-(snapshot|bin)' ;;
+      esac
+      if [ -x "$cf/bin/luminux-browser" ]; then
+        launcher="$cf/bin/luminux-browser --browser=$package"
+      elif [ "$id" = chromium ] && [ -x "$cf/bin/luminux-chromium" ]; then
+        launcher="$cf/bin/luminux-chromium"
+      else
+        continue
+      fi
+      sed -E "s@^Exec=\"?($command)\"?([[:space:]]|$)@Exec=$launcher @" \
+        "$entry" > "/tmp/luminux-share/applications/$id.desktop"
+    done
     # The LXQt menu filters out OnlyShowIn=Cutefish entries even on a
     # composite XDG_CURRENT_DESKTOP. Use distinct IDs for session-only
     # copies, so neither the native symlinks nor other desktops change.
-    # Override only this LXQt session's desktop ID. Keep the original
-    # localized names, icon and actions without editing Debian's files.
-    if [ -x "$cf/bin/luminux-chromium" ] && [ -x /usr/bin/chromium ] &&
-       [ -f /usr/share/applications/chromium.desktop ]; then
-      sed -E "s@^Exec=(/usr/bin/)?chromium( |$)@Exec=$cf/bin/luminux-chromium\\2@" /usr/share/applications/chromium.desktop > /tmp/luminux-share/applications/chromium.desktop
-    fi
     for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
       [ -f "$source" ] || continue
       sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"

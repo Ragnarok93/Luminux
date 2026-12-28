@@ -248,6 +248,14 @@ under GPL-3.0-or-later. Debian supplies the optional `chromium` browser
 and its notices in `/usr/share/doc/chromium/copyright`. The compositor's
 `LICENSE.chromium` covers code in that component. The optional Android
 browser action opens a separate app already installed on the phone.
+The launcher can also start separately installed ARM64
+[Brave](https://github.com/brave/brave-browser) and
+[Vivaldi](https://vivaldi.com/) packages. Neither browser nor its
+repository configuration is distributed with Luminux. The ARM64 desktop
+tests use the [Brave 1.101.68 release](https://github.com/brave/brave-browser/releases/tag/v1.101.68)
+with a pinned SHA-256 in [tools/check-brave.sh](tools/check-brave.sh).
+The workflow extracts the browser into the disposable guest without running
+package scripts or installing the setuid helper with elevated permissions.
 
 Versions depend on the repository date. For the Cutefish nightly and
 staged offline apps, find the package names and versions in
