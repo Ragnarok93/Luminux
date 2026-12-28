@@ -1,0 +1,35 @@
+name: Check Debian store metadata
+on:
+  push:
+    paths: [".github/workflows/catalog97.yml"]
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          bash tools/fixtures.sh 9ecb
+          docker import app/build/fixtures/9ecb* deb-catalog
+          docker run --rm -i deb-catalog /bin/bash -se <<'SCRIPT'
+          cat >/tmp/icons <<'CONFIG'
+          Acquire::IndexTargets::deb::LuminuxIcons {
+              MetaKey "$(COMPONENT)/dep11/icons-64x64.tar";
+              ShortDescription "App icons";
+              Description "$(RELEASE)/$(COMPONENT) App icons";
+              KeepCompressed "true";
+              KeepCompressedAs "gz";
+              Optional "true";
+          };
+          CONFIG
+          apt-get -c /tmp/icons update
+          ls -lh /var/lib/apt/lists
+          cat /etc/apt/sources.list.d/*.sources
+          for file in /var/lib/apt/lists/*icons*; do tar tf "$file" |grep -E 'firefox|krita|gimp|inkscape|audacity|vlc|libreoffice|blender|chromium|thunderbird'; done
+          apt-cache dumpavail | head -47
+          dpkg -l 'libsqlite*' || :
+          SCRIPT
