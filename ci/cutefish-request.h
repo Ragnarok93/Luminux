@@ -27,6 +27,15 @@ inline constexpr Panel bluetooth{
 inline constexpr Panel internet{
     "network", "/tmp/luminux-network.request", "Open Internet settings",
     "Manage the connection shared between Android and this desktop."};
+inline constexpr Panel vpn{
+    "vpn", "/tmp/luminux-vpn.request", "Open VPN settings",
+    "Manage VPN connections on Android. Android controls which apps use the VPN."};
+inline constexpr Panel hotspot{
+    "hotspot", "/tmp/luminux-hotspot.request", "Open Android network settings",
+    "Choose Mobile Hotspot or Tethering on your Android device to share a connection."};
+inline constexpr Panel privacy{
+    "privacy", "/tmp/luminux-privacy.request", "Open privacy settings",
+    "Manage camera and microphone access on Android. This desktop has no direct camera or microphone input."};
 inline constexpr Panel audio{
     "sound", "/tmp/luminux-sound.request", "Open sound settings",
     "Adjust the volume on your Android device."};

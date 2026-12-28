@@ -27,6 +27,9 @@ class CutefishRequestsTest {
             "wifi" to AndroidSettings.Panel.ACTION_WIFI,
             "bluetooth" to AndroidSettings.ACTION_BLUETOOTH_SETTINGS,
             "network" to AndroidSettings.Panel.ACTION_INTERNET_CONNECTIVITY,
+            "vpn" to AndroidSettings.ACTION_VPN_SETTINGS,
+            "hotspot" to AndroidSettings.ACTION_WIRELESS_SETTINGS,
+            "privacy" to AndroidSettings.ACTION_PRIVACY_SETTINGS,
             "sound" to AndroidSettings.Panel.ACTION_VOLUME,
             "display" to AndroidSettings.ACTION_DISPLAY_SETTINGS
         )

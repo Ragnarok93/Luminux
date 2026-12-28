@@ -412,13 +412,13 @@ def native_preview():
             time.sleep(.1)
         raise AssertionError(("Missing Android request",name,runtime))
 
-    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529)):
+    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),("privacy",581)):
         click(282,y)
         snapshot(panel,lambda im: True)
         click(630,128)
         confirm(panel)
-    print("Verified Wi-Fi, Bluetooth, Internet, display and sound settings requests",runtime,flush=True)
-    for panel,x,y in (("wifi",982,75),("bluetooth",1045,142)):
+    print("Verified Wi-Fi, Bluetooth, Internet, display, sound and privacy requests",runtime,flush=True)
+    for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
         snapshot("controls",lambda im:min(im.getpixel((1134,175))[:3])>175)
         click(x,y)

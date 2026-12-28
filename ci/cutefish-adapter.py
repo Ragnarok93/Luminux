@@ -132,6 +132,19 @@ change(center, '''    const bool bluetooth = m_services.bluetoothAvailable();
     if (m_separate)
         return;''')
 
+# Never report the guest service's default "On" as the phone's sensor state.
+for device in ("camera", "microphone"):
+    change(center,
+           f"m_{device}->onClicked = [this] {{ m_services.set{device.title()}Enabled(!m_{device}->isChecked()); }};",
+           f"""m_{device}->onClicked = [this] {{
+        m_{device}->setStatus(luminux_android::requestPanel(luminux_android::privacy)
+                ? tr("Android") : tr("Unavailable"));
+    }};""")
+    change(center,
+           f'''    m_{device}->setChecked(m_services.{device}Enabled());
+    m_{device}->setStatus(m_{device}->isChecked() ? tr("On") : tr("Off"));''',
+           f'    m_{device}->setStatus(tr("Android"));')
+
 # PowerActions::confirm() dispatches logout only after the native alert.
 # Stop this compositor's event loop. Luminux owns teardown of its guest.
 power = "src/shell/menubar/power_actions.cpp"

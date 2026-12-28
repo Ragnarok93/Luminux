@@ -27,6 +27,9 @@ internal sealed interface CutefishRequest {
         WIFI("wifi","Wi-Fi",AndroidSettings.ACTION_WIFI_SETTINGS),
         BLUETOOTH("bluetooth","Bluetooth",AndroidSettings.ACTION_BLUETOOTH_SETTINGS),
         NETWORK("network","Internet",AndroidSettings.ACTION_WIRELESS_SETTINGS),
+        VPN("vpn","VPN",AndroidSettings.ACTION_VPN_SETTINGS),
+        HOTSPOT("hotspot","network settings for Hotspot",AndroidSettings.ACTION_WIRELESS_SETTINGS),
+        PRIVACY("privacy","Privacy",AndroidSettings.ACTION_PRIVACY_SETTINGS),
         SOUND("sound","Sound",AndroidSettings.ACTION_SOUND_SETTINGS),
         DISPLAY("display","Display",AndroidSettings.ACTION_DISPLAY_SETTINGS);
 

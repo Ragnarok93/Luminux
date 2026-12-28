@@ -387,6 +387,9 @@ def check_profile(profile, environment):
             """
             subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell, "-ec", checks],
                            check=True, timeout=120)
+        if not native:
+            check_repository(proot, shell)
+            return
     perl = guest / "usr/bin/perl"
     alias = guest / "usr/bin/perlthanks"
     tool = guest / "usr/bin/perlbug"
