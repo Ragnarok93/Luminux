@@ -248,6 +248,12 @@ def check_profile(profile, environment):
         desktop = "wayland=on\n" + desktop
     if native:
         desktop = "native_cutefish=on\nrefresh=120\n" + desktop
+        # In the disposable chroot only, offer Mesa's CPU Vulkan driver
+        # as a candidate. Exercise the actual EGL gate, cleanup and retry
+        # without ever accepting the CI runner as hardware accelerated.
+        attempt = '  if [ "$cf_mode" = zink ] && ! start_nested; then'
+        assert desktop.count(attempt) == 1
+        desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
 
     def stage_bridge(directory):
         if wayland:

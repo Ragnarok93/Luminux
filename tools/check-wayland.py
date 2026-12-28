@@ -204,7 +204,7 @@ def native_preview():
 
     # Verify that a live output change reaches the inner timer and wl_output.
     status=(tmp/"cutefish.status").read_text().splitlines()
-    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "disabled"),status
+    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "failed"),status
     assert "llvmpipe" in status[2].lower() and status[3]=="120",status
     for rate in (90,60,120):
         request=tmp/f"test-refresh-{rate}-{rate}"

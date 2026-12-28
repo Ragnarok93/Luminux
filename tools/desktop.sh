@@ -583,14 +583,19 @@ output_request() {
         geometry=$next_geometry
         refresh=$next_refresh
         output_scale=$next_scale
-        if [ "${native_cutefish:-off}" = on ]; then
-          # The parent accepted this mode. Publish it without exposing a
-          # partial value to the compositor, including during reconnect.
-          rate_file=$(mktemp /tmp/cf-rate.XXXXXXXX) &&
-            printf '%s\n' "$refresh" > "$rate_file" &&
-            mv -Tf "$rate_file" /tmp/cutefish.rate || return 1
-        fi
         result=done
+        if [ "${native_cutefish:-off}" = on ]; then
+          # Publish after the parent accepts the mode. Report a failure
+          # without abandoning the request worker or its other clients.
+          if rate_file=$(mktemp /tmp/cf-rate.XXXXXXXX) &&
+             printf '%s\n' "$refresh" > "$rate_file" &&
+             mv -Tf "$rate_file" /tmp/cutefish.rate; then
+            :
+          else
+            [ -z "$rate_file" ] || rm -f "$rate_file"
+            result=failed
+          fi
+        fi
       fi
     elif [ "${option%-*}" = /tmp/test-scale ]; then
       if timeout -k 1 4 xrandr --dpi "$((96 * value / 100))"; then result=done; fi
