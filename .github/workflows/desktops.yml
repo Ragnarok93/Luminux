@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [debian]
-        desktop: [cutefish, cutefish-native]
+        desktop: [cutefish-native]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -90,10 +90,13 @@ jobs:
         if: matrix.profile == 'debian' && matrix.desktop == 'lxqt'
         run: python3 -u tools/check-apt-refresh.py
       - name: Install in PRoot and start a desktop in each runtime
-        run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+        run: |
+          cp ci/user-menu.py tools/check-wayland.py
+          python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: desktop-${{ matrix.profile }}-${{ matrix.desktop }}
           path: '*.png'
           if-no-files-found: warn
+

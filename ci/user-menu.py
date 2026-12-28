@@ -1,0 +1,839 @@
+"""Android peer for the private Wayland buffer on an ARM64 runner."""
+import array, fcntl, mmap, os, select, socket, struct, sys, time
+from pathlib import Path
+from PIL import Image, ImageChops
+
+tmp=Path(sys.argv[1])
+for tick in range(300):
+    if (tmp/"graphics").is_file() and (tmp/"screen").is_socket(): break
+    time.sleep(.2)
+report=(tmp/"graphics").read_text().splitlines()
+print("Wayland report",report,flush=True)
+assert report[2]=="labwc" and report[3].startswith("software-"), report
+debian="--debian" in sys.argv[2:]
+cutefish="--cutefish" in sys.argv[2:]
+native="--cutefish-native" in sys.argv[2:]
+expected="no-drm" if report[5]=="proot" and not debian else "pixman"
+assert report[7:]==[expected,"wayland","shm"], report
+assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
+s=socket.socket(socket.AF_UNIX)
+s.settimeout(25 if native else 8)
+s.connect(str(tmp/"screen"))
+w,h=1280,720
+fd=os.memfd_create("luminux",os.MFD_ALLOW_SEALING)
+slot_bytes=1920*1080*4
+capacity=2*slot_bytes
+os.ftruncate(fd,capacity)
+fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
+pixels=mmap.mmap(fd,capacity,access=mmap.ACCESS_READ)
+s.sendmsg([b"W"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))])
+# Like Android, negotiate while the final EGL candidate may still be starting.
+if native: s.sendall(b"\x0c")
+rows=(h+31)//32
+full=(1<<((w+31)//32))-1
+slots=[None]*3
+pending=[[full]*rows for _ in slots]
+order=[0,1,2,1,0,2]
+frames=partial=copied=0
+modes=[(1280,720),(1600,900),(1920,1080)]
+def packet_bytes(n):
+    packet=bytearray()
+    while len(packet)<n:
+        piece=s.recv(n-len(packet))
+        assert piece,"Wayland bridge disconnected"
+        packet.extend(piece)
+    return packet
+
+def change_output(token,serial,expected="done"):
+    base=tmp/f"test-{token}-{serial}"
+    base.with_suffix(".request").touch(exist_ok=False)
+    for _ in range(75):
+        if any(base.with_suffix("."+state).is_file() for state in ("done","failed")): break
+        time.sleep(.1)
+    assert base.with_suffix("."+expected).is_file(),base
+
+def stream_packet(slot,mode,expected_path):
+    tag,idx,which,setup,wait,rearm,path,delivery=struct.unpack("<BBBIIIBi",packet_bytes(20))
+    assert path==expected_path,("unexpected capture path",path,expected_path)
+    assert 0<=delivery<=wait or (native and delivery==-1),(delivery,wait)
+    assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
+    assert setup+wait>0 and max(setup,wait,rearm)<2**31
+    width,height=modes[mode]
+    n=(height+31)//32
+    masks=struct.unpack("<"+"Q"*n,packet_bytes(n*8))
+    assert any(masks) and max(masks)<(1<<(width//32))
+    data=pixels[slot*slot_bytes:slot*slot_bytes+width*height*4]
+    return data,rearm,masks,tag
+
+# Retain both credits until we want the next frame. This tests queue
+# pressure while allowing the shell to coalesce motion from a slow reader.
+retained=[]
+def check_retained():
+    for slot,data in retained:
+        start=slot*slot_bytes
+        assert pixels[start:start+len(data)]==data,("Overwrote an unreleased image",slot)
+
+def cutefish_frame(mode=0,first=False):
+    if len(retained)==2:
+        check_retained()
+        release,_=retained.pop(0)
+        s.sendall(bytes([10+release]))
+    slot=1-retained[0][0] if retained else 0
+    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==0 else 3)
+    check_retained()
+    if not retained: assert rearm==0
+    retained.append((slot,data))
+    if mode==0: assert tag==64,tag
+    if first: assert min(masks)==(1<<(modes[mode][0]//32))-1,masks
+    image=Image.frombytes("RGB",modes[mode],data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    return image,masks
+
+# A request grants exactly one write to the alternate slot. Keep reading
+# the previous image even after the new frame arrives, including at resize.
+next_slot=0
+held=None
+def paired_frame(expected,full_frame):
+    global next_slot,held
+    start=time.monotonic_ns()
+    s.sendall(b"\x08")
+    tag,idx,which,setup,wait=struct.unpack("<BBBII",packet_bytes(11))
+    elapsed=(time.monotonic_ns()-start)//1000
+    assert 0<setup+wait<=elapsed+1000,(setup,wait,elapsed)
+    assert 64<=tag<=67 and idx==expected and which==next_slot,(tag,idx,expected,which,next_slot)
+    width,height=modes[idx]
+    count=(height+31)//32
+    masks=struct.unpack("<"+"Q"*count,packet_bytes(8*count))
+    bits=(1<<((width+31)//32))-1
+    assert any(masks) and max(masks)<=bits
+    if full_frame: assert min(masks)==bits,(idx,masks)
+    if held is not None:
+        previous,snapshot=held
+        assert pixels[previous:previous+len(snapshot)]==snapshot,"Overwrote an unreleased image"
+    offset=which*slot_bytes
+    data=pixels[offset:offset+width*height*4]
+    held=(offset,data)
+    next_slot^=1
+    image=Image.frombytes("RGB",(width,height),data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    return image,masks
+
+def frame():
+    global frames,partial,copied
+    image,masks=(cutefish_frame if native else paired_frame)(0,not frames)
+    # Different release times on two screens make reuse order unpredictable.
+    for history in pending:
+        for y,bits in enumerate(masks): history[y]|=bits
+    slot=order[frames%len(order)]
+    if slots[slot] is None: slots[slot]=Image.new("RGB",(w,h))
+    if min(pending[slot])!=full: partial+=1
+    for y,bits in enumerate(pending[slot]):
+        while bits:
+            x=(bits&-bits).bit_length()-1
+            box=(32*x,32*y,min(w,32*x+32),min(h,32*y+32))
+            slots[slot].paste(image.crop(box),box)
+            copied+=(box[2]-box[0])*(box[3]-box[1])
+            bits&=bits-1
+        pending[slot][y]=0
+    error=ImageChops.difference(image,slots[slot]).getbbox()
+    assert error is None,(frames,slot,error,masks)
+    frames+=1
+    return image
+# Wait for three substantial changes while the demo is running. The first
+# Xwayland client may still be initializing when Linux acknowledges it.
+def animated_demo(base,label):
+    time.sleep(.4)
+    end=time.monotonic()+6
+    previous=frame()
+    previous.save(tmp/f"wayland-{label}.png")
+    changes=[]
+    # Fixed sample spacing can land on the next identical gear tooth.
+    # Vary the phase without reducing the changed area or motion count.
+    for delay in (.11,.32,.41,.17,.29,.37)*3:
+        if time.monotonic()>=end or not base.with_suffix(".running").exists(): break
+        time.sleep(delay)
+        current=frame()
+        if not base.with_suffix(".running").exists(): break
+        diff=sum(ImageChops.difference(previous,current).convert("L").histogram()[15:])
+        changes.append(diff)
+        if diff>1000:
+            previous=current
+            if sum(n>1000 for n in changes)>=3:
+                current.save(tmp/f"wayland-{label}.png")
+                print("Observed motion",label,changes,flush=True)
+                return
+    raise AssertionError(("Insufficient motion",label,changes))
+
+def type_command(command):
+    for char in command+"\n":
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,0xff0d if char=="\n" else ord(char)))
+        time.sleep(.055 if native else .015)
+
+def native_preview():
+    # This reader runs under the session UID, including in chroot. A ready
+    # outer labwc bridge alone does not imply the nested shell has started.
+    runtime="proot" if report[5]=="proot" else "chroot"
+    print("Waiting for native Cutefish",runtime,flush=True)
+    deadline=time.monotonic()+70
+    while not (tmp/"native-cutefish.ready").is_file():
+        assert time.monotonic()<deadline,"Native Cutefish did not signal readiness"
+        time.sleep(.25)
+    assert (tmp/"w"/"cutefish-0").is_socket(),"Missing nested Cutefish socket"
+
+    def point(x,y,buttons=0):
+        s.sendall(struct.pack(">BBHH",5,buttons,x,y))
+        time.sleep(.15)
+
+    def sharp_edges(image):
+        # Distinguish glyphs and dock icons from the smooth background.
+        gray=image.convert("L")
+        return sum(ImageChops.difference(gray,ImageChops.offset(gray,1,0)).histogram()[24:])
+
+    # Use Android's continuous stream from the first frame. Drain both
+    # initial slots, then move without releasing either one.
+    frame()
+    point(242,100)
+    frame()
+    point(342,100)
+    assert not select.select([s],[],[],.2)[0],"Third frame sent without a credit"
+    check_retained()
+    print("Verified direct Cutefish frame credits",runtime,flush=True)
+
+    deadline=time.monotonic()+45
+    tick=0
+    while True:
+        point(140+tick,100)
+        before=frame()
+        top=before.crop((0,0,w,40))
+        dock=before.crop((0,h-76,w,h))
+        edges=sharp_edges(top),sharp_edges(dock)
+        visible=edges[0]>20 and edges[1]>60
+        if visible or time.monotonic()>=deadline:
+            before.save(tmp/"wayland.png")
+            top.save(tmp/"wayland-top-bar.png")
+            dock.save(tmp/"wayland-dock.png")
+            print("Native shell edge counts (menu, dock)",edges,flush=True)
+            assert visible,"Missing Cutefish menu or dock"
+            break
+        tick+=1
+        time.sleep(.75)
+
+    # Exercise two levels of input forwarding. Use a small script to avoid
+    # depending on the runner's layout for punctuation and shifted symbols.
+    (tmp/"cfcheck").write_text(
+        "set -eu\n"
+        f'printenv WAYLAND_DISPLAY > "$HOME/saved-{runtime}"\n'
+        "printenv WAYLAND_DISPLAY QT_QPA_PLATFORM > /tmp/nested.tmp\n"
+        "mv /tmp/nested.tmp /tmp/wlcheck\n")
+    time.sleep(3)
+    for attempt in range(3):
+        # A fresh terminal normally gets keyboard focus. Click the center
+        # of its content if window mapping raced the first command.
+        if attempt:
+            point(w//2,h//2)
+            point(w//2,h//2,1)
+            point(w//2,h//2)
+        type_command("sh /tmp/cfcheck")
+        deadline=time.monotonic()+10
+        while not (tmp/"wlcheck").is_file() and time.monotonic()<deadline:
+            time.sleep(.15)
+        point(156+attempt,95)
+        after=frame()
+        after.save(tmp/"wayland-after.png")
+        if (tmp/"wlcheck").is_file(): break
+        print("No terminal acknowledgement, retrying focus",attempt+1,flush=True)
+    assert (tmp/"wlcheck").is_file(),"No keyboard input in Cutefish terminal"
+    check=(tmp/"wlcheck").read_text().splitlines()
+    assert check==["cutefish-0","wayland"],check
+    print("Verified nested keyboard and file write",runtime,check,flush=True)
+
+    def final_pointer(previous,x,y):
+        # At most two GPU readbacks can precede the final movement.
+        # After draining those, it must reach the viewer without another
+        # pointer event. Check a wallpaper area outside the clock and apps.
+        point(x,y)
+        box=(x-5,y-5,x+35,y+35)
+        for _ in range(3):
+            current=frame()
+            diff=ImageChops.difference(previous.crop(box),current.crop(box))
+            if sum(diff.convert("L").histogram()[30:])>20:
+                return current
+        raise AssertionError(("Last pointer update missing after idle",x,y))
+
+    left=final_pointer(after,92,121)
+    right=final_pointer(left,w-94,121)
+    right.save(tmp/"wayland-pointer.png")
+    movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
+    assert movement,"No pointer movement in the native shell capture"
+
+    # Verify that a live output change reaches the inner timer and wl_output.
+    status=(tmp/"cutefish.status").read_text().splitlines()
+    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "failed"),status
+    assert "llvmpipe" in status[2].lower() and status[3]=="120",status
+    for rate in (90,60,120):
+        request=tmp/f"test-refresh-{rate}-{rate}"
+        request.with_suffix(".request").touch()
+        for attempt in range(100):
+            values=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+            if request.with_suffix(".done").exists() and values[0]==rate: break
+            time.sleep(.15)
+        assert values[0]==rate and request.with_suffix(".done").exists(),(rate,values)
+        point(150+rate,115)
+        frame()  # Clock changes alone must stay on the direct path.
+        print("Applied nested refresh",runtime,values,flush=True)
+    # Exercise the visible launcher instead of starting a background job
+    # through the terminal. Its focused user session must start Calculator.
+    # Open the Apps tile and drain any queued frames before checking the
+    # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    point(348,h-48)
+    point(348,h-48,1)
+    point(348,h-48)
+    time.sleep(1)
+    for attempt in range(20):
+        point(100+attempt,300)
+        grid=frame()
+        grid.save(tmp/"wayland-launchpad.png")
+        labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
+                for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
+        if min(labels)>32 and grid.getpixel((380,154))[2]>200:
+            print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
+            break
+        time.sleep(.35)
+    else:
+        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
+
+    import subprocess
+    point(385,150)
+    point(385,150,1)
+    point(385,150)
+    def alive():
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
+                              stdout=subprocess.DEVNULL).returncode==0
+    # A process and a changing launch animation can precede the app's
+    # first surface. Keep returning credits until the keypad itself paints.
+    deadline=time.monotonic()+40
+    visible_since=None
+    while time.monotonic()<deadline:
+        point(105+(frames%4),120)
+        calculator=frame()
+        pad=calculator.crop((510,245,770,574))
+        bright=sum(pad.convert("L").histogram()[180:])
+        edges=sharp_edges(pad)
+        if alive() and bright>45000 and edges>150:
+            if visible_since is None: visible_since=time.monotonic()
+            if time.monotonic()-visible_since>=3:
+                print("Verified stable Calculator keypad",runtime,bright,edges,flush=True)
+                calculator.save(tmp/"wayland-calculator.png")
+                break
+        else:
+            visible_since=None
+    else:
+        calculator.save(tmp/"wayland-calculator.png")
+        raise AssertionError(("Missing stable Calculator keypad",bright,edges,alive()))
+    # A series of small cursor movements must not require full readbacks.
+    for i in range(12):
+        point(107+3*i,122)
+        last=frame()
+    # Return credits promptly for a sustained sequence. Every frame must
+    # reconstruct correctly, including when an earlier fence needed a retry.
+    for x in range(62,190,4):
+        s.sendall(struct.pack(">BBHH",5,0,x,160))
+        last=frame()
+    print("Verified 32 successive Cutefish updates",runtime,flush=True)
+    # Queue motion while neither shared slot may be written. Verify that
+    # the final move survives coalescing and a subsequent idle period.
+    for x in range(60,200,10):
+        s.sendall(struct.pack(">BBHH",5,0,x,190))
+        time.sleep(.025)
+    check_retained()
+    last=final_pointer(last,165,245)
+    print("Verified final pointer after backpressure with no further input",runtime,flush=True)
+    stats=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+    assert len(stats)==14,stats
+    rate,sent,dirty,read,maximum=stats[:5]
+    samples,draw_us,read_us,deferred=stats[5:9]
+    mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
+    assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
+    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
+    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
+    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
+    print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
+          "Wayland capture",frames,partial,copied,flush=True)
+    assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
+    assert partial>0 and copied<frames*w*h
+    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+
+    # Trigger actual shell actions and inspect their surfaces, including
+    # switching pages while the same Settings instance already owns its bus.
+    def click(x,y):
+        point(x,y)
+        point(x,y,1)
+        point(x,y)
+
+    def snapshot(label,ready):
+        time.sleep(.85)
+        for i in range(40):
+            point(78+(i%6),295)
+            shot=frame()
+            if i>=3 and ready(shot):
+                shot.save(tmp/f"wayland-{label}.png")
+                return shot
+        shot.save(tmp/f"wayland-{label}.png")
+        raise AssertionError(("Cutefish action failed",label,runtime))
+
+    def running(pattern):
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",pattern],
+                              stdout=subprocess.DEVNULL).returncode==0
+
+    def menu(y):
+        click(26,16)
+        click(85,y)
+
+    menu(56)
+    about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
+                   sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
+    menu(82)
+    settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
+                      im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
+    assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
+    click(640,150)
+    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
+    click(510,150)
+    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
+    print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+    menu(108)
+    store=snapshot("store",lambda im: running(r"/luminux-store( |$)") and
+                   im.getpixel((917,218))[2]>im.getpixel((917,218))[1]+60)
+    click(945,224)
+    installed=snapshot("installed",lambda im:
+                       sharp_edges(im.crop((807,205,895,244)))>45)
+    click(945,224)
+    def launched(im):
+        delta=ImageChops.difference(installed,im).convert("L")
+        return (running(r"luminux-store/featherpad/app( |$)") and
+                sum(delta.histogram()[30:])>18000)
+    last=snapshot("featherpad",launched)
+    print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
+
+    def key(keysym):
+        for down in (1,0):
+            s.sendall(struct.pack(">BBHI",4,down,0,keysym))
+    import subprocess
+    menu(146)
+    time.sleep(1)
+    for i in range(4):
+        point(78+i,295)
+        choice=frame()
+    choice.save(tmp/"wayland-logout.png")
+    assert alive()
+    key(0xff1b)
+    time.sleep(1)
+    for i in range(4):
+        point(78+i,295)
+        restored=frame()
+    restored.save(tmp/"wayland-cancelled.png")
+    assert alive() and running("luminux-store/featherpad/app")
+    assert sum(ImageChops.difference(choice,restored).convert("L").histogram()[15:])>7000
+    print("Cancel preserved apps",runtime,flush=True)
+    menu(146)
+    time.sleep(1)
+    key(0xff0d)
+    for i in range(70):
+        if not running(r"/tmp/cutefish-compositor( |$)"): break
+        time.sleep(.15)
+    assert not running(r"/tmp/cutefish-compositor( |$)")
+    print("Confirmed Log Out stopped Cutefish",runtime,flush=True)
+    return
+
+    # Change geometry with both 720p slots still owned by the viewer.
+    # The first parent capture must refresh every tile of the new mode.
+    change_output("mode-900",52)
+    time.sleep(1)
+    check_retained()
+    point(240,150)
+    resized,_=cutefish_frame(1,True)
+    reference=last.resize((320,180))
+    for tick in range(15):
+        resized.save(tmp/"wayland-cutefish-resized.png")
+        diff=ImageChops.difference(reference,resized.resize(reference.size)).convert("L")
+        if sum(diff.histogram()[30:])<320*180//50: break
+        point(235+tick,150)
+        resized,_=cutefish_frame(1)
+    else:
+        raise AssertionError("Missing current Cutefish desktop after 900p recovery")
+    point(100,150)
+    left,_=cutefish_frame(1)
+    point(1440,150)
+    right,_=cutefish_frame(1)
+    assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
+    assert alive(),"Calculator exited during display recovery"
+    check_retained()
+    s.sendall(bytes(10+slot for slot,_ in retained))
+    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
+
+if native:
+    native_preview()
+    sys.exit(0)
+
+# A working terminal alone can mask missing layer-shell surfaces.
+# Wait for the bundled wallpaper and LXQt launcher outside the terminal.
+time.sleep(4)
+for tick in range(35):
+    s.sendall(struct.pack(">BBHH",5,0,160+tick*2,80))
+    time.sleep(.12)
+    before=frame()
+    before.save(tmp/"wayland.png")
+    sky=before.getpixel((24,24))
+    launcher=before.crop((0,h-30,32,h)).convert("L").getextrema()
+    if (cutefish or sky[2]>100 and sky[2]>sky[0]+30) and launcher[1]-launcher[0]>60:
+        print("Verified Wayland background and panel",sky,launcher,tick,flush=True)
+        break
+    time.sleep(.9)
+else:
+    raise AssertionError(("Missing Wayland desktop surfaces",sky,launcher))
+type_command("printenv WAYLAND_DISPLAY QT_QPA_PLATFORM > /tmp/wlcheck")
+for tick in range(60):
+    if (tmp/"wlcheck").exists(): break
+    time.sleep(.1)
+after=frame()
+after.save(tmp/"wayland-after.png")
+assert sum(ImageChops.difference(before,after).convert("L").histogram()[15:])>100
+check=(tmp/"wlcheck").read_text().splitlines()
+assert check[0].startswith("wayland-") and check[1]=="wayland",check
+assert (tmp/"w"/check[0]).is_socket()
+s.sendall(struct.pack(">BBHH",5,0,80,80))
+time.sleep(.25)
+moved=frame()
+assert ImageChops.difference(after,moved).getbbox()
+print("Verified native Wayland terminal, input and shared-memory updates",check,flush=True)
+for x in (120,165,245,330,285,210,140,95):
+    s.sendall(struct.pack(">BBHH",5,0,x,80))
+    time.sleep(.09)
+    frame()
+print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
+assert partial>0
+if cutefish:
+    # Use the real desktop user and bus. Check the entry point used by the
+    # Bundled tab, including the dynamically loaded libraries after startup.
+    (tmp/"checkapps").write_text("""set -eu
+        store="$XDG_DATA_HOME/applications/luminux-store.desktop"
+        test -x "$(sed -n 's/^Exec=//p' "$store")"
+        test -s "$(sed -n 's/^Icon=//p' "$store")"
+        for app in clock calendar system-monitor text-editor preview video-player; do
+            luminux-store --open "$app" &
+            pid=$!
+            sleep 2
+            kill -0 "$pid"
+            : > "/tmp/show-$app"
+            while [ ! -f "/tmp/close-$app" ]; do sleep .1; done
+            kill "$pid"
+            wait "$pid" || true
+        done
+        exec cutefish-calculator
+    """)
+    type_command("sh /tmp/checkapps")
+    for app in ("clock","calendar","system-monitor","text-editor","preview","video-player"):
+        for _ in range(90):
+            if (tmp/f"show-{app}").is_file(): break
+            time.sleep(.12)
+        assert (tmp/f"show-{app}").is_file(),("Bundled app failed to start",app)
+        for i in range(3):
+            s.sendall(struct.pack(">BBHH",5,0,90+i,80))
+            time.sleep(.12)
+            shot=frame()
+        shot.save(tmp/f"wayland-{app}.png")
+        (tmp/f"close-{app}").touch()
+        print("Verified bundled app launch",app,flush=True)
+    time.sleep(3)
+    calculator=frame()
+    calculator.save(tmp/"wayland-calculator.png")
+    assert sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>5000
+    print("Verified Cutefish terminal and graphical application launch",flush=True)
+    sys.exit(0)
+(tmp/"test-refresh-90-1.request").touch()
+for i in range(70):
+    if (tmp/"test-refresh-90-1.done").exists(): break
+    time.sleep(.1)
+assert (tmp/"test-refresh-90-1.done").is_file()
+print("Verified Wayland live refresh change",flush=True)
+
+# A scale change must preserve the existing capture buffer, pixel mapping
+# and terminal. Read back the actual scale through the same guest session.
+for percent in (125,100):
+    prefix=tmp/f"test-scale-{percent}-9"
+    prefix.with_suffix(".request").touch()
+    for _ in range(75):
+        if prefix.with_suffix(".done").exists() or prefix.with_suffix(".failed").exists(): break
+        time.sleep(.1)
+    assert prefix.with_suffix(".done").is_file(),percent
+    type_command(f"wlr-randr > /tmp/scale{percent}")
+    result=tmp/f"scale{percent}"
+    for _ in range(60):
+        if result.exists() and result.stat().st_size: break
+        time.sleep(.1)
+    scales=[line.split()[-1] for line in result.read_text().splitlines() if line.strip().startswith("Scale:")]
+    assert len(scales)==1 and abs(float(scales[0])-percent/100)<.01,scales
+    s.sendall(struct.pack(">BBHH",5,0,percent,80))
+    time.sleep(.1)
+    assert frame().size==(w,h)
+print("Verified live Wayland scale, fixed capture and reset",flush=True)
+
+type_command("/tmp/luminux-wl 1280x720 --probe > /tmp/capturecheck")
+for _ in range(60):
+    if (tmp/"capturecheck").exists() and (tmp/"capturecheck").stat().st_size: break
+    time.sleep(.1)
+assert (tmp/"capturecheck").read_text().strip()=="shm"
+print("Verified compositor capture preflight on Pixman",flush=True)
+# Read back actual compositor state later, independent of which window
+# receives keyboard focus after a Vulkan or Xwayland window closes.
+(tmp/"watchmode.sh").write_text("""set -e
+for i in $(seq 1 1200); do
+    if [ -f /tmp/query-mode ]; then
+        rm /tmp/query-mode
+        wlr-randr > /tmp/current-mode.tmp
+        mv /tmp/current-mode.tmp /tmp/current-mode
+    fi
+    if [ -f /tmp/query-end ]; then exit 0; fi
+    sleep .1
+done
+""")
+type_command("sh /tmp/watchmode.sh &")
+demo=tmp/"test-vulkan-2"
+demo.with_suffix(".request").touch()
+for _ in range(70):
+    if demo.with_suffix(".running").is_file(): break
+    time.sleep(.1)
+assert demo.with_suffix(".running").is_file()
+animated_demo(demo,"cube")
+for _ in range(130):
+    if demo.with_suffix(".done").is_file(): break
+    time.sleep(.1)
+assert demo.with_suffix(".done").is_file()
+print("Verified animated native Wayland Vulkan cube without DISPLAY",flush=True)
+
+# Exercise the actual Xwayland GLX client after the native demo. Context
+# creation alone cannot show that the compositor saw animated frames.
+assert report[6]=="gears"
+gears=tmp/"test-opengl-4"
+gears.with_suffix(".request").touch()
+for _ in range(70):
+    if gears.with_suffix(".running").exists() or gears.with_suffix(".failed").exists(): break
+    time.sleep(.1)
+assert gears.with_suffix(".running").is_file(),list(tmp.glob("test-opengl-4.*"))
+animated_demo(gears,"gears")
+for _ in range(130):
+    if gears.with_suffix(".done").exists() or gears.with_suffix(".failed").exists(): break
+    time.sleep(.1)
+assert gears.with_suffix(".done").is_file()
+# A Pixman session must reject the Vulkan compositor's Xclipse-only retry.
+copy=tmp/"test-opengl-copy-5"
+copy.with_suffix(".request").touch()
+for _ in range(40):
+    if copy.with_suffix(".failed").exists(): break
+    time.sleep(.1)
+assert copy.with_suffix(".failed").is_file()
+print("Verified animated Xwayland gears after native cube and rejected an ineligible copy retry",flush=True)
+
+# Test requests after preflight, with an actual compositor and Linux home.
+import uuid
+def exchange(action,data=None,name=None,expected="done"):
+    base=tmp/("share-"+action+"-"+uuid.uuid4().hex)
+    if data is not None: base.with_suffix(".data").write_bytes(data)
+    if name is not None: base.with_suffix(".name").write_text(name)
+    base.with_suffix(".request").touch()
+    for tick in range(100):
+        if any(base.with_suffix("."+ext).exists() for ext in ("done","failed","exists","missing","empty")): break
+        time.sleep(.1)
+    assert base.with_suffix("."+expected).is_file(), (action,list(tmp.glob(base.name+".*")))
+    if base.with_suffix(".result").is_file(): return base.with_suffix(".result").read_bytes()
+
+text="line one\nλ & $HOME\n".encode()
+exchange("copy",text)
+assert exchange("paste")==text
+payload=bytes(range(256))*307
+filename="Linux transfer (1) "+report[5]+".bin"
+exchange("import",payload,filename)
+exchange("import",b"replacement",filename,"exists")
+assert filename in exchange("list").decode().splitlines()
+assert exchange("export",name=filename)==payload
+exchange("export",name="../passwd",expected="failed")
+print("Verified Wayland text clipboard, persistent file exchange and invalid paths",flush=True)
+
+assert demo.with_suffix(".wayland-ok").exists()
+assert not demo.with_suffix(".xcb-ok").exists()
+if report[5]=="shared":
+    for number,mode in enumerate(("fifo","mailbox","mailbox-copy"),6):
+        test=tmp/f"test-vulkan-{mode}-{number}"
+        test.with_suffix(".request").touch()
+        for _ in range(70):
+            if test.with_suffix(".running").exists() or test.with_suffix(".failed").exists(): break
+            time.sleep(.1)
+        assert test.with_suffix(".running").exists(),list(tmp.glob(test.name+".*"))
+        animated_demo(test,mode)
+        for _ in range(135):
+            if test.with_suffix(".done").exists(): break
+            time.sleep(.1)
+        assert test.with_suffix(".done").exists() and test.with_suffix(".wayland-ok").exists()
+        assert not test.with_suffix(".xcb-ok").exists()
+        print("Verified animated native Wayland cube with isolated pacing request",mode,flush=True)
+    retry=tmp/"test-vulkan-3"
+    retry.with_suffix(".request").touch()
+    for _ in range(80):
+        if retry.with_suffix(".running").exists() or retry.with_suffix(".failed").exists(): break
+        time.sleep(.1)
+    assert retry.with_suffix(".wayland-41").exists(),list(tmp.glob("test-vulkan-3.*"))
+    assert retry.with_suffix(".running").exists()
+    animated_demo(retry,"retry")
+    for _ in range(130):
+        if retry.with_suffix(".done").is_file(): break
+        time.sleep(.1)
+    assert retry.with_suffix(".done").is_file() and retry.with_suffix(".xcb-ok").is_file()
+    assert (tmp/"w"/check[0]).is_socket()
+    print("Verified animated Xwayland retry after native exit 41 in the same session",flush=True)
+
+# Mode-aware transport. Every change uses the same socket and sealed memfd.
+import re
+
+def capture_mode(expected,full_frame,x):
+    s.sendall(struct.pack(">BBHH",5,0,x,70))
+    time.sleep(.15)
+    return paired_frame(expected,full_frame)[0]
+
+def check_mode(index,hz,scale,resized):
+    current=tmp/"current-mode"
+    (tmp/"query-mode").touch(exist_ok=False)
+    for _ in range(70):
+        if current.is_file(): break
+        time.sleep(.1)
+    state=current.read_text()
+    current.unlink()
+    active=[line for line in state.splitlines() if "current" in line and "Hz" in line]
+    assert len(active)==1,state
+    rate=re.search(r"([0-9.]+)\s*Hz",active[0])
+    assert rate and abs(float(rate[1])-hz)<.1,state
+    actual=[line.split()[-1] for line in state.splitlines() if line.strip().startswith("Scale:")]
+    assert len(actual)==1 and abs(float(actual[0])-scale)<.01,state
+    # First frame must refresh the complete surface. Then ensure the
+    # desktop repaints at that geometry and pointer input still works.
+    before=capture_mode(index,resized,45)
+    for tick in range(20):
+        after=capture_mode(index,False,150+tick*8)
+        sky=after.getpixel((24,24))
+        if sky[2]>100 and sky[2]>sky[0]+30 and ImageChops.difference(before,after).getbbox():
+            break
+        before=after
+        time.sleep(.1)
+    else:
+        raise AssertionError(("Missing wallpaper or pointer after mode switch",index,sky))
+    if index==2: after.save(tmp/"wayland-full-hd.png")
+
+change_output("scale-125",51)
+change_output("mode-900",52)
+check_mode(1,90,1.25,True)
+change_output("refresh-120",53)
+check_mode(1,120,1.25,False)
+change_output("mode-1080",54)
+check_mode(2,120,1.25,True)
+change_output("mode-1440",55,"failed")
+change_output("scale-100",56)
+check_mode(2,120,1,False)
+change_output("mode-720",57)
+check_mode(0,120,1,True)
+(tmp/"query-end").touch()
+print("Verified live 720p → 900p → 1080p → 720p, retained scale and refresh, full updates and live input",flush=True)
+
+# Move without a credit. The bridge must not capture into either slot.
+before=pixels[:]
+s.sendall(struct.pack(">BBHH",5,0,480,80))
+time.sleep(.15)
+assert pixels[:]==before
+print("Verified timed alternating Wayland slots, retained frames across resize and explicit credits",flush=True)
+
+# Preserve the layouts of the older one-slot protocols.
+for request in (7,6,3):
+    s.sendall(struct.pack(">BBHH",5,0,500+request*15,80))
+    time.sleep(.15)
+    s.sendall(bytes([request]))
+    assert 64<=packet_bytes(1)[0]<=67
+    if request==7: assert packet_bytes(1)[0]==0
+    if request!=3:
+        masks=struct.unpack("<"+"Q"*rows,packet_bytes(8*rows))
+        assert any(masks) and max(masks)<=full
+    assert pixels[slot_bytes:]==before[slot_bytes:]
+
+# The phone starts two credits, then returns a slot only after consumption.
+# Exercise the same connection after legacy requests to catch stale state.
+def read_stream(slot,mode):
+    # Debian 13 uses wlr-screencopy and Alpine uses ext-image-copy.
+    data,rearm,masks,_=stream_packet(slot,mode,0 if debian else 1)
+    return data,rearm,masks
+
+def move_pointer(x):
+    s.sendall(struct.pack(">BBHH",5,0,x,90))
+
+s.sendall(b"\x0c")
+a,initial_delay,initial_damage=read_stream(0,0)
+assert initial_delay==0 and min(initial_damage)==full
+move_pointer(720)
+b,delay_us,_=read_stream(1,0)
+assert pixels[:len(a)]==a
+# Both writes have completed. Further damage must leave both images alone.
+move_pointer(940)
+assert not select.select([s],[],[],.2)[0]
+assert pixels[:len(a)]==a and pixels[slot_bytes:slot_bytes+len(b)]==b
+s.sendall(b"\x0a")
+move_pointer(1100)
+c,blocked_us,_=read_stream(0,0)
+assert blocked_us>=150000 and pixels[slot_bytes:slot_bytes+len(b)]==b
+assert a!=c
+# A resize invalidates wl_buffers but cannot release either held slot.
+change_output("mode-1080",61)
+s.sendall(b"\x0b")
+move_pointer(550)
+d,_,resized=read_stream(1,2)
+assert min(resized)==(1<<60)-1 and pixels[:len(c)]==c
+# Return two credits back to back. Once pending, no second capture may
+# race the first, even when the second credit arrives before frame ready.
+s.sendall(b"\x0a\x0b")
+move_pointer(730)
+e,_,_=read_stream(0,2)
+move_pointer(830)
+f,_,_=read_stream(1,2)
+assert pixels[:len(e)]==e and len(f)==len(d)
+print("Verified pipelined Wayland capture, SHM and commit timing, two-slot backpressure, ordered release and live resize",delay_us,blocked_us,flush=True)
+
+# Verify the actual Android stream format under sustained animation.
+# Hold the other slot through each update and compare every unchanged tile
+# with the preceding frame so lost damage cannot pass a motion-only check.
+stream_demo=tmp/"test-vulkan-62"
+stream_demo.with_suffix(".request").touch()
+for _ in range(80):
+    if stream_demo.with_suffix(".running").exists(): break
+    time.sleep(.1)
+assert stream_demo.with_suffix(".running").exists()
+prior=f
+seen=0
+for i in range(20):
+    index=i%2
+    s.sendall(bytes([10+index]))
+    data,_,damage=read_stream(index,2)
+    other=slot_bytes*(1-index)
+    assert pixels[other:other+slot_bytes]==prior
+    old=Image.frombytes("RGB",modes[2],prior,"raw","RGBX")
+    new=Image.frombytes("RGB",modes[2],data,"raw","RGBX")
+    diff=ImageChops.difference(old,new)
+    if sum(diff.convert("L").histogram()[15:])>1000: seen+=1
+    for y,bits in enumerate(damage):
+        while bits:
+            x=(bits&-bits).bit_length()-1
+            diff.paste((0,0,0),(32*x,32*y,32*x+32,min(1080,32*y+32)))
+            bits&=bits-1
+    assert diff.getbbox() is None,("Missing streamed damage",i,diff.getbbox())
+    prior=data
+    if i>=9 and seen>=3: break
+    time.sleep(.05)
+assert seen>=3,seen
+for _ in range(135):
+    if stream_demo.with_suffix(".done").exists(): break
+    time.sleep(.1)
+assert stream_demo.with_suffix(".done").is_file() and stream_demo.with_suffix(".wayland-ok").is_file()
+print("Verified pipelined 1080p native Wayland animation, stable slots and complete damage",seen,flush=True)
