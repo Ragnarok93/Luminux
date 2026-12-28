@@ -41,6 +41,13 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           p=Path("app/src/main/java/app/luminux/android/MainActivity.kt")
+          # Emulators may expose a virtual qwerty device even with hw.keyboard=no.
+          # Feed an empty device list in the second scenario only.
+          k=p.with_name("PhysicalKeyboard.kt")
+          k.write_text(k.read_text().replace("    return input.inputDeviceIds.any { id ->",
+              """    val unplugged = (this as? MainActivity)?.intent?.getBooleanExtra("unplugged",false)==true
+              val ids=if(unplugged) intArrayOf() else input.inputDeviceIds
+              return ids.any { id ->"""))
           code="""
                   val dir=java.io.File(filesDir,"display-fixture").apply { mkdirs() }
                   val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)
@@ -79,18 +86,31 @@ jobs:
           adb shell settings put system user_rotation 1
           adb install -r app/build/outputs/apk/debug/app-debug.apk
           adb shell ime list -s
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell dumpsys input | grep -E 'Device [0-9]+:|KeyboardType|Keyboard Type|Sources: ' | head -55 || true
           adb shell am start -W -n app.luminux.android/.MainActivity
           sleep 6
           report() { adb logcat -d -s LuminuxIME:I | tail -1; }
-          marker() { adb shell run-as app.luminux.android touch files/display-fixture/cutefish-ime.request
+          marker() {
             adb shell "run-as app.luminux.android sh -c 'echo -n >files/display-fixture/cutefish-ime.request'"
           }
           report
+          if report | grep 'physical=true'; then
+            adb shell input tap 1100 550
+            marker
+            sleep 2
+            report | grep 'visible=false physical=true'
+            adb shell am force-stop app.luminux.android
+            adb shell am start -W -n app.luminux.android/.MainActivity --ez unplugged true
+            sleep 4
+            report
+          fi
           marker
           sleep 1
           report | grep 'visible=false physical=false'
           adb exec-out screencap -p > before.png
           adb shell input tap 1100 550
+          sleep .12
           marker
           sleep 3
           adb exec-out screencap -p > keyboard.png
