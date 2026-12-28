@@ -20,6 +20,21 @@ change(shell, '    m_headless =\n', '''    const auto size = backend::HeadlessBa
     }
     m_headless =
 ''')
+# Direct dock and Launchpad children inherit the compositor environment.
+# The inner socket has shared memory only. Keep renderer overrides in the
+# shell, just as for Terminal in desktop.sh. Pass the original argv without
+# interpreting .desktop data as shell commands or env assignments.
+launcher = "src/shell/common/app_launcher.cpp"
+change(launcher, "    const std::vector<std::string> arguments(command.begin() + 1, command.end());",
+       """    if (command.front().find('=') != std::string::npos)
+        return false;
+    std::vector<std::string> arguments{
+        "-u", "LUMINUX_REQUIRE_ZINK", "-u", "GALLIUM_DRIVER",
+        "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
+        "--", "LIBGL_ALWAYS_SOFTWARE=1"};
+    arguments.insert(arguments.end(), command.begin(), command.end());""")
+change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
+       'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
 # Keep the source size stable during parent output changes. The viewporter
 # scales the parent surface and the input adapter reverses that transform.
 backend = "src/backend/headless/headless_backend"
