@@ -248,6 +248,9 @@ def check_profile(profile, environment):
         desktop = "wayland=on\n" + desktop
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
+        # Exercise GLES readback on llvmpipe without declaring it a GPU.
+        # Only this disposable guest receives the software test override.
+        desktop = "export LUMINUX_TEST_PBO=1\n" + desktop
         # In the disposable chroot only, offer Mesa's CPU Vulkan driver
         # as a candidate. Exercise the actual EGL gate, cleanup and retry
         # without ever accepting the CI runner as hardware accelerated.

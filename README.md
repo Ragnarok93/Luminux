@@ -78,11 +78,22 @@ built for ARM64 with a private Wayland output inside labwc.
 7. To compare runs, keep the same resolution and refresh target. Move a
    window for ten seconds, then copy **Session details**. Check the
    **Display statistics** source before comparing active intervals.
-   Direct timings are averages across submitted direct frames. Draw
-   measures elapsed time issuing scene work. Readback includes waiting
-   for graphics work and converting pixels. Deferred counts redraws that
-   had to wait for a free buffer. Cutefish GL readback and Android pixel
-   copy measure different transfers. Nested apps use software rendering.
+   With hardware Zink and an OpenGL ES 3 context, look for **GLES PBO**.
+   The shell queues changed regions into up to two private pixel buffers
+   (about 16 MiB total at 1080p). It checks the oldest GPU fence on each
+   desktop tick, including the first idle tick. It only maps and converts
+   the pixels once the fence signals and Android releases the matching
+   slot. A failed allocation, copy, fence or mapping triggers a full
+   refresh and synchronous readback for the rest of the session.
+
+   **Draw** measures time issuing scene work. **Enqueue** is the cost of
+   scheduling a GPU copy. **Fence detection** includes the time until the
+   next poll, possibly behind an earlier frame. It overlaps other work, so
+   adding these numbers together would overstate the cost. **Map and
+   convert** measures CPU access and conversion to Android’s pixel format.
+   **Coalesced** counts redraws combined while the queue was busy. **Deferred**
+   counts redraws held for an Android slot. The counts may overlap. Android
+   pixel copy measures a separate transfer. Nested apps use software rendering.
    Nested Xwayland, the cube and gears demos, a display manager and system
    power controls are unavailable in this mode.
 8. Repeat **Install Cutefish preview** for an update. Setup checks the signing
@@ -876,6 +887,26 @@ the image from damage tiles. The shell kept the direct path through 90,
 Resizing to 900p restored the current desktop and pointer via labwc while
 respecting the two outstanding buffers. This test covers the transfer
 protocol with a simulated Android reader. It cannot measure phone FPS.
+
+The next S25 FE report (0.7.94-alpha, API 37, Debian 13 chroot,
+1920 × 1080 at 120 Hz) confirmed direct Cutefish frames on Zink and
+Xclipse. Across 979 timed submissions, drawing averaged 0.98 ms and
+synchronous readback averaged 8.83 ms. The recent active window recorded
+72.0 updates/s and 20.15 ms p95, with 66 of 120 intervals over 12.5 ms.
+These short samples cover different workloads. The direct path still
+transfers pixels through shared memory.
+
+The [ARM64 PBO check](https://github.com/Ragnarok93/Luminux/actions/runs/52215901519)
+exercised asynchronous readback on software GLES in both runtimes,
+verified the final pointer update after a burst of input and checked
+the return to labwc on resize. A [separate test](https://github.com/Ragnarok93/Luminux/actions/runs/52216125820)
+simulated an unmap error after five direct submissions in each runtime.
+Both desktops recovered with synchronous readback, opened Calculator
+and retained pointer input through resize. A [delayed fence trial](https://github.com/Ragnarok93/Luminux/actions/runs/52216321466)
+postponed the first check on every GPU copy by one tick. Both runtimes
+reconstructed 32 consecutive updates and delivered the last pointer move
+after input stopped. The injected error and delay are confined to the
+test revisions. Device performance remains unverified.
 
 Debian's LXQt Wayland tests also
 checked wlr-screencopy, input, application motion, clipboard, file exchange

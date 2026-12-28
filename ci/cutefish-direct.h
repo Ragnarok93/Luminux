@@ -69,6 +69,7 @@ public:
             closePeer();
     }
     bool active() const { return mapped!=nullptr; }
+    unsigned nextSlot() const { return expected; }
     int slot() const { return granted; }
     unsigned char *data() const { return mapped+slotBytes*granted; }
     bool resumeParent() const { return resized; }

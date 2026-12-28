@@ -192,29 +192,46 @@ internal fun cutefishReport(raw:String,zinkRequested:Boolean,hardwareVulkan:Bool
     return CutefishReport("Software EGL$driver · $explanation",hz)
 }
 
+internal enum class CutefishReadback(val label:String) {
+    SYNC("Synchronous"), PBO("GLES PBO"), FALLBACK("Synchronous fallback")
+}
+
 internal data class CutefishStats(
     val hz:Int,val submitted:Long,val partial:Long,val pixels:Long,val fullPixels:Long,
-    val directSamples:Long=0,val drawUs:Long=0,val readbackUs:Long=0,val deferred:Long=0
+    val directSamples:Long=0,val drawUs:Long=0,val readbackUs:Long=0,val deferred:Long=0,
+    val mode:CutefishReadback?=null,val asyncSubmitted:Long=0,val asyncEnqueueUs:Long=0,
+    val asyncFenceUs:Long=0,val asyncCoalesced:Long=0
 ) {
     fun summary():String=buildString {
         val percent=String.format(java.util.Locale.ROOT,"%.1f",100.0*pixels/fullPixels)
         appendLine("Cutefish clock · $hz Hz · $submitted frames submitted")
         append("Cutefish GL readback · $percent% of full frames · $partial/$submitted partial")
-        // Wall time on the render thread. Readback includes GL synchronization and swizzle.
-        // Direct counters stay cumulative if the session later switches to labwc capture.
+        mode?.let { append(" · ${it.label}") }
+        fun mean(us:Long,count:Long)=String.format(java.util.Locale.ROOT,"%.2f ms",us/(1000.0*count))
+        // Direct counters stay cumulative across fallback. Avoid averaging
+        // mixed map and synchronous readback times or mixing fence samples.
         if(directSamples>0) {
-            val divisor=1000.0*directSamples
-            append(String.format(java.util.Locale.ROOT,
-                "\nCutefish direct · %.2f ms draw · %.2f ms readback · %d timed · %d deferred",
-                drawUs/divisor,readbackUs/divisor,directSamples,deferred))
+            append("\nCutefish direct · ${mean(drawUs,directSamples)} draw")
+            when(mode) {
+                CutefishReadback.PBO -> append(" · ${mean(readbackUs,directSamples)} map and convert")
+                CutefishReadback.FALLBACK -> Unit
+                else -> append(" · ${mean(readbackUs,directSamples)} readback")
+            }
+            append(" · $directSamples timed · $deferred deferred")
+        }
+        if(asyncSubmitted>0) {
+            append("\nCutefish PBO · $asyncSubmitted queued · ${mean(asyncEnqueueUs,asyncSubmitted)} enqueue")
+            if(mode==CutefishReadback.PBO && directSamples>0)
+                append(" · ${mean(asyncFenceUs,directSamples)} to fence detection (includes polling)")
+            append(" · $asyncCoalesced coalesced")
         }
     }
 }
 
 internal fun cutefishStats(raw:String):CutefishStats? {
-    if(raw.length>192 || !raw.endsWith('\n')) return null
+    if(raw.length>280 || !raw.endsWith('\n')) return null
     val fields=raw.dropLast(1).split('\n')
-    if(fields.size!=5 && fields.size!=9) return null
+    if(fields.size!=5 && fields.size!=9 && fields.size!=14) return null
     val values=fields.map { token ->
         if(token.any { it !in '0'..'9' }) return null
         token.toLongOrNull() ?: return null
@@ -224,7 +241,20 @@ internal fun cutefishStats(raw:String):CutefishStats? {
     if(values.size==5) return CutefishStats(hz.toInt(),submitted,partial,pixels,full)
     val samples=values[5]
     if(samples>submitted || (samples==0L && (values[6]!=0L || values[7]!=0L))) return null
-    return CutefishStats(hz.toInt(),submitted,partial,pixels,full,samples,values[6],values[7],values[8])
+    val stats=CutefishStats(hz.toInt(),submitted,partial,pixels,full,samples,values[6],values[7],values[8])
+    if(values.size==9) return stats
+    val mode=when(values[9]) {
+        0L -> CutefishReadback.SYNC
+        1L -> CutefishReadback.PBO
+        2L -> CutefishReadback.FALLBACK
+        else -> return null
+    }
+    val queued=values[10]
+    if(mode==CutefishReadback.SYNC && queued!=0L) return null
+    if(queued==0L && (values[11]!=0L || values[12]!=0L || values[13]!=0L)) return null
+    if(mode==CutefishReadback.PBO && (queued<samples || (samples==0L && values[12]!=0L))) return null
+    return stats.copy(mode=mode,asyncSubmitted=queued,asyncEnqueueUs=values[11],
+        asyncFenceUs=values[12],asyncCoalesced=values[13])
 }
 
 private fun readGuestReport(file:File):String {

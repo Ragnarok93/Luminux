@@ -196,8 +196,10 @@ Luminux adds a Wayland parent surface, input forwarding, a live refresh
 clock and retained EGL output with partial pixel readback to the no-DRM
 backend. The adapter can also write to sealed shared memory supplied by
 Android through the Luminux bridge, with the parent surface retained for
-input and fallback. The compositor can use Zink or software EGL. See `ci/cutefish-*`
-and the Cutefish workflow.
+input and fallback. The compositor can use Zink or software EGL.
+Luminux’s GLES 3 pixel buffer queue and sync fences use the existing
+GLES library. They add no driver binaries. See `ci/cutefish-*` and the
+Cutefish workflow.
 
 The device fetches the optional [Debian 13 nightly](https://download.cutefish.org/)
 directly for shell resources and desktop apps.

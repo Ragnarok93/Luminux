@@ -7,7 +7,7 @@
 #include <wayland-client.h>
 #include "luminux-xdg.h"
 #include "luminux-viewporter.h"
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -46,6 +46,18 @@ struct Image {
     bool held{};
 };
 
+// Private GPU storage. Nothing in flight refers to a writable Android
+// mapping until both its GL fence and the matching reader credit are ready.
+struct Readback {
+    GLuint buffer{};
+    GLsync fence{};
+    Box repair, delta;
+    Clock::time_point submitted{};
+    long long drawUs{}, observedUs{};
+    unsigned slot{};
+    bool ready{};
+};
+
 struct Host {
     cutefish::input::InputManager *input{};
     wl_display *display{};
@@ -63,6 +75,11 @@ struct Host {
     int width{}, height{}, availableWidth{}, availableHeight{}, pendingWidth{}, pendingHeight{};
     Image images[2], slots[2];
     DirectFrames direct;
+    Readback queue[2];
+    unsigned first=0, count=0;
+    bool retired=false;
+    enum { Sync, Pbo, Fallback } mode=Sync;
+    unsigned long long submitted=0, enqueueUs=0, fenceUs=0, coalesced=0;
     Clock::time_point drawStart{};
     unsigned long long samples=0, drawUs=0, readUs=0, deferred=0;
     Box pending;
@@ -272,8 +289,16 @@ void pollHost() {
         host.refresh=host.reconfigure=true;
     }
 }
+static bool canStage() {
+    // Keep the pipeline full if a fence missed a tick. After retiring
+    // an image, the next credit cannot be polled until the next tick.
+    // If the reader stays stalled, don't start a second speculative copy.
+    return host.count==0 || (host.count==1 && (host.direct.slot()>=0 || host.retired));
+}
+
 bool needsFrame() {
-    return host.refresh && (!host.direct.active() || host.direct.resumeParent() || host.direct.slot()>=0);
+    if (!host.refresh || !host.direct.active() || host.direct.resumeParent()) return host.refresh;
+    return host.mode==Host::Pbo ? canStage() : host.direct.slot()>=0;
 }
 
 void beginDraw() {
@@ -291,6 +316,13 @@ bool checkRenderer() {
         if (name.find("zink")==std::string::npos) return false;
         for (const char *sw:{"llvmpipe","lavapipe","softpipe","swiftshader","swrast","software"})
             if (name.find(sw)!=std::string::npos) return false;
+    }
+    // The compositor requests ES2. Mesa may actually return an ES3
+    // context. Never issue ES3 calls based on the requested version.
+    const char *test=std::getenv("LUMINUX_TEST_PBO");
+    if ((requested && !std::strcmp(requested,"1")) || (test && !std::strcmp(test,"1"))) {
+        const auto *version=reinterpret_cast<const char *>(glGetString(GL_VERSION));
+        host.mode=version && std::strncmp(version,"OpenGL ES 3.",12)==0 ? Host::Pbo : Host::Fallback;
     }
     if (host.renderer.size()>150) host.renderer.resize(150);
     for (char &ch:host.renderer) if (ch<' ' || ch>'~') ch=' ';
@@ -314,27 +346,21 @@ static void report(int rate) {
     if (rate==host.lastRate && now-host.reportTime<std::chrono::seconds(1)) return;
     host.reportTime=now;
     host.lastRate=rate;
-    char sample[192];
-    std::snprintf(sample,sizeof(sample),"%d\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n",
+    char sample[281];
+    std::snprintf(sample,sizeof(sample),"%d\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%d\n%llu\n%llu\n%llu\n%llu\n",
                   rate,host.frames,host.partial,host.pixelsRead,host.frames*host.width*host.height,
-                  host.samples,host.drawUs,host.readUs,host.deferred);
+                  host.samples,host.drawUs,host.readUs,host.deferred,
+                  host.direct.active() || host.submitted || host.samples ? int(host.mode) : 0,
+                  host.submitted,host.enqueueUs,host.fenceUs,host.coalesced);
     publish("/tmp/cutefish.stats",sample);
 }
 
-static void readPixels(Image &image, Box rect) {
-    for (int i=0;i<16;++i) {
-        if (glGetError()==GL_NO_ERROR) break;
-        if (i==15) fail("scene GL error");
-    }
-    glPixelStorei(GL_PACK_ALIGNMENT,4);
-    glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,
-                 GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
-    if (glGetError()!=GL_NO_ERROR) fail("pixel readback");
+static void convertPixels(unsigned char *data, Box rect, const unsigned char *pixels) {
     // Convert only the stale area of this free buffer. Reverse GL row
     // order and swizzle RGBA to little-endian XRGB in one pass.
     for (int row=0;row<rect.h;++row) {
-        auto *dst=image.data+4*(host.width*(rect.y+row)+rect.x);
-        const auto *src=host.pixels.data()+4*rect.w*(rect.h-1-row);
+        auto *dst=data+4*(host.width*(rect.y+row)+rect.x);
+        const auto *src=pixels+4*rect.w*(rect.h-1-row);
         int i=0;
         for (;i+16<=rect.w;i+=16) {
             auto rgba=vld4q_u8(src+4*i);
@@ -347,6 +373,159 @@ static void readPixels(Image &image, Box rect) {
             dst[4*i+2]=src[4*i]; dst[4*i+3]=255;
         }
     }
+}
+
+static void clearSceneErrors() {
+    for (int i=0;i<16;++i) {
+        if (glGetError()==GL_NO_ERROR) break;
+        if (i==15) fail("scene GL error");
+    }
+}
+
+static void readPixels(Image &image, Box rect) {
+    clearSceneErrors();
+    glPixelStorei(GL_PACK_ALIGNMENT,4);
+    glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,
+                 GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
+    if (glGetError()!=GL_NO_ERROR) fail("pixel readback");
+    convertPixels(image.data,rect,host.pixels.data());
+}
+
+static long long micros(Clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+}
+
+static void invalidate() {
+    const Box full{0,0,host.width,host.height};
+    host.pending=full;
+    for (auto &image:host.images) image.repair=full;
+    for (auto &image:host.slots) image.repair=full;
+    host.refresh=true;
+}
+
+void releaseReadback() {
+    for (auto &job:host.queue) {
+        if (job.fence) glDeleteSync(job.fence);
+        if (job.buffer) glDeleteBuffers(1,&job.buffer);
+        job={};
+    }
+    host.count=host.first=0;
+}
+
+static void fallback(const char *where) {
+    std::fprintf(stderr,"Luminux Cutefish PBO %s failed, resuming synchronous readback\n",where);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    releaseReadback();
+    // A failed map or unmap may have partially filled an unsubmitted
+    // slot. Resend a complete frame under the same credit before reuse.
+    invalidate();
+    host.mode=Host::Fallback;
+}
+
+static bool sendDirect(Box delta, Box repair, long long draw, long long read) {
+    if (!host.direct.submit(delta.x,delta.y,delta.w,delta.h,std::min<long long>(read,INT32_MAX))) {
+        host.direct.closePeer();
+        releaseReadback();
+        invalidate();
+        return false;
+    }
+    ++host.samples;
+    host.drawUs+=draw;
+    host.readUs+=read;
+    ++host.frames;
+    host.pixelsRead+=repair.w*repair.h;
+    if (repair.w*repair.h<host.width*host.height) ++host.partial;
+    return true;
+}
+
+// Called on the GL thread before the scene's idle check. The headless
+// clock provides the poll cadence. Never wait for a GPU fence here.
+void serviceReadback(int rate) {
+    host.retired=false;
+    if (host.mode!=Host::Pbo) return;
+    if (!host.direct.active() || host.direct.resumeParent()) {
+        if (host.queue[0].buffer) {
+            releaseReadback();
+            invalidate();
+        }
+        return;
+    }
+    if (!host.count) return;
+    clearSceneErrors();
+    auto &job=host.queue[host.first];
+    if (!job.ready) {
+        const auto result=glClientWaitSync(job.fence,0,0);
+        if (result==GL_TIMEOUT_EXPIRED && micros(job.submitted)<1000000) return;
+        if (result!=GL_ALREADY_SIGNALED && result!=GL_CONDITION_SATISFIED) {
+            fallback("fence");
+            return;
+        }
+        job.observedUs=micros(job.submitted);
+        job.ready=true;
+        glDeleteSync(job.fence);
+        job.fence=nullptr;
+    }
+    if (host.direct.slot()<0) return;
+    if (unsigned(host.direct.slot())!=job.slot) {
+        fallback("slot");
+        return;
+    }
+    const auto start=Clock::now();
+    glBindBuffer(GL_PIXEL_PACK_BUFFER,job.buffer);
+    const auto *src=static_cast<const unsigned char *>(glMapBufferRange(
+            GL_PIXEL_PACK_BUFFER,0,job.repair.w*job.repair.h*4,GL_MAP_READ_BIT));
+    if (!src) {
+        fallback("map");
+        return;
+    }
+    convertPixels(host.direct.data(),job.repair,src);
+    const auto valid=glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    if (!valid || glGetError()!=GL_NO_ERROR) {
+        fallback("unmap");
+        return;
+    }
+    if (!sendDirect(job.delta,job.repair,job.drawUs,micros(start))) return;
+    host.fenceUs+=job.observedUs;
+    --host.count;
+    host.first^=1;
+    host.retired=true;
+    report(rate);
+}
+
+static bool stageReadback() {
+    const auto start=Clock::now();
+    clearSceneErrors();
+    auto &job=host.queue[(host.first+host.count)&1];
+    const bool allocate=!job.buffer;
+    if (allocate) glGenBuffers(1,&job.buffer);
+    if (!job.buffer) return false;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER,job.buffer);
+    if (allocate) glBufferData(GL_PIXEL_PACK_BUFFER,host.width*host.height*4,nullptr,GL_STREAM_READ);
+    if (glGetError()!=GL_NO_ERROR) return false;
+    job.slot=host.direct.nextSlot() ^ host.count;
+    auto &image=host.slots[job.slot];
+    const Box rect=image.repair;
+    glPixelStorei(GL_PACK_ALIGNMENT,4);
+    glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    if (glGetError()!=GL_NO_ERROR) return false;
+    job.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+    if (!job.fence) return false;
+    // The retained target's endFrame flushes the command stream.
+    job.ready=false;
+    job.submitted=Clock::now();
+    job.drawUs=std::chrono::duration_cast<std::chrono::microseconds>(start-host.drawStart).count();
+    job.repair=rect;
+    job.delta=host.pending;
+    // Start fresh histories now. More damage can arrive before retirement.
+    image.repair={};
+    host.pending={};
+    host.refresh=false;
+    ++host.count;
+    ++host.submitted;
+    host.enqueueUs+=micros(start);
+    return true;
 }
 
 void present(int width,int height,int x,int y,int w,int h,int rate) {
@@ -367,37 +546,39 @@ void present(int width,int height,int x,int y,int w,int h,int rate) {
         return;
     }
     if (host.direct.active() && !host.direct.resumeParent()) {
-        // Keep painting the retained target while Android owns both slots.
-        // Delay only readback and transfer, retaining all intervening damage.
+        if (host.mode==Host::Pbo) {
+            if (!canStage()) {
+                if (!changed.empty()) {
+                    ++host.coalesced;
+                    if (host.direct.slot()<0) ++host.deferred;
+                }
+                report(rate);
+                return;
+            }
+            if (stageReadback()) {
+                report(rate);
+                return;
+            }
+            fallback("enqueue");
+        }
         if (host.direct.slot()<0) {
             if (!changed.empty()) ++host.deferred;
             report(rate);
             return;
         }
-        // Repair the slot since its previous use, but send only the
-        // change since the immediately preceding Android submission.
         auto &image=host.slots[host.direct.slot()];
-        const Box repair=image.repair, delta=host.pending;
+        const Box repair=image.repair;
         image.data=host.direct.data();
+        const auto draw=micros(host.drawStart);
         const auto start=Clock::now();
         readPixels(image,repair);
-        const auto read=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
-        if (host.direct.submit(delta.x,delta.y,delta.w,delta.h,std::min<int64_t>(read,INT32_MAX))) {
+        if (sendDirect(host.pending,repair,draw,micros(start))) {
             image.repair={};
             host.pending={};
             host.refresh=false;
-            ++host.samples;
-            host.drawUs+=std::chrono::duration_cast<std::chrono::microseconds>(start-host.drawStart).count();
-            host.readUs+=read;
-            ++host.frames;
-            host.pixelsRead+=repair.w*repair.h;
-            if (repair.w*repair.h<width*height) ++host.partial;
             report(rate);
             return;
         }
-        host.direct.closePeer();
-        host.pending=full;
-        for (auto &back:host.images) back.repair=full;
     }
     for (auto &image:host.images) {
         if (image.held) continue;
