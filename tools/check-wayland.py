@@ -204,16 +204,16 @@ def native_preview():
 
     # Open the Apps tile and drain any queued frames before checking the
     # four app labels. The fixed layout here is the 1280 x 720 CI fixture.
-    point(523,h-48)
-    point(523,h-48,1)
-    point(523,h-48)
+    point(488,h-48)
+    point(488,h-48,1)
+    point(488,h-48)
     time.sleep(1)
     for attempt in range(20):
         point(100+attempt,300)
         grid=frame()
         grid.save(tmp/"wayland-launchpad.png")
         labels=[sharp_edges(grid.crop((x-60,195,x+60,220))) for x in (215,385,555,725)]
-        if min(labels)>20:
+        if min(labels)>50 and grid.getpixel((380,154))[2]>200:
             print("Verified four Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
