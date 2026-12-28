@@ -39,6 +39,20 @@ class WaylandCaptureTest {
         assertEquals(-1,input.read())
     }
 
+    @Test fun cutefishUsesPathFiveAndMaintainsSlotOrderWhenLabwcTakesOver() {
+        val reader=WaylandCapture(Resolution.FULL_HD.standard,ByteBuffer.allocate(WaylandCapture.BYTES))
+        val input=DataInputStream((packet(0,2,path=5)+packet(1,2,path=5)+
+            packet(0,2,path=0)+packet(1,2,path=0)+packet(0,0,path=0)).inputStream())
+        val area=listOf(1920*1080,1024,1920*1080,1024,1280*720)
+        for(i in area.indices) {
+            reader.read(input)
+            assertEquals(if(i<2) WaylandCapturePath.CUTEFISH_DIRECT else WaylandCapturePath.WLR_SHM,reader.path)
+            assertEquals(area[i],reader.damage.area)
+            assertEquals(10+i%2,reader.releaseCode())
+        }
+        assertEquals(-1,input.read())
+    }
+
     @Test fun framesAlternateAtFixedOffsetsAndPreservePreviousViewAcrossResizes() {
         val memory=ByteBuffer.allocate(WaylandCapture.BYTES).order(ByteOrder.LITTLE_ENDIAN)
         memory.putInt(0,0x123456)
@@ -94,7 +108,7 @@ class WaylandCaptureTest {
             reader.read(input)
         }
         for(bad in listOf(packet(0),packet(2),packet(1,3),packet(1,setup=-1),packet(1,wait=-1),
-            packet(1,tag=68),packet(1,rearm=-1),packet(1,path=5),packet(1,path=255),
+            packet(1,tag=68),packet(1,rearm=-1),packet(1,path=6),packet(1,path=255),
             packet(1,commitToReady=-2),packet(1,commitToReady=15601))) {
             assertThrows(IllegalArgumentException::class.java) { read(bad) }
         }

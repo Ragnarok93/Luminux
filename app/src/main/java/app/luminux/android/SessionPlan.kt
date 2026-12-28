@@ -83,9 +83,10 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val vulkanCompositor:Boolean=false,
                          val environment:DesktopEnvironment=DesktopEnvironment.LXQT,
                          val importProfile:DesktopProfile?=null,
-                         val nativeCutefish:Boolean=false)
+                         val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true)
 
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
+internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -224,6 +225,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     }
     val wayland=desktop && (cutefish || options?.wayland==true)
     val nativeCutefish=options?.nativeCutefish==true
+    val cutefishDirect=nativeCutefish && options?.cutefishDirect==true
     val zink=options?.zink!=false
     if(nativeCutefish) {
         require(wayland && cutefish && profile==DesktopProfile.DEBIAN) {
@@ -290,6 +292,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
             target.scriptHeader(environment)+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
+                "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
                 "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }

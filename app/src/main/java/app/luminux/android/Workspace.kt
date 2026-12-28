@@ -115,6 +115,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         mutableStateOf(cutefish && prefs.getBoolean(nativeKey,false))
     }
     val nativeCutefish=action==Task.DESKTOP && cutefish && nativeShell
+    val cutefishFramesKey=cutefishDirectKey(id)
+    var cutefishDirect by rememberSaveable(cutefishFramesKey,action) {
+        mutableStateOf(prefs.getBoolean(cutefishFramesKey,true))
+    }
     fun open(task:Task) {
         dismiss()
         if(task==Task.SETUP || task==Task.DESKTOP) {
@@ -130,6 +134,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("zink-"+item.folder.name,zink).apply {
                 if(!wayland && launchX11Direct!=x11Direct) putBoolean(x11Key,launchX11Direct)
                 if(cutefish) putBoolean(nativeKey,nativeCutefish)
+                if(nativeCutefish) putBoolean(cutefishFramesKey,cutefishDirect)
                 if(dock) {
                     putString(DOCK_SYSTEM,item.folder.name)
                     putString(DOCK_MODE,mode.name)
@@ -143,7 +148,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
         val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
-            environment,importProfile,nativeCutefish=nativeCutefish))
+            environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -194,6 +199,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                         Text("Experimental · The nested Wayland shell follows the desktop FPS limit. Turn this off to use the LXQt panel.",
                             style=MaterialTheme.typography.bodyMedium)
+                        if(nativeCutefish) {
+                            SettingSwitch("Direct Cutefish frames",cutefishDirect) { cutefishDirect=it }
+                            Text("Send frames from Cutefish to Android without labwc capture. Changing resolution or scale during a session switches to labwc capture until restart.",
+                                style=MaterialTheme.typography.bodySmall)
+                        }
                         Text("If you installed the preview in 0.7.91, run Install Cutefish preview once to add the shell. Use the toolbar for touch typing.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
@@ -406,7 +416,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     val stats=media.readCutefishStats()
                     val copied=runCatching {
                         val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                        val report=media.testSummary(link.size,version,requestedHz,stats)+"\n"+link.rateSummary(includeSelection=true)
+                        val report=media.testSummary(link.size,version,requestedHz,stats,link.capturePath)+"\n"+link.rateSummary(includeSelection=true)
                         val clip=android.content.ClipData.newPlainText("Luminux tests",report)
                         context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
                     }.isSuccess
@@ -423,7 +433,8 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 Text("Cutefish shell",style=MaterialTheme.typography.titleMedium)
                 Text(media.shellSummary(requestedHz))
                 shellStats?.let { Text(it.summary(),style=MaterialTheme.typography.bodyMedium) }
-                Text("The clock is a target. Frame statistics below measure outer labwc updates. To see the cube and gears, turn off Native Cutefish shell and dock at the next launch.",
+                Text("Display statistics · ${link?.capturePath.cutefishSource()}",style=MaterialTheme.typography.bodyMedium)
+                Text("The clock is a target. To see the cube and gears, turn off Native Cutefish shell and dock at the next launch.",
                     style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
@@ -493,7 +504,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 Text("Auto uses the fastest active display. Android can reduce refresh to save power.",
                     style=MaterialTheme.typography.bodySmall)
                 SettingSwitch("Show desktop FPS",link.showRate){link.showRate=it}
-                Text(if(media.nativeCutefish) "Shows outer display updates and the average time between them."
+                Text(if(media.nativeCutefish) "Shows incoming frame updates and the average time between them."
                     else "Shows desktop updates and average time between them. Appears automatically during tests.",style=MaterialTheme.typography.bodySmall)
             }
             if(link!=null) {
@@ -661,7 +672,12 @@ fun Workspace(console:Console) {
             }
             Surface(Modifier.align(Alignment.TopCenter).padding(top=if(immersive) 10.dp else 62.dp),
                 shape=RoundedCornerShape(20.dp),color=Color.Black.copy(alpha=.8f)) {
-                Text(if(nativeCutefish) "Outer display · $rate" else "Desktop · $rate",Modifier.padding(horizontal=14.dp,vertical=6.dp),
+                val source=when {
+                    !nativeCutefish -> "Desktop"
+                    link.capturePath==WaylandCapturePath.CUTEFISH_DIRECT -> "Cutefish"
+                    else -> "Outer display"
+                }
+                Text("$source · $rate",Modifier.padding(horizontal=14.dp,vertical=6.dp),
                     color=Color.White,style=MaterialTheme.typography.labelMedium)
             }
         }

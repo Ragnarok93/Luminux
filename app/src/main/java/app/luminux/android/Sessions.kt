@@ -104,7 +104,9 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     internal val exchangeDir get()=cmd.screen
     internal val dock=DockState(cmd.screen!=null &&
         app.getSharedPreferences("desktops",Context.MODE_PRIVATE).getString(DOCK_SYSTEM,null)==item.folder.name)
-    val desktop=cmd.screen?.let { DesktopLink(File(it,"screen"),cmd.resolution,driver,cmd.refresh,cmd.wayland,cmd.direct) }
+    val desktop=cmd.screen?.let {
+        DesktopLink(File(it,"screen"),cmd.resolution,driver,cmd.refresh,cmd.wayland,cmd.direct,cmd.nativeCutefish)
+    }
     var showDesktop by mutableStateOf(desktop!=null)
     var confirmEnd by mutableStateOf(false)
     var ending by mutableStateOf(false)

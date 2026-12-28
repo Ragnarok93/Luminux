@@ -211,7 +211,8 @@ internal class DesktopRate {
 }
 
 class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVAS,
-                  private val launchRate:Int=60,val wayland:Boolean=false,private val direct:Boolean=false) {
+                  private val launchRate:Int=60,val wayland:Boolean=false,private val direct:Boolean=false,
+                  private val nativeCutefish:Boolean=false) {
     var size by mutableStateOf(size)
         private set
     internal var mainRates by mutableStateOf<OutputRates?>(null)
@@ -228,9 +229,27 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal var rateError by mutableStateOf(false)
         private set
     internal val targetRate get()=streamTarget(mainRates,externalRates,fpsLimit,phoneHz,monitorHz)
-    private var capturePath by mutableStateOf<WaylandCapturePath?>(null)
-    internal val transport get()=if(wayland)
-        "Wayland · labwc · ${capturePath?.label ?: "Waiting for capture"} · Pipelined" else "X11 · Xvnc"
+    internal var capturePath by mutableStateOf<WaylandCapturePath?>(null)
+        private set
+    internal fun noteCapturePath(path:WaylandCapturePath) {
+        if(capturePath==path) return
+        if(capturePath!=null) {
+            // Don't attribute the old path's active intervals and copies to
+            // its replacement when labwc takes over without a size change.
+            rate=DesktopRate()
+            transfer=TransferStats(size.width*size.height)
+        }
+        capturePath=path
+    }
+    internal val transport get()=if(!wayland) "X11 · Xvnc" else when(val path=capturePath) {
+        null -> "Wayland · Waiting for capture"
+        WaylandCapturePath.CUTEFISH_DIRECT -> "Wayland · ${path.label} · Pipelined"
+        else -> {
+            val capture=if(nativeCutefish && path==WaylandCapturePath.WLR_FALLBACK)
+                "wlr screencopy · Shared memory · Cutefish fallback" else path.label
+            "Wayland · labwc · $capture · Pipelined"
+        }
+    }
     internal fun rateSummary(includeSelection:Boolean=false)=listOfNotNull(
         transport,
         if(includeSelection || (wayland && driver==CANVAS) || (!wayland && driver!=CANVAS)) when(driver) {
@@ -306,7 +325,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
     internal var hardware by mutableStateOf<HardwareFrames?>(null)
         private set
     internal val ready get()=hardware!=null || frame!=null
-    internal var transfer=TransferStats(size.width*size.height)
+    @Volatile internal var transfer=TransferStats(size.width*size.height)
         private set
     internal fun layerFailed(source:HardwareFrames,last:Bitmap?) {
         if(hardware!==source) return
@@ -317,7 +336,8 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         revision++
     }
     @Volatile internal var demoMotion:DesktopMotion?=null
-    internal val rate=DesktopRate()
+    @Volatile internal var rate=DesktopRate()
+        private set
     internal var showRate by mutableStateOf(false)
     var revision by mutableIntStateOf(0)
     fun start() {
@@ -378,7 +398,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                         captureUs=reader.captureUs
                         rearmUs=reader.rearmUs
                         commitToReadyUs=reader.commitToReadyUs
-                        if(capturePath!=reader.path) capturePath=reader.path
+                        noteCapturePath(reader.path)
                         if(reader.size!=size) {
                             val old=presenter
                             presenter=null
@@ -472,7 +492,11 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     reader.request(true)
                 }
             } catch(e:Exception) {
-                message=if(wayland) "Wayland disconnected (${e.javaClass.simpleName}). Check Log or restart with X11." else "Display disconnected. Open the session log for details."
+                message=when {
+                    nativeCutefish -> "Cutefish disconnected. Check Log or turn off Direct Cutefish frames and start again."
+                    wayland -> "Wayland disconnected (${e.javaClass.simpleName}). Check Log or restart with X11."
+                    else -> "Display disconnected. Open the session log for details."
+                }
                 frame=null
             } finally {
                 hardware=null

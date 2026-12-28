@@ -71,6 +71,8 @@ class AptPlanTest {
                 val dir=checkNotNull(command.screen)
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
+                val route=if(options.nativeCutefish && options.cutefishDirect) "on" else "off"
+                assertTrue("cutefish_direct=$route" in script)
                 assertTrue("refresh=120" in script)
                 assertTrue((if(options.zink) "zink=on" else "zink=off") in script)
                 val executable=File(dir,"cutefish-compositor")
@@ -91,6 +93,7 @@ class AptPlanTest {
             check(File(assets,"application-missing.svg").createNewFile())
             verify(defaults.copy(nativeCutefish=true),"on")
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
+            verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
             verify(defaults,"off")
         } finally { removeTree(short) }
     }
