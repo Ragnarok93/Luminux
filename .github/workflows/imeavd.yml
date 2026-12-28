@@ -71,6 +71,14 @@ jobs:
                   },1500)
           """
           p.write_text(p.read_text().replace("        enableEdgeToEdge()","        enableEdgeToEdge()"+code))
+          for filename, entries in {
+              "Sessions.kt":[('desktop?.textTap?.hint { action ->','android.util.Log.i("LuminuxIME","Observed hint")\n                    desktop?.textTap?.hint { action ->')],
+              "Display.kt":[('else link.textTap?.arm {','else link.textTap?.arm {\n                android.util.Log.i("LuminuxIME","Matched tap")')]
+          }.items():
+              q=p.with_name(filename)
+              source=q.read_text()
+              for a,b in entries: source=source.replace(a,b)
+              q.write_text(source)
           PY
           gradle --console=plain -PbuildNumber=100 :app:assembleDebug
       - name: Tap, send a Cutefish hint and verify the system IME
@@ -90,6 +98,9 @@ jobs:
           adb shell dumpsys input | grep -E 'Device [0-9]+:|KeyboardType|Keyboard Type|Sources: ' | head -55 || true
           adb shell am start -W -n app.luminux.android/.MainActivity
           sleep 6
+          # Acknowledge the new emulator's first immersive-mode guide.
+          adb shell input tap 1700 500
+          sleep 2
           report() { adb logcat -d -s LuminuxIME:I | tail -1; }
           marker() {
             adb shell "run-as app.luminux.android sh -c 'echo -n >files/display-fixture/cutefish-ime.request'"
@@ -114,7 +125,8 @@ jobs:
           marker
           sleep 3
           adb exec-out screencap -p > keyboard.png
-          report | grep 'visible=true physical=false focus=GuestScreen'
+          report
+          report | grep 'visible=true physical=false focus=GuestScreen' || failed=1
           adb shell input keyevent BACK
           sleep 2
           report | grep 'visible=false'
@@ -123,6 +135,12 @@ jobs:
           marker
           sleep 2
           report | grep 'visible=false'
+          adb shell input tap 2280 460
+          sleep 2
+          adb exec-out screencap -p > manual.png
+          report
+          report | grep 'visible=true physical=false focus=GuestScreen'
+          test "${failed:-0}" = 0
       - if: always()
         run: |
           tail -15 /tmp/boot.log || true
