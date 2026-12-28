@@ -1,0 +1,110 @@
+name: Android keyboard with system IME
+on:
+  push:
+    paths: [".github/workflows/imeavd.yml"]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+      - name: Prepare AOSP without a physical keyboard
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          sdkmanager 'system-images;android-35;default;x86_64' 'emulator' > /dev/null
+          echo no | avdmanager create avd -n test -k 'system-images;android-35;default;x86_64' -d pixel_6
+          sed -i 's/^hw.keyboard=.*/hw.keyboard=no/' "$HOME/.android/avd/test.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" @test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 3072 > /tmp/boot.log 2>&1 &
+      - name: Attach a synthetic Wayland session to the real desktop view and watcher in an unsigned fixture
+        run: |
+          set -eu
+          mkdir -p build/sources app/src/main/assets/licenses
+          bash tools/terminal.sh
+          mv app/src/main/jniLibs build/arm64-only
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("app/src/main/java/app/luminux/android/MainActivity.kt")
+          code="""
+                  val dir=java.io.File(filesDir,"display-fixture").apply { mkdirs() }
+                  val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)
+                  val cmd=Command(listOf("/bin/sh"),emptyList(),screen=dir,wayland=true,nativeCutefish=true,
+                      environment=DesktopEnvironment.CUTEFISH,profile=DesktopProfile.DEBIAN)
+                  val console=Console(this,item,Task.DESKTOP,cmd)
+                  Sessions.visible=console
+                  val bitmap=android.graphics.Bitmap.createBitmap(1280,720,android.graphics.Bitmap.Config.ARGB_8888)
+                  bitmap.eraseColor(android.graphics.Color.BLUE)
+                  console.desktop!!.frame=bitmap
+                  Console::class.java.getDeclaredMethod("watchDesktop",java.io.File::class.java).apply {
+                      isAccessible=true
+                      invoke(console,dir)
+                  }
+                  window.decorView.postDelayed(object:Runnable {
+                      override fun run() {
+                          val shown=window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())
+                          android.util.Log.i("LuminuxIME","visible=$shown physical=${keyboards.connected} focus=${currentFocus?.javaClass?.simpleName}")
+                          window.decorView.postDelayed(this,250)
+                      }
+                  },1500)
+          """
+          p.write_text(p.read_text().replace("        enableEdgeToEdge()","        enableEdgeToEdge()"+code))
+          PY
+          gradle --console=plain -PbuildNumber=100 :app:assembleDebug
+      - name: Tap, send a Cutefish hint and verify the system IME
+        run: |
+          set -euo pipefail
+          timeout 100 adb wait-for-device
+          for i in {1..40}; do
+            [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break
+            sleep 2
+          done
+          adb shell input keyevent 82
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 1
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb shell ime list -s
+          adb shell am start -W -n app.luminux.android/.MainActivity
+          sleep 6
+          report() { adb logcat -d -s LuminuxIME:I | tail -1; }
+          marker() { adb shell run-as app.luminux.android touch files/display-fixture/cutefish-ime.request
+            adb shell "run-as app.luminux.android sh -c 'echo -n >files/display-fixture/cutefish-ime.request'"
+          }
+          report
+          marker
+          sleep 1
+          report | grep 'visible=false physical=false'
+          adb exec-out screencap -p > before.png
+          adb shell input tap 1100 550
+          marker
+          sleep 3
+          adb exec-out screencap -p > keyboard.png
+          report | grep 'visible=true physical=false focus=GuestScreen'
+          adb shell input keyevent BACK
+          sleep 2
+          report | grep 'visible=false'
+          adb shell input tap 1100 550
+          sleep 2
+          marker
+          sleep 2
+          report | grep 'visible=false'
+      - if: always()
+        run: |
+          tail -10 /tmp/boot.log
+          adb logcat -d -s AndroidRuntime:E LuminuxIME:I | tail -65
+          adb emu kill
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Android-keyboard
+          path: '*.png'
