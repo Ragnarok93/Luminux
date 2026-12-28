@@ -5,6 +5,7 @@ on:
     paths:
       - 'tools/provision.sh'
       - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/cutefish-chromium.py'
       - 'tools/apt-links.c'
       - 'tools/apt.sh'
       - 'tools/check-apt-refresh.py'
@@ -32,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [debian]
-        desktop: [cutefish-native]
+        desktop: [cutefish-chromium]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -41,21 +42,21 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || matrix.desktop == 'cutefish-native'
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || startsWith(matrix.desktop, 'cutefish-')
         with:
           name: Debian-Wayland
           path: bridge
       - name: Verify the Debian capture client
-        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || matrix.desktop == 'cutefish-native'
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || startsWith(matrix.desktop, 'cutefish-')
         working-directory: bridge
         run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'cutefish-native' || matrix.desktop == 'cutefish'
+        if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
         with:
           name: Cutefish-native
           path: bridge
       - name: Check the nested shell
-        if: matrix.desktop == 'cutefish-native' || matrix.desktop == 'cutefish'
+        if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
         working-directory: bridge
         run: sha256sum -c checksums && chmod 700 cutefish-compositor
       - name: Build the fixed chroot helper and pinned Termux PRoot

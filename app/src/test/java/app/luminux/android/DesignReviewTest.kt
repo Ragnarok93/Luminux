@@ -299,9 +299,22 @@ class DesignReviewTest {
                 ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
                 ui.runOnIdle { check(activity.resumeEpoch>epoch && inbox.pending==null) }
             }
+            val browser=File(folder,"luminux-browser.request").apply { createNewFile() }
+            ui.runOnIdle { inbox.offer(browser.name,main) }
+            ui.onNodeWithText("Open Android browser?").assertIsDisplayed()
+            ui.onNodeWithText("Your desktop will keep running",substring=true).assertExists()
+            ui.onNodeWithText("Open settings").assertDoesNotExist()
+            ui.onNodeWithText("End session and install").assertDoesNotExist()
+            ui.onNodeWithText("Cancel").performClick()
+            ui.onNodeWithText("Open Android browser?").assertDoesNotExist()
+            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
             // A request that has not been approved expires on pause.
             ui.runOnIdle { inbox.offer(marker.name,main) }
             ui.onNodeWithText("Install kate?").assertIsDisplayed()
+            ui.onNodeWithText("this chroot session",substring=true).assertExists()
+            ui.onNodeWithText("ARM64 package and its dependencies in Debian",substring=true).assertExists()
+            ui.onNodeWithText("PRoot lets package scripts update Linux files without Android root",substring=true).assertExists()
+            ui.onNodeWithText("Apps use the runtime you choose",substring=true).assertExists()
             roundTrip()
             ui.onNodeWithText("Install kate?").assertDoesNotExist()
             ui.runOnIdle { inbox.offer(marker.name,main) }
@@ -467,7 +480,7 @@ class DesignReviewTest {
         ui.onNodeWithText("Install Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText("Native Cutefish shell and dock").assertDoesNotExist()
         ui.onNodeWithText("download.cutefish.org",substring=true).performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("a searchable Debian catalog",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("a searchable catalog of ARM64 Debian packages",substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Wi-Fi and Bluetooth open Android settings",substring=true).performScrollTo().assertIsDisplayed()
         screen("22-cutefish-nightly")
         ui.onNodeWithText("Cancel").performClick()
@@ -476,7 +489,7 @@ class DesignReviewTest {
         ui.onNodeWithText("X11").assertDoesNotExist()
         val shell="Native Cutefish shell and dock"
         val frames="Direct Cutefish frames"
-        val upgrade="again to add Android device controls and the Debian app catalog"
+        val upgrade="update the ARM64 catalog and Chromium launcher"
         ui.waitUntil(5000) { ui.onAllNodesWithText(upgrade,substring=true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(upgrade,substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(frames).assertDoesNotExist()
@@ -500,6 +513,13 @@ class DesignReviewTest {
         check(!guest.hasCutefishStore())
         val catalog=File(guest.folder,"rootfs/opt/luminux-cutefish/current/store/debian.sqlite3")
         check(catalog.parentFile!!.mkdirs() && catalog.createNewFile())
+        // A 0.7.97 bundle still needs a setup pass for the new launcher.
+        check(!guest.hasCutefishStore())
+        ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText(upgrade,substring=true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(upgrade,substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        check(File(store.parentFile,"luminux-chromium").createNewFile())
         ui.runOnIdle {
             ui.activity.getSharedPreferences("desktops",android.content.Context.MODE_PRIVATE)
                 .edit().putBoolean(nativeCutefishKey(guest.folder.name),true)

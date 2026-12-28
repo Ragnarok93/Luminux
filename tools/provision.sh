@@ -209,6 +209,7 @@ exit 101'
   {"id":"sgt-flood","name":"Flood","description":"Fill the board with one color in as few moves as possible.","category":"Games","icon":"applications-games"}
 ]
 CATALOG
+      install -m 755 /tmp/cutefish-chromium.py "$bundle/usr/bin/luminux-chromium"
       install -m 755 /tmp/cutefish-store.py "$bundle/usr/bin/luminux-store"
       python3 -c 'from PyQt6 import QtWidgets'
       python3 "$bundle/usr/bin/luminux-store" --index "$bundle/store"

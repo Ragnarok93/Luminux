@@ -527,6 +527,8 @@ def launch_args(app):
         desktop = launcher_for(app.id) if app.installed else None
         if not desktop:
             raise StoreError("No desktop launcher is available for this package.")
+        if app.id == "chromium":
+            return str(BIN / "luminux-chromium"), []
         return "/usr/bin/gio", ["launch", desktop]
     if not app.bundled:
         verify(app)
@@ -689,7 +691,7 @@ def window(apps):
             try:
                 if self.action == "open":
                     executable, args = launch_args(self.app)
-                    if self.app.repo:
+                    if executable == "/usr/bin/gio":
                         # gio returns after dispatch. Starting gio alone says
                         # nothing about whether the desktop entry succeeded.
                         result = subprocess.run([executable, *args], timeout=15,
@@ -1043,6 +1045,8 @@ def window(apps):
                 QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
             result = {"install": "installed", "remove": "removed", "open": "launched"}
             message = f"{job.app.name} {result[job.action]}"
+            if job.action == "open" and job.app.repo and job.app.id == "chromium":
+                message = "Starting Chromium on Wayland…"
             if job.app.repo and job.action == "install":
                 message = f"Check Luminux for the install request for {job.app.name}."
             self.hint(job.error or message)

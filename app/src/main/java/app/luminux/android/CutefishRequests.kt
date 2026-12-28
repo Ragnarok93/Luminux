@@ -54,6 +54,21 @@ internal sealed interface CutefishRequest {
         }
     }
 
+    object Browser:CutefishRequest {
+        // Open Android's browser task. Do not forward a guest URL, profile,
+        // package name, activity or extras, even when Chromium was given one.
+        fun intent():Intent=Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,Intent.CATEGORY_APP_BROWSER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        fun open(activity:MainActivity) {
+            if(!activity.resumed) return
+            if(runCatching { activity.startActivity(intent()) }.isFailure) {
+                Toast.makeText(activity,"Couldn’t open an Android browser. Open one from your phone’s app list.",
+                    Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     data class Install(val name:String):CutefishRequest
 
     companion object {
@@ -61,6 +76,7 @@ internal sealed interface CutefishRequest {
         fun valid(name:String)=binaryName.matches(name)
 
         fun parse(filename:String,catalog:Boolean):CutefishRequest? {
+            if(filename=="luminux-browser.request") return Browser
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
             if(!catalog || !filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
             val name=filename.removePrefix("luminux-install-").removeSuffix(".request")
@@ -131,26 +147,44 @@ internal fun CutefishPrompt(console:Console) {
     // Never let a queued click on a Linux window approve a package operation.
     var canConfirm by remember(request) { mutableStateOf(false) }
     LaunchedEffect(request) { delay(450); canConfirm=true }
-    val panel=request as? CutefishRequest.Panel
-    val install=request as? CutefishRequest.Install
     AlertDialog(
         onDismissRequest=::dismiss,
-        title={Text(if(panel!=null) "Open Android ${panel.label}?" else "Install ${install?.name}?")},
-        text={Text(if(panel!=null) {
-            "Cutefish asked to open ${panel.label} on this device. Your desktop will keep running."
-        } else {
-            "Save your work first. All apps in ${console.item.name} will close. Luminux will refresh the Debian package lists and install ${install?.name} and its dependencies with PRoot. Package scripts can change this Linux system. Android root is not required."
+        title={Text(when(request) {
+            is CutefishRequest.Panel -> "Open Android ${request.label}?"
+            CutefishRequest.Browser -> "Open Android browser?"
+            is CutefishRequest.Install -> "Install ${request.name}?"
+        })},
+        text={Text(when(request) {
+            is CutefishRequest.Panel ->
+                "Cutefish asked to open ${request.label} on this device. Your desktop will keep running."
+            CutefishRequest.Browser ->
+                "If Chromium can’t start in Linux, you can use your phone’s browser separately. Your desktop will keep running. Luminux won’t send a web address."
+            is CutefishRequest.Install ->
+                "Save your work. All apps in this ${console.mode.label} session will close.\n\n"+
+                "Luminux will refresh Debian’s package lists and install the ARM64 package and its dependencies in ${console.item.name}. PRoot lets package scripts update Linux files without Android root.\n\n"+
+                "Apps use the runtime you choose when you restart the desktop."
         },Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={Button({
             if(activity.resumed && Sessions.visible===console && inbox.pending===request &&
                 !console.ending && console.exit==null && !console.confirmEnd) {
-                if(panel!=null) {
-                    dismiss()
-                    panel.open(activity)
-                } else if(install!=null) console.installAfterExit(install)
+                when(request) {
+                    is CutefishRequest.Panel -> {
+                        dismiss()
+                        request.open(activity)
+                    }
+                    CutefishRequest.Browser -> {
+                        dismiss()
+                        CutefishRequest.Browser.open(activity)
+                    }
+                    is CutefishRequest.Install -> console.installAfterExit(request)
+                }
             }
         },enabled=canConfirm && !Sessions.opening) {
-            Text(if(panel!=null) "Open settings" else "End session and install")
+            Text(when(request) {
+                is CutefishRequest.Panel -> "Open settings"
+                CutefishRequest.Browser -> "Open browser"
+                is CutefishRequest.Install -> "End session and install"
+            })
         }},
         dismissButton={TextButton(::dismiss) { Text("Cancel") }}
     )
