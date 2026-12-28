@@ -284,30 +284,53 @@ def native_preview():
         def profiles():
             return list(tmp.glob("luminux-once-*"))
 
-        click(26,16)
-        click(85,108)
-        wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
-        click(1052,494)  # Open Chromium on Discover.
         private=(tmp/"ns-state").read_text().strip()=="ready"
         print("Browser user namespace support",runtime,private,flush=True)
         def status():
             report_file=tmp/"browser.status"
             return report_file.read_text().split() if report_file.exists() else []
+        # Verify a real renderer in a nested PID namespace with seccomp
+        # rather than trusting the command line or the startup probe.
+        import subprocess
+        def renderer(_,binary="/usr/lib/chromium/chromium"):
+            for pid in subprocess.run(["pgrep","-u",str(os.getuid()),"-f","--","^"+binary+" .*--type=renderer"],
+                                       capture_output=True,text=True).stdout.split():
+                try:
+                    details=dict(line.split(":",1) for line in Path("/proc",pid,"status").read_text().splitlines())
+                    if (len(details["NSpid"].split())>=3 and details["Seccomp"].strip()=="2"
+                            and details["NoNewPrivs"].strip()=="1"):
+                        return True
+                except (KeyError,OSError):
+                    pass
+            return False
+        (tmp/"brave").write_text("luminux-browser --browser=brave-browser about:blank >/tmp/brave.log 2>&1\n")
+        type_command("sh /tmp/brave")
         if private:
-            # Verify a real renderer in a nested PID namespace with seccomp
-            # rather than trusting the command line or the startup probe.
-            import subprocess
-            def renderer(_):
-                for pid in subprocess.run(["pgrep","-u",str(os.getuid()),"-f","--","--type=renderer"],
-                                           capture_output=True,text=True).stdout.split():
-                    try:
-                        details=dict(line.split(":",1) for line in Path("/proc",pid,"status").read_text().splitlines())
-                        if (len(details["NSpid"].split())>=3 and details["Seccomp"].strip()=="2"
-                                and details["NoNewPrivs"].strip()=="1"):
-                            return True
-                    except (KeyError,OSError):
-                        pass
-                return False
+            wait_for("brave-sandbox",lambda im:renderer(im,"/opt/brave.com/brave/brave"))
+            assert status()==["brave","normal","software","private"],status()
+            assert not profiles()
+            print("Verified Brave renderer with seccomp and nested private PIDs",runtime,flush=True)
+        else:
+            wait_for("warning",lambda im: has_color(im,(255,237,227),800))
+            assert status()[:2]==["brave","blocked"],status()
+            assert not profiles()
+            for code in (0xff09,0x20):
+                key(code,1)
+                key(code,0)
+            wait_for("brave-page",lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
+            assert status()[:2]==["brave","temporary"] and len(profiles())==1,status()
+            print("Verified Brave temporary profile and warning page",runtime,flush=True)
+        key(0xffe3,1)
+        key(ord("w"),1)
+        key(ord("w"),0)
+        key(0xffe3,0)
+        time.sleep(1.5)
+        assert not profiles()
+        click(26,16)
+        click(85,108)
+        wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
+        click(1052,494)  # Open Chromium on Discover.
+        if private:
             wait_for("sandbox",renderer)
             assert status()==["chromium","normal","software","private"],status()
             assert not profiles()

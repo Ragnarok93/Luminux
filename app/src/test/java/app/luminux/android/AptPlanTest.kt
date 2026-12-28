@@ -100,7 +100,7 @@ class AptPlanTest {
             check(File(root,"etc").mkdirs())
             check(File(root,"usr/bin").mkdirs())
             check(File(bundle,"bin").mkdirs())
-            for(tool in listOf("lxqt-panel","labwc","wlr-randr")) File(root,"usr/bin/$tool").createNewFile()
+            for(tool in listOf("lxqt-panel","labwc","wlr-randr","pcmanfm-qt","qterminal")) File(root,"usr/bin/$tool").createNewFile()
             for(app in listOf("filemanager","terminal","calculator","text-editor"))
                 File(bundle,"bin/cutefish-$app").createNewFile()
             val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120)

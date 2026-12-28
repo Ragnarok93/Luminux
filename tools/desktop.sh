@@ -408,7 +408,7 @@ fi
 # This opt-in must survive both shell and Store process launches.
 # Only expose an acceleration candidate after the Linux presentation tests.
 unset LUMINUX_BROWSER_GPU
-if [ "$environment" = cutefish ] && [ "$reason" = zink ] &&
+if [ "$environment" = cutefish ] && [ "$gpu" = auto ] &&
    [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ]; then
   case "$vk_status" in
     adreno|xclipse) export LUMINUX_BROWSER_GPU="$vk_status" ;;

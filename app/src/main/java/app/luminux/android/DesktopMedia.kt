@@ -281,7 +281,7 @@ internal class BrowserReport private constructor(val name:String,val detail:Stri
                 else -> return null
             }
             val renderer=when(fields[2]) {
-                "zink" -> "ANGLE/Zink requested · Shared memory compositing · Check chrome://gpu"
+                "vulkan" -> "ANGLE Vulkan requested for WebGL · Shared memory compositing · Check chrome://gpu"
                 "software" -> "Software rendering requested"
                 "retry" -> "Software rendering retry"
                 else -> return null

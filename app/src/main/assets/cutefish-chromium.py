@@ -30,9 +30,9 @@ BROWSERS = {
     "vivaldi-snapshot": Browser("Vivaldi Snapshot", "vivaldi", Path("/opt/vivaldi-snapshot/vivaldi-bin"), "snapshot"),
 }
 WAYLAND = ["--ozone-platform=wayland", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"]
-# GPU raster/WebGL and presentation are separate. Wayland SHM does not
-# require disabling ANGLE's offscreen EGL contexts.
-ANGLE = ["--use-gl=angle", "--use-angle=gl-egl", "--disable-gpu-compositing"]
+# Keep Wayland window compositing on SHM. ANGLE can still serve WebGL
+# through the verified guest Vulkan ICD without a Vulkan window surface.
+ANGLE = ["--use-gl=angle", "--use-angle=vulkan", "--disable-gpu-compositing"]
 SANDBOX = (b"no usable sandbox", b"suid sandbox", b"setuid sandbox",
            b"failed to move to new namespace", b"namespace sandbox", b"credentials::movetonewusernamespace",
            b"failed to unshare credentials", b"failed to create a user namespace")
@@ -73,8 +73,7 @@ def environment(browser, accelerated):
     if browser.channel:
         env["CHROME_VERSION_EXTRA"] = browser.channel
     if accelerated:
-        env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true",
-                   NODEVICE_SELECT="1", EGL_PLATFORM="surfaceless",
+        env.update(NODEVICE_SELECT="1",
                    VK_DRIVER_FILES="/tmp/guest-vk.json", VK_ICD_FILENAMES="/tmp/guest-vk.json")
     return env
 
@@ -92,7 +91,7 @@ def standard_args(args):
 
 
 def run(browser, args, env, route):
-    gpu = ANGLE if route == "zink" else ["--disable-gpu"]
+    gpu = ANGLE if route == "vulkan" else ["--disable-gpu"]
     start = time.monotonic()
     try:
         with subprocess.Popen([str(browser.path), *WAYLAND, *gpu, *args], env=env,
@@ -170,7 +169,7 @@ def prompt(browser_id, reason, can_retry, route):
         paragraph("Opening once without the sandbox puts your Linux files and Luminux data at risk from malicious pages. "
                   "Use only trusted content. A temporary profile won’t protect your files.",
                   "color: #912f12; background: #ffede3; padding: 13px; border-radius: 12px; font-size: 14px")
-        if route == "zink":
+        if route == "vulkan":
             paragraph("This session also has access to the graphics device.")
     box.addLayout(buttons)
 
@@ -227,7 +226,7 @@ def temporary(browser, route):
     # A new empty profile on every approval. No links, session state,
     # profile flags, extensions or accounts are copied into it.
     with tempfile.TemporaryDirectory(prefix="luminux-once-", dir="/tmp") as folder:
-        env = environment(browser, route == "zink")
+        env = environment(browser, route == "vulkan")
         env.update(HOME=folder, XDG_CONFIG_HOME=folder + "/config", XDG_CACHE_HOME=folder + "/cache",
                    XDG_DATA_HOME=folder + "/data", TMPDIR=folder)
         page = Path(folder) / "start.html"
@@ -248,13 +247,13 @@ def main():
     if browser_id not in BROWSERS:
         return 64
     browser = BROWSERS[browser_id]
-    route = "zink" if gpu_candidate() else "software"
+    route = "vulkan" if gpu_candidate() else "software"
     if os.geteuid() == 0 or not arm64(browser.path):
         reason, failure = f"A non-root desktop and the ARM64 {browser.label} package are required.", "error"
     else:
         report(browser, "normal", route)
-        reason, failure = run(browser, standard_args(args), environment(browser, route == "zink"), route)
-        if failure == "gpu" and route == "zink":
+        reason, failure = run(browser, standard_args(args), environment(browser, route == "vulkan"), route)
+        if failure == "gpu" and route == "vulkan":
             # Only a GPU startup failure may automatically retry. Keep all
             # browser protections, including the GPU process sandbox.
             route = "retry"

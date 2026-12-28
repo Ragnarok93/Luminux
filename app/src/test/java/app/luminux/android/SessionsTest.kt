@@ -36,12 +36,12 @@ class SessionsTest {
     }
 
     @Test fun browserLaunchReportsAreStrictAndNeverConfirmAccelerationOrIsolation() {
-        val good="chromium normal zink private\n"
+        val good="chromium normal vulkan private\n"
         val report=checkNotNull(BrowserReport.parse(good))
         assertEquals("Chromium",report.name)
         assertTrue(report.detail.contains("Sandbox requested"))
         assertTrue(report.detail.contains("chrome://sandbox"))
-        assertTrue(report.detail.contains("ANGLE/Zink requested"))
+        assertTrue(report.detail.contains("ANGLE Vulkan requested for WebGL"))
         assertTrue(report.detail.contains("Shared memory compositing"))
         assertTrue(report.detail.contains("chrome://gpu"))
         assertFalse(report.detail.contains("verified",ignoreCase=true))
@@ -57,7 +57,7 @@ class SessionsTest {
         assertTrue(checkNotNull(BrowserReport.parse("brave android software proot\n")).detail.contains("Android browser requested"))
         assertTrue(checkNotNull(BrowserReport.parse("brave failed software proot\n")).detail.contains("Launch failed"))
         for(bad in listOf("",good.dropLast(1),good+good,good.replace("\n","\r\n"),
-            good.replace("chromium","browser"),good.replace("normal","verified"),good.replace("zink","gpu"),
+            good.replace("chromium","browser"),good.replace("normal","verified"),good.replace("vulkan","gpu"),
             good.replace("private","/private/session"),good.replace(" ","  "),good.replace(" ","\u0000"),
             "a".repeat(512)+"\n")) assertNull(BrowserReport.parse(bad))
     }

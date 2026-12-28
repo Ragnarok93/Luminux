@@ -385,6 +385,7 @@ def check_profile(profile, environment):
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
     if browser:
+        subprocess.run(["bash", "tools/brave99.sh"], check=True)
         with tempfile.TemporaryDirectory() as stage:
             shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
             install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
@@ -439,8 +440,9 @@ for key in api["BROWSERS"]:
     sys.argv = [launcher, "--browser="+key, "--disable-gpu-sandbox"]
     assert browser["main"]() == 0
     fam, args, route, env = calls[-1]
-    assert fam == api["BROWSERS"][key].family and args == [] and route == "zink"
-    assert env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json" and env["GALLIUM_DRIVER"] == "zink"
+    assert fam == api["BROWSERS"][key].family and args == [] and route == "vulkan"
+    assert env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json" and "GALLIUM_DRIVER" not in env
+    assert "--use-angle=vulkan" in api["ANGLE"] and "--disable-gpu-compositing" in api["ANGLE"]
     assert "LIBGL_ALWAYS_SOFTWARE" not in env and "CHROME_DEVEL_SANDBOX" not in env
 sys.argv = [launcher, "--browser=/tmp/untrusted"]
 assert browser["main"]() == 64
@@ -450,7 +452,7 @@ def gpu_failure(*args):
     capture(*args)
     return ("GPU failed", "gpu") if len(calls)==1 else ("", "ok")
 api["run"] = gpu_failure
-assert browser["main"]() == 0 and [c[2] for c in calls]==["zink","retry"]
+assert browser["main"]() == 0 and [c[2] for c in calls]==["vulkan","retry"]
 assert "VK_DRIVER_FILES" not in calls[1][-1]
 api["run"] = lambda *args: ("sandbox failure", "sandbox")
 api["prompt"] = lambda *args: 0
