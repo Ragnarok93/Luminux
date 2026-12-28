@@ -23,6 +23,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sdkmanager 'system-images;android-35;default;x86_64' 'emulator' > /dev/null
           echo no | avdmanager create avd -n test -k 'system-images;android-35;default;x86_64' -d pixel_6
           sed -i 's/^hw.keyboard=.*/hw.keyboard=no/' "$HOME/.android/avd/test.avd/config.ini"
@@ -100,8 +102,8 @@ jobs:
           report | grep 'visible=false'
       - if: always()
         run: |
-          tail -10 /tmp/boot.log
-          adb logcat -d -s AndroidRuntime:E LuminuxIME:I | tail -65
+          tail -15 /tmp/boot.log || true
+          timeout 10 adb logcat -d -s AndroidRuntime:E LuminuxIME:I | tail -65
           adb emu kill
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
