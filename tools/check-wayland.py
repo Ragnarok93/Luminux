@@ -246,27 +246,20 @@ def native_preview():
     assert check==["cutefish-0","wayland"],check
     print("Verified nested keyboard and file write",runtime,check,flush=True)
 
-    for code,opts in [
-        ("stock",""),
-        ("wayland","--ozone-platform=wayland --disable-dev-shm-usage --disable-gpu --password-store=basic"),
-        ("layers","--ozone-platform=wayland --disable-dev-shm-usage --disable-gpu --disable-setuid-sandbox --disable-namespace-sandbox --password-store=basic")
-    ]:
-        (tmp/"browse").write_text(f"""ulimit -c 0
-        echo "Chromium {code} begin" >/tmp/result
-        /usr/bin/chromium --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --user-data-dir=/tmp/profile-{code} {opts} about:blank >>/tmp/result 2>&1
+    (tmp/"browse").write_text("""ulimit -c 0
+        echo '<body style="background:#44bba0"><h1>Linux Chromium on ARM64</h1></body>' >/tmp/local.html
+        /usr/lib/chromium/chromium --no-sandbox --ozone-platform=wayland --disable-dev-shm-usage --disable-gpu --disable-sync --disable-extensions --disable-background-networking --disable-component-update --no-first-run --no-default-browser-check --user-data-dir=/tmp/test-browser --host-resolver-rules='MAP * ~NOTFOUND' file:///tmp/local.html >/tmp/result 2>&1
         echo exit=$? >>/tmp/result
         : >/tmp/browser.done
         """)
-        type_command("sh /tmp/browse")
-        for i in range(15):
-            time.sleep(.35)
-            point(106+i,211)
-            out=frame()
-            if (tmp/"browser.done").exists(): break
-        print("Browser probe",runtime,code,(tmp/"result").read_text(errors="replace")[-3000:],flush=True)
-        out.save(tmp/f"wayland-chromium-{code}.png")
-        if not (tmp/"browser.done").exists(): break
-        (tmp/"browser.done").unlink()
+    type_command("sh /tmp/browse")
+    for i in range(32):
+        time.sleep(.36)
+        point(101+i,207)
+        out=frame()
+        if (tmp/"browser.done").exists(): break
+    print("Browser isolation fixture",runtime,(tmp/"result").read_text(errors='replace')[-4000:],flush=True)
+    out.save(tmp/f"wayland-browser.png")
     return
 
 if native:
