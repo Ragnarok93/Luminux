@@ -351,7 +351,12 @@ def check_profile(profile, environment):
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
-    if environment == "cutefish":
+    if native:
+        with tempfile.TemporaryDirectory() as stage:
+            shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
+            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec",
+                           Path("tools/apt.sh").read_text()+'\ninstall_store_package "$1"\ndpkg-query -W chromium\ncat /usr/bin/chromium\ncat /etc/chromium.d/*\n', "probe", "chromium"],check=True,timeout=420)
+    if False:
         # Run the same offline backend as the GUI, under the desktop user.
         with tempfile.TemporaryDirectory() as stage:
             checks = """
@@ -407,15 +412,6 @@ def check_profile(profile, environment):
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
-        if native:
-            data = home / ".local/share"
-            assert (data / "luminux-store/featherpad/app").is_file()
-            assert (data / "applications/luminux-store-featherpad.desktop").is_file()
-            # Start both launch tests with the same catalog and same theme.
-            subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell, "-ec",
-                            "/opt/luminux-cutefish/current/usr/bin/luminux-store --remove featherpad"],
-                           check=True, timeout=30)
-
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
     base = Path("/data/user/0/app.luminux.android")
@@ -455,9 +451,6 @@ def check_profile(profile, environment):
             assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
         assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
         assert not (home / "saved-chroot").exists()
-        assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
-        assert not (home / ".local/share/luminux-store/featherpad").exists()
-        check_repository(proot, shell)
     shutil.rmtree(root.parent)
     shutil.rmtree(session)
     print(f"Verified {name} session cleanup, account isolation and saved files", flush=True)

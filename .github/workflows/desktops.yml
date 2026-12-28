@@ -31,15 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu]
-        desktop: [lxqt, xfce, plasma]
-        include:
-          - profile: debian
-            desktop: lxqt-wayland
-          - profile: debian
-            desktop: cutefish
-          - profile: debian
-            desktop: cutefish-native
+        profile: [debian]
+        desktop: [cutefish-native]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}

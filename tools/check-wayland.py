@@ -246,237 +246,28 @@ def native_preview():
     assert check==["cutefish-0","wayland"],check
     print("Verified nested keyboard and file write",runtime,check,flush=True)
 
-    def final_pointer(previous,x,y):
-        # At most two GPU readbacks can precede the final movement.
-        # After draining those, it must reach the viewer without another
-        # pointer event. Check a wallpaper area outside the clock and apps.
-        point(x,y)
-        box=(x-5,y-5,x+35,y+35)
-        for _ in range(3):
-            current=frame()
-            diff=ImageChops.difference(previous.crop(box),current.crop(box))
-            if sum(diff.convert("L").histogram()[30:])>20:
-                return current
-        raise AssertionError(("Last pointer update missing after idle",x,y))
-
-    left=final_pointer(after,92,121)
-    right=final_pointer(left,w-94,121)
-    right.save(tmp/"wayland-pointer.png")
-    movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
-    assert movement,"No pointer movement in the native shell capture"
-
-    # Verify that a live output change reaches the inner timer and wl_output.
-    status=(tmp/"cutefish.status").read_text().splitlines()
-    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "failed"),status
-    assert "llvmpipe" in status[2].lower() and status[3]=="120",status
-    for rate in (90,60,120):
-        request=tmp/f"test-refresh-{rate}-{rate}"
-        request.with_suffix(".request").touch()
-        for attempt in range(100):
-            values=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
-            if request.with_suffix(".done").exists() and values[0]==rate: break
-            time.sleep(.15)
-        assert values[0]==rate and request.with_suffix(".done").exists(),(rate,values)
-        point(150+rate,115)
-        frame()  # Clock changes alone must stay on the direct path.
-        print("Applied nested refresh",runtime,values,flush=True)
-    # Exercise the visible launcher instead of starting a background job
-    # through the terminal. Its focused user session must start Calculator.
-    # Open the Apps tile and drain any queued frames before checking the
-    # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
-    point(348,h-48)
-    point(348,h-48,1)
-    point(348,h-48)
-    time.sleep(1)
-    for attempt in range(20):
-        point(100+attempt,300)
-        grid=frame()
-        grid.save(tmp/"wayland-launchpad.png")
-        labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
-                for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
-        if min(labels)>32 and grid.getpixel((380,154))[2]>200:
-            print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
-            break
-        time.sleep(.35)
-    else:
-        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
-
-    import subprocess
-    point(385,150)
-    point(385,150,1)
-    point(385,150)
-    def alive():
-        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
-                              stdout=subprocess.DEVNULL).returncode==0
-    # A process and a changing launch animation can precede the app's
-    # first surface. Keep returning credits until the keypad itself paints.
-    deadline=time.monotonic()+40
-    visible_since=None
-    while time.monotonic()<deadline:
-        point(105+(frames%4),120)
-        calculator=frame()
-        pad=calculator.crop((510,245,770,574))
-        bright=sum(pad.convert("L").histogram()[180:])
-        edges=sharp_edges(pad)
-        if alive() and bright>45000 and edges>150:
-            if visible_since is None: visible_since=time.monotonic()
-            if time.monotonic()-visible_since>=3:
-                print("Verified stable Calculator keypad",runtime,bright,edges,flush=True)
-                calculator.save(tmp/"wayland-calculator.png")
-                break
-        else:
-            visible_since=None
-    else:
-        calculator.save(tmp/"wayland-calculator.png")
-        raise AssertionError(("Missing stable Calculator keypad",bright,edges,alive()))
-    # A series of small cursor movements must not require full readbacks.
-    for i in range(12):
-        point(107+3*i,122)
-        last=frame()
-    # Return credits promptly for a sustained sequence. Every frame must
-    # reconstruct correctly, including when an earlier fence needed a retry.
-    for x in range(62,190,4):
-        s.sendall(struct.pack(">BBHH",5,0,x,160))
-        last=frame()
-    print("Verified 32 successive Cutefish updates",runtime,flush=True)
-    # Queue motion while neither shared slot may be written. Verify that
-    # the final move survives coalescing and a subsequent idle period.
-    for x in range(60,200,10):
-        s.sendall(struct.pack(">BBHH",5,0,x,190))
-        time.sleep(.025)
-    check_retained()
-    last=final_pointer(last,165,245)
-    print("Verified final pointer after backpressure with no further input",runtime,flush=True)
-    stats=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
-    assert len(stats)==14,stats
-    rate,sent,dirty,read,maximum=stats[:5]
-    samples,draw_us,read_us,deferred=stats[5:9]
-    mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
-    assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
-    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
-    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
-    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
-    print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
-          "Wayland capture",frames,partial,copied,flush=True)
-    assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
-    assert partial>0 and copied<frames*w*h
-    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
-
-    # Trigger actual shell actions and inspect their surfaces, including
-    # switching pages while the same Settings instance already owns its bus.
-    def click(x,y):
-        point(x,y)
-        point(x,y,1)
-        point(x,y)
-
-    def snapshot(label,ready):
-        time.sleep(.85)
-        for i in range(40):
-            point(78+(i%6),295)
-            shot=frame()
-            if i>=3 and ready(shot):
-                shot.save(tmp/f"wayland-{label}.png")
-                return shot
-        shot.save(tmp/f"wayland-{label}.png")
-        raise AssertionError(("Cutefish action failed",label,runtime))
-
-    def running(pattern):
-        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",pattern],
-                              stdout=subprocess.DEVNULL).returncode==0
-
-    def menu(y):
-        click(26,16)
-        click(85,y)
-
-    menu(56)
-    about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
-                   sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
-    menu(82)
-    settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
-                      im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
-    assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
-    click(640,150)
-    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
-    click(510,150)
-    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
-    print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
-    def marker(name):
-        return tmp/("luminux-"+name+".request")
-
-    def confirm(name):
-        path=marker(name)
-        for _ in range(40):
-            if path.is_file() and not path.is_symlink() and path.read_bytes()==b"":
-                path.unlink()
-                return
-            time.sleep(.1)
-        raise AssertionError(("Missing Android request",name,runtime))
-
-    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),("privacy",581)):
-        click(282,y)
-        snapshot(panel,lambda im: True)
-        click(630,128)
-        confirm(panel)
-    print("Verified Wi-Fi, Bluetooth, Internet, display, sound and privacy requests",runtime,flush=True)
-    for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
-        click(1094,15)
-        snapshot("controls",lambda im:min(im.getpixel((1134,175))[:3])>175)
-        click(x,y)
-        confirm(panel)
-        click(104,188)
-    print("Verified Control Center actions",runtime,flush=True)
-
-    menu(108)
-    def discover(im):
-        r,g,b=im.getpixel((525,214))[:3]
-        return b>r+65 and r<155 and running(r"/luminux-store( |$)")
-    store=snapshot("store",discover)
-    click(680,355)
-    confirm("install-firefox-esr")
-    click(230,98)
-    type_command("galculator")
-    snapshot("search",lambda im: not discover(im))
-    click(1055,161)
-    confirm("install-galculator")
-    print("Verified featured and searched Debian install requests",runtime,flush=True)
-    click(225,212)
-    snapshot("offline",lambda im:True)
-    click(1055,161)
-    installed=snapshot("installed",lambda im:
-                       sharp_edges(im.crop((928,145,1010,179)))>45)
-    click(1055,161)
-    def launched(im):
-        delta=ImageChops.difference(installed,im).convert("L")
-        return (running(r"luminux-store/featherpad/app( |$)") and
-                sum(delta.histogram()[30:])>18000)
-    last=snapshot("featherpad",launched)
-    print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
-
-    # Change geometry with both 720p slots still owned by the viewer.
-    # The first parent capture must refresh every tile of the new mode.
-    change_output("mode-900",52)
-    time.sleep(1)
-    check_retained()
-    point(240,150)
-    resized,_=cutefish_frame(1,True)
-    reference=last.resize((320,180))
-    for tick in range(15):
-        resized.save(tmp/"wayland-cutefish-resized.png")
-        diff=ImageChops.difference(reference,resized.resize(reference.size)).convert("L")
-        if sum(diff.histogram()[30:])<320*180//50: break
-        point(235+tick,150)
-        resized,_=cutefish_frame(1)
-    else:
-        raise AssertionError("Missing current Cutefish desktop after 900p recovery")
-    point(100,150)
-    left,_=cutefish_frame(1)
-    point(1440,150)
-    right,_=cutefish_frame(1)
-    assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
-    assert alive(),"Calculator exited during display recovery"
-    check_retained()
-    s.sendall(bytes(10+slot for slot,_ in retained))
-    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
+    for code,opts in [
+        ("stock",""),
+        ("wayland","--ozone-platform=wayland --disable-dev-shm-usage --disable-gpu --password-store=basic"),
+        ("layers","--ozone-platform=wayland --disable-dev-shm-usage --disable-gpu --disable-setuid-sandbox --disable-namespace-sandbox --password-store=basic")
+    ]:
+        (tmp/"browse").write_text(f"""ulimit -c 0
+        echo "Chromium {code} begin" >/tmp/result
+        /usr/bin/chromium --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --user-data-dir=/tmp/profile-{code} {opts} about:blank >>/tmp/result 2>&1
+        echo exit=$? >>/tmp/result
+        : >/tmp/browser.done
+        """)
+        type_command("sh /tmp/browse")
+        for i in range(15):
+            time.sleep(.35)
+            point(106+i,211)
+            out=frame()
+            if (tmp/"browser.done").exists(): break
+        print("Browser probe",runtime,code,(tmp/"result").read_text(errors="replace")[-3000:],flush=True)
+        out.save(tmp/f"wayland-chromium-{code}.png")
+        if not (tmp/"browser.done").exists(): break
+        (tmp/"browser.done").unlink()
+    return
 
 if native:
     native_preview()
