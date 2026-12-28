@@ -66,10 +66,13 @@ class AptPlanTest {
                 val command=plan(context,item,Task.DESKTOP,"",options)
                 assertTrue(command.wayland)
                 assertEquals(options.nativeCutefish,command.nativeCutefish)
+                assertEquals(options.zink,command.zink)
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
+                assertTrue("refresh=120" in script)
+                assertTrue((if(options.zink) "zink=on" else "zink=off") in script)
                 val executable=File(dir,"cutefish-compositor")
                 if(flag=="off") assertFalse(executable.exists())
                 else {
@@ -87,6 +90,7 @@ class AptPlanTest {
             }
             check(File(assets,"application-missing.svg").createNewFile())
             verify(defaults.copy(nativeCutefish=true),"on")
+            verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults,"off")
         } finally { removeTree(short) }
     }

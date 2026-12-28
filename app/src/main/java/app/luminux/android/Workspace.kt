@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.launch
 
 @Composable
 private fun SettingSwitch(title:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {
@@ -191,7 +192,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Spacer(Modifier.width(12.dp))
                             Text("Native Cutefish shell and dock",fontWeight=FontWeight.Medium)
                         }
-                        Text("Experimental · The full shell runs on a nested Wayland display. CPU rendering has a 17 ms frame interval (up to 59 FPS). Turn this off to use the LXQt panel.",
+                        Text("Experimental · The nested Wayland shell follows the desktop FPS limit. Turn this off to use the LXQt panel.",
                             style=MaterialTheme.typography.bodyMedium)
                         Text("After upgrading, run Install Cutefish preview once to add the shell. Use the toolbar for touch typing.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
@@ -212,12 +213,15 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                     }
                     Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
-                    Text(if(nativeCutefish) "Android refresh rate · Auto (highest available)" else "Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
+                    Text("Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
                     Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
-                    if(nativeCutefish) Text("GPU acceleration applies to the outer Wayland session. The Cutefish shell uses software EGL.",style=MaterialTheme.typography.bodyMedium)
+                    if(nativeCutefish) Text(if(gpu && zink)
+                        "Cutefish tries Zink after Linux verifies hardware Vulkan. If startup fails, the shell retries with software EGL."
+                        else "Cutefish uses software EGL. Enable GPU acceleration and Zink to try the GPU for the shell.",
+                        style=MaterialTheme.typography.bodyMedium)
                     else if(!alpine) Text(if(wayland) "Pixman composes the desktop on the CPU. Linux apps can use the GPU."
                         else "Experimental on X11. Linux tests its own driver and uses software rendering if the test fails.",style=MaterialTheme.typography.bodyMedium)
                     if(gpu) {
@@ -226,8 +230,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             SettingSwitch("Try Vulkan compositor",compositor) { compositor=it }
                             Text("Experimental on Xclipse. Uses Pixman if the DRM device, DMA-BUF or frame capture check fails. Adreno KGSL uses Pixman.",style=MaterialTheme.typography.bodySmall)
                         }
-                        SettingSwitch("Use Zink for OpenGL",zink){zink=it}
-                        Text("If direct OpenGL fails, try OpenGL over hardware Vulkan. Software rendering stays available.",style=MaterialTheme.typography.bodyMedium)
+                        SettingSwitch(if(nativeCutefish) "Use Zink for Cutefish and OpenGL" else "Use Zink for OpenGL",zink){zink=it}
+                        if(!nativeCutefish) Text("If direct OpenGL fails, try OpenGL over hardware Vulkan. Software rendering stays available.",style=MaterialTheme.typography.bodyMedium)
                     }
                     HorizontalDivider()
                     SettingSwitch("Start on monitor connection",dock) { dock=it }
@@ -364,6 +368,16 @@ private fun GraphicsButton(nativeCutefish:Boolean,open:()->Unit) {
 private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,showDesktop:()->Unit,dismiss:()->Unit) {
     val gl=media.graphics
     val vk=media.vulkan
+    val requestedHz=link?.let {
+        if(it.mainRates==null && it.externalRates==null) it.serverRate else it.targetRate
+    }
+    val shellStats by produceState<CutefishStats?>(null,media) {
+        if(media.nativeCutefish) while(true) {
+            value=media.readCutefishStats()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    val copyScope=rememberCoroutineScope()
     var launching by remember(media) { mutableStateOf(false) }
     val compareAvailable=link?.wayland==true && media.wayland?.gpuCompositor==true
     val cubeEnabled=link?.ready==true && vk!=null && vk.renderer!="Unavailable" && media.cubeReady && media.demoReady
@@ -388,14 +402,18 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("Session details",Modifier.weight(1f))
             if(link!=null) IconButton({
-                val copied=runCatching {
-                    val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                    val clip=android.content.ClipData.newPlainText("Luminux tests",media.testSummary(link.size,version)+"\n"+link.rateSummary(includeSelection=true))
-                    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
-                }.isSuccess
-                if(!copied || android.os.Build.VERSION.SDK_INT<33) {
-                    val message=if(copied) "Test results copied" else "Unable to copy results"
-                    android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
+                copyScope.launch {
+                    val stats=media.readCutefishStats()
+                    val copied=runCatching {
+                        val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
+                        val report=media.testSummary(link.size,version,requestedHz,stats)+"\n"+link.rateSummary(includeSelection=true)
+                        val clip=android.content.ClipData.newPlainText("Luminux tests",report)
+                        context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                    }.isSuccess
+                    if(!copied || android.os.Build.VERSION.SDK_INT<33) {
+                        val message=if(copied) "Test results copied" else "Unable to copy results"
+                        android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }) { Icon(Icons.Rounded.ContentCopy,"Copy test results") }
         }
@@ -403,8 +421,9 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             if(media.nativeCutefish) {
                 Text("Cutefish shell",style=MaterialTheme.typography.titleMedium)
-                Text(CUTEFISH_RENDERING)
-                Text("GPU checks and display rates below apply to the outer labwc session. To see the cube and gears, turn off Native Cutefish shell and dock at the next launch.",
+                Text(media.shellSummary(requestedHz))
+                shellStats?.let { Text(it.summary(),style=MaterialTheme.typography.bodyMedium) }
+                Text("The clock is a target. Frame statistics below measure outer labwc updates. To see the cube and gears, turn off Native Cutefish shell and dock at the next launch.",
                     style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
@@ -463,7 +482,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     }
                 }
                 Text(summary,style=MaterialTheme.typography.bodyMedium)
-                Text(if(media.nativeCutefish) "Outer display FPS limit" else "Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
+                Text(if(media.nativeCutefish) "Cutefish and display FPS limit" else "Desktop FPS limit",style=MaterialTheme.typography.titleSmall)
                 val maximum=streamTarget(link.mainRates,link.externalRates,0)
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     for(fps in listOf(0,60,90,120)) {
