@@ -63,18 +63,31 @@ install_apt() {
 }
 
 # APT supports names that can also be patterns or removal operations. Only
-# proceed for one real binary with a current signed index entry, and give
-# install_apt a single, version-pinned argument. $1 is argv, never script text.
+# proceed for a real ARM64 binary with a current signed index entry. $1
+# is argv, never script text. APT can still fetch architecture-independent
+# dependencies such as fonts, documentation and shared application data.
 install_store_package() {
     export DEBIAN_FRONTEND=noninteractive
-    refresh_apt
     requested="$1"
     unavailable() {
-        echo "This app is unavailable in the current Debian repositories. Refresh Cutefish setup to update the catalog." >&2
+        echo "No ARM64 version of this app is available. Use Refresh packages to update the catalog." >&2
         exit 100
     }
+    case "$requested" in
+        ''|?|*[!a-z0-9.+-]*|[!a-z0-9]*|*[!a-z0-9]) unavailable ;;
+    esac
+    [ "$(dpkg --print-architecture)" = arm64 ] || unavailable
+    # Limit this transaction even when a user has enabled foreign
+    # architectures. Keep the existing per-operation dpkg wrapper.
+    export APT_CONFIG=/tmp/luminux-apt.conf
+    cat >> "$APT_CONFIG" <<'ARCH'
+APT::Architecture "arm64";
+#clear APT::Architectures;
+APT::Architectures { "arm64"; };
+ARCH
+    refresh_apt
     apt-cache pkgnames "$requested" | grep -Fx -- "$requested" >/dev/null || unavailable
-    version=$(apt-cache --no-all-versions show "$requested" | awk -v requested="$requested" '
+    version=$(apt-cache --no-all-versions show "$requested:arm64" | awk -v requested="$requested" '
         BEGIN { RS=""; FS="\n" }
         {
             name=version=arch=file=hash=""
@@ -85,13 +98,20 @@ install_store_package() {
                 if ($i ~ /^Filename: /) file=substr($i,11)
                 if ($i ~ /^SHA256: /) hash=substr($i,9)
             }
-            if (name==requested && (arch=="all" || arch=="arm64") && file!="" && length(hash)==64) {
+            if (name==requested && arch=="arm64" && file ~ /_arm64[.]deb$/ &&
+                length(hash)==64 && hash ~ /^[[:xdigit:]]+$/) {
                 print version
                 exit
             }
         }')
     test -n "$version" || unavailable
-    install_apt --no-install-recommends "$requested=$version"
+    install_apt --no-install-recommends "$requested:arm64=$version"
+    installed=$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$requested:arm64")
+    if [ "$installed" != "installed arm64 $version" ]; then
+        echo "Could not verify the installed ARM64 version of $requested." >&2
+        exit 100
+    fi
+    echo "Verified $requested $version (ARM64)."
 }
 
 # Only called after Cutefish's key and isolated archive have been selected.

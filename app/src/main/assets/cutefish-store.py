@@ -15,6 +15,7 @@ import re
 import stat
 import sys
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 
@@ -29,6 +30,8 @@ MAX_APP = 128 * 1024 * 1024
 
 # Built from the guest's APT lists. Package names never become shell code.
 INDEX = STORE / "debian.sqlite3"
+INDEX_VERSION = 1
+INDEX_HINT = "Run Install Cutefish preview in Luminux to update the ARM64 catalog."
 SAFE_PACKAGE = re.compile(r"[a-z0-9][a-z0-9.+-]{0,78}[a-z0-9]")
 FEATURED = {
     "Internet": """firefox-esr Firefox ESR
@@ -169,14 +172,17 @@ LEAD = ("firefox-esr", "libreoffice-writer", "inkscape", "vlc", "krita",
 
 def package_rows(lines):
     values = {}
-    for line in lines:
+    for line in chain(lines, ("\n",)):
         if line == "\n":
             name = values.get("Package", "")
-            if (SAFE_PACKAGE.fullmatch(name) and values.get("Architecture") in ("all", "arm64")
-                    and values.get("SHA256") and values.get("Filename", "").endswith(".deb")
+            # APT may also offer architecture-independent packages and foreign
+            # architectures. Only ARM64 binaries are Store install targets.
+            if (SAFE_PACKAGE.fullmatch(name) and values.get("Architecture") == "arm64"
+                    and re.fullmatch(r"[0-9a-fA-F]{64}", values.get("SHA256", ""))
+                    and values.get("Filename", "").endswith("_arm64.deb")
                     and values.get("Size", "").isdigit() and values.get("Version")):
                 yield (name, values["Version"][:112], values.get("Section", "")[:64],
-                       values.get("Description", name)[:300], int(values["Size"]))
+                       values.get("Description", name)[:300], int(values["Size"]), values["Architecture"])
             values.clear()
         elif not line.startswith((" ", "\t")):
             key, _, value = line.partition(": ")
@@ -189,15 +195,16 @@ def write_packages(path):
     with contextlib.closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=MEMORY")
         db.execute("CREATE TABLE packages(name TEXT PRIMARY KEY, version TEXT, section TEXT,"
-                   " summary TEXT, bytes INTEGER) WITHOUT ROWID")
-        with subprocess.Popen(["apt-cache", "dumpavail"], stdout=subprocess.PIPE,
+                   " summary TEXT, bytes INTEGER, architecture TEXT NOT NULL CHECK(architecture='arm64')) WITHOUT ROWID")
+        with subprocess.Popen(["apt-cache", "-o", "APT::Architecture=arm64", "dumpavail"], stdout=subprocess.PIPE,
                               encoding="utf-8", errors="replace", env=dict(os.environ, LC_ALL="C")) as proc:
-            db.executemany("INSERT OR REPLACE INTO packages VALUES (?,?,?,?,?)", package_rows(proc.stdout))
+            db.executemany("INSERT OR REPLACE INTO packages VALUES (?,?,?,?,?,?)", package_rows(proc.stdout))
             if proc.wait():
                 raise StoreError("Could not read the guest APT index.")
         count = db.execute("SELECT count(*) FROM packages").fetchone()[0]
         if not count:
-            raise StoreError("The APT index is empty. Refresh packages and retry.")
+            raise StoreError("No ARM64 packages found. Refresh packages and retry.")
+        db.execute(f"PRAGMA user_version={INDEX_VERSION}")
         db.commit()
         return count
 
@@ -215,7 +222,7 @@ def build_index(root, refresh=False):
     finally:
         temporary.unlink(missing_ok=True)
     if refresh:
-        print(f"Updated App Store with {count} Debian packages.")
+        print(f"Updated App Store with {count} Debian ARM64 packages.")
         return
     icons = target / "icons"
     icons.mkdir()
@@ -244,15 +251,15 @@ def build_index(root, refresh=False):
                         saved += 1
         except (tarfile.TarError, EOFError, OSError):
             continue
-    print(f"Indexed {count} Debian packages and {saved} application icons.")
+    print(f"Indexed {count} Debian ARM64 packages and {saved} application icons.")
 
 
 @functools.lru_cache(maxsize=1)
 def installed_packages():
     # Read once, after returning from the manager's separate package session.
-    result = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n"],
+    result = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Status}\n"],
                             capture_output=True, text=True, timeout=15)
-    return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" installed")}
+    return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" arm64 installed")}
 
 
 def launcher_for(package):
@@ -271,24 +278,37 @@ def launcher_for(package):
 
 
 def from_row(row):
-    key, version, section, summary, size = row
+    key, version, section, summary, size, architecture = row
     name, category = PICKS.get(key, (key, "Debian"))
-    return App(key, name, summary, key, category, False, True, version, size, section)
+    return App(key, name, summary, key, category, False, True, version, size, section,
+               architecture=architecture)
+
+
+@contextlib.contextmanager
+def package_db():
+    # The 0.7.97 index omitted architecture. Do not guess, even for installed
+    # apps. Offline and bundled apps remain usable until the index is rebuilt.
+    if not INDEX.is_file():
+        yield None
+        return
+    with contextlib.closing(sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        yield db if db.execute("PRAGMA user_version").fetchone()[0] == INDEX_VERSION else None
 
 
 def repository(query=None):
-    if not INDEX.is_file():
-        return []
-    with contextlib.closing(sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+    with package_db() as db:
+        if db is None:
+            return []
         if query is None:
             featured = {r[0]: from_row(r) for r in db.execute(
-                "SELECT * FROM packages WHERE name IN (" + ",".join("?" for _ in PICKS) + ")", tuple(PICKS))}
+                "SELECT * FROM packages WHERE architecture='arm64' AND name IN (" +
+                ",".join("?" for _ in PICKS) + ")", tuple(PICKS))}
             return [featured[key] for key in dict.fromkeys((*LEAD, *PICKS)) if key in featured]
         key = query.strip().casefold()[:96]
         if len(key) < 2:
             return []
         rows = db.execute("""SELECT * FROM packages
-            WHERE instr(name, ?1) OR instr(lower(summary), ?1)
+            WHERE architecture='arm64' AND (instr(name, ?1) OR instr(lower(summary), ?1))
             ORDER BY name=?1 DESC, instr(name, ?1)=1 DESC, instr(name, ?1)>0 DESC, length(name), name
             LIMIT 48""", (key,))
         return [from_row(row) for row in rows]
@@ -298,13 +318,15 @@ def repository(query=None):
 def installed_desktop_apps():
     # Include GUI apps installed via search or apt, without listing every
     # dependency on the Installed page or scanning package files at startup.
-    result = subprocess.run(["dpkg-query", "-S", "/usr/share/applications/*.desktop"],
-                            capture_output=True, text=True, timeout=20)
-    packages = {line.partition(":")[0] for line in result.stdout.splitlines()}
-    with contextlib.closing(sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+    with package_db() as db:
+        if db is None:
+            return []
+        result = subprocess.run(["dpkg-query", "-S", "/usr/share/applications/*.desktop"],
+                                capture_output=True, text=True, timeout=20)
+        packages = {line.partition(":")[0] for line in result.stdout.splitlines()}
         found = []
         for name in sorted(packages & installed_packages()):
-            row = db.execute("SELECT * FROM packages WHERE name=?", (name,)).fetchone()
+            row = db.execute("SELECT * FROM packages WHERE architecture='arm64' AND name=?", (name,)).fetchone()
             if row and launcher_for(name):
                 found.append(from_row(row))
         return found
@@ -338,10 +360,11 @@ class App:
     size: int = 0
     section: str = ""
     details: str = ""
+    architecture: str = ""
 
     @property
     def source(self):
-        return "Debian 13" if self.repo else ("Cutefish" if self.bundled else "Offline")
+        return f"Debian 13 · {self.architecture.upper()}" if self.repo else ("Cutefish" if self.bundled else "Offline")
 
     @property
     def installed(self):
@@ -683,6 +706,8 @@ def window(apps):
                 self.error = str(error) if isinstance(error, StoreError) else "App operation failed."
 
     allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
+    with package_db() as db:
+        index_ready = db is not None
 
     class Store(QWidget):
         def __init__(self):
@@ -698,9 +723,9 @@ def window(apps):
             root.addWidget(side)
             rail = layout(side, margin=(11, 13, 11, 10))
             self.search = QLineEdit()
-            self.search.setAccessibleName("Search apps and Debian packages")
+            self.search.setAccessibleName("Search apps and Debian ARM64 packages")
             self.search.setPlaceholderText("Apps or packages")
-            self.search.setToolTip("Search apps and Debian command-line packages")
+            self.search.setToolTip("Search ARM64 apps and Debian command-line packages")
             self.search.setClearButtonEnabled(True)
             self.search.addAction(magnifier, QLineEdit.ActionPosition.LeadingPosition)
             self.search.setFixedHeight(30)
@@ -780,6 +805,8 @@ def window(apps):
                     message = "Available without a connection. Installs apply only to your Linux account."
                 elif self.current == "Cutefish" and not self.search.text():
                     message = "These apps are included with the Cutefish desktop."
+                elif not index_ready:
+                    message = INDEX_HINT
                 elif not allow_install:
                     message = "Use the terminal to install Debian packages on this imported system."
                 else:
@@ -845,9 +872,9 @@ def window(apps):
             rows = layout(content, margin=(22, 0, 22, 16))
             featured = not query and section == "Discover"
             count = len(choices)
-            self.count.setText(("Debian 13  ·  " if featured else "") +
+            self.count.setText(("Debian 13  ·  ARM64  ·  " if featured else "") +
                                (f"{count} picks" if featured else f"{count} result" + ("s" if count != 1 else "")))
-            if featured:
+            if featured and choices:
                 hero = next((a for a in choices if a.id == "krita"), None)
                 if hero:
                     rows.addWidget(self.highlight(hero))
@@ -856,7 +883,9 @@ def window(apps):
                 rows.addWidget(title)
             if not choices:
                 rows.addStretch()
-                tip = label("No matches. Try another app or package name." if query else "No apps in this category.", "sub")
+                empty = "No matches. Try another app or package name." if query else "No apps in this category."
+                tip = label(empty if index_ready else INDEX_HINT, "sub")
+                tip.setWordWrap(True)
                 tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 rows.addWidget(tip)
             else:
