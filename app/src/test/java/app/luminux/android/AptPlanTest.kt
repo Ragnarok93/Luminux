@@ -62,6 +62,13 @@ class AptPlanTest {
                 try {
                     assertEquals(Mode.PROOT,command.mode)
                     assertTrue("${stage.path}:/tmp" in command.args)
+                    val refresh="/opt/luminux-cutefish/current/usr/bin/luminux-store --refresh-index"
+                    val script=command.args.last()
+                    assertEquals(task==Task.REFRESH,script.contains(refresh))
+                    if(task==Task.REFRESH) {
+                        assertTrue("\nrefresh_apt\nif [ -x /opt/luminux-cutefish/current/usr/bin/luminux-store ]; then" in script)
+                        assertTrue(script.indexOf(refresh)>script.indexOf("\nrefresh_apt\n"))
+                    }
                     val file=File(stage,asset)
                     val settings=File(stage,"cutefish-settings")
                     if(task==Task.SETUP) {
@@ -216,6 +223,7 @@ class AptPlanTest {
                     val script=command.args.last()
                     assertTrue(script.contains("refresh_apt()"))
                     assertTrue(script.trimEnd().endsWith("\nrefresh_apt"))
+                    assertFalse(script.contains("--refresh-index"))
                     assertFalse(script.contains("Check-Valid-Until=false"))
                 } finally {
                     removeTree(stage)

@@ -31,9 +31,13 @@ import androidx.core.view.WindowCompat
 class MainActivity : ComponentActivity() {
     internal var resumed by mutableStateOf(false)
         private set
+    internal var resumeEpoch by mutableIntStateOf(0)
+        private set
     override fun onResume() {
         super.onResume()
+        resumeEpoch++
         resumed=true
+        Sessions.visible?.resumeRequests()
     }
     override fun onPause() {
         resumed=false

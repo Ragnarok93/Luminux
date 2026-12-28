@@ -45,12 +45,12 @@ object Sessions {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     fun resume() {
         fun Console.running()=exit==null && !ending
-        if(visible?.running()==true) return
+        if(visible?.running()==true || visible?.approvedInstall!=null) return
         val running=live.values.filter { it.running() }
         visible=running.firstOrNull { it.desktop!=null } ?: running.firstOrNull() ?: visible
     }
     fun open(context:Context,item:Installed,task:Task,names:String="",options:LaunchOptions?=null,storeInstall:Boolean=false) {
-        if(opening) return
+        if(opening || visible?.approvedInstall!=null) return
         live[item.folder]?.let { visible=it; return }
         val app=context.applicationContext
         opening=true
@@ -118,19 +118,45 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
     }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN) }
-    private var afterExit:CutefishRequest.Install?=null
+    internal var approvedInstall:CutefishRequest.Install?=null
+        private set
+    private var installPaused=false
 
     internal fun installAfterExit(request:CutefishRequest.Install) {
         if(cutefishInbox?.pending!==request || Sessions.live[item.folder]!==this ||
             Sessions.visible!==this || Sessions.opening || exit!=null || ending || confirmEnd ||
             item.catalogProfile!=DesktopProfile.DEBIAN) return
-        afterExit=request
+        installPaused=false
+        approvedInstall=request
         stop()
     }
 
     internal fun pauseRequests() {
         cutefishInbox?.clear()
-        afterExit=null
+        // A confirmed operation belongs to this console. Drop unconfirmed
+        // guest input immediately, but retain approval across rotation/Home.
+        installPaused=true
+    }
+
+    internal fun resumeRequests() {
+        installPaused=false
+        if(exit!=null && approvedInstall!=null) startApprovedInstall()
+    }
+
+    private fun startApprovedInstall() {
+        val request=approvedInstall ?: return
+        approvedInstall=null
+        val current=Sessions.live[item.folder]===this
+        val foreground=Sessions.visible===this
+        if(current) Sessions.live.remove(item.folder)
+        if(foreground) Sessions.visible=null
+        if(current && foreground && !Sessions.opening) {
+            Sessions.open(app,item,Task.INSTALL,request.name,
+                LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH),storeInstall=true)
+        } else {
+            Sessions.failure="The desktop closed, but ${request.name} could not start installing. Retry in the Cutefish App Store."
+            Sessions.idle(app)
+        }
     }
 
     // Existing end-session requests only ask for a confirmation.
@@ -230,17 +256,12 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         if(ending) {
             // Wait for the chroot supervisor or PRoot tracer to exit before
             // APT touches this installation. Never overlap the two sessions.
-            val next=afterExit
-            afterExit=null
-            val current=Sessions.live[item.folder]===this
-            val foreground=Sessions.visible===this
-            if(current) Sessions.live.remove(item.folder)
-            if(foreground) Sessions.visible=null
-            if(next!=null && current && foreground && !Sessions.opening) {
-                Sessions.open(app,item,Task.INSTALL,next.name,
-                    LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH),storeInstall=true)
+            if(approvedInstall!=null) {
+                if(installPaused) Sessions.idle(app) else startApprovedInstall()
                 return
             }
+            if(Sessions.live[item.folder]===this) Sessions.live.remove(item.folder)
+            if(Sessions.visible===this) Sessions.visible=null
         }
         Sessions.idle(app)
     }

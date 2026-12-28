@@ -117,7 +117,9 @@ internal fun CutefishPrompt(console:Console) {
     val activity=LocalActivity.current as? MainActivity ?: return
     if(!activity.resumed || Sessions.visible!==console || console.desktop?.ready!=true ||
         console.exit!=null || console.ending || console.confirmEnd) return
-    DisposableEffect(inbox) {
+    // A quick trip through a Settings panel may pause and resume between
+    // Compose frames. Re-arm even if no frame observed resumed=false.
+    DisposableEffect(inbox,activity.resumeEpoch) {
         inbox.arm()
         onDispose { inbox.clear() }
     }

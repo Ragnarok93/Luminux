@@ -261,6 +261,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     if(!cutefish) Text("Upgrading an existing desktop? Run ${Task.SETUP.label(environment)} once to add the desktop tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
                     Text("Use PRoot maintenance on this installation. Package scripts can change Linux files but run without Android root. Keep the app open until finished.")
+                    if(selected==Task.REFRESH && cutefish) Text("Also updates the Debian catalog in the Cutefish App Store when available.")
                     if(item.mode==Mode.CHROOT) Text("Your normal terminal stays in chroot. This operation uses the same files in PRoot.",fontWeight=FontWeight.Medium)
                 }
                 if(selected==Task.INSTALL) {
@@ -591,12 +592,14 @@ internal fun EndSessionDialog(console:Console) {
 fun Workspace(console:Console) {
     EndSessionDialog(console)
     if(console.ending) {
-        BackHandler { Sessions.visible=null }
+        val approved=console.approvedInstall
+        BackHandler { if(approved==null) Sessions.visible=null }
         Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
                 Text("Ending session…",color=colors.onBackground)
-                TextButton({Sessions.visible=null}) { Text("Return to desktops") }
+                if(approved==null) TextButton({Sessions.visible=null}) { Text("Return to desktops") }
+                else Text("Preparing to install ${approved.name}",color=colors.onSurface)
             }
         }
         return

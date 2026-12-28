@@ -305,7 +305,17 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
     val command=when(task) {
         Task.SHELL -> null
-        Task.REFRESH -> if(alpine) "apk update" else "refresh_apt"
+        Task.REFRESH -> when {
+            alpine -> "apk update"
+            cutefish && item.catalogProfile==DesktopProfile.DEBIAN -> """
+                refresh_apt
+                if [ -x /opt/luminux-cutefish/current/usr/bin/luminux-store ]; then
+                    /opt/luminux-cutefish/current/usr/bin/luminux-store --refresh-index ||
+                        echo "Package lists updated. Run Install Cutefish preview again to update the App Store catalog." >&2
+                fi
+            """.trimIndent()
+            else -> "refresh_apt"
+        }
         Task.INSTALL -> if(storeInstall) storePackageScript else packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)

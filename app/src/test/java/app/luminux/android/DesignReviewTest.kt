@@ -275,6 +275,56 @@ class DesignReviewTest {
         ui.runOnIdle { console.stop() }
     }
 
+    @Test fun cutefishRearmsAfterSettingsAndKeepsOnlyAnApprovedInstallOnPause() {
+        val activity=ui.activity
+        val folder=File(activity.filesDir,"linux-fish-requests").apply { mkdirs() }
+        val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val lease=holdSession(folder)
+        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        val marker=File(folder,"luminux-install-kate.request").apply { createNewFile() }
+        lateinit var console:Console
+        ui.runOnIdle {
+            console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,
+                Mode.CHROOT,lease=lease,wayland=true,
+                environment=DesktopEnvironment.CUTEFISH,profile=DesktopProfile.DEBIAN))
+            checkNotNull(console.desktop).frame=Bitmap.createBitmap(128,72,Bitmap.Config.ARGB_8888)
+            Sessions.live[folder]=console
+            Sessions.visible=console
+        }
+        try {
+            val inbox=checkNotNull(console.cutefishInbox)
+            fun roundTrip() {
+                val epoch=activity.resumeEpoch
+                ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+                ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ui.runOnIdle { check(activity.resumeEpoch>epoch && inbox.pending==null) }
+            }
+            // A request that has not been approved expires on pause.
+            ui.runOnIdle { inbox.offer(marker.name,main) }
+            ui.onNodeWithText("Install kate?").assertIsDisplayed()
+            roundTrip()
+            ui.onNodeWithText("Install kate?").assertDoesNotExist()
+            ui.runOnIdle { inbox.offer(marker.name,main) }
+            ui.onNodeWithText("Install kate?").assertIsDisplayed()
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("End session and install").assertIsEnabled().performClick()
+            roundTrip()
+            ui.onNodeWithText("Preparing to install kate").assertIsDisplayed()
+            ui.onNodeWithText("Return to desktops").assertDoesNotExist()
+            ui.runOnIdle {
+                Sessions.resume()
+                check(Sessions.visible===console && console.approvedInstall?.name=="kate")
+                check(!lease.channel.isOpen && console.ending && console.exit==null && !Sessions.opening)
+            }
+        } finally {
+            ui.runOnIdle {
+                Sessions.visible=null
+                Sessions.live.remove(folder)
+                console.stop()
+            }
+        }
+    }
+
     @Test fun desktopImeTransmitsCompositionAndEditsOnce() {
         val strokes=mutableListOf<Int>()
         ui.runOnIdle {
