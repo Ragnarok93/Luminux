@@ -5,6 +5,7 @@
 #include <sys/mount.h>
 #include <sys/syscall.h>
 #include <sys/vfs.h>
+#include <sys/statvfs.h>
 #include <linux/magic.h>
 #include <sys/wait.h>
 #include <limits.h>
@@ -171,10 +172,14 @@ static void private_mounts(int root, int temp, const char *render, int shared, i
         int proc=directory(root,"proc");
         struct stat st;
         struct statfs fs;
+        struct statvfs flags;
         if (fstatfs(proc,&fs) || fs.f_type!=PROC_SUPER_MAGIC ||
+            fstatvfs(proc,&flags) || (flags.f_flag&ST_RDONLY) ||
             fstatat(proc,"sys",&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT ||
             fstatat(proc,"cpuinfo",&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT ||
-            fstatat(proc,"self/uid_map",&st,AT_SYMLINK_NOFOLLOW)) _exit(125);
+            fstatat(proc,"self/uid_map",&st,AT_SYMLINK_NOFOLLOW) ||
+            fstatat(proc,"self/gid_map",&st,AT_SYMLINK_NOFOLLOW) ||
+            fstatat(proc,"self/setgroups",&st,AT_SYMLINK_NOFOLLOW)) _exit(125);
     } else if (mount("proc",target,"proc",restricted,NULL)) {
         fail("private proc");
     }
@@ -250,8 +255,14 @@ static int browser_namespace_probe(void) {
         snprintf(u,sizeof(u),"%u %u 1\n",(unsigned)uid,(unsigned)uid);
         snprintf(g,sizeof(g),"%u %u 1\n",(unsigned)gid,(unsigned)gid);
         if (!uid || !gid || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) _exit(1);
+        int dumpable=prctl(PR_GET_DUMPABLE,0,0,0,0);
+        if (dumpable<0) _exit(1);
         if (unshare(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET))
             fail("browser user, PID and network namespaces");
+        // Dropping UID before exec may leave the probe's map files owned
+        // by root. Never make it dumpable to work around that. Chromium
+        // performs its own writes after exec and must still pass its checks.
+        if (dumpable!=1) _exit(0);
         if (!write_map("/proc/self/setgroups","deny") ||
             !write_map("/proc/self/uid_map",u) || !write_map("/proc/self/gid_map",g))
             fail("browser UID/GID maps");

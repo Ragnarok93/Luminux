@@ -221,6 +221,10 @@ def native_preview():
     # depending on the runner's layout for punctuation and shifted symbols.
     (tmp/"cfcheck").write_text(
         "set -eu\n"
+        "if [ \"${LUMINUX_BROWSER_NS:-}\" = ready ]; then\n"
+        "  test ! -e /proc/sys && test ! -e /proc/cpuinfo && test -f /proc/self/uid_map || exit 1\n"
+        "fi\n"
+        "echo ${LUMINUX_BROWSER_NS:-unavailable} >/tmp/ns-state\n"
         f'printenv WAYLAND_DISPLAY > "$HOME/saved-{runtime}"\n'
         "printenv WAYLAND_DISPLAY QT_QPA_PLATFORM > /tmp/nested.tmp\n"
         "mv /tmp/nested.tmp /tmp/wlcheck\n")
@@ -252,15 +256,89 @@ def native_preview():
         point(x,y)
 
     if "--chromium" in sys.argv:
-        (tmp/"gputrial").write_text("import subprocess, tempfile, sys, json, time, select, os, glob\njs=\"\"\"(()=>{let gl=document.createElement('canvas').getContext('webgl');if(!gl)return 'no webgl';\nlet a=new Uint8Array(4);gl.clearColor(1,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,a);\nlet e=gl.getExtension('WEBGL_debug_renderer_info');return Array.from(a).join(',')+' '+(e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):'masked')})()\"\"\"\nfor flags in [[\"--use-angle=vulkan\"],[\"--use-angle=vulkan\",\"--enable-features=Vulkan\",\"--disable-vulkan-surface\"],[\"--use-angle=vulkan\",\"--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE\",\"--disable-vulkan-surface\",\"--disable-gpu-compositing\"],[\"--use-angle=vulkan\",\"--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE\",\"--disable-vulkan-surface\"],[\"--use-angle=vulkan\",\"--disable-gpu-compositing\",\"--enable-webgl\"],[\"--use-angle=gl-egl\",\"--disable-gpu-compositing\",\"--enable-webgl\"],[\"--use-angle=vulkan\",\"--enable-webgl\",\"--enable-gpu-rasterization\"],[\"--use-angle=vulkan\",\"--disable-gpu-compositing\",\"--ignore-gpu-blocklist\"]]:\n    with tempfile.TemporaryDirectory(dir=\"/tmp\") as path:\n        env = os.environ.copy()\n        for k in (\"LIBGL_ALWAYS_SOFTWARE\",\"LD_LIBRARY_PATH\",\"VK_DRIVER_FILES\",\"VK_ICD_FILENAMES\"):env.pop(k,None)\n        icd=glob.glob('/usr/share/vulkan/icd.d/lvp*.json')[0]\n        env.update(VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd,NODEVICE_SELECT=\"1\",EGL_PLATFORM=\"surfaceless\",HOME=path)\n        if \"--use-angle=gl-egl\" in flags: env.update(LIBGL_ALWAYS_SOFTWARE=\"1\",GALLIUM_DRIVER=\"zink\",MESA_LOADER_DRIVER_OVERRIDE=\"zink\")\n        argv=['/usr/lib/chromium/chromium','--remote-debugging-pipe','--no-sandbox','--no-default-browser-check','--user-data-dir='+path+'/profile','--disable-background-networking','--disable-dev-shm-usage','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND','--disable-sync','--no-first-run','--ozone-platform=wayland','--use-gl=angle',*flags,'about:blank']\n        print('ATTEMPT',flags,flush=True)\n        with open(path+'/log','wb') as log:\n            p=subprocess.Popen(['/bin/sh','-c','exec 3<&0 4>&1 </dev/null >/dev/null;exec \"$@\"','test',*argv],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)\n            def call(method,params={},**more):\n                p.stdin.write(json.dumps(dict(id=1,method=method,params=params,**more)).encode()+b'\\0');p.stdin.flush()\n                buf=b''\n                while select.select([p.stdout],[],[],5)[0]:\n                    chunk=os.read(p.stdout.fileno(),65536)\n                    if not chunk:break\n                    buf+=chunk\n                    while b'\\0' in buf:\n                        frame,buf=buf.split(b'\\0',1);msg=json.loads(frame)\n                        if 'id' in msg:return msg[\"result\"]\n                raise ValueError('no message')\n            try:\n                time.sleep(1)\n                target=next(t['targetId'] for t in call('Target.getTargets')['targetInfos'] if t['type']=='page')\n                sid=call('Target.attachToTarget',dict(targetId=target,flatten=True))['sessionId']\n                print(\"WebGL\",call(\"Runtime.evaluate\",dict(expression=js),sessionId=sid)['result'],flush=True)\n                gpu=call(\"SystemInfo.getInfo\")[\"gpu\"]\n                print(\"ANGLE\",gpu[\"auxAttributes\"].get(\"glRenderer\"),gpu[\"featureStatus\"].get(\"webgl\"),gpu[\"featureStatus\"].get(\"gpu_compositing\"),flush=True)\n                call(\"Browser.close\")\n                p.wait(timeout=4)\n            except Exception as e:print(\"exception\",e)\n            finally:\n                if p.poll() is None:p.terminate();p.wait(timeout=5)\n        print(\"driver\",'\\n'.join([x for x in open(path+'/log',errors='replace') if 'egl' in x.lower() or 'gpu_init' in x or 'gpu_process' in x or 'vulkan' in x.lower()][:2])[:380],flush=True)\nprint('GPUFINISH',flush=True)")
-        (tmp/"probe").write_text("python3 -u /tmp/gputrial >/tmp/result 2>&1; touch /tmp/complete\n")
-        type_command("sh /tmp/probe")
-        for i in range(600):
-            point(46+i%10,188)
-            shot=frame()
-            if (tmp/"complete").exists():break
-        shot.save(tmp/'wayland-browser.png')
-        print("TRIAL",runtime,(tmp/"result").read_text(errors='replace')[:10000],flush=True)
+        # Exercise the installed Debian package through Cutefish itself.
+        def wait_for(label,ready):
+            for i in range(100):
+                point(82+i%8,282)
+                shot=frame()
+                if i>=4 and ready(shot):
+                    # Let the window animation settle and the confirmation
+                    # timer finish, then drain both pending frame slots.
+                    time.sleep(1.5 if label=="warning" else .45)
+                    for x in (86,85,84):
+                        point(x,282)
+                        shot=frame()
+                    assert ready(shot),(label,runtime)
+                    shot.save(tmp/f"wayland-{label}.png")
+                    return
+            shot.save(tmp/f"wayland-{label}.png")
+            raise AssertionError(("Missing Chromium surface",label,runtime))
+
+        def has_color(shot,rgb,minimum):
+            return sum(pixel==rgb for pixel in shot.convert("RGB").resize((320,180),getattr(Image,"Resampling",Image).NEAREST).getdata())>=minimum
+
+        def key(code,down):
+            s.sendall(struct.pack(">BBHI",4,down,0,code))
+            time.sleep(.15)
+
+        def profiles():
+            return list(tmp.glob("luminux-once-*"))
+
+        click(26,16)
+        click(85,108)
+        wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
+        click(1052,494)  # Open Chromium on Discover.
+        private=(tmp/"ns-state").read_text().strip()=="ready"
+        print("Browser user namespace support",runtime,private,flush=True)
+        def status():
+            report_file=tmp/"browser.status"
+            return report_file.read_text().split() if report_file.exists() else []
+        if private:
+            # Verify a real renderer in a nested PID namespace with seccomp
+            # rather than trusting the command line or the startup probe.
+            import subprocess
+            def renderer(_):
+                for pid in subprocess.run(["pgrep","-u",str(os.getuid()),"-f","--","--type=renderer"],
+                                           capture_output=True,text=True).stdout.split():
+                    try:
+                        details=dict(line.split(":",1) for line in Path("/proc",pid,"status").read_text().splitlines())
+                        if (len(details["NSpid"].split())>=3 and details["Seccomp"].strip()=="2"
+                                and details["NoNewPrivs"].strip()=="1"):
+                            return True
+                    except (KeyError,OSError):
+                        pass
+                return False
+            wait_for("sandbox",renderer)
+            assert status()==["chromium","normal","software","private"],status()
+            assert not profiles()
+            print("Verified Chromium renderer with seccomp and nested private PIDs",runtime,flush=True)
+            key(0xffe3,1)
+            key(ord("w"),1)
+            key(ord("w"),0)
+            key(0xffe3,0)
+            return
+        wait_for("warning",lambda im: has_color(im,(255,237,227),800))
+        assert status()[:2]==["chromium","blocked"],status()
+        assert not profiles() and not (tmp/"luminux-browser.request").exists()
+        print("Verified sandbox warning before consent",runtime,flush=True)
+        for code in (0xff09,0x20):  # Tab from Close, then explicitly activate Open once.
+            key(code,1)
+            key(code,0)
+        wait_for("browser",lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
+        assert status()[:2]==["chromium","temporary"],status()
+        assert len(profiles())==1
+        profile=profiles()[0]
+        assert (profile/"profile/Default").is_dir()
+        print("Verified temporary Chromium profile and rendered local warning page",runtime,flush=True)
+        key(0xffe3,1)
+        key(ord("w"),1)
+        key(ord("w"),0)
+        key(0xffe3,0)
+        for i in range(100):
+            if not profiles(): break
+            time.sleep(.15)
+        assert not profiles(),"Temporary profile survived Chromium close"
+        print("Verified Chromium profile removal",runtime,flush=True)
         return
 
     def final_pointer(previous,x,y):
