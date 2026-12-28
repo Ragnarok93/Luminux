@@ -227,6 +227,64 @@ def save_frames(session, name):
             shutil.copyfile(image, f"{name}-{image.name}")
 
 
+def check_repository(proot, shell):
+    # Use the same installer as an approved Android request, never an
+    # in-session root service. The package is outside the featured set.
+    source = Path("app/src/main/java/app/luminux/android/SessionPlan.kt").read_text()
+    action = source.split('internal val storePackageScript="""')[1].split('""".trimIndent()')[0]
+    action = action.replace("$" + "{'$'}", "$")
+    install = "export DEBIAN_FRONTEND=noninteractive\n" + Path("tools/apt.sh").read_text() + "\n" + action
+    store = "/opt/luminux-cutefish/current/usr/bin/luminux-store"
+    with tempfile.TemporaryDirectory() as stage:
+        shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
+
+        def guest(uid, script, *args, code=0):
+            result = subprocess.run([*proot, "-i", uid, "-b", stage + ":/tmp", *shell,
+                                     "-ec", script, "store-test", *args], timeout=300)
+            assert result.returncode == code, result.returncode
+
+        def check(script):
+            guest("1000:1000", f"""python3 - <<'PY'
+import os, runpy
+from pathlib import Path
+api = runpy.run_path('{store}')
+{script}
+PY""")
+
+        check("""
+apps = api["repository"]()
+assert len(apps) >= 90
+assert {a.category for a in apps} == set(api["FEATURED"])
+assert {"firefox-esr", "krita", "vlc", "libreoffice-writer"} <= {a.id for a in apps}
+print("Verified", len(apps), "featured Debian apps across all eight categories", flush=True)
+app = api["repository"]("galculator")[0]
+assert app.id == "galculator" and app.version and app.size > 0 and app.id not in api["PICKS"]
+assert not app.installed
+marker = Path("/tmp/luminux-install-galculator.request")
+try:
+    api["perform"](app, "install")
+except api["StoreError"]:
+    pass
+else:
+    raise AssertionError("Requested install without catalog access")
+assert not marker.exists()
+os.environ["LUMINUX_CATALOG_INSTALL"] = "1"
+api["perform"](app, "install")
+assert marker.read_bytes() == b""
+""")
+        guest("0:0", install, "luminux-no-such-package-001", code=100)
+        guest("0:0", install, "galculator")
+        guest("0:0", store + " --refresh-index")
+        check("""
+app = api["repository"]("galculator")[0]
+assert app.installed and app.can_open and app in api["installed_desktop_apps"]()
+executable, args = api["launch_args"](app)
+assert executable == "/usr/bin/gio" and Path(executable).exists()
+assert args == ["launch", "/usr/share/applications/galculator.desktop"], args
+print("Verified repository search, request, unavailable package rejection, install, refresh and launcher", flush=True)
+""")
+
+
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
     native = environment == "cutefish-native"
@@ -246,6 +304,8 @@ def check_profile(profile, environment):
     desktop = prefix + "geometry=1280x720\naudio=on\n" + Path("tools/desktop.sh").read_text()
     if wayland:
         desktop = "wayland=on\n" + desktop
+    if environment == "cutefish":
+        desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -400,6 +460,7 @@ def check_profile(profile, environment):
         assert not (home / "saved-chroot").exists()
         assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
         assert not (home / ".local/share/luminux-store/featherpad").exists()
+        check_repository(proot, shell)
     shutil.rmtree(root.parent)
     shutil.rmtree(session)
     print(f"Verified {name} session cleanup, account isolation and saved files", flush=True)

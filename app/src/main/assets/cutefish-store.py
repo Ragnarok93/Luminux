@@ -7,6 +7,7 @@ import functools
 import sqlite3
 import subprocess
 import tarfile
+import tempfile
 import hashlib
 import json
 import os
@@ -184,10 +185,9 @@ def package_rows(lines):
                 values[key] = value.strip()
 
 
-def build_index(root):
-    # Only called by the guest setup script in a fresh private bundle.
-    target = Path(root)
-    with sqlite3.connect(target / "debian.sqlite3") as db:
+def write_packages(path):
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=MEMORY")
         db.execute("CREATE TABLE packages(name TEXT PRIMARY KEY, version TEXT, section TEXT,"
                    " summary TEXT, bytes INTEGER) WITHOUT ROWID")
         with subprocess.Popen(["apt-cache", "dumpavail"], stdout=subprocess.PIPE,
@@ -198,6 +198,25 @@ def build_index(root):
         count = db.execute("SELECT count(*) FROM packages").fetchone()[0]
         if not count:
             raise StoreError("The APT index is empty. Refresh packages and retry.")
+        db.commit()
+        return count
+
+
+def build_index(root, refresh=False):
+    # Publish only a complete index. Readers and interrupted refreshes keep
+    # the previous version, and no journal sidecars are needed at runtime.
+    target = Path(root)
+    with tempfile.NamedTemporaryFile(dir=target, delete=False) as f:
+        temporary = Path(f.name)
+    try:
+        count = write_packages(temporary)
+        temporary.chmod(0o644)
+        temporary.replace(target / "debian.sqlite3")
+    finally:
+        temporary.unlink(missing_ok=True)
+    if refresh:
+        print(f"Updated App Store with {count} Debian packages.")
+        return
     icons = target / "icons"
     icons.mkdir()
     # Read only small PNGs for known applications. Never extract paths from the tar.
@@ -270,16 +289,25 @@ def repository(query=None):
         return [from_row(row) for row in rows]
 
 
-def search_debian(query):
-    try:
-        return repository(query)
-    except sqlite3.Error:
-        return []
+@functools.lru_cache(maxsize=1)
+def installed_desktop_apps():
+    # Include GUI apps installed via search or apt, without listing every
+    # dependency on the Installed page or scanning package files at startup.
+    result = subprocess.run(["dpkg-query", "-S", "/usr/share/applications/*.desktop"],
+                            capture_output=True, text=True, timeout=20)
+    packages = {line.partition(":")[0] for line in result.stdout.splitlines()}
+    with contextlib.closing(sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        found = []
+        for name in sorted(packages & installed_packages()):
+            row = db.execute("SELECT * FROM packages WHERE name=?", (name,)).fetchone()
+            if row and launcher_for(name):
+                found.append(from_row(row))
+        return found
 
 
 def request_install(app):
-    if (os.environ.get("LUMINUX_CATALOG_INSTALL") == "0" or not SAFE_PACKAGE.fullmatch(app.id)
-            or not any(row.id == app.id for row in search_debian(app.id))):
+    if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
+            or not any(row.id == app.id for row in repository(app.id))):
         raise StoreError("This package must be installed from the terminal.")
     # No content, commands, intents, or URLs cross the session boundary.
     path = "/tmp/luminux-install-" + app.id + ".request"
@@ -637,10 +665,10 @@ def window(apps):
                         raise StoreError(f"Could not open {self.app.name}.")
                 else:
                     perform(self.app, self.action)
-            except (OSError, StoreError, ValueError) as error:
+            except (OSError, StoreError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
                 self.error = str(error) if isinstance(error, StoreError) else "App operation failed."
 
-    allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") != "0"
+    allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
 
     class Store(QWidget):
         def __init__(self):
@@ -779,12 +807,16 @@ def window(apps):
                 if len(query) > 1:
                     try:
                         seen = {a.id for a in choices}
-                        choices.extend(a for a in search_debian(query) if a.id not in seen)
-                    except (OSError, StoreError, ValueError):
+                        choices.extend(a for a in repository(query) if a.id not in seen)
+                    except (OSError, StoreError, ValueError, sqlite3.Error):
                         error = "Debian search unavailable. Refresh the package lists in Luminux."
                 choices.sort(key=lambda a: (a.id != query, not a.name.casefold().startswith(query)))
             elif section == "Installed":
                 choices = [a for a in choices if a.installed]
+                try:
+                    choices.extend(a for a in installed_desktop_apps() if a.id not in apps)
+                except (OSError, sqlite3.Error, subprocess.SubprocessError):
+                    error = "Could not list additional Debian applications."
             elif section == "Cutefish":
                 choices = [a for a in choices if a.bundled]
             elif section == "Offline":
@@ -1043,12 +1075,16 @@ def window(apps):
 
 def main():
     parser = argparse.ArgumentParser(description="Luminux App Store")
-    parser.add_argument("--index", metavar="DIRECTORY")
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--index", metavar="DIRECTORY")
+    actions.add_argument("--refresh-index", action="store_true")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
     try:
+        if vars(args).pop("refresh_index"):
+            build_index(STORE, refresh=True)
+            return 0
         index = vars(args).pop("index")
         if index:
             build_index(index)
