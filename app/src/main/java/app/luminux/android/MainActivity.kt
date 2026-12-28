@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onPause() {
         resumed=false
+        Sessions.visible?.pauseRequests()
         super.onPause()
     }
     override fun onNewIntent(intent:android.content.Intent) {

@@ -19,7 +19,7 @@ def adapt(path, anchor, replacement):
 # the Linux hardware watchers, which would otherwise hide these two pages.
 adapt("window/pagelist.cpp", "            const auto it = registrations().find(page.id);",
       """            if (page.id == "wlan" || page.id == "bluetooth") {
-                const auto panel = page.id == "wlan" ? luminux::wifi : luminux::bluetooth;
+                const auto panel = page.id == "wlan" ? luminux_android::wifi : luminux_android::bluetooth;
                 page.initiallyAvailable = true;
                 page.create = [panel, title = page.title](SettingsWindow& window) {
                     auto result = std::make_unique<Page>(window, cutefish::i18n::tr(title.c_str()));
@@ -37,4 +37,4 @@ for name, panel, first in [
     ("display", "screen", "m_screens = content()->addChild<ColumnLayout>();"),
 ]:
     adapt(f"pages/{name}/{name}page.cpp", first,
-          f"luminux::addPanel(*this, luminux::{panel});\n        {first}")
+          f"luminux::addPanel(*this, luminux_android::{panel});\n        {first}")

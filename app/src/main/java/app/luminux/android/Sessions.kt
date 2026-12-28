@@ -49,14 +49,14 @@ object Sessions {
         val running=live.values.filter { it.running() }
         visible=running.firstOrNull { it.desktop!=null } ?: running.firstOrNull() ?: visible
     }
-    fun open(context:Context,item:Installed,task:Task,names:String="",options:LaunchOptions?=null) {
+    fun open(context:Context,item:Installed,task:Task,names:String="",options:LaunchOptions?=null,storeInstall:Boolean=false) {
         if(opening) return
         live[item.folder]?.let { visible=it; return }
         val app=context.applicationContext
         opening=true
         scope.launch {
             try {
-                val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options) }
+                val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options,storeInstall) }
                 val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
                     cmd.lease?.close()
                     cmd.aptStage?.let { withContext(Dispatchers.IO) { removeTree(it) } }
@@ -80,6 +80,7 @@ object Sessions {
             } catch(e: Exception) {
                 failure=if(e is IllegalArgumentException || e is IllegalStateException) e.message ?: "Invalid setup."
                     else "Could not start this session (${e.javaClass.simpleName}). Check the installation."
+                if(storeInstall) idle(app)
             } finally { opening=false }
         }
     }
@@ -114,8 +115,25 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     private var watcher:FileObserver?=null
     private var transfer:Thread?=null
 
-    // The only guest-to-manager request is a confirmation. Never interpret
-    // guest-supplied commands, paths, PIDs or power operations.
+    internal val cutefishInbox=cmd.screen?.takeIf {
+        task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
+    }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN) }
+    private var afterExit:CutefishRequest.Install?=null
+
+    internal fun installAfterExit(request:CutefishRequest.Install) {
+        if(cutefishInbox?.pending!==request || Sessions.live[item.folder]!==this ||
+            Sessions.visible!==this || Sessions.opening || exit!=null || ending || confirmEnd ||
+            item.catalogProfile!=DesktopProfile.DEBIAN) return
+        afterExit=request
+        stop()
+    }
+
+    internal fun pauseRequests() {
+        cutefishInbox?.clear()
+        afterExit=null
+    }
+
+    // Existing end-session requests only ask for a confirmation.
     internal fun desktopRequest(name:String?) {
         if(name=="end-session.request" && desktop!=null && exit==null && !ending)
             confirmEnd=true
@@ -127,10 +145,13 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         watcher=object:FileObserver(directory.path,FileObserver.CLOSE_WRITE) {
             override fun onEvent(event:Int,path:String?) {
                 if(path=="end-session.request") main.post { desktopRequest(path) }
+                else if(path!=null && path.startsWith("luminux-") && path.endsWith(".request"))
+                    cutefishInbox?.offer(path,main)
             }
         }.also { it.startWatching() }
     }
     private fun stopWatching() {
+        cutefishInbox?.clear()
         watcher?.stopWatching()
         watcher=null
     }
@@ -207,8 +228,19 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         desktop?.stop()
         cmd.screen?.let { dir -> CoroutineScope(Dispatchers.IO).launch { runCatching { removeTree(dir) } } }
         if(ending) {
-            if(Sessions.live[item.folder]===this) Sessions.live.remove(item.folder)
-            if(Sessions.visible===this) Sessions.visible=null
+            // Wait for the chroot supervisor or PRoot tracer to exit before
+            // APT touches this installation. Never overlap the two sessions.
+            val next=afterExit
+            afterExit=null
+            val current=Sessions.live[item.folder]===this
+            val foreground=Sessions.visible===this
+            if(current) Sessions.live.remove(item.folder)
+            if(foreground) Sessions.visible=null
+            if(next!=null && current && foreground && !Sessions.opening) {
+                Sessions.open(app,item,Task.INSTALL,next.name,
+                    LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH),storeInstall=true)
+                return
+            }
         }
         Sessions.idle(app)
     }

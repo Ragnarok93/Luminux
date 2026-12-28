@@ -290,6 +290,7 @@ def check_profile(profile, environment):
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
         if environment == "cutefish":
             shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
+            shutil.copyfile("bridge/cutefish-settings", Path(stage) / "cutefish-settings")
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)

@@ -29,6 +29,7 @@ ldconfig
   cd settings
   tar -xzf /out/sources/settings.tar.gz
   cp /out/sources/cutefish-settings.h src/luminux_android.h
+  cp /out/sources/cutefish-request.h src/luminux_request.h
   python3 /out/sources/cutefish-settings.py
   cmake -S . -B build -G Ninja -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
@@ -37,6 +38,7 @@ ldconfig
   cp LICENSE /out/guest/SETTINGS-LICENSE
 )
 tar -xzf /out/sources/compositor.tar.gz
+cp /out/sources/cutefish-request.h src/shell/controlcenter/luminux_request.h
 cp /out/sources/cutefish-host.cpp src/core/luminux_host.cpp
 cp /out/sources/cutefish-host.h src/core/luminux_host.h
 cp /out/sources/cutefish-direct.h src/core/cutefish-direct.h

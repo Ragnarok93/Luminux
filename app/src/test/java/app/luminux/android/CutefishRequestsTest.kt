@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.luminux.android
+
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings as AndroidSettings
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35])
+@LooperMode(LooperMode.Mode.PAUSED)
+class CutefishRequestsTest {
+    @get:Rule val temp=TemporaryFolder()
+
+    @Test fun fixedSettingsActionsWithFallbacksOnly() {
+        val targets=mapOf(
+            "wifi" to AndroidSettings.Panel.ACTION_WIFI,
+            "bluetooth" to AndroidSettings.ACTION_BLUETOOTH_SETTINGS,
+            "network" to AndroidSettings.Panel.ACTION_INTERNET_CONNECTIVITY,
+            "sound" to AndroidSettings.Panel.ACTION_VOLUME,
+            "display" to AndroidSettings.ACTION_DISPLAY_SETTINGS
+        )
+        for((key,action) in targets) {
+            val request=CutefishRequest.parse("luminux-$key.request",false) as CutefishRequest.Panel
+            assertEquals(action,request.actions().first())
+            assertEquals(AndroidSettings.ACTION_SETTINGS,request.actions().last())
+        }
+        for(word in listOf("intent","admin","location","network/","Wifi","wifi.request.","bluetooth-extra"))
+            assertNull(CutefishRequest.parse("luminux-$word.request",true))
+    }
+
+    @Test fun requireASingleConcreteDebianNameFromAKnownSystem() {
+        fun parse(name:String,catalog:Boolean=true)=CutefishRequest.parse("luminux-install-$name.request",catalog)
+        for(valid in listOf("libstdc++6","kate","qt6-base-dev","python3.13","7zip","fd")) {
+            assertEquals(CutefishRequest.Install(valid),parse(valid))
+            assertNull(parse(valid,false))
+        }
+        for(invalid in listOf("","z","Apt","--force-yes","pkg-","pkg+","../nano","nano git",
+            "nano:amd64","kate=2","vim*","lib.*","git\n","pkg_1","nano;id","a".repeat(81)))
+            assertNull(invalid,parse(invalid))
+    }
+
+    @Test fun acceptOnlyEmptyRegularSessionMarkersAndDiscardOldOrRepeatedEvents() {
+        val dir=temp.newFolder()
+        val inbox=CutefishInbox(dir,true)
+        val name="luminux-install-kate.request"
+        val marker=File(dir,name)
+        assertNull(inbox.readMarker(name))
+        marker.writeText("ignored")
+        assertNull(inbox.readMarker(name))
+        assertTrue(marker.delete())
+        Files.createSymbolicLink(marker.toPath(),temp.newFile().toPath())
+        assertNull(inbox.readMarker(name))
+        assertTrue(marker.delete())
+        assertTrue(marker.createNewFile())
+        val wifi="luminux-wifi.request"
+        assertTrue(File(dir,wifi).createNewFile())
+        val main=Handler(Looper.getMainLooper())
+        inbox.offer(name,main)
+        inbox.arm()
+        shadowOf(main.looper).idle()
+        assertNull(inbox.pending)
+        inbox.offer(name,main)
+        inbox.clear()
+        inbox.arm()
+        inbox.offer(wifi,main)
+        inbox.offer(name,main)
+        shadowOf(main.looper).idle()
+        assertEquals(CutefishRequest.Panel.WIFI,inbox.pending)
+        inbox.clear()
+        inbox.arm()
+        inbox.offer(name,main)
+        shadowOf(main.looper).idle()
+        assertEquals(CutefishRequest.Install("kate"),inbox.pending)
+    }
+}

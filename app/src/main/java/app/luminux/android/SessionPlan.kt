@@ -89,8 +89,12 @@ internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 
 // Older bundles can still start. Only use this marker for the update hint.
-internal fun Installed.hasCutefishStore()=Files.isRegularFile(
-    File(folder,"rootfs/opt/luminux-cutefish/current/usr/bin/luminux-store").toPath(),NOFOLLOW_LINKS)
+internal fun Installed.hasCutefishStore():Boolean {
+    val bundle=File(folder,"rootfs/opt/luminux-cutefish/current")
+    return listOf("usr/bin/luminux-store","store/debian.sqlite3").all {
+        Files.isRegularFile(File(bundle,it).toPath(),NOFOLLOW_LINKS)
+    }
+}
 
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
@@ -206,7 +210,39 @@ internal fun updateResolver(root:File, servers:List<String>) {
     } finally { Files.deleteIfExists(tmp) }
 }
 
-internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null):Command {
+// APT supports names that can also be patterns or removal operations. Only
+// proceed for one real binary with a current signed index entry, and give
+// install_apt a single, version-pinned argument. $1 is argv, never script text.
+internal val storePackageScript="""
+    refresh_apt
+    requested="$1"
+    unavailable() {
+        echo "This app is unavailable in the current Debian repositories. Refresh Cutefish setup to update the catalog." >&2
+        exit 100
+    }
+    apt-cache pkgnames "${'$'}requested" | grep -Fx -- "${'$'}requested" >/dev/null || unavailable
+    version=$(apt-cache --no-all-versions show "${'$'}requested" | awk -v requested="${'$'}requested" '
+        BEGIN { RS=""; FS="\n" }
+        {
+            name=version=arch=file=hash=""
+            for (i=1; i<=NF; i++) {
+                if (${'$'}i ~ /^Package: /) name=substr(${'$'}i,10)
+                if (${'$'}i ~ /^Architecture: /) arch=substr(${'$'}i,15)
+                if (${'$'}i ~ /^Version: /) version=substr(${'$'}i,10)
+                if (${'$'}i ~ /^Filename: /) file=substr(${'$'}i,11)
+                if (${'$'}i ~ /^SHA256: /) hash=substr(${'$'}i,9)
+            }
+            if (name==requested && (arch=="all" || arch=="arm64") && file!="" && length(hash)==64) {
+                print version
+                exit
+            }
+        }')
+    test -n "${'$'}version" || unavailable
+    install_apt --no-install-recommends "${'$'}requested=${'$'}version"
+""".trimIndent()
+
+internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null,
+                  storeInstall:Boolean=false):Command {
     val mode=runtimeFor(item,task,options?.mode)
     val resolution=options?.resolution ?: Resolution.HD.standard
     val root=File(item.folder,"rootfs")
@@ -224,6 +260,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val audio=desktop && options?.audio!=false
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val cutefish=environment==DesktopEnvironment.CUTEFISH
+    if(storeInstall) require(task==Task.INSTALL && cutefish && item.catalogProfile==DesktopProfile.DEBIAN &&
+        CutefishRequest.valid(names)) { "Choose one Debian app in the Cutefish App Store." }
     if(cutefish && (desktop || task==Task.SETUP)) {
         require(android.os.Build.VERSION.SDK_INT>=30) { "Cutefish requires Android 11 or later for Wayland." }
     }
@@ -268,7 +306,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val command=when(task) {
         Task.SHELL -> null
         Task.REFRESH -> if(alpine) "apk update" else "refresh_apt"
-        Task.INSTALL -> packages(alpine,names)
+        Task.INSTALL -> if(storeInstall) storePackageScript else packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)
             val needed=target.freeGiB(environment)*1024*MIB
@@ -295,7 +333,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run ${Task.SETUP.label(environment)} once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
-            target.scriptHeader(environment)+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
+            val catalog=if(cutefish) "export LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
+            target.scriptHeader(environment)+catalog+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
                 "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
@@ -401,7 +440,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 val bytes=context.assets.open(path).use { Files.copy(it,target.toPath()) }
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
-            if(task==Task.SETUP && cutefish) stageAsset("cutefish-store.py")
+            if(task==Task.SETUP && cutefish) {
+                stageAsset("cutefish-store.py")
+                stageAsset("guest/glibc/cutefish-settings")
+            }
             // Test on app storage, before calling any package scripts. Use
             // ordinary dpkg whenever the filesystem permits hard links.
             if(task!=Task.REFRESH && !canLink(dir)) stageAsset("guest/luminux-apt.so")
@@ -423,6 +465,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
     } else null
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
+    if(storeInstall) argv.addAll(listOf("luminux-install",names))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
         "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,

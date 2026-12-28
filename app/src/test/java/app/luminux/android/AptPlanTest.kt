@@ -63,10 +63,16 @@ class AptPlanTest {
                     assertEquals(Mode.PROOT,command.mode)
                     assertTrue("${stage.path}:/tmp" in command.args)
                     val file=File(stage,asset)
+                    val settings=File(stage,"cutefish-settings")
                     if(task==Task.SETUP) {
+                        assertTrue(settings.length()>0)
+                        assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(settings.toPath()))
                         assertArrayEquals(packaged,file.readBytes())
                         assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(file.toPath()))
-                    } else assertFalse(file.exists())
+                    } else {
+                        assertFalse(file.exists())
+                        assertFalse(settings.exists())
+                    }
                     assertFalse(File(folder,"rootfs/tmp/$asset").exists())
                 } finally { removeTree(stage) }
             }
@@ -100,6 +106,7 @@ class AptPlanTest {
                 assertFalse(File(dir,"cutefish-store.py").exists())
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
+                assertTrue("export LUMINUX_CATALOG_INSTALL=1" in script)
                 val route=if(options.nativeCutefish && options.cutefishDirect) "on" else "off"
                 assertTrue("cutefish_direct=$route" in script)
                 assertTrue("refresh=120" in script)
@@ -123,6 +130,9 @@ class AptPlanTest {
             assertFalse(item.hasCutefishStore())
             verify(defaults.copy(nativeCutefish=true),"on")
             check(File(bundle,"bin/luminux-store").createNewFile())
+            assertFalse(item.hasCutefishStore())
+            val db=File(root,"opt/luminux-cutefish/current/store/debian.sqlite3")
+            check(db.parentFile!!.mkdirs() && db.createNewFile())
             assertTrue(item.hasCutefishStore())
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
@@ -153,6 +163,38 @@ class AptPlanTest {
                         removeTree(stage)
                     }
                 }
+            }
+        }
+    }
+
+    @Test fun storeUsesOneLiteralDebianNameAndRootlessMaintenanceInBothModes() {
+        val context=packageContext()
+        for(mode in Mode.entries) {
+            val folder=File(context.filesDir,"catalog-install-$mode")
+            check(File(folder,"rootfs/etc").mkdirs())
+            val item=Installed(folder,"Debian",mode,0,cutefishBase.sha)
+            val options=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH)
+            val pkg="libstdc++6"
+            val command=plan(context,item,Task.INSTALL,pkg,options,storeInstall=true)
+            try {
+                assertEquals(Mode.PROOT,command.mode)
+                assertTrue("-0" in command.args)
+                assertEquals(listOf("luminux-install",pkg),command.args.takeLast(2))
+                val script=command.args.dropLast(2).last()
+                assertTrue(script.endsWith(storePackageScript))
+                assertFalse(script.contains(pkg))
+                assertTrue(script.contains("--no-remove"))
+                assertTrue(script.contains("--no-install-recommends"))
+                assertTrue(storePackageScript.startsWith("refresh_apt"))
+            } finally { removeTree(checkNotNull(command.aptStage)) }
+            assertThrows(IllegalArgumentException::class.java) {
+                plan(context,item,Task.INSTALL,"nano git",options,storeInstall=true)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                plan(context,item.copy(digest=images[0].sha),Task.INSTALL,pkg,options,storeInstall=true)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                plan(context,item.copy(digest="unknown"),Task.INSTALL,pkg,options,storeInstall=true)
             }
         }
     }

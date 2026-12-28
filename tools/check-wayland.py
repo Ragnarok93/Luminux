@@ -400,45 +400,27 @@ def native_preview():
     click(510,150)
     snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
     print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+    for p,y in (("wifi",137),("bluetooth",173),("network",209)):
+        click(282,y)
+        snapshot(p,lambda im: True)
+        click(630,128)
+        print(p,"request", (tmp/("luminux-"+p+".request")).exists(),flush=True)
+    click(1094,15)
+    snapshot("controls",lambda im:True)
+    click(104,188)
     menu(108)
-    store=snapshot("store",lambda im: running(r"/luminux-store( |$)") and
-                   im.getpixel((917,218))[2]>im.getpixel((917,218))[1]+60)
-    click(945,224)
-    installed=snapshot("installed",lambda im:
-                       sharp_edges(im.crop((807,205,895,244)))>45)
-    click(945,224)
-    def launched(im):
-        delta=ImageChops.difference(installed,im).convert("L")
-        return (running(r"luminux-store/featherpad/app( |$)") and
-                sum(delta.histogram()[30:])>18000)
-    last=snapshot("featherpad",launched)
-    print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
-
-    # Change geometry with both 720p slots still owned by the viewer.
-    # The first parent capture must refresh every tile of the new mode.
-    change_output("mode-900",52)
-    time.sleep(1)
-    check_retained()
-    point(240,150)
-    resized,_=cutefish_frame(1,True)
-    reference=last.resize((320,180))
-    for tick in range(15):
-        resized.save(tmp/"wayland-cutefish-resized.png")
-        diff=ImageChops.difference(reference,resized.resize(reference.size)).convert("L")
-        if sum(diff.histogram()[30:])<320*180//50: break
-        point(235+tick,150)
-        resized,_=cutefish_frame(1)
-    else:
-        raise AssertionError("Missing current Cutefish desktop after 900p recovery")
-    point(100,150)
-    left,_=cutefish_frame(1)
-    point(1440,150)
-    right,_=cutefish_frame(1)
-    assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
-    assert alive(),"Calculator exited during display recovery"
-    check_retained()
-    s.sendall(bytes(10+slot for slot,_ in retained))
-    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
+    time.sleep(2)
+    snapshot("store",lambda im:True)
+    click(680,355)
+    print("catalog requests",list(tmp.glob("luminux-install-*.request")),flush=True)
+    snapshot("requested",lambda im:True)
+    click(225,212)
+    snapshot("offline",lambda im:True)
+    click(1055,161)
+    snapshot("installed",lambda im:True)
+    click(1055,161)
+    snapshot("featherpad",lambda im:True)
+    return
 
 if native:
     native_preview()

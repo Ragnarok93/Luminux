@@ -196,7 +196,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
                         }
                         if(storeReady==false) {
-                            Text("Run Install Cutefish preview once to add Settings, About and the Luminux App Store. You can still start your existing desktop.",
+                            Text("Run Install Cutefish preview again to add Android device controls and the Debian app catalog. Your existing desktop is still available.",
                                 style=MaterialTheme.typography.bodyMedium)
                         }
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
@@ -213,7 +213,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Send frames from Cutefish to Android without labwc capture. Changing resolution or scale during a session switches to labwc capture until restart.",
                                 style=MaterialTheme.typography.bodySmall)
                         }
-                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Device controls stay in Android. Use the toolbar for touch typing."
+                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Confirm device requests in Luminux to open Android settings. Use the toolbar for touch typing."
                             else "Use the toolbar for touch typing.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
@@ -284,8 +284,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
                     if(cutefish) {
                         Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Choose the native shell at launch or keep the default LXQt panel.")
-                        Text("Includes Settings, About, Clock, Calendar, System Monitor, Preview and Video Player. The Luminux App Store offers a curated collection of Debian apps offline.")
-                        Text("Device hardware and system services are unavailable in Cutefish Settings.",
+                        Text(if(known) "The App Store includes offline apps and a searchable Debian catalog. Installing repository packages requires internet access and closes the desktop after confirmation."
+                            else "The App Store includes offline apps. Use the terminal for repository packages on a custom image.")
+                        Text("Wi-Fi and Bluetooth open Android settings after confirmation. Other system services may be unavailable.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     else if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
@@ -453,6 +454,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                     style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
+            if(console.cutefishInbox!=null) CutefishDeviceControls()
             if(link?.wayland==true) {
                 Text(if(media.nativeCutefish) "Outer Wayland compositor" else "Wayland compositor",style=MaterialTheme.typography.titleMedium)
                 val wl=media.wayland
@@ -601,6 +603,7 @@ fun Workspace(console:Console) {
     }
     var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
+    if(!details && console.showDesktop) CutefishPrompt(console)
     val nativeCutefish=console.media?.nativeCutefish==true
     val ended=console.exit!=null
     val external=MonitorPresentation(console)
