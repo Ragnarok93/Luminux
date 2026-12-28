@@ -255,6 +255,9 @@ def check_profile(profile, environment):
         assert desktop.count(attempt) == 1
         desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
 
+        desktop = desktop.replace('export LUMINUX_REQUIRE_ZINK=1',
+            'export LUMINUX_REQUIRE_ZINK=1 EGL_LOG_LEVEL=debug VK_LOADER_DEBUG=driver WAYLAND_DEBUG=client WAYLAND_DISPLAY="$parent"')
+
     def stage_bridge(directory):
         if wayland:
             shutil.copy("bridge/luminux-wl", directory)
