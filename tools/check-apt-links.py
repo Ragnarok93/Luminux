@@ -100,7 +100,8 @@ if os.environ["DESKTOP"] == "cutefish":
         payloads[deb.name] = deb.read_bytes()
         deb.unlink()
     names = [name.split("_")[0] for name in payloads]
-    assert len(set(names)) == len(names) == 9
+    assert len(set(names)) == len(names) == 16
+    assert {"cutefish-settings", "cutefish-core", "cutefish-video-player"} <= set(names)
     (work / "offline.conf").write_text('Acquire::https::Proxy "http://127.0.0.1:1";\n')
     script = Path("tools/apt.sh").read_text() + """
         work=$1
@@ -131,7 +132,7 @@ if os.environ["DESKTOP"] == "cutefish":
             (stage / name).write_bytes(data)
         (stage / "luminux-cache-2.ready").touch()
         assert proc.wait(timeout=90) == 0
-    print("Verified offline reuse of all nine Cutefish packages and same-size corruption rejection")
+    print("Verified offline reuse of all sixteen Cutefish packages and same-size corruption rejection")
 
 # Use a fresh private /tmp per request and the normal guest helper with
 # both distro APT versions. The first request downloads one small package.

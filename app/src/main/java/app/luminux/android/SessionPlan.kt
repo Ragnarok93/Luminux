@@ -88,6 +88,10 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 
+// Older bundles can still start. Only use this marker for the update hint.
+internal fun Installed.hasCutefishStore()=Files.isRegularFile(
+    File(folder,"rootfs/opt/luminux-cutefish/current/usr/bin/luminux-store").toPath(),NOFOLLOW_LINKS)
+
 enum class RenderNode(val token:String) {
     FIRST("128"), SECOND("129"), KGSL("kgsl");
     val path get()=if(this==KGSL) "/dev/kgsl-3d0" else "/dev/dri/renderD$token"
@@ -390,15 +394,17 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val aptStage=if(useApt) {
         val dir=Files.createTempDirectory(context.cacheDir.toPath(),"apt-").toFile()
         try {
+            // Write new files in the private staging directory before sharing
+            // it with PRoot. Never open a guest destination for writing.
+            fun stageAsset(path:String) {
+                val target=File(dir,path.substringAfterLast('/'))
+                val bytes=context.assets.open(path).use { Files.copy(it,target.toPath()) }
+                check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
+            }
+            if(task==Task.SETUP && cutefish) stageAsset("cutefish-store.py")
             // Test on app storage, before calling any package scripts. Use
             // ordinary dpkg whenever the filesystem permits hard links.
-            if(task!=Task.REFRESH && !canLink(dir)) {
-                val fallback=File(dir,"luminux-apt.so")
-                context.assets.open("guest/luminux-apt.so").use { input ->
-                    fallback.outputStream().use { output -> input.copyTo(output) }
-                }
-                check(fallback.setReadOnly())
-            }
+            if(task!=Task.REFRESH && !canLink(dir)) stageAsset("guest/luminux-apt.so")
             argv.addAll(listOf("-b","${dir.path}:/tmp"))
             dir
         } catch(e:Exception) {

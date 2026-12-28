@@ -30,7 +30,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 private fun SettingSwitch(title:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {
@@ -190,6 +192,13 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             label={Text("Wayland")})
                     }
                     if(cutefish) {
+                        val storeReady by produceState<Boolean?>(null,item.folder) {
+                            value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
+                        }
+                        if(storeReady==false) {
+                            Text("Run Install Cutefish preview once to add Settings, About and the Luminux App Store. You can still start your existing desktop.",
+                                style=MaterialTheme.typography.bodyMedium)
+                        }
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
                             .toggleable(nativeShell,role=Role.Checkbox,onValueChange={ nativeShell=it }),
                             verticalAlignment=Alignment.CenterVertically) {
@@ -204,7 +213,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Send frames from Cutefish to Android without labwc capture. Changing resolution or scale during a session switches to labwc capture until restart.",
                                 style=MaterialTheme.typography.bodySmall)
                         }
-                        Text("If you installed the preview in 0.7.91, run Install Cutefish preview once to add the shell. Use the toolbar for touch typing.",
+                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Device controls stay in Android. Use the toolbar for touch typing."
+                            else "Use the toolbar for touch typing.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     else if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
@@ -272,7 +282,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 }
                 if(selected==Task.SETUP && profile!=null) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
-                    if(cutefish) Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Files, Terminal, Calculator and Text Editor run on Debian 13 with labwc. The LXQt panel is the default. You can try the native Cutefish shell and dock at launch. Repeat setup to update the preview.")
+                    if(cutefish) {
+                        Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Choose the native shell at launch or keep the default LXQt panel.")
+                        Text("Includes Settings, About, Clock, Calendar, System Monitor, Preview and Video Player. The Luminux App Store offers a curated collection of Debian apps offline.")
+                        Text("Device hardware and system services are unavailable in Cutefish Settings.",
+                            style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                    }
                     else if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
                     if(environment==DesktopEnvironment.PLASMA) Text("Starts the Plasma shell with Openbox, Dolphin and Konsole. System services and host power actions are unavailable.")
                     if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")

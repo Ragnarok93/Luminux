@@ -26,7 +26,7 @@ refresh_apt() {
 # download cache. Each new transaction resolves versions from APT again.
 luminux_cache_round=0
 stage_apt_archives() {
-    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 2 ] || return 1
+    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 3 ] || return 1
     luminux_cache_round=$((luminux_cache_round+1))
     request=/tmp/luminux-cache-$luminux_cache_round
     plan_command=$1
@@ -39,7 +39,7 @@ stage_apt_archives() {
     retries=0
     while [ ! -f "$request.ready" ]; do
         if [ "$retries" -ge 300 ] || { [ "$retries" -ge 20 ] && [ ! -f "$request.working" ]; }; then
-            luminux_cache_round=2
+            luminux_cache_round=3
             return 1
         fi
         retries=$((retries+1))
@@ -86,13 +86,19 @@ nightly_hits_valid() {
 }
 
 download_nightly() {
+    download_archives nightly "$@"
+}
+
+download_archives() {
+    fetcher=$1
+    shift
     # Resolve in a clean directory so APT reports every requested SHA-256.
     # On timeout or an invalid hit, stay here, away from late Android writes.
     archive_dir=$work
-    if stage_apt_archives nightly download "$@" && nightly_hits_valid "$@"; then
+    if stage_apt_archives "$fetcher" download "$@" && nightly_hits_valid "$@"; then
         archive_dir=/tmp
     fi
-    (cd "$archive_dir" && nightly download "$@")
+    (cd "$archive_dir" && "$fetcher" download "$@")
 }
 
 setup_account() {

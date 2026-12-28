@@ -35,6 +35,66 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
     arguments.insert(arguments.end(), command.begin(), command.end());""")
 change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
        'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
+
+# The stock settings shortcut skips the app launcher, leaking compositor
+# renderer overrides into Settings. Use the same guest launch path as the
+# dock for the user menu and for shortcuts to individual settings pages.
+change("src/shell/shell.cpp", '''    const std::string token = m_environment.createActivationToken ? m_environment.createActivationToken()
+                                                                  : std::string();
+    ApplicationLauncher::startDetached("cutefish-settings", arguments,
+                                       token.empty() ? std::vector<std::string>()
+                                                     : std::vector<std::string> {"XDG_ACTIVATION_TOKEN=" + token});''',
+       '''    std::vector<std::string> command {"cutefish-settings"};
+    command.insert(command.end(), arguments.begin(), arguments.end());
+    launcher().launchCommand(command, {}, "cutefish-settings");''')
+
+# Keep About and Log out in their usual positions. A nested session has no
+# host power controls or login manager. Keep the menu independent of them.
+menu = "src/shell/menubar/app_menus_model.cpp"
+change(menu, '#include "shell/shell.h"',
+       '#include "shell/shell.h"\n#include "shell/common/app_launcher.h"')
+change(menu, '''    menu.addItem(tr("Settings"), [shell] { shell->openSettings(); });
+    menu.addSeparator();
+    PowerActions *power = m_power;
+    menu.addItem(tr("Suspend"), [power] {
+        if (power)
+            power->suspend();
+    });
+    menu.addItem(tr("Restart"), [power] {
+        if (power)
+            power->request(PowerActions::Reboot);
+    });
+    menu.addItem(tr("Shutdown"), [power] {
+        if (power)
+            power->request(PowerActions::Shutdown);
+    });
+    menu.addSeparator();
+    menu.addItem(tr("Lock screen"), [power] {
+        if (power)
+            power->lockScreen();
+    });''',
+       '''    menu.addItem(tr("Settings"), [shell] { shell->openSettings({"-m", "appearance"}); });
+    menu.addItem(tr("App Store"), [shell] {
+        shell->launcher().launchCommand({"luminux-store"}, {}, "luminux-store");
+    });
+    menu.addSeparator();
+    PowerActions *power = m_power;''')
+# Only the initial defaults. Preserve existing Dock/Pinned preferences.
+change("src/shell/dock/dock_model.cpp", '"cutefish-settings",     "cutefish-clock",',
+       '"cutefish-settings",     "luminux-store",        "cutefish-clock",')
+
+# PowerActions::confirm() dispatches logout only after the native alert.
+# Stop this compositor's event loop. Luminux owns teardown of its guest.
+power = "src/shell/menubar/power_actions.cpp"
+change(power, '#include "base/logging.h"',
+       '#include "base/logging.h"\n#include "base/event_loop.h"\n#include "core/main_loop.h"')
+change(power, '    callSession("logout");',
+       '''    if (auto *loop = core::mainLoop())
+        loop->quit(0);''')
+change("src/shell/controlcenter/power_dialog.cpp",
+       "Every application is asked to quit first, so you can save your work.",
+       "Save your work before logging out. This will close all apps in this desktop.")
+
 # Keep the source size stable during parent output changes. The viewporter
 # scales the parent surface and the input adapter reverses that transform.
 backend = "src/backend/headless/headless_backend"

@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +46,33 @@ class AptPlanTest {
         }
     }
 
+    @Test fun cutefishOnlyStagesTheStoreForSetupInThePrivateAptDirectory() {
+        val context=packageContext()
+        val asset="cutefish-store.py"
+        val packaged=context.assets.open(asset).use { it.readBytes() }
+        assertTrue(packaged.isNotEmpty())
+        for(mode in Mode.entries) {
+            val folder=File(context.filesDir,"store-$mode")
+            check(File(folder,"rootfs/etc").mkdirs())
+            val item=Installed(folder,"Debian",mode,0,cutefishBase.sha)
+            val options=LaunchOptions(mode,environment=DesktopEnvironment.CUTEFISH)
+            for(task in listOf(Task.SETUP,Task.REFRESH,Task.INSTALL)) {
+                val command=plan(context,item,task,"nano",options)
+                val stage=checkNotNull(command.aptStage)
+                try {
+                    assertEquals(Mode.PROOT,command.mode)
+                    assertTrue("${stage.path}:/tmp" in command.args)
+                    val file=File(stage,asset)
+                    if(task==Task.SETUP) {
+                        assertArrayEquals(packaged,file.readBytes())
+                        assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(file.toPath()))
+                    } else assertFalse(file.exists())
+                    assertFalse(File(folder,"rootfs/tmp/$asset").exists())
+                } finally { removeTree(stage) }
+            }
+        }
+    }
+
     @Test fun nativeCutefishStagesThePackagedExecutableOnlyWhenSelected() {
         // Keep the same Unix socket path limit as on the phone.
         val short=Files.createTempDirectory("cf-").toFile()
@@ -69,6 +97,7 @@ class AptPlanTest {
                 assertEquals(options.zink,command.zink)
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
+                assertFalse(File(dir,"cutefish-store.py").exists())
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
                 val route=if(options.nativeCutefish && options.cutefishDirect) "on" else "off"
@@ -91,7 +120,10 @@ class AptPlanTest {
                 plan(context,item,Task.DESKTOP,"",defaults.copy(nativeCutefish=true))
             }
             check(File(assets,"application-missing.svg").createNewFile())
+            assertFalse(item.hasCutefishStore())
             verify(defaults.copy(nativeCutefish=true),"on")
+            check(File(bundle,"bin/luminux-store").createNewFile())
+            assertTrue(item.hasCutefishStore())
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
             verify(defaults,"off")
@@ -111,6 +143,7 @@ class AptPlanTest {
                     try {
                         assertEquals(Mode.PROOT,command.mode)
                         assertTrue("${stage.path}:/tmp" in command.args)
+                        assertFalse(File(stage,"cutefish-store.py").exists())
                         assertFalse(command.env.any { it.startsWith("LD_PRELOAD=") || it.startsWith("APT_CONFIG=") })
                         val script=command.args.last()
                         assertTrue(script.contains("install_apt()"))

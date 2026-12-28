@@ -43,6 +43,8 @@ else
       lxqt-panel lxqt-themes breeze-icon-theme wlr-randr wayland-utils wl-clipboard xwayland libgbm1 swaybg \
       libegl1 libgles2 libheif1 libtiff6 libwayland-egl1 libwebpdemux2 libxkbcommon0 libicu76 \
       libabsl20240722 libharfbuzz-subset0 libhwy1t64 liblcms2-2 libopenjp2-7 libpipewire-0.3-0t64 \
+      libical3t64 tzdata libmpv2 libcrypt1 libxcursor1 libva2 libavcodec61 libavformat61 libavutil59 libswscale8 \
+      python3-pyqt6 libqt6printsupport6 libhunspell-1.7-0 libqalculate23 libgtk-3-0t64 liblxqt2 \
       libseat1 libinput10 libpam0g libxcb-composite0 libxcb-shape0 libarchive13t64 libfuse3-4 liblzfse1 libmtp9t64 libsmbclient0 libssh-4 libzip5 libfile-mimeinfo-perl
   elif [ "$environment" = lxqt ]; then
     set -- "$@" openbox lxqt-session lxqt-panel lxqt-themes pcmanfm-qt qterminal breeze-icon-theme
@@ -90,7 +92,8 @@ exit 101'
       grep -Fx 'Origin: Cutefish' lists/*_InRelease
       grep -Fx 'Codename: trixie-nightly' lists/*_InRelease
       set -- cutefish-compositor cutefish-toolkit cutefish-framework cutefish-filemanager cutefish-terminal \
-        cutefish-text-editor cutefish-calculator cutefish-icon-theme cutefish-wallpapers
+        cutefish-text-editor cutefish-calculator cutefish-icon-theme cutefish-wallpapers \
+        cutefish-core cutefish-settings cutefish-calendar cutefish-clock cutefish-system-monitor cutefish-preview cutefish-video-player
       download_nightly "$@"
       # Unpack the authenticated application payloads together, without
       # installing service units, running scripts or replacing distro files.
@@ -111,6 +114,13 @@ exit 101'
           # pinned source in Actions and never installs a display manager.
           (umask 022; busybox tar -xf payload.tar -C "$bundle" ./usr/share/cutefish-compositor/shell ./usr/share/doc/cutefish-compositor)
           test -f "$bundle/usr/share/cutefish-compositor/shell/application-missing.svg"
+        elif [ "$package" = cutefish-core ]; then
+          # Only the unprivileged preference service. Do not activate
+          # system services, a login manager, polkit or the host session.
+          (umask 022; busybox tar -xf payload.tar -C "$bundle" ./usr/bin/cutefish-services ./usr/share/doc/cutefish-core)
+          if busybox tar -tf payload.tar | grep -q '^\./usr/share/cutefish-services/'; then
+            (umask 022; busybox tar -xf payload.tar -C "$bundle" ./usr/share/cutefish-services)
+          fi
         else
           (umask 022; busybox tar -xf payload.tar -C "$bundle")
         fi
@@ -119,18 +129,88 @@ exit 101'
       # Cutefish resolves applications through fixed directories and some
       # launchers hardcode /usr/bin. Keep relocated entries in the bundle.
       mkdir "$bundle/launchers"
-      for app in filemanager terminal text-editor calculator; do
+      for app in filemanager terminal text-editor calculator clock calendar preview settings system-monitor video-player services; do
         entry="cutefish-$app.desktop"
         source="$bundle/usr/share/applications/$entry"
-        if [ -f "$source" ]; then
+        if [ "$app" != services ]; then
+          test -f "$source"
           sed -E '/^(OnlyShowIn|NotShowIn)=/d
             /^\[Desktop Entry\]$/a OnlyShowIn=Cutefish;
+            /^Exec=(\/usr\/bin\/)?cutefish-settings$/s/$/ -m appearance/
             s@^(Exec|TryExec)=(/usr/bin/)?cutefish-@\1=/opt/luminux-cutefish/current/usr/bin/cutefish-@' "$source" > "$bundle/launchers/$entry"
         fi
         binary="$bundle/usr/bin/cutefish-$app"
         test -x "$binary"
         LD_LIBRARY_PATH="$bundle/usr/lib/aarch64-linux-gnu" ldd "$binary" > links
         if grep 'not found' links; then echo "Missing Cutefish library for $app." >&2; exit 1; fi
+      done
+      # Stage a small signed Debian catalog offline. Extract only the
+      # selected programs and notices. No add-on package scripts run.
+      mkdir -p "$bundle/store" "$work/debian"
+      work="$work/debian"
+      cd "$work"
+      set -- featherpad qps qalculate-qt sgt-puzzles
+      download_archives apt-get "$@"
+      for package do
+        archive=$(echo "$archive_dir/${package}_"*.deb)
+        test -f "$archive"
+        test "$(dpkg-deb -f "$archive" Package)" = "$package"
+        test "$(dpkg-deb -f "$archive" Architecture)" = arm64
+        dpkg-deb -f "$archive" Package Version >> "$bundle/packages"
+        dpkg-deb --fsys-tarfile "$archive" > payload.tar
+        mkdir unpack
+        (umask 022; busybox tar -xf payload.tar -C unpack)
+        cp -R "unpack/usr/share/doc/$package" "$bundle/usr/share/doc/"
+        programs="bin/$package"
+        if [ "$package" = sgt-puzzles ]; then
+          programs="games/sgt-solo games/sgt-mines games/sgt-net games/sgt-bridges games/sgt-fifteen games/sgt-flood"
+        fi
+        for program in $programs; do
+          id=${program##*/}
+          mkdir "$bundle/store/$id"
+          install -m 755 "unpack/usr/$program" "$bundle/store/$id/app"
+          ldd "$bundle/store/$id/app" > links
+          if grep 'not found' links; then echo "Missing App Store library for $id." >&2; exit 1; fi
+          for icon in "unpack/usr/share/icons/hicolor/scalable/apps/$id.svg" \
+            "unpack/usr/share/icons/hicolor/48x48/apps/$id.png" "unpack/usr/share/pixmaps/$id.png"; do
+            if [ -f "$icon" ]; then cp "$icon" "$bundle/store/$id/icon.${icon##*.}"; break; fi
+          done
+        done
+        rm -rf unpack payload.tar
+      done
+      cat > "$bundle/store/catalog.json" <<'CATALOG'
+[
+  {"id":"featherpad","name":"FeatherPad","description":"Edit text and source code in tabs.","category":"Productivity","icon":"accessories-text-editor"},
+  {"id":"qalculate-qt","name":"Qalculate!","description":"Evaluate formulas and convert units.","category":"Productivity","icon":"accessories-calculator"},
+  {"id":"qps","name":"Qps","description":"Inspect running processes and resource use.","category":"Utilities","icon":"utilities-system-monitor"},
+  {"id":"sgt-solo","name":"Solo","description":"Solve number placement puzzles.","category":"Games","icon":"applications-games"},
+  {"id":"sgt-mines","name":"Mines","description":"Mark hidden mines using numbered clues.","category":"Games","icon":"applications-games"},
+  {"id":"sgt-net","name":"Net","description":"Rotate tiles to connect every terminal.","category":"Games","icon":"applications-games"},
+  {"id":"sgt-bridges","name":"Bridges","description":"Link islands with the right number of bridges.","category":"Games","icon":"applications-games"},
+  {"id":"sgt-fifteen","name":"Fifteen","description":"Slide tiles into numerical order.","category":"Games","icon":"applications-games"},
+  {"id":"sgt-flood","name":"Flood","description":"Fill the board with one color in as few moves as possible.","category":"Games","icon":"applications-games"}
+]
+CATALOG
+      install -m 755 /tmp/cutefish-store.py "$bundle/usr/bin/luminux-store"
+      python3 -c 'from PyQt6 import QtWidgets'
+      cat > "$bundle/launchers/luminux-store.desktop" <<'STORE'
+[Desktop Entry]
+Type=Application
+OnlyShowIn=Cutefish;
+Name=App Store
+Icon=system-software-install
+Exec=/opt/luminux-cutefish/current/usr/bin/luminux-store
+Categories=System;PackageManager;
+Terminal=false
+STORE
+      # Some native components look only under /usr/share. Leave real
+      # distro directories, custom links and user preferences alone.
+      for resource in cutefish-settings cutefish-services backgrounds/cutefishos; do
+        destination="/usr/share/$resource"
+        if [ -d "$bundle/usr/share/$resource" ] && [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+          mkdir -p "${destination%/*}"
+          ln -sT "$base/current/usr/share/$resource" "$destination"
+        fi
       done
       touch "$bundle/.luminux-bundle"
       chmod 755 "$bundle"

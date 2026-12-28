@@ -288,6 +288,8 @@ def check_profile(profile, environment):
             assert result.returncode == 64 and b"does not match" in result.stderr, result.stderr
         # Exercise the guest installer with hard links denied as on Android.
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
+        if environment == "cutefish":
+            shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)

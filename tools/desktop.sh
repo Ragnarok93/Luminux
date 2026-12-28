@@ -731,9 +731,8 @@ if [ "${native_cutefish:-off}" = on ]; then
     if [ -e "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then ln -sT "$1" "$2"; fi
   }
   link_default "$cf/share/icons/Cutefish" "$XDG_DATA_HOME/icons/Cutefish"
-  for app in terminal filemanager calculator text-editor; do
-    entry="cutefish-$app.desktop"
-    link_default "/opt/luminux-cutefish/current/launchers/$entry" "$XDG_DATA_HOME/applications/$entry"
+  for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
+    link_default "$source" "$XDG_DATA_HOME/applications/${source##*/}"
   done
   prefs="$XDG_CONFIG_HOME/cutefish/services.conf"
   background="$cf/share/backgrounds/cutefishos/default.jpg"
@@ -826,10 +825,30 @@ if [ "${native_cutefish:-off}" = on ]; then
   # applications on the tested shared memory path independently of the shell.
   unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
   export LIBGL_ALWAYS_SOFTWARE=1
+  if [ -x "$cf/bin/cutefish-services" ]; then
+    cutefish-services &
+    preferences=$!
+    for attempt in $(seq 1 40); do
+      if dbus-send --session --print-reply --reply-timeout=500 --dest=org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.cutefish.Services | grep -q 'boolean true'; then
+        echo "Cutefish preference service ready."
+        break
+      fi
+      kill -0 "$preferences" 2>/dev/null || { echo "Cutefish preferences unavailable."; break; }
+      sleep .1
+    done
+  fi
   cutefish-terminal &
   : > /tmp/native-cutefish.ready
   while kill -0 "$server" 2>/dev/null && kill -0 "$nested" 2>/dev/null; do sleep .5; done
   if kill -0 "$server" 2>/dev/null; then
+    # A confirmed Log Out exits the inner compositor normally. End
+    # this private bridge only, leaving the Android device running.
+    if wait "$nested"; then
+      echo "Cutefish logged out."
+      kill "$server" 2>/dev/null || true
+      exit 0
+    fi
     echo "Native Cutefish stopped. Turn off Native Cutefish shell and dock to use the panel." >&2
     exit 1
   fi
@@ -979,6 +998,9 @@ if [ "$wayland" = on ]; then
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
     if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
+    if [ -x "$cf/bin/cutefish-services" ]; then
+      LIBGL_ALWAYS_SOFTWARE=1 cutefish-services &
+    fi
     cutefish-filemanager --daemon --desktop-window &
     manager=$!
     lxqt-panel &

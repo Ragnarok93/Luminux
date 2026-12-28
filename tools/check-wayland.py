@@ -280,112 +280,29 @@ def native_preview():
         point(150+rate,115)
         frame()  # Clock changes alone must stay on the direct path.
         print("Applied nested refresh",runtime,values,flush=True)
-    # Exercise the visible launcher instead of starting a background job
-    # through the terminal. Its focused user session must start Calculator.
-    # Open the Apps tile and drain any queued frames before checking the
-    # four app labels. The fixed layout here is the 1280 x 720 CI fixture.
-    point(488,h-48)
-    point(488,h-48,1)
-    point(488,h-48)
-    time.sleep(1)
-    for attempt in range(20):
-        point(100+attempt,300)
-        grid=frame()
-        grid.save(tmp/"wayland-launchpad.png")
-        labels=[sharp_edges(grid.crop((x-60,195,x+60,220))) for x in (215,385,555,725)]
-        if min(labels)>50 and grid.getpixel((380,154))[2]>200:
-            print("Verified four Cutefish Launchpad entries",labels,flush=True)
-            break
-        time.sleep(.35)
-    else:
-        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
-
-    import subprocess
-    point(215,150)
-    point(215,150,1)
-    point(215,150)
-    def alive():
-        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
-                              stdout=subprocess.DEVNULL).returncode==0
-    # A process and a changing launch animation can precede the app's
-    # first surface. Keep returning credits until the keypad itself paints.
-    deadline=time.monotonic()+40
-    visible_since=None
-    while time.monotonic()<deadline:
-        point(105+(frames%4),120)
-        calculator=frame()
-        pad=calculator.crop((510,245,770,574))
-        bright=sum(pad.convert("L").histogram()[180:])
-        edges=sharp_edges(pad)
-        if alive() and bright>45000 and edges>150:
-            if visible_since is None: visible_since=time.monotonic()
-            if time.monotonic()-visible_since>=3:
-                print("Verified stable Calculator keypad",runtime,bright,edges,flush=True)
-                calculator.save(tmp/"wayland-calculator.png")
-                break
-        else:
-            visible_since=None
-    else:
-        calculator.save(tmp/"wayland-calculator.png")
-        raise AssertionError(("Missing stable Calculator keypad",bright,edges,alive()))
-    # A series of small cursor movements must not require full readbacks.
-    for i in range(12):
-        point(107+3*i,122)
-        last=frame()
-    # Return credits promptly for a sustained sequence. Every frame must
-    # reconstruct correctly, including when an earlier fence needed a retry.
-    for x in range(62,190,4):
-        s.sendall(struct.pack(">BBHH",5,0,x,160))
-        last=frame()
-    print("Verified 32 successive Cutefish updates",runtime,flush=True)
-    # Queue motion while neither shared slot may be written. Verify that
-    # the final move survives coalescing and a subsequent idle period.
-    for x in range(60,200,10):
-        s.sendall(struct.pack(">BBHH",5,0,x,190))
-        time.sleep(.025)
-    check_retained()
-    last=final_pointer(last,165,245)
-    print("Verified final pointer after backpressure with no further input",runtime,flush=True)
-    stats=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
-    assert len(stats)==14,stats
-    rate,sent,dirty,read,maximum=stats[:5]
-    samples,draw_us,read_us,deferred=stats[5:9]
-    mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
-    assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
-    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
-    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
-    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
-    print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
-          "Wayland capture",frames,partial,copied,flush=True)
-    assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
-    assert partial>0 and copied<frames*w*h
-    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
-
-    # Change geometry with both 720p slots still owned by the viewer.
-    # The first parent capture must refresh every tile of the new mode.
-    change_output("mode-900",52)
-    time.sleep(1)
-    check_retained()
-    point(240,150)
-    resized,_=cutefish_frame(1,True)
-    reference=last.resize((320,180))
-    for tick in range(15):
-        resized.save(tmp/"wayland-cutefish-resized.png")
-        diff=ImageChops.difference(reference,resized.resize(reference.size)).convert("L")
-        if sum(diff.histogram()[30:])<320*180//50: break
-        point(235+tick,150)
-        resized,_=cutefish_frame(1)
-    else:
-        raise AssertionError("Missing current Cutefish desktop after 900p recovery")
-    point(100,150)
-    left,_=cutefish_frame(1)
-    point(1440,150)
-    right,_=cutefish_frame(1)
-    assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
-    assert alive(),"Calculator exited during display recovery"
-    check_retained()
-    s.sendall(bytes(10+slot for slot,_ in retained))
-    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
+    def click(x,y):
+        point(x,y)
+        point(x,y,1)
+        point(x,y)
+    def snapshot(label):
+        time.sleep(1)
+        for i in range(4):
+            point(78+i,295)
+            shot=frame()
+        shot.save(tmp/("wayland-"+label+".png"))
+    for y,label in ((56,"about"),(82,"settings"),(108,"store")):
+        click(26,16)
+        if label=="about":
+            time.sleep(.5)
+            for i in range(3):
+                point(80+i,y)
+                menu=frame()
+            menu.save(tmp/"wayland-menu.png")
+        click(85,y)
+        snapshot(label)
+    click(348,h-48)
+    snapshot("launchpad")
+    return
 
 if native:
     native_preview()

@@ -48,16 +48,34 @@ grep '^Date: ' "${release[0]}"
 
 # APT verifies the archive hashes against the signed index. Read only control
 # fields from the resulting files and publish neither package payloads nor keys.
-apt-cache pkgnames | sort | tee all
-apt-cache show $(grep '^cutefish-' all) | grep -E '^(Package|Depends|Description|Size|Recommends|Suggests):'
-for p in $(grep '^cutefish-' all | grep -vE '(-dbgsym|-dev|-dbg|-wallpapers|-icon-theme|-backgrounds|-firmware|-fonts)$'); do
-  size=$(apt-cache show "$p" |awk '/^Size:/ {print $2; exit}')
-  if [ "$size" -lt 40000000 ]; then
-    apt-get download "$p"
-    echo "CONTENTS $p"
-    dpkg-deb -c "$p"_*.deb |awk '/usr\/(bin\/|share\/(applications|dbus-1\/services|metainfo)\/|libexec\/)/{print $6}' |head -80 || true
-    mkdir -p "$p"
-    dpkg-deb -x "$p"_*.deb "$p"
-    for x in "$p"/usr/share/applications/*.desktop; do [ -f "$x" ] && { echo "$x"; grep -E '^(Exec|Name|Icon|NoDisplay|TryExec|Hidden|OnlyShowIn)=' "$x"; }; done
-  fi
-done
+packages=(cutefish-desktop cutefish-compositor cutefish-core cutefish-toolkit
+          cutefish-framework cutefish-filemanager cutefish-terminal cutefish-text-editor
+          cutefish-calculator cutefish-icon-theme cutefish-wallpapers
+          cutefish-settings cutefish-clock cutefish-calendar cutefish-preview
+          cutefish-system-monitor cutefish-video-player)
+apt-get download "${packages[@]}"
+{
+    echo '## Cutefish nightly packages for Debian 13'
+    echo
+    echo "Verified archive key \`$fingerprint\` and signed trixie-nightly index."
+    echo
+    echo '| Package | Version | Architecture |'
+    echo '| --- | --- | --- |'
+    for package in "${packages[@]}"; do
+        files=("${package}"_*.deb)
+        [[ ${#files[@]} == 1 ]]
+        deb=${files[0]}
+        [[ $(dpkg-deb --field "$deb" Package) == "$package" ]]
+        dpkg-deb -f "$deb" Package Depends >&2
+        dpkg-deb -c "$deb" | awk '/usr\/(bin|lib)\// && (/\.so/ || /\/bin\//) {print $6}' >&2
+        arch=$(dpkg-deb --field "$deb" Architecture)
+        version=$(dpkg-deb --field "$deb" Version)
+        expected=arm64
+        case "$package" in cutefish-desktop|cutefish-icon-theme|cutefish-wallpapers) expected=all ;; esac
+        [[ "$arch" == "$expected" && "$version" =~ ^[0-9A-Za-z.+:~-]+$ ]]
+        printf '| %s | %s | %s |\n' "$package" "$version" "$arch"
+    done
+    echo
+    echo 'This job checks archive data only. The ARM64 desktop matrix tests the labwc preview separately.'
+} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+sha256sum -- ./*.deb
