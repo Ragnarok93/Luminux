@@ -247,12 +247,12 @@ def native_preview():
     print("Verified nested keyboard and file write",runtime,check,flush=True)
 
     def final_pointer(previous,x,y):
-        # The first credit can return an older GPU readback. After the
-        # last input, its successor must reach the viewer without another
+        # At most two GPU readbacks can precede the final movement.
+        # After draining those, it must reach the viewer without another
         # pointer event. Check a wallpaper area outside the clock and apps.
         point(x,y)
         box=(x-5,y-5,x+35,y+35)
-        for _ in range(2):
+        for _ in range(3):
             current=frame()
             diff=ImageChops.difference(previous.crop(box),current.crop(box))
             if sum(diff.convert("L").histogram()[30:])>20:
@@ -346,9 +346,9 @@ def native_preview():
     samples,draw_us,read_us,deferred=stats[5:9]
     mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
     assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
-    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
+    assert mode==2 and samples>5 and submitted>=6 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
     print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
-    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
+    print("Verified recovery after injected failed unmap, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
     print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
           "Wayland capture",frames,partial,copied,flush=True)
     assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h

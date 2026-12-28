@@ -77,6 +77,7 @@ struct Host {
     DirectFrames direct;
     Readback queue[2];
     unsigned first=0, count=0;
+    bool retired=false;
     enum { Sync, Pbo, Fallback } mode=Sync;
     unsigned long long submitted=0, enqueueUs=0, fenceUs=0, coalesced=0;
     Clock::time_point drawStart{};
@@ -289,9 +290,10 @@ void pollHost() {
     }
 }
 static bool canStage() {
-    // One speculative read covers the round trip for the next credit.
-    // Do not queue a second stale image when the viewer is paused.
-    return host.count==0 || (host.count==1 && host.direct.slot()>=0);
+    // Keep the pipeline full if a fence missed a tick. After retiring
+    // an image, the next credit cannot be polled until the next tick.
+    // If the reader stays stalled, don't start a second speculative copy.
+    return host.count==0 || (host.count==1 && (host.direct.slot()>=0 || host.retired));
 }
 
 bool needsFrame() {
@@ -373,11 +375,15 @@ static void convertPixels(unsigned char *data, Box rect, const unsigned char *pi
     }
 }
 
-static void readPixels(Image &image, Box rect) {
+static void clearSceneErrors() {
     for (int i=0;i<16;++i) {
         if (glGetError()==GL_NO_ERROR) break;
         if (i==15) fail("scene GL error");
     }
+}
+
+static void readPixels(Image &image, Box rect) {
+    clearSceneErrors();
     glPixelStorei(GL_PACK_ALIGNMENT,4);
     glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,
                  GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
@@ -435,6 +441,7 @@ static bool sendDirect(Box delta, Box repair, long long draw, long long read) {
 // Called on the GL thread before the scene's idle check. The headless
 // clock provides the poll cadence. Never wait for a GPU fence here.
 void serviceReadback(int rate) {
+    host.retired=false;
     if (host.mode!=Host::Pbo) return;
     if (!host.direct.active() || host.direct.resumeParent()) {
         if (host.queue[0].buffer) {
@@ -444,6 +451,7 @@ void serviceReadback(int rate) {
         return;
     }
     if (!host.count) return;
+    clearSceneErrors();
     auto &job=host.queue[host.first];
     if (!job.ready) {
         const auto result=glClientWaitSync(job.fence,0,0);
@@ -473,7 +481,7 @@ void serviceReadback(int rate) {
     convertPixels(host.direct.data(),job.repair,src);
     const auto valid=glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
-    if (!valid || glGetError()!=GL_NO_ERROR) {
+    if (host.samples==5 || !valid || glGetError()!=GL_NO_ERROR) {
         fallback("unmap");
         return;
     }
@@ -481,11 +489,13 @@ void serviceReadback(int rate) {
     host.fenceUs+=job.observedUs;
     --host.count;
     host.first^=1;
+    host.retired=true;
     report(rate);
 }
 
 static bool stageReadback() {
     const auto start=Clock::now();
+    clearSceneErrors();
     auto &job=host.queue[(host.first+host.count)&1];
     const bool allocate=!job.buffer;
     if (allocate) glGenBuffers(1,&job.buffer);
