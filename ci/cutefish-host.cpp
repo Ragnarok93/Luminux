@@ -3,7 +3,14 @@
 // keeps its own Wayland clients, application focus, shell and cursor.
 #include "core/luminux_host.h"
 #include "core/cutefish-direct.h"
+#include "compositor/surface.h"
 #include "input/input_manager.h"
+#include "input/seat.h"
+#include "input/session_gate.h"
+#include "scene/surface_node.h"
+#include "shell/controlcenter/luminux_request.h"
+#include "wayland/protocols/input_method.h"
+#include "wayland/protocols/text_input.h"
 #include <wayland-client.h>
 #include "luminux-xdg.h"
 #include "luminux-viewporter.h"
@@ -16,6 +23,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,6 +67,12 @@ struct Readback {
     bool ready{};
 };
 
+struct Tap {
+    float x, y;
+    Clock::time_point down;
+    std::optional<Clock::time_point> released;
+};
+
 struct Host {
     cutefish::input::InputManager *input{};
     wl_display *display{};
@@ -90,6 +105,7 @@ struct Host {
     int lastRate=0;
     std::vector<unsigned char> pixels;
     std::set<uint32_t> keys, buttons;
+    std::optional<Tap> tap;
     bool configured{}, refresh{true}, synthShift{};
 } host;
 
@@ -99,6 +115,7 @@ struct Host {
 }
 
 void releaseKeys() {
+    host.tap.reset();
     for (auto code : host.keys) host.input->onKey(Clock::now(),code,false);
     host.keys.clear();
     if (host.synthShift) host.input->onKey(Clock::now(),KEY_LEFTSHIFT,false);
@@ -106,6 +123,7 @@ void releaseKeys() {
 }
 
 void releaseButtons() {
+    host.tap.reset();
     for (auto button : host.buttons) host.input->onPointerButton(Clock::now(),button,false);
     host.buttons.clear();
 }
@@ -113,7 +131,47 @@ void releaseButtons() {
 void move(wl_fixed_t x, wl_fixed_t y) {
     const float px=wl_fixed_to_double(x)*host.width/host.availableWidth;
     const float py=wl_fixed_to_double(y)*host.height/host.availableHeight;
+    if (host.tap && (std::abs(px-host.tap->x)>8 || std::abs(py-host.tap->y)>8))
+        host.tap.reset();
     host.input->onPointerMotionLogical(Clock::now(),{px,py});
+}
+
+// The nested shell draws its own cursor. Android cannot recover the shape
+// from its frames. Resolve it at the inner seat after the app processes the
+// click, including native shell fields and wp_cursor_shape_v1 clients.
+void checkTextTap(cutefish::wayland::InputMethodManager *ime) {
+    if (!host.tap || !host.tap->released) return;
+    const auto elapsed=Clock::now()-*host.tap->released;
+    if (elapsed>std::chrono::milliseconds(550)) { host.tap.reset(); return; }
+    if (elapsed<std::chrono::milliseconds(90)) return;
+
+    auto *seat=host.input->seat();
+    if (!seat || seat->cursorHiddenByTouch() ||
+        (seat->sessionGate() && seat->sessionGate()->restrictsInput())) return;
+    using Shape=cutefish::input::CursorShape;
+    const auto shape=seat->cursorOverride().value_or(seat->clientCursorShape().value_or(
+        seat->hasClientCursorRequest() ? Shape::Hidden : seat->compositorCursorShape()));
+    bool editable=shape==Shape::Text || shape==Shape::VerticalText;
+
+    // Some toolkits supply bitmap cursors. Use the active text-input-v1/v3
+    // caret only on the clicked surface and line. A focused address bar
+    // alone must not open the keyboard for a tap on another tab or button.
+    if (!editable && ime && ime->hasFocusedTextInput() &&
+        seat->pointerFocus() && seat->focusedSurface()) {
+        auto *surface=seat->pointerFocus();
+        while (surface && surface!=seat->focusedSurface()) surface=surface->parentSurface();
+        const auto *active=ime->relay()->active();
+        if (surface && surface->node() && active && active->state().rectangle) {
+            const auto &rect=*active->state().rectangle;
+            const auto pos=surface->node()->absolutePosition();
+            const float distance=host.tap->y-pos.y()-rect.y();
+            editable=rect.height()>0 && rect.height()<=128 &&
+                     distance>=-5 && distance<=rect.height()+5;
+        }
+    }
+    if (!editable) return;
+    host.tap.reset();
+    luminux_android::requestMarker("/tmp/cutefish-ime.request");
 }
 
 const wl_pointer_listener pointerEvents{
@@ -125,10 +183,19 @@ const wl_pointer_listener pointerEvents{
     .motion=[](void *, wl_pointer *, uint32_t, wl_fixed_t x, wl_fixed_t y) { move(x,y); },
     .button=[](void *, wl_pointer *, uint32_t, uint32_t, uint32_t code, uint32_t state) {
         const bool down=state==WL_POINTER_BUTTON_STATE_PRESSED;
-        if (down ? host.buttons.insert(code).second : host.buttons.erase(code)!=0)
-            host.input->onPointerButton(Clock::now(),code,down);
+        if (!(down ? host.buttons.insert(code).second : host.buttons.erase(code)!=0)) return;
+        const auto now=Clock::now();
+        if (code!=BTN_LEFT || host.buttons.size()>1) host.tap.reset();
+        else if (down) {
+            const auto pos=host.input->pointerPosition();
+            host.tap=Tap{static_cast<float>(pos.x()),static_cast<float>(pos.y()),now,{}};
+        } else if (host.tap && now-host.tap->down<std::chrono::milliseconds(600))
+            host.tap->released=now;
+        else host.tap.reset();
+        host.input->onPointerButton(now,code,down);
     },
     .axis=[](void *, wl_pointer *, uint32_t, uint32_t axis, wl_fixed_t amount) {
+        host.tap.reset();
         const float v=wl_fixed_to_double(amount);
         host.input->onPointerAxis(Clock::now(),{axis ? v : 0.f, axis ? 0.f : v},false);
     },
@@ -143,6 +210,7 @@ const wl_keyboard_listener keyboardEvents{
     .enter=[](void *, wl_keyboard *, uint32_t, wl_surface *, wl_array *) {},
     .leave=[](void *, wl_keyboard *, uint32_t, wl_surface *) { releaseKeys(); },
     .key=[](void *, wl_keyboard *, uint32_t, uint32_t, uint32_t key, uint32_t state) {
+        host.tap.reset();
         const bool down=state==WL_KEYBOARD_KEY_STATE_PRESSED;
         if (down ? host.keys.insert(key).second : host.keys.erase(key)!=0)
             host.input->onKey(Clock::now(),key,down);
@@ -272,7 +340,7 @@ bool connectHost(cutefish::input::InputManager *input,int width,int height) {
     return wl_display_roundtrip(host.display)>=0;
 }
 
-void pollHost() {
+void pollHost(cutefish::wayland::InputMethodManager *ime) {
     while (wl_display_prepare_read(host.display)<0)
         if (wl_display_dispatch_pending(host.display)<0) fail("dispatch");
     if (wl_display_flush(host.display)<0 && errno!=EAGAIN) fail("flush");
@@ -283,6 +351,7 @@ void pollHost() {
         if (wl_display_read_events(host.display)<0 || wl_display_dispatch_pending(host.display)<0)
             fail("parent disconnected");
     } else wl_display_cancel_read(host.display);
+    checkTextTap(ime);
     const bool active=host.direct.active();
     host.direct.update(host.availableWidth!=host.width || host.availableHeight!=host.height);
     if (active!=host.direct.active() || host.direct.resumeParent()) {
