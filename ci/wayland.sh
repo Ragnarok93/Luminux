@@ -1,11 +1,13 @@
 #!/bin/sh
 set -eu
+compare=
 case "${1:-alpine}" in
   alpine)
     apk add --no-cache build-base wayland-dev wayland-libs-client libxkbcommon-dev \
       wayland-protocols mesa-dev linux-headers
     apk info -v | sort > /out/sources/wayland-packages.txt ;;
   debian)
+    compare=-DLUMINUX_COMPARE_WLR_SHM
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=3 -q update
     apt-get -o Acquire::Retries=3 -qy install --no-install-recommends \
@@ -28,7 +30,7 @@ for protocol in wlr-screencopy-unstable-v1 wlr-virtual-pointer-unstable-v1 virtu
   wayland-scanner client-header "$protocol.xml" "$protocol.h"
   wayland-scanner private-code "$protocol.xml" "$protocol.c"
 done
-cc -O2 -Wall -Werror -I. -Wl,-z,max-page-size=16384,-z,relro,-z,now \
+cc -O2 -Wall -Werror $compare -I. -Wl,-z,max-page-size=16384,-z,relro,-z,now \
   /out/sources/wayland.c ./*.c -lwayland-client -lxkbcommon -lgbm -o /out/guest/luminux-wl
 # Exercise the DMA-BUF -> sealed slot copy on ARM64 even without a GPU.
 # Use padded source strides and alternate slots with disjoint dirty areas.
@@ -94,8 +96,66 @@ static void check_waits(void) {
     CHECK(!wait_events(NULL,fds));
     puts("Verified interrupted DMA-BUF waits, deadline and Wayland socket backpressure");
 }
+#ifdef LUMINUX_COMPARE_WLR_SHM
+static void check_screencopy(void) {
+    int fd=memfd_create("test-pair",MFD_ALLOW_SEALING);
+    CHECK(fd>=0 && ftruncate(fd,2*SLOT_BYTES)==0);
+    CHECK(!map_pair(fd)); // Android must prevent later truncation.
+    CHECK(fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK)==0);
+    pair_view=map_pair(fd);
+    uint8_t *p=mmap(NULL,2*SLOT_BYTES,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    CHECK(pair_view && p!=MAP_FAILED);
+    paired=1;
+    previous=64;
+    width=1920;
+    height=1080;
+    const uint64_t full=(UINT64_C(1)<<60)-1;
+    initial=1;
+    finish_damage(64);
+    CHECK(tiles[0]==full && tiles[33]==full);
+    initial=0;
+    changed=0;
+    finish_damage(64);
+    CHECK(tiles[0]==1 && !tiles[33]); // No changes, still acknowledge.
+    p[0]=1;
+    p[SLOT_BYTES-1]=2;
+    p[SLOT_BYTES+32*4]=3;
+    p[width*4+64*4]=4;
+    p[SLOT_BYTES+60*4*width+300*4]=5;
+    damage(NULL,NULL,0,0,width,height);
+    finish_damage(64);
+    CHECK(tiles[0]==7 && tiles[1]==(UINT64_C(1)<<9) && tiles[33]==(UINT64_C(1)<<59));
+    for (unsigned i=2;i<33;i++) CHECK(!tiles[i]);
+    // A precise compositor mask must be preserved without scanning.
+    memset(tiles,0,sizeof(tiles));
+    damage(NULL,NULL,7,8,9,10);
+    finish_damage(64);
+    CHECK(tiles[0]==1 && !tiles[1] && !tiles[33]);
+    finish_damage(66);
+    CHECK(tiles[0]==full && tiles[33]==full);
+    path=EXT_SHM;
+    finish_damage(64);
+    CHECK(tiles[0]==full && tiles[33]==full);
+    path=WLR_SHM;
+    bad_damage=1;
+    finish_damage(64);
+    CHECK(tiles[0]==full && tiles[33]==full);
+    bad_damage=0;
+    memset(p,0x72,SLOT_BYTES);
+    finish_damage(64);
+    CHECK(tiles[0]==full && tiles[33]==full);
+    munmap(p,2*SLOT_BYTES);
+    munmap((void *)pair_view,2*SLOT_BYTES);
+    pair_view=NULL;
+    close(fd);
+    puts("Verified sealed screencopy comparison, sparse updates, heartbeat and full refresh");
+}
+#endif
 int main(void) {
     check_waits();
+#ifdef LUMINUX_COMPARE_WLR_SHM
+    check_screencopy();
+#endif
     const unsigned sizes[]={720,900,1080};
     for (unsigned i=0;i<3;i++) {
         height=sizes[i];
@@ -130,7 +190,7 @@ int main(void) {
     puts("Verified padded linear tile history, unavailable sync and capture timestamps");
 }
 C
-cc -O2 -Wall -Werror -I. /tmp/check-copy.c ./*.c -lwayland-client -lxkbcommon -lgbm \
+cc -O2 -Wall -Werror $compare -I. /tmp/check-copy.c ./*.c -lwayland-client -lxkbcommon -lgbm \
     -Wl,--wrap=poll,--wrap=clock_gettime,--wrap=wl_display_flush -o /tmp/check-copy
 /tmp/check-copy
 cd /out/guest

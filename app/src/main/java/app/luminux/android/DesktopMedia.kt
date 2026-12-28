@@ -157,11 +157,80 @@ internal data class DemoOutcome(val result:MediaResult,val motion:DesktopMotion,
     }
 }
 
-internal const val CUTEFISH_RENDERING="Nested Wayland · Software EGL · 17 ms tick (up to 59 FPS)"
+// The inner EGL renderer reports only after submitting its own first frame.
+// A successful outer Vulkan or GLX probe is insufficient evidence on its own.
+internal data class CutefishReport(val detail:String,val startupHz:Int?=null,val hardware:Boolean=false)
+
+internal fun cutefishReport(raw:String,zinkRequested:Boolean,hardwareVulkan:Boolean):CutefishReport {
+    val unknown=CutefishReport("Renderer unverified")
+    if(raw.length>256 || !raw.endsWith('\n')) return unknown
+    val fields=raw.dropLast(1).split('\n')
+    if(fields.size!=4) return unknown
+    val (mode,reason,renderer,rate)=fields
+    if(renderer.length>150 || renderer.any { it !in ' '..'~' }) return unknown
+    val hz=rate.toIntOrNull()?.takeIf { it in 1..500 && it.toString()==rate } ?: return unknown
+    val name=renderer.trim().takeIf { it.isNotEmpty() }
+    if(mode=="zink") {
+        if(reason!="verified" || !zinkRequested || !hardwareVulkan || name==null ||
+            !name.contains("zink",true) || softwareRenderer(name)) return unknown
+        return CutefishReport("GPU verified · Mesa Zink over Vulkan",hz,true)
+    }
+    if(mode!="software") return unknown
+    val explanation=when(reason) {
+        "disabled" -> "GPU acceleration off"
+        "zink-off" -> "Zink disabled"
+        "unverified" -> "Hardware Vulkan unverified"
+        "failed" -> "Zink startup failed"
+        "timeout" -> "Zink startup timed out"
+        else -> return unknown
+    }
+    val driver=when {
+        name?.contains("llvmpipe",true)==true -> " · llvmpipe"
+        name?.contains("softpipe",true)==true -> " · softpipe"
+        else -> ""
+    }
+    return CutefishReport("Software EGL$driver · $explanation",hz)
+}
+
+internal data class CutefishStats(val hz:Int,val submitted:Long,val partial:Long,val pixels:Long,val fullPixels:Long) {
+    fun summary():String {
+        val percent=String.format(java.util.Locale.ROOT,"%.1f",100.0*pixels/fullPixels)
+        return "Cutefish clock · $hz Hz · $submitted frames submitted\n"+
+            "Cutefish GL readback · $percent% of full frames · $partial/$submitted partial"
+    }
+}
+
+internal fun cutefishStats(raw:String):CutefishStats? {
+    if(raw.length>128 || !raw.endsWith('\n')) return null
+    val fields=raw.dropLast(1).split('\n')
+    if(fields.size!=5) return null
+    val (hz,submitted,partial,pixels,full)=fields.map { token ->
+        if(token.any { it !in '0'..'9' }) return null
+        token.toLongOrNull() ?: return null
+    }
+    if(hz !in 1L..500L || submitted<1 || partial>submitted || full<submitted || pixels>full) return null
+    return CutefishStats(hz.toInt(),submitted,partial,pixels,full)
+}
+
+private fun readGuestReport(file:File):String {
+    val fd=Os.open(file.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
+    try {
+        val stat=Os.fstat(fd)
+        require(S_ISREG(stat.st_mode) && stat.st_size in 1L..512L)
+        val bytes=ByteArray(stat.st_size.toInt())
+        var count=0
+        while(count<bytes.size) {
+            val n=Os.read(fd,bytes,count,bytes.size-count)
+            require(n>0)
+            count+=n
+        }
+        return String(bytes,Charsets.US_ASCII)
+    } finally { Os.close(fd) }
+}
 
 internal class DesktopMedia(context:Context,private val dir:File,val audioEnabled:Boolean,private val gpu:Boolean,val gpuPath:String?,
                             profile:DesktopProfile?=null,environment:DesktopEnvironment=DesktopEnvironment.LXQT,
-                            val nativeCutefish:Boolean=false) {
+                            val nativeCutefish:Boolean=false,private val zink:Boolean=true) {
     val desktopLabel=profile?.let { "${it.label} · ${environment.label} · "+if(it.musl) "musl" else "glibc" }
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -172,6 +241,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     var wayland by mutableStateOf<WaylandReport?>(null)
         private set
     var vulkan by mutableStateOf<GraphicsReport?>(null)
+        private set
+    var cutefish by mutableStateOf<CutefishReport?>(null)
         private set
     private val requests=MediaRequests(dir)
     private var gearsCopyAvailable=false
@@ -209,13 +280,29 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
 
     fun probeLabel(label:String)=if(nativeCutefish) "Outer labwc · $label" else label
 
+    fun shellSummary(requestedHz:Int?):String=buildString {
+        val shell=cutefish
+        append("Nested Wayland · ")
+        append(shell?.detail ?: "Renderer pending")
+        shell?.startupHz?.let { append(" · $it Hz startup") }
+        requestedHz?.let { append(" · $it Hz requested") }
+    }
+
+    suspend fun readCutefishStats():CutefishStats? {
+        if(!nativeCutefish) return null
+        return withContext(Dispatchers.IO) {
+            runCatching { cutefishStats(readGuestReport(File(dir,"cutefish.stats"))) }.getOrNull()
+        }
+    }
+
     // Only app-defined labels. Never copy guest strings, logs, device names or user paths.
-    fun testSummary(size:DesktopSize,version:String):String=buildString {
+    fun testSummary(size:DesktopSize,version:String,requestedHz:Int?=null,stats:CutefishStats?=null):String=buildString {
         appendLine("Luminux $version · Android API ${android.os.Build.VERSION.SDK_INT}")
         appendLine("${runtime ?: "Runtime pending"} · ${size.geometry}")
         desktopLabel?.let { appendLine(it) }
         if(nativeCutefish) {
-            appendLine("Cutefish shell · $CUTEFISH_RENDERING")
+            appendLine("Cutefish shell · ${shellSummary(requestedHz)}")
+            stats?.let { appendLine(it.summary()) }
             appendLine("Cube and gears · Unavailable in the nested shell")
             appendLine("Display statistics · Outer labwc session")
         }
@@ -377,21 +464,24 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         demoReady=cubeReady || gearsReady
     }
 
+    internal fun applyShellReport(raw:String) {
+        if(nativeCutefish) cutefish=cutefishReport(raw,gpu && zink,wayland!=null && vulkan?.hardware==true)
+    }
+
     fun start() {
         scope.launch {
             try {
                 val report=File(dir,"graphics")
                 withTimeout(90000) { while(!report.exists()) delay(200) }
-                val fd=Os.open(report.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
-                val raw=try {
-                    require(S_ISREG(Os.fstat(fd).st_mode))
-                    val bytes=ByteArray(512)
-                    val n=Os.read(fd,bytes,0,bytes.size)
-                    String(bytes,0,n,Charsets.US_ASCII)
-                } finally { Os.close(fd) }
+                val raw=readGuestReport(report)
                 applyGraphicsReport(raw,raw.lineSequence().elementAtOrNull(4)?.isNotBlank()==true)
             } catch(e:Exception) {
                 if(isActive) { graphics=graphicsReport("",gpu);vulkan=vulkanReport("",gpu) }
+            }
+            if(nativeCutefish && isActive) {
+                val status=File(dir,"cutefish.status")
+                while(isActive && !status.exists()) delay(500)
+                if(isActive) applyShellReport(runCatching { readGuestReport(status) }.getOrDefault(""))
             }
         }
         if(audioEnabled) scope.launch {

@@ -5,5 +5,6 @@ namespace luminux {
 bool connectHost(cutefish::input::InputManager *input, int width, int height);
 void pollHost();
 bool needsFrame();
-void present(int width, int height);
+bool checkRenderer();
+void present(int width, int height, int x, int y, int w, int h, int rate);
 }

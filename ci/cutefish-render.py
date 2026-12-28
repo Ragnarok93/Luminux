@@ -43,6 +43,33 @@ before(
 """),
 )
 
+# This one pbuffer stays bound to the same retained color storage. There
+# is no window swapchain to rotate. Keep Cutefish's scene damage and its
+# backdrop dependency expansion, including full redraw on invalidation.
+before(
+    "src/render/egl_render_target.h",
+    ("    bool damagePrepared() const", """    void retainForReadback() { m_luminuxRetained = true; }
+    base::Rect readbackDamage() const {
+        return m_damagePrepared ? m_frameDamage : base::Rect(base::Point(), size());
+    }
+
+"""),
+    ("    bool m_damageValid = false;", "    bool m_luminuxRetained = false;\n"),
+)
+before(
+    "src/render/egl_render_target.cpp",
+    ("    m_frameDamage = physicalDamage(damage, context, size());", """    if (m_luminuxRetained) {
+        m_frameDamage = m_damageValid ? physicalDamage(damage, context, size()) : full;
+        return coverSamples(m_frameDamage, samples, context, size());
+    }
+"""),
+    ("    bool ok = false;", """    if (m_luminuxRetained) {
+        m_damageValid = m_damagePrepared;
+        return true;
+    }
+"""),
+)
+
 before(
     "src/core/compositor_shell.h",
     ("namespace backend {", """namespace render {
@@ -84,6 +111,7 @@ before(
             return false;
         if (m_luminuxTarget)
             renderer.releaseTarget(m_luminuxTarget.get());
+        next->retainForReadback();
         m_luminuxTarget = std::move(next);
         m_luminuxDirty = true;
     }
@@ -102,7 +130,9 @@ before(
     m_compositor.updateTextures(renderer);
     // The scene includes the software cursor when there is no DRM plane.
     m_scene.render(renderer);
-    luminux::present(m_outputModel.pixelSize.width(), m_outputModel.pixelSize.height());
+    const auto damage = m_luminuxTarget->readbackDamage();
+    luminux::present(model.pixelSize.width(), model.pixelSize.height(), damage.x(), damage.y(),
+                     damage.width(), damage.height(), m_headless->refreshRate());
     renderer.frameTime = -1;
     m_luminuxLast = now;
     return renderer.endFrame();
@@ -115,6 +145,8 @@ before(
         CF_CRITICAL(cfWayland) << "Luminux could not initialize surfaceless EGL";
         return false;
     }
+    if (!luminux::checkRenderer())
+        return false;
     CF_INFO(cfWayland) << "Luminux headless GLES" << m_luminuxRenderer->glesRenderer();
     m_backendSubscriptions.push_back(m_compositor.repaintNeeded.connect([this](bool) {
         m_luminuxDirty = true;

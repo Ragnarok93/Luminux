@@ -58,10 +58,21 @@ built for ARM64 with a private Wayland output inside labwc.
    Luminux remembers the choice for this system at launch. Use the toolbar
    for touch typing and the Android session controls to end the session.
    To recover from a failed shell launch, turn off the switch and start again.
-5. The nested shell uses software EGL, shared memory and a 17 ms timer.
-   Try 1280 × 720 first. Outer labwc can still use GPU acceleration.
-   Xwayland inside Cutefish, a display manager and system power controls
-   are unavailable in this mode.
+5. If the native shell ran in 0.7.92, end the session and start it again
+   after updating the APK. No guest reinstall is needed. Enable **Try GPU
+   acceleration** and **Use Zink for Cutefish and OpenGL** to try GPU
+   composition. Luminux checks hardware Vulkan, the shell's own EGL renderer
+   and first frame. It retries with software EGL if startup fails. **Session
+   details** shows the result separately from outer labwc and Xwayland.
+   The shell follows the session refresh target, including display changes.
+   The target alone cannot tell you how many frames reached the screen.
+   To compare runs at the same resolution, move a window for ten seconds,
+   then copy **Session details**. Compare the Cutefish GL readback and
+   Android pixel copy percentages. Each measures a different transfer.
+   The parent still uses Pixman and shared memory on Debian. The shell
+   reads back changed regions and nested apps still use software rendering.
+   Nested Xwayland, the cube and gears demos, a display manager and system
+   power controls are unavailable in this mode.
 6. Repeat **Install Cutefish preview** for an update. Setup checks the signing
    key, repository metadata, architecture, APT package hashes and required
    libraries before switching the active bundle. It leaves the Debian APT
@@ -826,8 +837,16 @@ drove the nested Cutefish compositor at 1280 × 720 through the same
 Wayland bridge in PRoot and chroot. The runner used llvmpipe. It checked
 menu and dock regions, typed a command into Terminal, confirmed the inner
 Wayland display, moved the pointer, opened Calculator and verified cleanup.
-Use an Android device to check performance, audio, physical input and
-reconnection. A GPU probe on the parent display only measures that session.
+A [refresh and damage check](https://github.com/Ragnarok93/Luminux/actions/runs/52194968935)
+switched from 120 to 90 to 60 Hz and back to 120 in each running shell.
+During startup, typing, launching Calculator and pointer motion, chroot
+read back 41,985,471 of 93,081,600 equivalent full-frame pixels. PRoot read
+back 40,065,055 of 82,022,400. These counts describe one software-rendered
+720p workload. A [separate fallback run](https://github.com/Ragnarok93/Luminux/actions/runs/52196181711)
+offered only a CPU Vulkan driver to the Zink startup path in chroot. It
+rejected the candidate and started the software shell on the same socket
+without a startup timeout. Use an Android device to check hardware Zink,
+sustained frame rate, audio, physical input and reconnection.
 
 Debian's LXQt Wayland tests also
 checked wlr-screencopy, input, application motion, clipboard, file exchange

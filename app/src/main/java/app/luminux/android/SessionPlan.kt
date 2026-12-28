@@ -145,7 +145,7 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
                    val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
                    val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null,
-                   val profile:DesktopProfile?=null,val nativeCutefish:Boolean=false)
+                   val profile:DesktopProfile?=null,val nativeCutefish:Boolean=false,val zink:Boolean=true)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -224,6 +224,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     }
     val wayland=desktop && (cutefish || options?.wayland==true)
     val nativeCutefish=options?.nativeCutefish==true
+    val zink=options?.zink!=false
     if(nativeCutefish) {
         require(wayland && cutefish && profile==DesktopProfile.DEBIAN) {
             "The native shell requires Cutefish preview on Debian 13 Wayland."
@@ -289,7 +290,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
             target.scriptHeader(environment)+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
-                "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(options?.zink!=false) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
+                "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
     }
     val id=UUID.randomUUID()
@@ -354,7 +355,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             return Command(manager.chroot(root,"desktop",id,node), listOf("PATH=$path","TERM=xterm-256color"),
                 dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
-                environment=environment,profile=profile,nativeCutefish=nativeCutefish)
+                environment=environment,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
         } catch(e:Exception) {
             removeTree(dir)
             throw e
@@ -416,7 +417,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
         "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
-        environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish)
+        environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
 }
 
 

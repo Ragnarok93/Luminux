@@ -185,8 +185,10 @@ packaged under `assets/licenses/cutefish/` (LICENSE, LICENSE.chromium,
 LICENSE.sommelier and LICENSE.apsl). GitHub Actions archives the pinned
 source, toolkit and framework package hashes, adapter and build scripts
 under `Cutefish/` in the Android build's native sources artifact.
-Luminux adds a Wayland parent surface, software EGL rendering and input
-to the no-DRM backend. See `ci/cutefish-*` and the Cutefish workflow.
+Luminux adds a Wayland parent surface, input forwarding, a live refresh
+clock and retained EGL output with partial pixel readback to the no-DRM
+backend. The compositor can use Zink or software EGL. See `ci/cutefish-*`
+and the Cutefish workflow.
 
 The device fetches the optional [Debian 13 nightly](https://download.cutefish.org/)
 directly for shell resources and desktop apps.

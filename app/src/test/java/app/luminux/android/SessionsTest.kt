@@ -57,6 +57,38 @@ class SessionsTest {
         assertEquals("Unverified",waylandReport(good,false)?.compositor)
     }
 
+    @Test fun cutefishRequiresItsOwnZinkEvidenceAndVerifiedHardware() {
+        val sample="zink\nverified\nzink Vulkan 1.4 (RADV Xclipse)\n120\n"
+        assertTrue(cutefishReport(sample,true,true).hardware)
+        assertEquals(120,cutefishReport(sample,true,true).startupHz)
+        assertFalse(cutefishReport(sample,false,true).hardware)
+        assertFalse(cutefishReport(sample,true,false).hardware)
+        for(bad in listOf(sample.dropLast(1),sample+"path\n",sample.replace("120","501"),
+            sample.replace("120","0"),sample.replace("verified","failed"),sample.replace("zink Vulkan","Vulkan"),
+            sample.replace("Xclipse","llvmpipe"),sample.replace("Xclipse","SwiftShader"),
+            sample.replace("Xclipse","x".repeat(151)),sample.replace("Xclipse","X\u0000"))) {
+            assertEquals("Renderer unverified",cutefishReport(bad,true,true).detail)
+        }
+        for(reason in listOf("disabled","zink-off","unverified","failed","timeout")) {
+            val fallback=cutefishReport("software\n$reason\n\n90\n",true,true)
+            assertTrue(fallback.detail.startsWith("Software EGL"))
+            assertEquals(90,fallback.startupHz)
+            assertFalse(fallback.hardware)
+        }
+    }
+
+    @Test fun cutefishReadbackCountersAreBoundedAndSeparateFromDisplayUpdates() {
+        val sample="120\n500000\n300000\n518400000000\n1036800000000\n"
+        val stats=checkNotNull(cutefishStats(sample))
+        assertTrue(stats.summary().contains("50.0% of full frames · 300000/500000 partial"))
+        for(bad in listOf("","60\n0\n0\n0\n0\n",sample+"42\n",sample.dropLast(1),
+            sample.replace("120","-1"),sample.replace("120","501"),sample.replace("300000","500001"),
+            sample.replace("300000","-1"),sample.replace("500000","18446744073709551615"),
+            sample.replace("1036800000000","1"),sample.replace("518400000000","9999999999999"))) {
+            assertNull(cutefishStats(bad))
+        }
+    }
+
     @Test fun directFramesPreserveTheChosenPresenterAndRequireAndroid13() {
         assertTrue(useHardwareFrames(33,true,CANVAS,true))
         assertTrue(useHardwareFrames(37,true,CANVAS,true))
