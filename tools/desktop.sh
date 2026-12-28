@@ -719,11 +719,7 @@ test_request() (
 ) &
 mkdir -p /tmp/.ICE-unix
 cd "$HOME"
-if [ "${native_cutefish:-off}" = on ]; then
-  [ "$profile:$environment:$wayland" = debian:cutefish:on ] || exit 64
-  cf=/opt/luminux-cutefish/current/usr
-  [ -x /tmp/cutefish-compositor ] && [ -f "$cf/share/cutefish-compositor/shell/application-missing.svg" ] ||
-    { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
+prepare_cutefish() {
   mkdir -p Desktop "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
   # The toolkit's own registry and theme loader ignore XDG_DATA_DIRS.
   # Only fill absent paths. Never replace user entries or preferences.
@@ -737,8 +733,39 @@ if [ "${native_cutefish:-off}" = on ]; then
   prefs="$XDG_CONFIG_HOME/cutefish/services.conf"
   background="$cf/share/backgrounds/cutefishos/default.jpg"
   if [ -f "$background" ] && [ ! -e "$prefs" ] && [ ! -L "$prefs" ]; then
-    (set -C; printf '[Appearance]\nWallpaper=%s\n' "$background" > "$prefs")
+    (set -C; printf '[Appearance]\nWallpaper=%s\n\n[Power]\nBatteryScreenOff=-1\nACScreenOff=-1\n' "$background" > "$prefs")
   fi
+}
+
+start_cutefish_services() {
+  if [ -x "$cf/bin/cutefish-services" ]; then
+    LIBGL_ALWAYS_SOFTWARE=1 cutefish-services &
+    preferences=$!
+    for attempt in $(seq 1 40); do
+      if dbus-send --session --print-reply --reply-timeout=500 --dest=org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.cutefish.Services | grep -q 'boolean true'; then
+        echo "Cutefish preference service ready."
+        break
+      fi
+      kill -0 "$preferences" 2>/dev/null || { echo "Cutefish preferences unavailable."; break; }
+      sleep .1
+    done
+  fi
+  # The nested desktop runs no system login manager or autostart services.
+  # Use the same private bus and session lifetime as the foreground apps.
+  for helper in cutefish-clock-alarms cutefish-calendar-reminders; do
+    if [ -x "$cf/bin/$helper" ]; then
+      LIBGL_ALWAYS_SOFTWARE=1 "$cf/bin/$helper" &
+    fi
+  done
+}
+
+if [ "${native_cutefish:-off}" = on ]; then
+  [ "$profile:$environment:$wayland" = debian:cutefish:on ] || exit 64
+  cf=/opt/luminux-cutefish/current/usr
+  [ -x /tmp/cutefish-compositor ] && [ -f "$cf/share/cutefish-compositor/shell/application-missing.svg" ] ||
+    { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
+  prepare_cutefish
   export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
   export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Cutefish QT_QPA_PLATFORM=wayland
@@ -825,19 +852,7 @@ if [ "${native_cutefish:-off}" = on ]; then
   # applications on the tested shared memory path independently of the shell.
   unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
   export LIBGL_ALWAYS_SOFTWARE=1
-  if [ -x "$cf/bin/cutefish-services" ]; then
-    cutefish-services &
-    preferences=$!
-    for attempt in $(seq 1 40); do
-      if dbus-send --session --print-reply --reply-timeout=500 --dest=org.freedesktop.DBus \
-        /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.cutefish.Services | grep -q 'boolean true'; then
-        echo "Cutefish preference service ready."
-        break
-      fi
-      kill -0 "$preferences" 2>/dev/null || { echo "Cutefish preferences unavailable."; break; }
-      sleep .1
-    done
-  fi
+  start_cutefish_services
   cutefish-terminal &
   : > /tmp/native-cutefish.ready
   while kill -0 "$server" 2>/dev/null && kill -0 "$nested" 2>/dev/null; do sleep .5; done
@@ -998,9 +1013,9 @@ if [ "$wayland" = on ]; then
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
     if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
-    if [ -x "$cf/bin/cutefish-services" ]; then
-      LIBGL_ALWAYS_SOFTWARE=1 cutefish-services &
-    fi
+    export XDG_CURRENT_DESKTOP=LXQt:Cutefish:labwc
+    prepare_cutefish
+    start_cutefish_services
     cutefish-filemanager --daemon --desktop-window &
     manager=$!
     lxqt-panel &

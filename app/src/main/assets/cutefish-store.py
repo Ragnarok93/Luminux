@@ -125,10 +125,13 @@ def receipt(app, binary, entry):
 def verify(app):
     directory(app.directory)
     directory(APPS)
-    entry = read_file(app.launcher, 4096)
-    binary = read_file(app.binary, MAX_APP)
-    if (not os.access(app.binary, os.X_OK) or
-            read_file(app.directory / "receipt", 512) != receipt(app, binary, entry)):
+    try:
+        entry = read_file(app.launcher, 4096)
+        binary = read_file(app.binary, MAX_APP)
+        recorded = read_file(app.directory / "receipt", 512)
+    except OSError as error:
+        raise StoreError("Could not verify this installation. Your files have been kept.") from error
+    if not os.access(app.binary, os.X_OK) or recorded != receipt(app, binary, entry):
         raise StoreError("The app or launcher was modified. Your files have been kept.")
 
 
@@ -170,12 +173,16 @@ def remove(app):
     app.directory.rmdir()
 
 
+def launch_args(app):
+    if not app.bundled:
+        verify(app)
+    return str(app.binary), ["-m", "appearance"] if app.id == "settings" else []
+
+
 def perform(app, action):
     if action == "open":
-        if not app.bundled:
-            verify(app)
-        args = ["-m", "appearance"] if app.id == "settings" else []
-        os.execv(app.binary, [str(app.binary), *args])
+        executable, args = launch_args(app)
+        os.execv(executable, [executable, *args])
     if app.bundled:
         raise StoreError("Bundled apps are managed by Cutefish setup.")
     if action == "install":
@@ -185,7 +192,7 @@ def perform(app, action):
 
 
 def window(apps):
-    from PyQt6.QtCore import Qt, QSettings, QThread, QProcess
+    from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                  QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
@@ -197,9 +204,14 @@ def window(apps):
 
         def run(self):
             try:
-                perform(self.app, self.action)
+                if self.action == "open":
+                    started, _ = QProcess.startDetached(*launch_args(self.app))
+                    if not started:
+                        raise StoreError(f"Could not open {self.app.name}.")
+                else:
+                    perform(self.app, self.action)
             except (OSError, StoreError) as error:
-                self.error = str(error) if isinstance(error, StoreError) else error.strerror
+                self.error = str(error) if isinstance(error, StoreError) else error.strerror or "App operation failed."
 
     def label(text, style=""):
         widget = QLabel()
@@ -258,9 +270,13 @@ def window(apps):
             self.status.setWordWrap(True)
             layout.addWidget(self.status)
             self.search.textChanged.connect(self.refresh)
-            self.group.idClicked.connect(self.refresh)
+            self.group.idClicked.connect(self.select_tab)
             QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
             QShortcut(QKeySequence.StandardKey.Refresh, self, activated=self.refresh)
+            self.refresh()
+
+        def select_tab(self):
+            self.search.clear()
             self.refresh()
 
         def refresh(self):
@@ -315,18 +331,14 @@ def window(apps):
         def request(self, app, action):
             if self.job:
                 return
-            if action == "open":
-                started, _ = QProcess.startDetached(str(BIN / "luminux-store"), ["--open", app.id])
-                if not started:
-                    QMessageBox.warning(self, "App Store", f"Could not open {app.name}.")
-                return
             if action == "remove":
                 choice = QMessageBox.question(self, f"Remove {app.name}?",
                     "This removes the app and its launcher. Your documents and preferences will be kept.",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if choice != QMessageBox.StandardButton.Yes:
                     return
-            self.status.setText(("Installing " if action == "install" else "Removing ") + app.name + "…")
+            progress = {"install": "Installing", "remove": "Removing", "open": "Opening"}
+            self.status.setText(f"{progress[action]} {app.name}…")
             self.scroll.setEnabled(False)
             self.job = Transaction(app, action)
             self.job.finished.connect(self.completed)
@@ -335,9 +347,12 @@ def window(apps):
         def completed(self):
             job, self.job = self.job, None
             self.scroll.setEnabled(True)
-            self.refresh()
-            result = " installed" if job.action == "install" else " removed"
-            self.status.setText(job.error or job.app.name + result)
+            if job.action != "open":
+                position = self.scroll.verticalScrollBar().value()
+                self.refresh()
+                QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
+            result = {"install": "installed", "remove": "removed", "open": "launched"}
+            self.status.setText(job.error or f"{job.app.name} {result[job.action]}")
             job.deleteLater()
 
         def closeEvent(self, event):
