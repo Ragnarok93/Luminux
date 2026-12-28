@@ -1,0 +1,28 @@
+name: Check local keyboard and WebGL page
+on:
+  push:
+    paths: [".github/workflows/imewebgl.yml"]
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate both shader draws and software labeling in a browser
+        run: |
+          set -eu
+          python3 - <<'PY'
+          from pathlib import Path
+          import runpy
+          page=runpy.run_path("app/src/main/assets/cutefish-chromium.py")["CHECK_PAGE"]
+          Path("start.html").write_text(page.replace("BROWSER_NAME","CHROMIUM"))
+          PY
+          google-chrome --version
+          google-chrome --headless --user-data-dir="$RUNNER_TEMP/chrome" --no-first-run --disable-background-networking --use-gl=angle --use-angle=swiftshader --dump-dom "file://$PWD/start.html" > result.html
+          grep -A1 'id="gpu"' result.html
+          grep -F 'WebGL 1 · Draw passed · Software rendering' result.html
+          grep -F 'WebGL 2 · Draw passed · Software rendering' result.html
