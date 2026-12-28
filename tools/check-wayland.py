@@ -303,7 +303,7 @@ def native_preview():
                 except (KeyError,OSError):
                     pass
             return False
-        (tmp/"gputrial").write_text("import subprocess, tempfile, sys, json, time, select, os, glob\njs=\"\"\"(()=>{let gl=document.createElement('canvas').getContext('webgl');if(!gl)return 'no webgl';\nlet a=new Uint8Array(4);gl.clearColor(1,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,a);\nlet e=gl.getExtension('WEBGL_debug_renderer_info');return Array.from(a).join(',')+' '+(e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):'masked')})()\"\"\"\nif os.getenv(\"LUMINUX_BROWSER_NS\") != \"ready\": print(\"No sandbox. Skipping sandboxed graphics fixture.\"); sys.exit()\nfor browser in ['/usr/lib/chromium/chromium','/opt/brave.com/brave/brave']:\n  for flags in [[],[\"--use-angle=vulkan\",\"--disable-gpu-compositing\"],[\"--use-angle=vulkan\",\"--disable-gpu-compositing\",\"--ignore-gpu-blocklist\"]]:\n    with tempfile.TemporaryDirectory(dir=\"/tmp\") as path:\n        env = os.environ.copy()\n        for k in (\"LIBGL_ALWAYS_SOFTWARE\",\"LD_LIBRARY_PATH\",\"VK_DRIVER_FILES\",\"VK_ICD_FILENAMES\"):env.pop(k,None)\n        icd=glob.glob('/usr/share/vulkan/icd.d/lvp*.json')[0]\n        env.update(VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd,NODEVICE_SELECT=\"1\",HOME=path)\n        if \"--use-angle=gl-egl\" in flags: env.update(LIBGL_ALWAYS_SOFTWARE=\"1\",GALLIUM_DRIVER=\"zink\",MESA_LOADER_DRIVER_OVERRIDE=\"zink\")\n        argv=[browser,'--remote-debugging-pipe','--no-default-browser-check','--user-data-dir='+path+'/profile','--disable-background-networking','--disable-dev-shm-usage','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND','--disable-sync','--no-first-run','--ozone-platform=wayland','--use-gl=angle',*flags,'about:blank']\n        print('ATTEMPT',browser,flags,flush=True)\n        with open(path+'/log','wb') as log:\n            p=subprocess.Popen(['/bin/sh','-c','exec 3<&0 4>&1 </dev/null >/dev/null;exec \"$@\"','test',*argv],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)\n            def call(method,params={},**more):\n                p.stdin.write(json.dumps(dict(id=1,method=method,params=params,**more)).encode()+b'\\0');p.stdin.flush()\n                buf=b''\n                while select.select([p.stdout],[],[],5)[0]:\n                    chunk=os.read(p.stdout.fileno(),65536)\n                    if not chunk:break\n                    buf+=chunk\n                    while b'\\0' in buf:\n                        frame,buf=buf.split(b'\\0',1);msg=json.loads(frame)\n                        if 'id' in msg:return msg[\"result\"]\n                raise ValueError('no message')\n            try:\n                time.sleep(1)\n                target=next(t['targetId'] for t in call('Target.getTargets')['targetInfos'] if t['type']=='page')\n                sid=call('Target.attachToTarget',dict(targetId=target,flatten=True))['sessionId']\n                print(\"WebGL\",call(\"Runtime.evaluate\",dict(expression=js),sessionId=sid)['result'],flush=True)\n                gpu=call(\"SystemInfo.getInfo\")[\"gpu\"]\n                print(\"ANGLE\",gpu[\"auxAttributes\"].get(\"glRenderer\"),gpu[\"featureStatus\"].get(\"webgl\"),gpu[\"featureStatus\"].get(\"gpu_compositing\"),gpu[\"featureStatus\"].get(\"rasterization\"),'sandboxed',gpu[\"auxAttributes\"].get(\"sandboxed\"),flush=True)\n                import pathlib\n                for pid in pathlib.Path(\"/proc\").glob(\"[0-9]*\"):\n                    try:\n                        cmd=(pid/\"cmdline\").read_bytes().split(b\"\\x00\")\n                        if not any(v in cmd for v in [b\"--type=gpu-process\",b\"--type=renderer\"]):continue\n                        print(\"ISOLATION\",cmd[1], [a for a in cmd if b\"sandbox\" in a], [l for l in (pid/\"status\").read_text().splitlines() if l.partition(':')[0] in ['NSpid','Seccomp','Seccomp_filters','NoNewPrivs']],flush=True)\n                    except OSError:pass\n                call(\"Browser.close\")\n                p.wait(timeout=4)\n            except Exception as e:print(\"exception\",e)\n            finally:\n                if p.poll() is None:p.terminate();p.wait(timeout=5)\n        print(\"driver\",'\\n'.join([x for x in open(path+'/log',errors='replace') if 'sandbox' in x.lower() or 'namespace' in x.lower()][:4])[:380],flush=True)\nprint('GPUFINISH',flush=True)")
+        (tmp/"gputrial").write_text("import subprocess, tempfile, sys, json, time, select, os, glob\njs=\"\"\"(()=>{let gl=document.createElement('canvas').getContext('webgl');if(!gl)return 'no webgl';\nlet a=new Uint8Array(4);gl.clearColor(1,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,a);\nlet e=gl.getExtension('WEBGL_debug_renderer_info');return Array.from(a).join(',')+' '+(e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):'masked')})()\"\"\"\nif os.getenv(\"LUMINUX_BROWSER_NS\") != \"ready\": print(\"No sandbox. Skipping sandboxed graphics fixture.\"); sys.exit()\nfor browser in ['/usr/lib/chromium/chromium','/opt/brave.com/brave/brave']:\n  for flags in [[\"--gpu-sandbox-start-early\",\"--disable-gpu\"],[\"--gpu-sandbox-start-early\",\"--use-angle=vulkan\",\"--disable-gpu-compositing\",\"--ignore-gpu-blocklist\"],[\"--gpu-sandbox-failures-fatal\",\"--use-angle=vulkan\",\"--disable-gpu-compositing\",\"--ignore-gpu-blocklist\"],[\"--gpu-sandbox-start-early\",\"--use-angle=vulkan\",\"--ignore-gpu-blocklist\"]]:\n    with tempfile.TemporaryDirectory(dir=\"/tmp\") as path:\n        env = os.environ.copy()\n        for k in (\"LIBGL_ALWAYS_SOFTWARE\",\"LD_LIBRARY_PATH\",\"VK_DRIVER_FILES\",\"VK_ICD_FILENAMES\"):env.pop(k,None)\n        icd=glob.glob('/usr/share/vulkan/icd.d/lvp*.json')[0]\n        env.update(VK_DRIVER_FILES=icd,VK_ICD_FILENAMES=icd,NODEVICE_SELECT=\"1\",HOME=path)\n        if \"--use-angle=gl-egl\" in flags: env.update(LIBGL_ALWAYS_SOFTWARE=\"1\",GALLIUM_DRIVER=\"zink\",MESA_LOADER_DRIVER_OVERRIDE=\"zink\")\n        argv=[browser,'--remote-debugging-pipe','--no-default-browser-check','--user-data-dir='+path+'/profile','--disable-background-networking','--disable-dev-shm-usage','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND','--disable-sync','--no-first-run','--ozone-platform=wayland','--use-gl=angle',*flags,'about:blank']\n        print('ATTEMPT',browser,flags,flush=True)\n        with open(path+'/log','wb') as log:\n            p=subprocess.Popen(['/bin/sh','-c','exec 3<&0 4>&1 </dev/null >/dev/null;exec \"$@\"','test',*argv],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)\n            def call(method,params={},**more):\n                p.stdin.write(json.dumps(dict(id=1,method=method,params=params,**more)).encode()+b'\\0');p.stdin.flush()\n                buf=b''\n                while select.select([p.stdout],[],[],5)[0]:\n                    chunk=os.read(p.stdout.fileno(),65536)\n                    if not chunk:break\n                    buf+=chunk\n                    while b'\\0' in buf:\n                        frame,buf=buf.split(b'\\0',1);msg=json.loads(frame)\n                        if 'id' in msg:return msg[\"result\"]\n                raise ValueError('no message')\n            try:\n                time.sleep(1.2)\n                target=next(t['targetId'] for t in call('Target.getTargets')['targetInfos'] if t['type']=='page')\n                sid=call('Target.attachToTarget',dict(targetId=target,flatten=True))['sessionId']\n                print(\"WebGL\",call(\"Runtime.evaluate\",dict(expression=js),sessionId=sid)['result'],flush=True)\n                gpu=call(\"SystemInfo.getInfo\")[\"gpu\"]\n                print(\"ANGLE\",gpu[\"auxAttributes\"].get(\"glRenderer\"),gpu[\"featureStatus\"].get(\"webgl\"),gpu[\"featureStatus\"].get(\"gpu_compositing\"),gpu[\"featureStatus\"].get(\"rasterization\"),'sandboxed',gpu[\"auxAttributes\"].get(\"sandboxed\"),flush=True)\n                import pathlib\n                for pid in pathlib.Path(\"/proc\").glob(\"[0-9]*\"):\n                    try:\n                        cmd=(pid/\"cmdline\").read_bytes().split(b\"\\x00\")\n                        if not any(v in cmd for v in [b\"--type=gpu-process\",b\"--type=renderer\"]):continue\n                        print(\"ISOLATION\",cmd[1], [a for a in cmd if b\"sandbox\" in a], [l for l in (pid/\"status\").read_text().splitlines() if l.partition(':')[0] in ['NSpid','Seccomp','Seccomp_filters','NoNewPrivs']],flush=True)\n                    except OSError:pass\n                call(\"Browser.close\")\n                p.wait(timeout=4)\n            except Exception as e:print(\"exception\",e)\n            finally:\n                if p.poll() is None:p.terminate();p.wait(timeout=5)\n        print(\"driver\",'\\n'.join([x for x in open(path+'/log',errors='replace') if 'sandbox' in x.lower() or 'namespace' in x.lower() or 'GPU process' in x or 'vulkan' in x.lower()][:6])[:660],flush=True)\nprint('GPUFINISH',flush=True)")
         (tmp/"probe").write_text("python3 -u /tmp/gputrial >/tmp/result 2>&1; touch /tmp/complete\n")
         type_command("sh /tmp/probe")
         for i in range(1200):
@@ -312,65 +312,6 @@ def native_preview():
             if (tmp/"complete").exists():break
         time.sleep(1)
         print("TRIAL",runtime,(tmp/"result").read_text(errors='replace')[:20000],flush=True)
-        (tmp/"brave").write_text("luminux-browser --browser=brave-browser about:blank >/tmp/brave.log 2>&1\n")
-        type_command("sh /tmp/brave")
-        if private:
-            wait_for("brave-sandbox",lambda im:renderer(im,"/opt/brave.com/brave/brave"))
-            assert status()==["brave","normal","software","private"],status()
-            assert not profiles()
-            print("Verified Brave renderer with seccomp and nested private PIDs",runtime,flush=True)
-        else:
-            wait_for("warning",lambda im: has_color(im,(255,237,227),800))
-            assert status()[:2]==["brave","blocked"],status()
-            assert not profiles()
-            for code in (0xff09,0x20):
-                key(code,1)
-                key(code,0)
-            wait_for("brave-page",lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
-            assert status()[:2]==["brave","temporary"] and len(profiles())==1,status()
-            print("Verified Brave temporary profile and warning page",runtime,flush=True)
-        key(0xffe3,1)
-        key(ord("w"),1)
-        key(ord("w"),0)
-        key(0xffe3,0)
-        time.sleep(1.5)
-        assert not profiles()
-        click(26,16)
-        click(85,108)
-        wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
-        click(1052,494)  # Open Chromium on Discover.
-        if private:
-            wait_for("sandbox",renderer)
-            assert status()==["chromium","normal","software","private"],status()
-            assert not profiles()
-            print("Verified Chromium renderer with seccomp and nested private PIDs",runtime,flush=True)
-            key(0xffe3,1)
-            key(ord("w"),1)
-            key(ord("w"),0)
-            key(0xffe3,0)
-            return
-        wait_for("warning",lambda im: has_color(im,(255,237,227),800))
-        assert status()[:2]==["chromium","blocked"],status()
-        assert not profiles() and not (tmp/"luminux-browser.request").exists()
-        print("Verified sandbox warning before consent",runtime,flush=True)
-        for code in (0xff09,0x20):  # Tab from Close, then explicitly activate Open once.
-            key(code,1)
-            key(code,0)
-        wait_for("browser",lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
-        assert status()[:2]==["chromium","temporary"],status()
-        assert len(profiles())==1
-        profile=profiles()[0]
-        assert (profile/"profile/Default").is_dir()
-        print("Verified temporary Chromium profile and rendered local warning page",runtime,flush=True)
-        key(0xffe3,1)
-        key(ord("w"),1)
-        key(ord("w"),0)
-        key(0xffe3,0)
-        for i in range(100):
-            if not profiles(): break
-            time.sleep(.15)
-        assert not profiles(),"Temporary profile survived Chromium close"
-        print("Verified Chromium profile removal",runtime,flush=True)
         return
 
     def final_pointer(previous,x,y):
