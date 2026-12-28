@@ -247,7 +247,7 @@ def check_profile(profile, environment):
     if wayland:
         desktop = "wayland=on\n" + desktop
     if native:
-        desktop = "native_cutefish=on\nrefresh=120\n" + desktop
+        desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # In the disposable chroot only, offer Mesa's CPU Vulkan driver
         # as a candidate. Exercise the actual EGL gate, cleanup and retry
         # without ever accepting the CI runner as hardware accelerated.

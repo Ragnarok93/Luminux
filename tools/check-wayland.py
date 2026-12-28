@@ -1,5 +1,5 @@
 """Android peer for the private Wayland buffer on an ARM64 runner."""
-import array, fcntl, mmap, os, socket, struct, sys, time
+import array, fcntl, mmap, os, select, socket, struct, sys, time
 from pathlib import Path
 from PIL import Image, ImageChops
 
@@ -27,6 +27,8 @@ os.ftruncate(fd,capacity)
 fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
 pixels=mmap.mmap(fd,capacity,access=mmap.ACCESS_READ)
 s.sendmsg([b"W"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))])
+# Like Android, negotiate while the final EGL candidate may still be starting.
+if native: s.sendall(b"\x0c")
 rows=(h+31)//32
 full=(1<<((w+31)//32))-1
 slots=[None]*3
@@ -41,6 +43,50 @@ def packet_bytes(n):
         assert piece,"Wayland bridge disconnected"
         packet.extend(piece)
     return packet
+
+def change_output(token,serial,expected="done"):
+    base=tmp/f"test-{token}-{serial}"
+    base.with_suffix(".request").touch(exist_ok=False)
+    for _ in range(75):
+        if any(base.with_suffix("."+state).is_file() for state in ("done","failed")): break
+        time.sleep(.1)
+    assert base.with_suffix("."+expected).is_file(),base
+
+def stream_packet(slot,mode,expected_path):
+    tag,idx,which,setup,wait,rearm,path,delivery=struct.unpack("<BBBIIIBi",packet_bytes(20))
+    assert path==expected_path,("unexpected capture path",path,expected_path)
+    assert 0<=delivery<=wait or (native and delivery==-1),(delivery,wait)
+    assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
+    assert setup+wait>0 and max(setup,wait,rearm)<2**31
+    width,height=modes[mode]
+    n=(height+31)//32
+    masks=struct.unpack("<"+"Q"*n,packet_bytes(n*8))
+    assert any(masks) and max(masks)<(1<<(width//32))
+    data=pixels[slot*slot_bytes:slot*slot_bytes+width*height*4]
+    return data,rearm,masks,tag
+
+# Retain both credits until we want the next frame. This tests queue
+# pressure while allowing the shell to coalesce motion from a slow reader.
+retained=[]
+def check_retained():
+    for slot,data in retained:
+        start=slot*slot_bytes
+        assert pixels[start:start+len(data)]==data,("Overwrote an unreleased image",slot)
+
+def cutefish_frame(mode=0,first=False):
+    if len(retained)==2:
+        check_retained()
+        release,_=retained.pop(0)
+        s.sendall(bytes([10+release]))
+    slot=1-retained[0][0] if retained else 0
+    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==0 else 3)
+    check_retained()
+    if not retained: assert rearm==0
+    retained.append((slot,data))
+    if mode==0: assert tag==64,tag
+    if first: assert min(masks)==(1<<(modes[mode][0]//32))-1,masks
+    image=Image.frombytes("RGB",modes[mode],data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
+    return image,masks
 
 # A request grants exactly one write to the alternate slot. Keep reading
 # the previous image even after the new frame arrives, including at resize.
@@ -72,7 +118,7 @@ def paired_frame(expected,full_frame):
 
 def frame():
     global frames,partial,copied
-    image,masks=paired_frame(0,not frames)
+    image,masks=(cutefish_frame if native else paired_frame)(0,not frames)
     # Different release times on two screens make reuse order unpredictable.
     for history in pending:
         for y,bits in enumerate(masks): history[y]|=bits
@@ -141,6 +187,16 @@ def native_preview():
         # Distinguish glyphs and dock icons from the smooth background.
         gray=image.convert("L")
         return sum(ImageChops.difference(gray,ImageChops.offset(gray,1,0)).histogram()[24:])
+
+    # Use Android's continuous stream from the first frame. Drain both
+    # initial slots, then move without releasing either one.
+    frame()
+    point(242,100)
+    frame()
+    point(342,100)
+    assert not select.select([s],[],[],.2)[0],"Third frame sent without a credit"
+    check_retained()
+    print("Verified direct Cutefish frame credits",runtime,flush=True)
 
     deadline=time.monotonic()+45
     tick=0
@@ -214,6 +270,8 @@ def native_preview():
             if request.with_suffix(".done").exists() and values[0]==rate: break
             time.sleep(.15)
         assert values[0]==rate and request.with_suffix(".done").exists(),(rate,values)
+        point(150+rate,115)
+        frame()  # Clock changes alone must stay on the direct path.
         print("Applied nested refresh",runtime,values,flush=True)
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
@@ -239,37 +297,70 @@ def native_preview():
     point(215,150)
     point(215,150,1)
     point(215,150)
+    def alive():
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
+                              stdout=subprocess.DEVNULL).returncode==0
+    # A process and a changing launch animation can precede the app's
+    # first surface. Keep returning credits until the keypad itself paints.
     deadline=time.monotonic()+40
-    while True:
-        point(105,120)
+    visible_since=None
+    while time.monotonic()<deadline:
+        point(105+(frames%4),120)
         calculator=frame()
-        diff=ImageChops.difference(right,calculator).convert("L")
-        changed=sum(diff.crop((0,45,w,h-80)).histogram()[20:])
-        def alive():
-            return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
-                                  stdout=subprocess.DEVNULL).returncode==0
-        if alive() and changed>5000:
-            time.sleep(3)
-            point(106,121)
-            calculator=frame()
-            calculator.save(tmp/"wayland-calculator.png")
-            assert alive() and sum(ImageChops.difference(right,calculator).convert("L")
-                                   .crop((0,45,w,h-80)).histogram()[20:])>5000
-            break
-        if time.monotonic()>=deadline:
-            calculator.save(tmp/"wayland-calculator.png")
-            raise AssertionError("Calculator did not paint after opening from Launchpad")
-        time.sleep(.5)
+        pad=calculator.crop((510,245,770,574))
+        bright=sum(pad.convert("L").histogram()[180:])
+        edges=sharp_edges(pad)
+        if alive() and bright>45000 and edges>150:
+            if visible_since is None: visible_since=time.monotonic()
+            if time.monotonic()-visible_since>=3:
+                print("Verified stable Calculator keypad",runtime,bright,edges,flush=True)
+                calculator.save(tmp/"wayland-calculator.png")
+                break
+        else:
+            visible_since=None
+    else:
+        calculator.save(tmp/"wayland-calculator.png")
+        raise AssertionError(("Missing stable Calculator keypad",bright,edges,alive()))
     # A series of small cursor movements must not require full readbacks.
     for i in range(12):
         point(107+3*i,122)
-        frame()
-    rate,sent,dirty,read,maximum=map(int,(tmp/"cutefish.stats").read_text().splitlines())
+        last=frame()
+    stats=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+    rate,sent,dirty,read,maximum=stats[:5]
+    samples,draw_us,read_us,deferred=stats[5:]
+    assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
+    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:],flush=True)
     print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
           "Wayland capture",frames,partial,copied,flush=True)
     assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
     assert partial>0 and copied<frames*w*h
     print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+
+    # Change geometry with both 720p slots still owned by the viewer.
+    # The first parent capture must refresh every tile of the new mode.
+    change_output("mode-900",52)
+    time.sleep(1)
+    check_retained()
+    point(240,150)
+    resized,_=cutefish_frame(1,True)
+    reference=last.resize((320,180))
+    for tick in range(15):
+        resized.save(tmp/"wayland-cutefish-resized.png")
+        diff=ImageChops.difference(reference,resized.resize(reference.size)).convert("L")
+        if sum(diff.histogram()[30:])<320*180//50: break
+        point(235+tick,150)
+        resized,_=cutefish_frame(1)
+    else:
+        raise AssertionError("Missing current Cutefish desktop after 900p recovery")
+    point(100,150)
+    left,_=cutefish_frame(1)
+    point(1440,150)
+    right,_=cutefish_frame(1)
+    assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
+    assert alive(),"Calculator exited during display recovery"
+    check_retained()
+    s.sendall(bytes(10+slot for slot,_ in retained))
+    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
 
 if native:
     native_preview()
@@ -469,14 +560,6 @@ def capture_mode(expected,full_frame,x):
     time.sleep(.15)
     return paired_frame(expected,full_frame)[0]
 
-def change_output(token,serial,expected="done"):
-    base=tmp/f"test-{token}-{serial}"
-    base.with_suffix(".request").touch(exist_ok=False)
-    for _ in range(75):
-        if any(base.with_suffix("."+state).is_file() for state in ("done","failed")): break
-        time.sleep(.1)
-    assert base.with_suffix("."+expected).is_file(),base
-
 def check_mode(index,hz,scale,resized):
     current=tmp/"current-mode"
     (tmp/"query-mode").touch(exist_ok=False)
@@ -541,21 +624,11 @@ for request in (7,6,3):
 
 # The phone starts two credits, then returns a slot only after consumption.
 # Exercise the same connection after legacy requests to catch stale state.
-import select
 def read_stream(slot,mode):
-    tag,idx,which,setup,wait,rearm,path,delivery=struct.unpack("<BBBIIIBi",packet_bytes(20))
-    # Debian 13's wlroots advertises wlr-screencopy. Alpine's newer
-    # compositor supports ext-image-copy. Require the intended path.
-    assert path==(0 if debian else 1),("unexpected Pixman capture",path)
-    assert 0<=delivery<=wait,(delivery,wait)
-    assert 64<=tag<=67 and idx==mode and which==slot,(tag,idx,which,mode,slot)
-    assert setup+wait>0 and max(setup,wait,rearm)<2**31
-    width,height=modes[mode]
-    n=(height+31)//32
-    masks=struct.unpack("<"+"Q"*n,packet_bytes(n*8))
-    assert any(masks) and max(masks)<(1<<(width//32))
-    data=pixels[slot*slot_bytes:slot*slot_bytes+width*height*4]
+    # Debian 13 uses wlr-screencopy and Alpine uses ext-image-copy.
+    data,rearm,masks,_=stream_packet(slot,mode,0 if debian else 1)
     return data,rearm,masks
+
 def move_pointer(x):
     s.sendall(struct.pack(">BBHH",5,0,x,90))
 

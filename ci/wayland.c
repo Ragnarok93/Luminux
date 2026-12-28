@@ -47,7 +47,8 @@ static uint64_t request_time, copy_time;
 // Request 12 negotiates persistent ext-image-copy capture. Never pass
 // a guest DRM descriptor, offset or stride to the Android process.
 static int streaming, extended, queued;
-static enum { WLR_SHM, EXT_SHM, EXT_DMA, WLR_RECOVERY, EXT_RECOVERY } path;
+static enum { WLR_SHM, EXT_SHM, EXT_DMA, WLR_RECOVERY, EXT_RECOVERY, CUTEFISH_DIRECT } path;
+static int cutefish, shell_fd=-1;
 static struct ext_output_image_capture_source_manager_v1 *sources;
 static struct ext_image_copy_capture_manager_v1 *copies;
 static struct zwp_linux_dmabuf_v1 *linux_dma;
@@ -215,7 +216,7 @@ static int32_t delivery_time(uint32_t hi,uint32_t lo,uint32_t ns,uint64_t end) {
     if (commit<copy_time || commit>end || end-commit>INT32_MAX) return -1;
     return (int32_t)(end-commit);
 }
-static void publish(uint32_t a,uint32_t b,uint32_t c) {
+static void publish(uint32_t a,uint32_t b,uint32_t c,uint32_t readback_us) {
     unsigned char reply=0x40 | flipped | (format==WL_SHM_FORMAT_XBGR8888 || format==WL_SHM_FORMAT_ABGR8888 ? 2:0);
     if (probe) {
         puts(dmabuf ? "dmabuf" : "shm");
@@ -236,7 +237,8 @@ static void publish(uint32_t a,uint32_t b,uint32_t c) {
             length+=sizeof(rearm_us);
             if (extended) {
                 packet[length++]=path;
-                int32_t after=delivery_time(a,b,c,ready_time);
+                int32_t after=path==CUTEFISH_DIRECT ?
+                    (readback_us<=timing[1] ? (int32_t)readback_us : -1) : delivery_time(a,b,c,ready_time);
                 memcpy(packet+length,&after,sizeof(after));
                 length+=sizeof(after);
             }
@@ -262,7 +264,7 @@ static void publish(uint32_t a,uint32_t b,uint32_t c) {
 }
 static void ready(void *data,Frame *f,uint32_t a,uint32_t b,uint32_t c) {
     zwlr_screencopy_frame_v1_destroy(f);
-    publish(a,b,c);
+    publish(a,b,c,0);
 }
 static void failed(void *data,Frame *f) {
     // A mode change can invalidate a copy already waiting for damage.
@@ -284,6 +286,82 @@ static void legacy_capture(void) {
     memset(tiles,0,sizeof(tiles));
     Frame *f=zwlr_screencopy_manager_v1_capture_output(capture,1,output);
     CHECK(f && zwlr_screencopy_frame_v1_add_listener(f,&callbacks,NULL)==0);
+}
+
+// Only the optional nested shell can write directly into Android's two
+// slots. Keep the parent Wayland connection for input and mode changes.
+// Never grant a slot until the compositor has accepted the descriptor.
+static int connect_cutefish(void) {
+    int seals=fcntl(memory,F_GET_SEALS);
+    struct stat st;
+    const int required=F_SEAL_SHRINK|F_SEAL_GROW;
+    if (seals<0 || (seals&required)!=required || fstat(memory,&st) ||
+        !S_ISREG(st.st_mode) || st.st_size!=2*SLOT_BYTES) return -1;
+
+    // Android may send request 12 while the shell is still probing EGL.
+    // Wait for the *final* candidate before handing out a writable fd.
+    uint64_t deadline=now_us()+75000000;
+    while (lstat("/tmp/native-cutefish.ready",&st)) {
+        if (errno!=ENOENT || now_us()>=deadline) return -1;
+        struct pollfd peer={client,0,0};
+        int n=poll(&peer,1,50);
+        if (n>0 || (n<0 && errno!=EINTR)) return -1;
+    }
+    struct sockaddr_un addr={.sun_family=AF_UNIX,.sun_path="/tmp/cutefish.frames"};
+    if (!S_ISREG(st.st_mode) || lstat(addr.sun_path,&st) || !S_ISSOCK(st.st_mode)) return -1;
+    int fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+    if (fd<0) return -1;
+    char tag='F';
+    union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } control={0};
+    struct iovec vec={&tag,1};
+    struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,
+                       .msg_controllen=sizeof(control.bytes)};
+    struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+    c->cmsg_level=SOL_SOCKET;
+    c->cmsg_type=SCM_RIGHTS;
+    c->cmsg_len=CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c),&memory,sizeof(int));
+    if (!connect(fd,(struct sockaddr *)&addr,sizeof(addr)) && sendmsg(fd,&msg,MSG_NOSIGNAL)==1) {
+        struct pollfd ack={fd,POLLIN,0};
+        deadline=now_us()+2000000;
+        uint64_t now;
+        while ((now=now_us())<deadline) {
+            int n=poll(&ack,1,(int)((deadline-now+999)/1000));
+            if (n<0 && errno==EINTR) continue;
+            if (n==1 && ack.revents==POLLIN && recv(fd,&tag,1,MSG_TRUNC)==1 && tag=='A') return fd;
+            break;
+        }
+    }
+    close(fd);
+    return -1;
+}
+
+static void leave_cutefish(void) {
+    close(shell_fd);
+    shell_fd=-1;
+    path=WLR_RECOVERY;
+    // The first parent frame replaces the whole image. Preserve slot
+    // parity and both Android credits, including when neither is free.
+    reset_buffers();
+}
+
+static void cutefish_event(short events) {
+    // One packet per grant, ARM64 little endian. Only the bounds of the
+    // visible change are sent, not the older slot's repair rectangle.
+    uint32_t frame[6];
+    if (events==POLLIN && pending && !queued &&
+        recv(shell_fd,frame,sizeof(frame),MSG_TRUNC)==sizeof(frame) && frame[0]==slot) {
+        changed=bad_damage=flipped=0;
+        memset(tiles,0,sizeof(tiles));
+        damage(NULL,NULL,frame[1],frame[2],frame[3],frame[4]);
+        if (!bad_damage) {
+            format=WL_SHM_FORMAT_XRGB8888;
+            publish(0,0,0,frame[5]);
+            return;
+        }
+    }
+    leave_cutefish();
+    if (pending) queued=1;
 }
 
 // One reusable compositor target. Android gets the same two independent,
@@ -483,7 +561,7 @@ static void frame_ready(void *p,Copy *f) {
         stopped=queued=1;
         return;
     }
-    publish(stamp[0],stamp[1],stamp[2]);
+    publish(stamp[0],stamp[1],stamp[2],0);
 }
 static void frame_failed(void *p,Copy *f,uint32_t reason) {
     ext_image_copy_capture_frame_v1_destroy(f);
@@ -532,6 +610,12 @@ static int prepare_images(void) {
 }
 
 static void capture_next(void) {
+    if (shell_fd>=0) {
+        char grant='0'+slot;
+        copy_time=now_us();
+        if (send(shell_fd,&grant,1,MSG_NOSIGNAL)==1) return;
+        leave_cutefish();
+    }
     if (!extended || path==WLR_RECOVERY || !sources || !copies) {
         legacy_capture();
         return;
@@ -615,6 +699,10 @@ static void input(void) {
         reset_buffers();
         streaming=paired=dynamic=with_tiles=1;
         slot=release_slot=held=0;
+        if (cutefish && extended) {
+            shell_fd=connect_cutefish();
+            path=shell_fd>=0 ? CUTEFISH_DIRECT : WLR_RECOVERY;
+        }
         schedule_capture();
         return;
     }
@@ -660,7 +748,7 @@ static void input(void) {
     }
 }
 
-static int wait_events(struct wl_display *d,struct pollfd fds[2]) {
+static int wait_events(struct wl_display *d,struct pollfd *fds) {
     // A full Wayland socket still needs its incoming events serviced.
     // Watch writability only while bytes are pending to avoid spinning.
     fds[0].events=POLLIN;
@@ -671,13 +759,14 @@ static int wait_events(struct wl_display *d,struct pollfd fds[2]) {
         fds[0].events|=POLLOUT;
     }
     int ready;
-    do { ready=poll(fds,2,-1); } while (ready<0 && errno==EINTR);
+    do { ready=poll(fds,shell_fd>=0 ? 3 : 2,-1); } while (ready<0 && errno==EINTR);
     return ready>0 && !(fds[0].revents&(POLLERR|POLLHUP|POLLNVAL));
 }
 
 int main(int argc,char **argv) {
     probe=argc==3 && !strcmp(argv[2],"--probe");
-    CHECK((argc==2 || probe) && sscanf(argv[1],"%ux%u",&width,&height)==2);
+    cutefish=argc==3 && !strcmp(argv[2],"--cutefish");
+    CHECK((argc==2 || probe || cutefish) && sscanf(argv[1],"%ux%u",&width,&height)==2);
     CHECK(width>=1 && width<=1920 && height>=1 && height<=1080);
     display=wl_display_connect(NULL);
     struct wl_display *d=display;
@@ -716,7 +805,7 @@ int main(int argc,char **argv) {
 #ifdef LUMINUX_COMPARE_WLR_SHM
     pair_view=map_pair(memory);
 #endif
-    struct pollfd fds[]={{wl_display_get_fd(d),POLLIN,0},{client,POLLIN,0}};
+    struct pollfd fds[]={{wl_display_get_fd(d),POLLIN,0},{client,POLLIN,0},{-1,POLLIN,0}};
     for(;;) {
         CHECK(wl_display_dispatch_pending(d)>=0);
         // Do allocation round trips outside dispatch callbacks. Steady-state
@@ -725,8 +814,10 @@ int main(int argc,char **argv) {
             queued=0;
             capture_next();
         }
+        fds[2].fd=shell_fd;
         CHECK(wait_events(d,fds));
         if(fds[0].revents&POLLIN) CHECK(wl_display_dispatch(d)>=0);
+        if(shell_fd>=0 && fds[2].revents) cutefish_event(fds[2].revents);
         if(fds[1].revents&POLLIN) input();
         else if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)) return 0;
     }

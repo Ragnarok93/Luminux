@@ -121,6 +121,7 @@ before(
     if (!m_luminuxDirty && now - m_luminuxLast < 1000.0 && !luminux::needsFrame()
         && !m_scene.hasDamage(output) && !m_compositor.awaitsFrame(viewport))
         return true;
+    luminux::beginDraw();
     m_luminuxDirty = false;
     ++m_luminuxFrame;
     renderer.setOutputContext(output);

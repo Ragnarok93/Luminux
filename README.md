@@ -58,7 +58,7 @@ built for ARM64 with a private Wayland output inside labwc.
    Luminux remembers the choice for this system at launch. Use the toolbar
    for touch typing and the Android session controls to end the session.
    To recover from a failed shell launch, turn off the switch and start again.
-5. If the native shell ran in 0.7.92, end the session and start it again
+5. If the shell ran in 0.7.92 or later, end the session and start it again
    after updating the APK. No guest reinstall is needed. Enable **Try GPU
    acceleration** and **Use Zink for Cutefish and OpenGL** to try GPU
    composition. Luminux checks hardware Vulkan, the shell's own EGL renderer
@@ -66,14 +66,26 @@ built for ARM64 with a private Wayland output inside labwc.
    details** shows the result separately from outer labwc and Xwayland.
    The shell follows the session refresh target, including display changes.
    The target alone cannot tell you how many frames reached the screen.
-   To compare runs at the same resolution, move a window for ten seconds,
-   then copy **Session details**. Compare the Cutefish GL readback and
-   Android pixel copy percentages. Each measures a different transfer.
-   The parent still uses Pixman and shared memory on Debian. The shell
-   reads back changed regions and nested apps still use software rendering.
+6. **Direct Cutefish frames** is on by default for the native shell.
+   Cutefish writes changed regions into the two shared buffers supplied
+   by Android. labwc still routes input and manages the parent window.
+   Its Pixman status describes that parent. If the connection fails or
+   you change resolution or scale while running, the session returns to
+   labwc capture until restart. Changing just the refresh rate keeps the
+   direct connection. If the picture freezes, turn off this option for
+   the next launch. **Direct presentation** separately controls Android's
+   use of hardware buffers.
+7. To compare runs, keep the same resolution and refresh target. Move a
+   window for ten seconds, then copy **Session details**. Check the
+   **Display statistics** source before comparing active intervals.
+   Direct timings are averages across submitted direct frames. Draw
+   measures elapsed time issuing scene work. Readback includes waiting
+   for graphics work and converting pixels. Deferred counts redraws that
+   had to wait for a free buffer. Cutefish GL readback and Android pixel
+   copy measure different transfers. Nested apps use software rendering.
    Nested Xwayland, the cube and gears demos, a display manager and system
    power controls are unavailable in this mode.
-6. Repeat **Install Cutefish preview** for an update. Setup checks the signing
+8. Repeat **Install Cutefish preview** for an update. Setup checks the signing
    key, repository metadata, architecture, APT package hashes and required
    libraries before switching the active bundle. It leaves the Debian APT
    sources, login manager and OS identity alone. Debian's PulseAudio remains
@@ -845,8 +857,25 @@ back 40,065,055 of 82,022,400. These counts describe one software-rendered
 720p workload. A [separate fallback run](https://github.com/Ragnarok93/Luminux/actions/runs/52196181711)
 offered only a CPU Vulkan driver to the Zink startup path in chroot. It
 rejected the candidate and started the software shell on the same socket
-without a startup timeout. Use an Android device to check hardware Zink,
-sustained frame rate, audio, physical input and reconnection.
+without a startup timeout.
+
+A 0.7.93-alpha device report on Android API 37 confirmed the native
+Cutefish shell using Mesa Zink over RADV Xclipse in Debian 13 chroot
+with shared process IDs. At 1920 × 1080 and a 120 Hz target, 1,087 of
+1,095 submissions used partial readback (27.4% of the full pixel count).
+With labwc capture, the recent active window measured 82.1 updates/s,
+20.26 ms p95 and 44 of 120 intervals over 12.5 ms. The short sample does
+not establish a sustained rate. Recheck the two paths on hardware under
+the same motion, including input and audio.
+
+The [direct frame test](https://github.com/Ragnarok93/Luminux/actions/runs/52200175698)
+ran the native shell with llvmpipe in PRoot and chroot. It held both frame
+buffers, checked that neither changed before release and reconstructed
+the image from damage tiles. The shell kept the direct path through 90,
+60 and 120 Hz changes. Calculator opened from Launchpad and stayed visible.
+Resizing to 900p restored the current desktop and pointer via labwc while
+respecting the two outstanding buffers. This test covers the transfer
+protocol with a simulated Android reader. It cannot measure phone FPS.
 
 Debian's LXQt Wayland tests also
 checked wlr-screencopy, input, application motion, clipboard, file exchange

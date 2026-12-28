@@ -65,6 +65,13 @@ Luminux manages a single presenter per output and retains the active
 swapchain on an idle desktop. [GameNative bc02ebd0c4](https://github.com/utkarshdalal/GameNative/tree/bc02ebd0c445cce8c9f1563de0880629c1f074af)
 retains the same driver catalog.
 
+For 0.7.94 we reviewed [DroidDeck’s compositor at bad044dd46](https://github.com/Droid-Deck/DroidDeck/blob/bad044dd4600f80d126be2d52aa2c0e79dfefa63/app/src/main/cpp/waylandcomp/src/compositor.c)
+for its handling of completed commits and separate drawing and buffer
+release schedules. Cutefish keeps its own scene clock and coalesces damage
+until the Android reader returns a slot. The [GameNative changes through
+19d80ed25d](https://github.com/utkarshdalal/GameNative/compare/bc02ebd0c445cce8c9f1563de0880629c1f074af...19d80ed25d4db6f6206d094cdb4cb3f035d37f14)
+did not change the driver catalog. These were design references only.
+
 ## Linux Vulkan drivers
 
 [The Vulkan workflow](.github/workflows/vulkan.yml) uses a pinned Alpine
@@ -187,7 +194,9 @@ source, toolkit and framework package hashes, adapter and build scripts
 under `Cutefish/` in the Android build's native sources artifact.
 Luminux adds a Wayland parent surface, input forwarding, a live refresh
 clock and retained EGL output with partial pixel readback to the no-DRM
-backend. The compositor can use Zink or software EGL. See `ci/cutefish-*`
+backend. The adapter can also write to sealed shared memory supplied by
+Android through the Luminux bridge, with the parent surface retained for
+input and fallback. The compositor can use Zink or software EGL. See `ci/cutefish-*`
 and the Cutefish workflow.
 
 The device fetches the optional [Debian 13 nightly](https://download.cutefish.org/)

@@ -109,7 +109,8 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
         prefs.getBoolean("gpu-"+id,false),prefs.getBoolean("zink-"+id,true),refresh,
         wayland,direct,
         profile.musl && prefs.getBoolean("vkCompositor-"+id,false),environment,profile.takeIf { item.catalogProfile==null },
-        nativeCutefish=environment==DesktopEnvironment.CUTEFISH && prefs.getBoolean(nativeCutefishKey(id),false))
+        nativeCutefish=environment==DesktopEnvironment.CUTEFISH && prefs.getBoolean(nativeCutefishKey(id),false),
+        cutefishDirect=prefs.getBoolean(cutefishDirectKey(id),true))
 }
 
 // A display callback must never start a root process or a background activity.

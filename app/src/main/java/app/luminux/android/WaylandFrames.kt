@@ -48,7 +48,16 @@ internal enum class WaylandCapturePath(val label:String) {
     EXT_SHM("ext image copy · Shared memory"),
     EXT_DMABUF("ext image copy · DMA-BUF to shared memory · Damage tiles"),
     WLR_FALLBACK("wlr screencopy · Shared memory after ext failure"),
-    EXT_FALLBACK("ext image copy · Shared memory after DMA-BUF failure")
+    EXT_FALLBACK("ext image copy · Shared memory after DMA-BUF failure"),
+    CUTEFISH_DIRECT("Cutefish · Direct shared memory · Damage tiles")
+}
+
+// Only a received frame proves the active route. Live output changes can
+// switch the session to labwc capture even when direct frames were requested.
+internal fun WaylandCapturePath?.cutefishSource()=when(this) {
+    null -> "Waiting for frames"
+    WaylandCapturePath.CUTEFISH_DIRECT -> "Direct Cutefish frames"
+    else -> "Outer labwc session"
 }
 
 // Type 12 carries a fixed header followed by the usual damage rows. Keep

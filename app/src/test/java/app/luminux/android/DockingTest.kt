@@ -76,6 +76,30 @@ class DockingTest {
         }
     }
 
+    @Test fun cutefishReportsTheActivePathAndResetsMeasurementsOnFallback() {
+        val file=File(RuntimeEnvironment.getApplication().filesDir,"screen")
+        val link=DesktopLink(file,Resolution.HD.standard,wayland=true,nativeCutefish=true)
+        try {
+            assertEquals("Waiting for frames",link.capturePath.cutefishSource())
+            link.noteCapturePath(WaylandCapturePath.CUTEFISH_DIRECT)
+            assertTrue("Wayland · Cutefish · Direct shared memory" in link.transport)
+            assertFalse("labwc" in link.transport)
+            link.rate.record(1)
+            link.rate.record(8_333_334)
+            link.transfer.record(1234567,1024)
+            link.noteCapturePath(WaylandCapturePath.CUTEFISH_DIRECT)
+            assertNotNull(link.rate.pacing())
+            assertNotNull(link.transfer.summary())
+            link.noteCapturePath(WaylandCapturePath.WLR_FALLBACK)
+            assertTrue("Wayland · labwc · wlr screencopy" in link.transport)
+            assertTrue("Cutefish fallback" in link.transport)
+            assertFalse("after ext failure" in link.transport)
+            assertEquals("Outer labwc session",link.capturePath.cutefishSource())
+            assertNull(link.rate.pacing())
+            assertNull(link.transfer.summary())
+        } finally { link.stop() }
+    }
+
     @Test fun failedVulkanOutputCannotReconnectBehindItsFallback() {
         val app=RuntimeEnvironment.getApplication()
         var attempts=0
@@ -148,7 +172,12 @@ class DockingTest {
         prefs.edit().putBoolean(nativeCutefishKey(id),true).apply()
         val nested=checkNotNull(dockOptions(item,prefs,120))
         assertTrue(nested.nativeCutefish && nested.wayland)
+        assertTrue(nested.cutefishDirect)
         assertEquals(120,nested.refresh)
+        prefs.edit().putBoolean(cutefishDirectKey(id),false).apply()
+        val parent=checkNotNull(dockOptions(item,prefs,120))
+        assertFalse(parent.cutefishDirect)
+        assertTrue(parent.direct && parent.nativeCutefish)
         prefs.edit().putString("dock-environment-$id","LXQT").apply()
         assertFalse(checkNotNull(dockOptions(item,prefs,120)).nativeCutefish)
         assertTrue(prefs.getBoolean(nativeCutefishKey(id),false))

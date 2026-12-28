@@ -192,24 +192,39 @@ internal fun cutefishReport(raw:String,zinkRequested:Boolean,hardwareVulkan:Bool
     return CutefishReport("Software EGL$driver · $explanation",hz)
 }
 
-internal data class CutefishStats(val hz:Int,val submitted:Long,val partial:Long,val pixels:Long,val fullPixels:Long) {
-    fun summary():String {
+internal data class CutefishStats(
+    val hz:Int,val submitted:Long,val partial:Long,val pixels:Long,val fullPixels:Long,
+    val directSamples:Long=0,val drawUs:Long=0,val readbackUs:Long=0,val deferred:Long=0
+) {
+    fun summary():String=buildString {
         val percent=String.format(java.util.Locale.ROOT,"%.1f",100.0*pixels/fullPixels)
-        return "Cutefish clock · $hz Hz · $submitted frames submitted\n"+
-            "Cutefish GL readback · $percent% of full frames · $partial/$submitted partial"
+        appendLine("Cutefish clock · $hz Hz · $submitted frames submitted")
+        append("Cutefish GL readback · $percent% of full frames · $partial/$submitted partial")
+        // Wall time on the render thread. Readback includes GL synchronization and swizzle.
+        // Direct counters stay cumulative if the session later switches to labwc capture.
+        if(directSamples>0) {
+            val divisor=1000.0*directSamples
+            append(String.format(java.util.Locale.ROOT,
+                "\nCutefish direct · %.2f ms draw · %.2f ms readback · %d timed · %d deferred",
+                drawUs/divisor,readbackUs/divisor,directSamples,deferred))
+        }
     }
 }
 
 internal fun cutefishStats(raw:String):CutefishStats? {
-    if(raw.length>128 || !raw.endsWith('\n')) return null
+    if(raw.length>192 || !raw.endsWith('\n')) return null
     val fields=raw.dropLast(1).split('\n')
-    if(fields.size!=5) return null
-    val (hz,submitted,partial,pixels,full)=fields.map { token ->
+    if(fields.size!=5 && fields.size!=9) return null
+    val values=fields.map { token ->
         if(token.any { it !in '0'..'9' }) return null
         token.toLongOrNull() ?: return null
     }
+    val (hz,submitted,partial,pixels,full)=values
     if(hz !in 1L..500L || submitted<1 || partial>submitted || full<submitted || pixels>full) return null
-    return CutefishStats(hz.toInt(),submitted,partial,pixels,full)
+    if(values.size==5) return CutefishStats(hz.toInt(),submitted,partial,pixels,full)
+    val samples=values[5]
+    if(samples>submitted || (samples==0L && (values[6]!=0L || values[7]!=0L))) return null
+    return CutefishStats(hz.toInt(),submitted,partial,pixels,full,samples,values[6],values[7],values[8])
 }
 
 private fun readGuestReport(file:File):String {
@@ -296,7 +311,8 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     }
 
     // Only app-defined labels. Never copy guest strings, logs, device names or user paths.
-    fun testSummary(size:DesktopSize,version:String,requestedHz:Int?=null,stats:CutefishStats?=null):String=buildString {
+    fun testSummary(size:DesktopSize,version:String,requestedHz:Int?=null,stats:CutefishStats?=null,
+                    capturePath:WaylandCapturePath?=null):String=buildString {
         appendLine("Luminux $version · Android API ${android.os.Build.VERSION.SDK_INT}")
         appendLine("${runtime ?: "Runtime pending"} · ${size.geometry}")
         desktopLabel?.let { appendLine(it) }
@@ -304,7 +320,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             appendLine("Cutefish shell · ${shellSummary(requestedHz)}")
             stats?.let { appendLine(it.summary()) }
             appendLine("Cube and gears · Unavailable in the nested shell")
-            appendLine("Display statistics · Outer labwc session")
+            appendLine("Display statistics · ${capturePath.cutefishSource()}")
         }
         gpuPath?.let { appendLine("Graphics · $it") }
         fun report(label:String,value:GraphicsReport?) {

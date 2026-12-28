@@ -2,6 +2,7 @@
 // One fullscreen surface on Luminux's private labwc. The inner compositor
 // keeps its own Wayland clients, application focus, shell and cursor.
 #include "core/luminux_host.h"
+#include "core/cutefish-direct.h"
 #include "input/input_manager.h"
 #include <wayland-client.h>
 #include "luminux-xdg.h"
@@ -60,7 +61,10 @@ struct Host {
     xdg_surface *window{};
     xdg_toplevel *toplevel{};
     int width{}, height{}, availableWidth{}, availableHeight{}, pendingWidth{}, pendingHeight{};
-    Image images[2];
+    Image images[2], slots[2];
+    DirectFrames direct;
+    Clock::time_point drawStart{};
+    unsigned long long samples=0, drawUs=0, readUs=0, deferred=0;
     Box pending;
     bool reconfigure=true;
     std::string renderer;
@@ -262,8 +266,19 @@ void pollHost() {
         if (wl_display_read_events(host.display)<0 || wl_display_dispatch_pending(host.display)<0)
             fail("parent disconnected");
     } else wl_display_cancel_read(host.display);
+    const bool active=host.direct.active();
+    host.direct.update(host.availableWidth!=host.width || host.availableHeight!=host.height);
+    if (active!=host.direct.active() || host.direct.resumeParent()) {
+        host.refresh=host.reconfigure=true;
+    }
 }
-bool needsFrame() { return host.refresh; }
+bool needsFrame() {
+    return host.refresh && (!host.direct.active() || host.direct.resumeParent() || host.direct.slot()>=0);
+}
+
+void beginDraw() {
+    if (host.direct.active()) host.drawStart=Clock::now();
+}
 
 bool checkRenderer() {
     auto *value=reinterpret_cast<const char *>(glGetString(GL_RENDERER));
@@ -299,9 +314,10 @@ static void report(int rate) {
     if (rate==host.lastRate && now-host.reportTime<std::chrono::seconds(1)) return;
     host.reportTime=now;
     host.lastRate=rate;
-    char sample[160];
-    std::snprintf(sample,sizeof(sample),"%d\n%llu\n%llu\n%llu\n%llu\n",rate,host.frames,
-                  host.partial,host.pixelsRead,host.frames*host.width*host.height);
+    char sample[192];
+    std::snprintf(sample,sizeof(sample),"%d\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n",
+                  rate,host.frames,host.partial,host.pixelsRead,host.frames*host.width*host.height,
+                  host.samples,host.drawUs,host.readUs,host.deferred);
     publish("/tmp/cutefish.stats",sample);
 }
 
@@ -344,10 +360,44 @@ void present(int width,int height,int x,int y,int w,int h,int rate) {
     // may be older, including when both are owned by the parent compositor.
     host.pending.add(changed);
     for (auto &image:host.images) image.repair.add(changed);
+    if (host.direct.active()) for (auto &image:host.slots) image.repair.add(changed);
     host.refresh=!host.pending.empty();
     if (!host.configured || !host.refresh) {
         if (host.frames) report(rate);
         return;
+    }
+    if (host.direct.active() && !host.direct.resumeParent()) {
+        // Keep painting the retained target while Android owns both slots.
+        // Delay only readback and transfer, retaining all intervening damage.
+        if (host.direct.slot()<0) {
+            if (!changed.empty()) ++host.deferred;
+            report(rate);
+            return;
+        }
+        // Repair the slot since its previous use, but send only the
+        // change since the immediately preceding Android submission.
+        auto &image=host.slots[host.direct.slot()];
+        const Box repair=image.repair, delta=host.pending;
+        image.data=host.direct.data();
+        const auto start=Clock::now();
+        readPixels(image,repair);
+        const auto read=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+        if (host.direct.submit(delta.x,delta.y,delta.w,delta.h,std::min<int64_t>(read,INT32_MAX))) {
+            image.repair={};
+            host.pending={};
+            host.refresh=false;
+            ++host.samples;
+            host.drawUs+=std::chrono::duration_cast<std::chrono::microseconds>(start-host.drawStart).count();
+            host.readUs+=read;
+            ++host.frames;
+            host.pixelsRead+=repair.w*repair.h;
+            if (repair.w*repair.h<width*height) ++host.partial;
+            report(rate);
+            return;
+        }
+        host.direct.closePeer();
+        host.pending=full;
+        for (auto &back:host.images) back.repair=full;
     }
     for (auto &image:host.images) {
         if (image.held) continue;
@@ -367,6 +417,8 @@ void present(int width,int height,int x,int y,int w,int h,int rate) {
         ++host.frames;
         host.pixelsRead+=repair.w*repair.h;
         if (repair.w*repair.h<width*height) ++host.partial;
+        if (host.direct.resumeParent()) host.direct.closePeer();
+        if (host.frames==1) host.direct.offer();
         if (host.frames==1 && !publish("/tmp/cutefish.frame",(host.renderer+"\n").c_str()))
             fail("first frame marker");
         report(rate);

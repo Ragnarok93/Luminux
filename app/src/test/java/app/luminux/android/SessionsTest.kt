@@ -89,6 +89,19 @@ class SessionsTest {
         }
     }
 
+    @Test fun cutefishTimesUseOnlyDirectSamplesAndValidateAllFields() {
+        val base="120\n56\n40\n50000000\n51609600\n"
+        val data=checkNotNull(cutefishStats(base+"4\n4920\n5800\n2\n"))
+        assertTrue(data.summary().contains("1.23 ms draw · 1.45 ms readback · 4 timed · 2 deferred"))
+        for(extra in listOf("","0\n0\n0\n0\n")) {
+            assertFalse(checkNotNull(cutefishStats(base+extra)).summary().contains("ms draw"))
+        }
+        for(extra in listOf("4\n","0\n1\n1\n0\n","57\n2\n1\n0\n","1\n2\n1\n-1\n",
+            "1\n3\n4\n0\n0\n","1\n9223372036854775808\n4\n0\n","1\n3\n4\n\n")) {
+            assertNull(cutefishStats(base+extra))
+        }
+    }
+
     @Test fun directFramesPreserveTheChosenPresenterAndRequireAndroid13() {
         assertTrue(useHardwareFrames(33,true,CANVAS,true))
         assertTrue(useHardwareFrames(37,true,CANVAS,true))
