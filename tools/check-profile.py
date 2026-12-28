@@ -472,8 +472,15 @@ print("Verified Store launcher routing, sandbox-first arguments, cancellation an
     assert not alias.samefile(tool) and alias.read_bytes() == tool.read_bytes()
     assert os.access(alias, os.X_OK)
     original = (guest / "etc/passwd").read_bytes()
-    with tempfile.TemporaryDirectory() as stage:
-        session = Path(stage)
+    # Exercise PRoot's AF_UNIX path translation with an Android-length
+    # private directory, particularly Chromium's profile singleton socket.
+    with tempfile.TemporaryDirectory() as scratch:
+        session = Path(scratch)
+        if browser:
+            size = len(f"/data/user/0/app.luminux.android/files/display-{uuid.uuid4()}")
+            session = session / ("d" * (size - len(scratch) - 1))
+            session.mkdir(mode=0o700)
+        stage = str(session)
         (session / "shm").mkdir()
         stage_bridge(session)
         # Cover an absent device, a failed driver copy and a manifest that
