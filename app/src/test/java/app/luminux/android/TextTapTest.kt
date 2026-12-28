@@ -57,7 +57,8 @@ class TextTapTest {
         assertEquals(2,count)
     }
 
-    private fun link(cutefish:Boolean=true)=DesktopLink(File("unused"),Resolution.HD.standard,
+    private fun link(cutefish:Boolean=true)=DesktopLink(
+        File(RuntimeEnvironment.getApplication().filesDir,"screen"),Resolution.HD.standard,
         wayland=true,nativeCutefish=cutefish)
 
     private fun motion(action:Int,x:Float,mouse:Boolean=false,buttons:Int=0,elapsed:Long=20):MotionEvent {
