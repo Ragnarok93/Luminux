@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'tools/provision.sh'
+      - 'app/src/main/assets/cutefish-store.py'
       - 'tools/apt-links.c'
       - 'tools/apt.sh'
       - 'tools/check-apt-refresh.py'

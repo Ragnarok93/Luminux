@@ -283,27 +283,28 @@ def native_preview():
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
-    # four app labels. The fixed layout here is the 1280 x 720 CI fixture.
-    point(488,h-48)
-    point(488,h-48,1)
-    point(488,h-48)
+    # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    point(348,h-48)
+    point(348,h-48,1)
+    point(348,h-48)
     time.sleep(1)
     for attempt in range(20):
         point(100+attempt,300)
         grid=frame()
         grid.save(tmp/"wayland-launchpad.png")
-        labels=[sharp_edges(grid.crop((x-60,195,x+60,220))) for x in (215,385,555,725)]
-        if min(labels)>50 and grid.getpixel((380,154))[2]>200:
-            print("Verified four Cutefish Launchpad entries",labels,flush=True)
+        labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
+                for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
+        if min(labels)>32 and grid.getpixel((380,154))[2]>200:
+            print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
     else:
         raise AssertionError(("Missing Cutefish Launchpad entries",labels))
 
     import subprocess
-    point(215,150)
-    point(215,150,1)
-    point(215,150)
+    point(385,150)
+    point(385,150,1)
+    point(385,150)
     def alive():
         return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
                               stdout=subprocess.DEVNULL).returncode==0
@@ -360,6 +361,58 @@ def native_preview():
     assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
     assert partial>0 and copied<frames*w*h
     print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+
+    # Trigger actual shell actions and inspect their surfaces, including
+    # switching pages while the same Settings instance already owns its bus.
+    def click(x,y):
+        point(x,y)
+        point(x,y,1)
+        point(x,y)
+
+    def snapshot(label,ready):
+        time.sleep(.85)
+        for i in range(40):
+            point(78+(i%6),295)
+            shot=frame()
+            if i>=3 and ready(shot):
+                shot.save(tmp/f"wayland-{label}.png")
+                return shot
+        shot.save(tmp/f"wayland-{label}.png")
+        raise AssertionError(("Cutefish action failed",label,runtime))
+
+    def running(pattern):
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",pattern],
+                              stdout=subprocess.DEVNULL).returncode==0
+
+    def menu(y):
+        click(26,16)
+        click(85,y)
+
+    menu(56)
+    about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
+                   sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
+    menu(82)
+    settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
+                      im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
+    assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
+    click(640,150)
+    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
+    click(510,150)
+    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
+    print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+    menu(108)
+    store=snapshot("store",lambda im: running(r"/luminux-store( |$)") and
+                   im.getpixel((917,218))[2]>im.getpixel((917,218))[1]+60)
+    click(945,224)
+    installed=snapshot("installed",lambda im:
+                       sharp_edges(im.crop((807,205,895,244)))>45)
+    click(945,224)
+    def launched(im):
+        delta=ImageChops.difference(installed,im).convert("L")
+        return (running(r"luminux-store/featherpad/app( |$)") and
+                sum(delta.histogram()[30:])>18000)
+    last=snapshot("featherpad",launched)
+    print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
 
     # Change geometry with both 720p slots still owned by the viewer.
     # The first parent capture must refresh every tile of the new mode.
@@ -429,12 +482,67 @@ for x in (120,165,245,330,285,210,140,95):
 print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
 assert partial>0
 if cutefish:
-    type_command("cutefish-calculator")
+    # Use the real desktop user and bus. Check the entry point used by the
+    # Bundled tab, including the dynamically loaded libraries after startup.
+    (tmp/"checkapps").write_text("""set -eu
+        store="$XDG_DATA_HOME/applications/luminux-store.desktop"
+        test -x "$(sed -n 's/^Exec=//p' "$store")"
+        test -s "$(sed -n 's/^Icon=//p' "$store")"
+        for app in clock calendar system-monitor text-editor preview video-player; do
+            luminux-store --open "$app" &
+            pid=$!
+            sleep 2
+            kill -0 "$pid"
+            : > "/tmp/show-$app"
+            while [ ! -f "/tmp/close-$app" ]; do sleep .1; done
+            kill "$pid"
+            wait "$pid" || true
+        done
+        exec cutefish-calculator
+    """)
+    type_command("sh /tmp/checkapps")
+    for app in ("clock","calendar","system-monitor","text-editor","preview","video-player"):
+        for _ in range(90):
+            if (tmp/f"show-{app}").is_file(): break
+            time.sleep(.12)
+        assert (tmp/f"show-{app}").is_file(),("Bundled app failed to start",app)
+        for i in range(3):
+            s.sendall(struct.pack(">BBHH",5,0,90+i,80))
+            time.sleep(.12)
+            shot=frame()
+        shot.save(tmp/f"wayland-{app}.png")
+        (tmp/f"close-{app}").touch()
+        print("Verified bundled app launch",app,flush=True)
     time.sleep(3)
     calculator=frame()
     calculator.save(tmp/"wayland-calculator.png")
     assert sum(ImageChops.difference(after,calculator).convert("L").histogram()[20:])>5000
     print("Verified Cutefish terminal and graphical application launch",flush=True)
+    # LXQt can hide desktop entries even when the native shell lists them.
+    # Exercise the actual Applications search in the compatibility session.
+    import subprocess
+    for state in (0,1,0):
+        s.sendall(struct.pack(">BBHH",5,state,60,704))
+        time.sleep(.15)
+    time.sleep(.6)
+    for char in "app store":
+        for state in (1,0):
+            s.sendall(struct.pack(">BBHI",4,state,0,ord(char)))
+        time.sleep(.08)
+    time.sleep(.7)
+    frame().save(tmp/"wayland-panel-search.png")
+    type_command("")
+    for attempt in range(30):
+        time.sleep(.25)
+        if subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"/luminux-store( |$)"],
+                          stdout=subprocess.DEVNULL).returncode==0: break
+    else:
+        raise AssertionError("App Store unavailable from the LXQt panel")
+    time.sleep(2)
+    panel_store=frame()
+    panel_store.save(tmp/"wayland-panel-store.png")
+    assert sum(ImageChops.difference(calculator,panel_store).convert("L").histogram()[30:])>40000
+    print("Verified App Store launch from LXQt panel search",flush=True)
     sys.exit(0)
 (tmp/"test-refresh-90-1.request").touch()
 for i in range(70):

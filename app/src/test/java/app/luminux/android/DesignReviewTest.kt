@@ -415,6 +415,8 @@ class DesignReviewTest {
         ui.onNodeWithText("Install Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText("Native Cutefish shell and dock").assertDoesNotExist()
         ui.onNodeWithText("download.cutefish.org",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Debian apps offline",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("system services are unavailable",substring=true).performScrollTo().assertIsDisplayed()
         screen("22-cutefish-nightly")
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
@@ -422,6 +424,9 @@ class DesignReviewTest {
         ui.onNodeWithText("X11").assertDoesNotExist()
         val shell="Native Cutefish shell and dock"
         val frames="Direct Cutefish frames"
+        val upgrade="once to add Settings, About and the Luminux App Store"
+        ui.waitUntil(5000) { ui.onAllNodesWithText(upgrade,substring=true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(upgrade,substring=true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(frames).assertDoesNotExist()
         ui.onNodeWithText(shell).performScrollTo().assertIsOff().performClick().assertIsOn()
         ui.onNodeWithText("follows the desktop FPS limit",substring=true).performScrollTo().assertIsDisplayed()
@@ -438,6 +443,8 @@ class DesignReviewTest {
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText(shell).assertIsOff()
         ui.onNodeWithText("Cancel").performClick()
+        val store=File(guest.folder,"rootfs/opt/luminux-cutefish/current/usr/bin/luminux-store")
+        check(store.parentFile!!.mkdirs() && store.createNewFile())
         ui.runOnIdle {
             ui.activity.getSharedPreferences("desktops",android.content.Context.MODE_PRIVATE)
                 .edit().putBoolean(nativeCutefishKey(guest.folder.name),true)
@@ -445,6 +452,10 @@ class DesignReviewTest {
         }
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText(shell).assertIsOn()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("Cutefish Settings apply",substring=true).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText(upgrade,substring=true).assertDoesNotExist()
         ui.onNodeWithText(frames).performScrollTo().assertIsOff()
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("KDE Plasma").performScrollTo().performClick()

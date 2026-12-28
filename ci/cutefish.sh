@@ -50,7 +50,9 @@ grep '^Date: ' "${release[0]}"
 # fields from the resulting files and publish neither package payloads nor keys.
 packages=(cutefish-desktop cutefish-compositor cutefish-core cutefish-toolkit
           cutefish-framework cutefish-filemanager cutefish-terminal cutefish-text-editor
-          cutefish-calculator cutefish-icon-theme cutefish-wallpapers)
+          cutefish-calculator cutefish-icon-theme cutefish-wallpapers
+          cutefish-settings cutefish-clock cutefish-calendar cutefish-preview
+          cutefish-system-monitor cutefish-video-player)
 apt-get download "${packages[@]}"
 {
     echo '## Cutefish nightly packages for Debian 13'

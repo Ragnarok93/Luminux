@@ -100,8 +100,16 @@ if os.environ["DESKTOP"] == "cutefish":
         payloads[deb.name] = deb.read_bytes()
         deb.unlink()
     names = [name.split("_")[0] for name in payloads]
-    assert len(set(names)) == len(names) == 9
-    (work / "offline.conf").write_text('Acquire::https::Proxy "http://127.0.0.1:1";\n')
+    assert len(set(names)) == len(names) == 16
+    assert {"cutefish-settings", "cutefish-core", "cutefish-video-player"} <= set(names)
+    extras = {}
+    for deb in (work / "debian").glob("*.deb"):
+        assert deb.is_file() and not deb.is_symlink()
+        extras[deb.name] = deb.read_bytes()
+        deb.unlink()
+    assert {name.split("_")[0] for name in extras} == {"featherpad", "qps", "qalculate-qt", "sgt-puzzles"}
+    (work / "offline.conf").write_text('Acquire::https::Proxy "http://127.0.0.1:1";\n'
+                                       'Acquire::http::Proxy "http://127.0.0.1:1";\n')
     script = Path("tools/apt.sh").read_text() + """
         work=$1
         shift
@@ -115,23 +123,28 @@ if os.environ["DESKTOP"] == "cutefish":
         one=$(echo "/tmp/${1}_"*.deb)
         printf X | dd of="$one" bs=1 count=1 conv=notrunc status=none
         if nightly_hits_valid "$@"; then exit 1; fi
+        work="$work/debian"
+        cd "$work"
+        download_archives apt-get featherpad qps qalculate-qt sgt-puzzles
+        test "$archive_dir" = /tmp
     """
     with subprocess.Popen([*command, script, "sh", f"/tmp/{work.name}", *names]) as proc:
-        deadline = time.monotonic() + 60
-        while not (stage / "luminux-cache-2.go").is_file():
-            assert proc.poll() is None and time.monotonic() < deadline, "No nightly cache request"
-            time.sleep(.05)
-        (stage / "luminux-cache-2.working").touch()
-        plan = (stage / "luminux-cache-2.plan").read_text()
-        entries = re.findall(r"^'https://[^'\s]+' (cutefish-[\w.%+~-]+_(?:arm64|all)\.deb) (\d+) SHA256:([a-fA-F0-9]{64})$", plan, re.M)
-        assert {name for name, _, _ in entries} == set(payloads), plan
-        for name, count, sha in entries:
-            data = payloads[name]
-            assert len(data) == int(count) and hashlib.sha256(data).hexdigest() == sha
-            (stage / name).write_bytes(data)
-        (stage / "luminux-cache-2.ready").touch()
+        for number, archives in ((2, payloads), (3, extras)):
+            deadline = time.monotonic() + 60
+            while not (stage / f"luminux-cache-{number}.go").is_file():
+                assert proc.poll() is None and time.monotonic() < deadline, "No archive cache request"
+                time.sleep(.05)
+            (stage / f"luminux-cache-{number}.working").touch()
+            plan = (stage / f"luminux-cache-{number}.plan").read_text()
+            entries = re.findall(r"^'https?://[^'\s]+' ([\w.%+~-]+_(?:arm64|all)\.deb) (\d+) SHA256:([a-fA-F0-9]{64})$", plan, re.M)
+            assert {name for name, _, _ in entries} == set(archives), plan
+            for name, count, sha in entries:
+                data = archives[name]
+                assert len(data) == int(count) and hashlib.sha256(data).hexdigest() == sha
+                (stage / name).write_bytes(data)
+            (stage / f"luminux-cache-{number}.ready").touch()
         assert proc.wait(timeout=90) == 0
-    print("Verified offline reuse of all nine Cutefish packages and same-size corruption rejection")
+    print("Verified offline reuse of sixteen Cutefish and four store packages and same-size corruption rejection")
 
 # Use a fresh private /tmp per request and the normal guest helper with
 # both distro APT versions. The first request downloads one small package.

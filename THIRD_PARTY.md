@@ -206,12 +206,27 @@ directly for shell resources and desktop apps.
 The isolated APT source uses `trixie-nightly main` signed by
 `5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7`. See the [upstream packaging](https://github.com/cutefishos/packaging/tree/4cbd29415a72fbdfaabe0d8644bee122be845544/debian)
 and [file manager desktop option](https://github.com/cutefishos/filemanager/blob/66cca9387b6fb4054b6923ac68abddfddfd0552a/src/app/main.cpp).
-The optional payload includes toolkit, framework, file manager, terminal,
-calculator, text editor, icons, wallpapers and shell data. Versions change nightly.
-The guest records the installed versions under
-`/opt/luminux-cutefish/current/packages` and the upstream copyright and
-license notices under `/opt/luminux-cutefish/current/usr/share/doc`.
-Debian supplies labwc, swaybg, LXQt panel, BusyBox and shared libraries.
+The [installer](tools/provision.sh) stages the toolkit, framework, icons,
+wallpapers, shell data, Files, Terminal, Calculator, Text Editor, Settings,
+Clock, Calendar, System Monitor, Preview and Video Player. From
+`cutefish-core` it takes only the user preference service, its resources
+and notices. The shell adapter adds a store shortcut and routes confirmed
+logout to the nested compositor.
+
+The APK includes the [Luminux App Store](app/src/main/assets/cutefish-store.py)
+source under GPL-3.0-or-later. Debian 13 supplies Python, PyQt6, labwc,
+swaybg, LXQt panel, BusyBox and shared libraries in the guest. Setup
+downloads `featherpad`, `qalculate-qt`, `qps` and `sgt-puzzles` from the
+guest's signed Debian repositories. It stages selected executables, icons
+and package documentation for offline use. These Debian packages are
+downloaded on the device and stay outside the APK.
+
+Versions depend on the repository date. For both the Cutefish nightly and
+the Debian store catalog, find the package names and versions in
+`/opt/luminux-cutefish/current/packages` and each package's copyright
+and license notices under `/opt/luminux-cutefish/current/usr/share/doc`.
+Check those notices and the corresponding source requirements before
+redistributing a provisioned system.
 
 ### Session display and transfer tools
 

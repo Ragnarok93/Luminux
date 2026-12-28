@@ -288,9 +288,44 @@ def check_profile(profile, environment):
             assert result.returncode == 64 and b"does not match" in result.stderr, result.stderr
         # Exercise the guest installer with hard links denied as on Android.
         shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
+        if environment == "cutefish":
+            shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
+    if environment == "cutefish":
+        # Run the same offline backend as the GUI, under the desktop user.
+        with tempfile.TemporaryDirectory() as stage:
+            checks = """
+                set -eu
+                export XDG_DATA_HOME=/tmp/user-data
+                store=/opt/luminux-cutefish/current/usr/bin/luminux-store
+                mkdir -p "$XDG_DATA_HOME/applications"
+                file="$XDG_DATA_HOME/applications/luminux-store-qps.desktop"
+                echo user > "$file"
+                if "$store" --install qps; then exit 1; fi
+                grep -Fx user "$file"
+                rm "$file"
+                if "$store" --remove calculator; then exit 1; fi
+                if "$store" --install ../invalid; then exit 1; fi
+                for app in featherpad qps qalculate-qt sgt-solo sgt-net sgt-mines sgt-flood sgt-fifteen sgt-bridges; do
+                    "$store" --install "$app"
+                    dir="$XDG_DATA_HOME/luminux-store/$app"
+                    test -x "$dir/app"
+                    cmp "$dir/app" "/opt/luminux-cutefish/current/store/$app/app"
+                    entry="$XDG_DATA_HOME/applications/luminux-store-$app.desktop"
+                    grep -Fx "Exec=$store --open $app" "$entry"
+                    "$store" --remove "$app"
+                    test ! -e "$entry" && test ! -e "$dir"
+                done
+                "$store" --install qps
+                echo user >> "$file"
+                if "$store" --remove qps; then exit 1; fi
+                grep -Fx user "$file"
+                echo 'Verified all nine offline installs, launchers, removal and foreign file preservation'
+            """
+            subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell, "-ec", checks],
+                           check=True, timeout=120)
     perl = guest / "usr/bin/perl"
     alias = guest / "usr/bin/perlthanks"
     tool = guest / "usr/bin/perlbug"
@@ -314,6 +349,14 @@ def check_profile(profile, environment):
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
+        if native:
+            data = home / ".local/share"
+            assert (data / "luminux-store/featherpad/app").is_file()
+            assert (data / "applications/luminux-store-featherpad.desktop").is_file()
+            # Start both launch tests with the same catalog and same theme.
+            subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell, "-ec",
+                            "/opt/luminux-cutefish/current/usr/bin/luminux-store --remove featherpad"],
+                           check=True, timeout=30)
 
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
@@ -354,6 +397,8 @@ def check_profile(profile, environment):
             assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
         assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
         assert not (home / "saved-chroot").exists()
+        assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
+        assert not (home / ".local/share/luminux-store/featherpad").exists()
     shutil.rmtree(root.parent)
     shutil.rmtree(session)
     print(f"Verified {name} session cleanup, account isolation and saved files", flush=True)

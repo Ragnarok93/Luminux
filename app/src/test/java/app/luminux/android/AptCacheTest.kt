@@ -92,6 +92,27 @@ class AptCacheTest {
         assertEquals(3L,cache.snapshot().reusedBytes)
     }
 
+    @Test fun storePackagesCanUseAThirdIndependentVerifiedPlan() = runBlocking {
+        val cache = cache()
+        val store = "featherpad_1.6.1_arm64.deb"
+        val archive = line.replace(name,store)
+        for(warm in listOf(false,true)) {
+            val stage = temp.newFolder()
+            val exchange = AptExchange(stage,cache,::read)
+            File(stage,"luminux-cache-3.plan").writeText(archive)
+            exchange.stage(3)
+            val dest = File(stage,store)
+            if(warm) assertEquals("abc",dest.readText())
+            else {
+                assertFalse(dest.exists())
+                dest.writeText("abc")
+            }
+            exchange.remember()
+            assertTrue(runCatching { exchange.stage(4) }.isFailure)
+        }
+        assertEquals(1L,cache.snapshot().hits)
+    }
+
     @Test fun wrongPayloadAndLinkedInputsCannotPopulateOrOverwriteCache() = runBlocking {
         val cache = cache()
         val dir = temp.newFolder()

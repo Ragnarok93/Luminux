@@ -43,30 +43,67 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
+**Upgrading from 0.7.95 or earlier?** Save your work, end the session and
+install the new APK over Luminux. Repeat **Install Cutefish preview** once
+on your existing Debian system to add Settings, the new apps and the store.
+Updating the APK alone leaves the old guest bundle in place. Keep your
+Debian installation and home directory.
+
 1. For an isolated test, choose **Catalog → Desktop previews → CutefishOS**.
    Select PRoot or chroot and install the Debian base. An existing Debian 13
    installation can also use the preview, but installing it adds dependencies
    to that system.
 2. On **Desktops**, select the system, then **Cutefish preview → Install
-   Cutefish preview**. Luminux installs Debian libraries and downloads the
-   signed ARM64 nightly application bundle from **download.cutefish.org**.
-   Keep Luminux open. Setup runs under PRoot in both modes.
-3. If upgrading from 0.7.91, repeat **Install Cutefish preview** once
-   to add the shell resources. Keep the installed Debian base and home.
-4. Choose **Start Cutefish preview**. Leave the LXQt panel selected for the
+   Cutefish preview**. Luminux downloads the nightly apps from
+   **download.cutefish.org** and the libraries and offline app catalog from
+   Debian. Keep Luminux open and online. Setup runs under PRoot in both modes.
+   It checks the signing key, repository metadata, architecture, package
+   hashes and required libraries before switching the active bundle.
+   Debian keeps its APT sources, login manager, OS identity and PulseAudio.
+3. Choose **Start Cutefish preview**. Leave the LXQt panel selected for the
    compatibility session, or enable **Native Cutefish shell and dock**.
    Luminux remembers the choice for this system at launch. Use the toolbar
    for touch typing and the Android session controls to end the session.
    To recover from a failed shell launch, turn off the switch and start again.
-5. If the shell ran in 0.7.92 or later, end the session and start it again
-   after updating the APK. No guest reinstall is needed. Enable **Try GPU
-   acceleration** and **Use Zink for Cutefish and OpenGL** to try GPU
+
+#### Native shell and apps
+
+Open the top-left menu for **About**, **Settings** or **App Store**.
+About describes the Linux guest. Settings opens to **Appearance**.
+In the compatibility panel, open **Applications** and search for **App Store**.
+Hardware controls and pages that require system services may be unavailable.
+Use Android to manage the phone. Clock alarms and Calendar reminders run
+only while this desktop is active. Alarm audio still needs a device check.
+Save your work before confirming **Log Out**,
+which closes the apps in this desktop and ends the Linux session.
+
+In the **Luminux App Store**, search by name or browse these tabs.
+
+- **Bundled** opens Settings, Files, Terminal, Text Editor, Calculator,
+  Clock, Calendar, System Monitor, Preview and Video Player.
+- **Discover** offers nine optional apps offline. Choose **Install** and
+  then **Open** to try FeatherPad, Qalculate!, Qps or one of six puzzle
+  games. For other Debian packages, use **Install packages** in Luminux.
+- **Installed** includes the bundled apps and your store installs.
+  **Remove** asks for confirmation and keeps documents and preferences.
+  Setup manages the bundled apps separately.
+
+The store runs as your Linux user. It places optional apps under
+`~/.local/share/luminux-store` and launchers under `~/.local/share/applications`.
+It checks the executable and launcher against the installation receipt before
+opening or removing an app. Refreshing the catalog with **Install Cutefish
+preview** leaves installed copies in your home directory. To pick up a
+newer version of an optional app, remove it and install it again.
+
+#### Native shell graphics
+
+1. Enable **Try GPU acceleration** and **Use Zink for Cutefish and OpenGL** to try GPU
    composition. Luminux checks hardware Vulkan, the shell's own EGL renderer
    and first frame. It retries with software EGL if startup fails. **Session
    details** shows the result separately from outer labwc and Xwayland.
    The shell follows the session refresh target, including display changes.
    The target alone cannot tell you how many frames reached the screen.
-6. **Direct Cutefish frames** is on by default for the native shell.
+2. **Direct Cutefish frames** is on by default for the native shell.
    Cutefish writes changed regions into the two shared buffers supplied
    by Android. labwc still routes input and manages the parent window.
    Its Pixman status describes that parent. If the connection fails or
@@ -75,7 +112,7 @@ built for ARM64 with a private Wayland output inside labwc.
    direct connection. If the picture freezes, turn off this option for
    the next launch. **Direct presentation** separately controls Android's
    use of hardware buffers.
-7. To compare runs, keep the same resolution and refresh target. Move a
+3. To compare runs, keep the same resolution and refresh target. Move a
    window for ten seconds, then copy **Session details**. Check the
    **Display statistics** source before comparing active intervals.
    With hardware Zink and an OpenGL ES 3 context, look for **GLES PBO**.
@@ -96,11 +133,6 @@ built for ARM64 with a private Wayland output inside labwc.
    pixel copy measures a separate transfer. Nested apps use software rendering.
    Nested Xwayland, the cube and gears demos, a display manager and system
    power controls are unavailable in this mode.
-8. Repeat **Install Cutefish preview** for an update. Setup checks the signing
-   key, repository metadata, architecture, APT package hashes and required
-   libraries before switching the active bundle. It leaves the Debian APT
-   sources, login manager and OS identity alone. Debian's PulseAudio remains
-   the audio server. This preview does not boot the nightly live ISO.
 
 ### Use an installed system
 
@@ -807,10 +839,11 @@ Alpine mirrors refresh their signed indexes and scope packages to the
 specific index. Debian and Ubuntu reuse only matching SHA-256 archives
 from a current APT plan. Ineligible, missing or damaged entries fall back
 to the normal download path. Package setup still needs network access.
-The nine Cutefish nightly packages use a separate signed APT plan in the
-same cache. Setup refreshes the key and repository metadata online before
-reusing matching archives. Imported rootfs archives stay outside this
-cache. New cache writes leave at least 512 MiB free.
+Cutefish setup uses separate APT plans for 16 nightly archives and four
+Debian catalog packages in the same cache. Setup refreshes the key and
+repository metadata online before reusing matching archives. The installed
+offline catalog stays in the guest when you clear the cache. Imported rootfs
+archives stay outside this cache. New cache writes leave at least 512 MiB free.
 
 ### Testing
 
@@ -906,7 +939,28 @@ and retained pointer input through resize. A [delayed fence trial](https://githu
 postponed the first check on every GPU copy by one tick. Both runtimes
 reconstructed 32 consecutive updates and delivered the last pointer move
 after input stopped. The injected error and delay are confined to the
-test revisions. Device performance remains unverified.
+test revisions.
+
+On 0.7.95-alpha the S25 FE (API 37, Debian 13 chroot, 1920 × 1080,
+120 Hz) reported Zink on Xclipse with direct frames and GLES PBO.
+Across 955 timed submissions, drawing averaged 0.70 ms and mapping and
+conversion averaged 1.16 ms. The recent active sample measured 98.7
+updates/s, 11.03 ms p95 and 6 of 120 intervals over 12.5 ms. This
+sample predates the expanded app bundle.
+
+The [ARM64 app checks](https://github.com/Ragnarok93/Luminux/actions/runs/52219629353)
+opened About, switched to Appearance, selected dark and light themes, and
+installed and launched FeatherPad through the Store in both PRoot and
+chroot. The checks exercised all nine offline installs and removals, kept
+a user-edited launcher and verified archive reuse with the network proxy
+blocked. The [bundled app check](https://github.com/Ragnarok93/Luminux/actions/runs/52219983565)
+opened Clock, Calendar, System Monitor, Text Editor, Preview and Video Player
+in both compatibility sessions. The [panel search check](https://github.com/Ragnarok93/Luminux/actions/runs/52220547640)
+launched the store from the LXQt menu under both runtimes.
+The [Log Out check](https://github.com/Ragnarok93/Luminux/actions/runs/52220354252)
+kept open apps running on cancellation and stopped the native shell on
+confirmation under both runtimes. These checks use software rendering
+and a simulated display reader.
 
 Debian's LXQt Wayland tests also
 checked wlr-screencopy, input, application motion, clipboard, file exchange
