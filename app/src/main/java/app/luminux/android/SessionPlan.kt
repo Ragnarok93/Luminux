@@ -88,7 +88,7 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 
-// Older bundles can still start. Only use this marker for the update hint.
+// Older bundles can still start. Only the current catalog supports both launchers.
 internal fun Installed.hasCutefishStore():Boolean {
     val bundle=File(folder,"rootfs/opt/luminux-cutefish/current")
     return listOf("usr/bin/luminux-store","store/debian.sqlite3","usr/bin/luminux-chromium","usr/bin/luminux-browser").all {
@@ -356,7 +356,14 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(file.length()>0L && file.setExecutable(true,true)) { "Could not prepare $name." }
             }
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
-            if(nativeCutefish) stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
+            if(nativeCutefish) {
+                stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
+                // Deliver launcher fixes with the APK without changing the installed bundle.
+                if(item.hasCutefishStore()) {
+                    stageExecutable("cutefish-chromium.py","luminux-browser")
+                    stageExecutable("cutefish-store.py","luminux-store")
+                }
+            }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
     } else if(tmp!=null && alpine) {

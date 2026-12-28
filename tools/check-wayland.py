@@ -370,7 +370,7 @@ def native_preview():
                 time.sleep(.15)
             assert not profiles(),"Temporary profile survived browser close"
 
-        (tmp/"brave").write_text("luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
+        (tmp/"brave").write_text("/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
         type_command("sh /tmp/brave")
         check_launch("brave","/opt/brave.com/brave/brave","brave")
         time.sleep(1.5)

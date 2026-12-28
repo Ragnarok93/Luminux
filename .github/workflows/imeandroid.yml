@@ -158,3 +158,4 @@ jobs:
       - name: Stop Gradle before signing
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: gradle --stop
+# Verify updated launchers.

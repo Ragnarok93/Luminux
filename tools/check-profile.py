@@ -355,6 +355,10 @@ def check_profile(profile, environment):
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
+            for asset, launcher in (("chromium", "browser"), ("store", "store")):
+                staged = directory / ("luminux-" + launcher)
+                shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
+                staged.chmod(0o700)
 
     guest = Path("/tmp/guest")
     home = guest / "home/luminux"
@@ -516,6 +520,11 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
     assert alias.is_file() and tool.is_file() and not alias.is_symlink()
     assert not alias.samefile(tool) and alias.read_bytes() == tool.read_bytes()
     assert os.access(alias, os.X_OK)
+    if browser:
+        # Model an APK upgrade. Store and browser tests must use the session
+        # copies even if the disposable guest still has an older launcher.
+        for exe in ("luminux-browser", "luminux-chromium", "luminux-store"):
+            (guest / "opt/luminux-cutefish/current/usr/bin" / exe).write_text("#!/bin/sh\nexit 42\n")
     original = (guest / "etc/passwd").read_bytes()
     # Exercise PRoot's AF_UNIX path translation with an Android-length
     # private directory, particularly Chromium's profile singleton socket.

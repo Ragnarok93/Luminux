@@ -57,7 +57,13 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         id = "vivaldi-snapshot";
     const char *browser = id == "chromium" ? "/opt/luminux-cutefish/current/usr/bin/luminux-chromium"
                                             : "/opt/luminux-cutefish/current/usr/bin/luminux-browser";
-    if (!id.empty() && ::access(browser, X_OK) == 0) {
+    if (::access("/tmp/luminux-browser", X_OK) == 0)
+        browser = "/tmp/luminux-browser";
+    if ((name == "luminux-store" || exe == "/opt/luminux-cutefish/current/usr/bin/luminux-store")
+        && ::access("/tmp/luminux-store", X_OK) == 0) {
+        arguments.emplace_back("/tmp/luminux-store");
+        arguments.insert(arguments.end(), command.begin() + 1, command.end());
+    } else if (!id.empty() && ::access(browser, X_OK) == 0) {
         arguments.emplace_back(browser);
         if (id != "chromium")
             arguments.emplace_back("--browser=" + id);
