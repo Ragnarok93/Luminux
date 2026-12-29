@@ -73,7 +73,7 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
                 registry.recover()
                 PackageStaging.recover(app.cacheDir)
                 legacyDownloads.prepare()
-                registry.list()
+                registry.list().also { systems -> runCatching { recoverBulk(app,systems) } }
             } } }.onSuccess { installed = it }.onFailure {
                 status = Status("Storage unavailable","Check internal storage and reopen Luminux.",false)
             }

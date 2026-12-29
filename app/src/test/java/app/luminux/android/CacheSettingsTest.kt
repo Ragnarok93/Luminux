@@ -115,14 +115,15 @@ class CacheSettingsTest {
         for (gb in listOf(2, 4, 6, 8, 10, 12, 16)) {
             ui.onNodeWithContentDescription("$gb gigabytes").assertIsEnabled()
         }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Clear cache").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Clear cache").assertIsNotEnabled()
         ui.onNodeWithText("12").performScrollTo().performClick()
         waitForLimit(12)
-        val cache = StorageCache(ui.activity)
-        assertEquals("Limit visible to a new cache client before leaving",12,cache.snapshot().limitGB)
+        assertEquals("Default visible to setup before leaving",12,defaultCacheLimit(ui.activity))
+        assertEquals("Legacy downloads keep their own limit",8,StorageCache(ui.activity).snapshot().limitGB)
         ui.onNodeWithText("Desktops").performClick()
-        assertEquals("Limit after switching tabs",12,StorageCache(ui.activity).snapshot().limitGB)
-        cache.setLimit(4)
+        assertEquals("Limit after switching tabs",12,defaultCacheLimit(ui.activity))
+        setDefaultCacheLimit(ui.activity,4)
         ui.onNodeWithText("Settings").performClick()
         waitForLimit(4)
     }

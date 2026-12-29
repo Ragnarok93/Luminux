@@ -2,6 +2,7 @@
 package app.luminux.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -85,12 +86,45 @@ class StorageCacheTest {
             it.startsWith("cacheGB=") || it.startsWith("bulkTree=")
         }.joinToString("\n"))
         StorageCache(app).setLimit(6)
+        assertEquals(6,defaultCacheLimit(app))
+        setDefaultCacheLimit(app,16)
         assertEquals(6,legacyCacheLimit(app))
-        StorageCache(app).setLimit(16)
+        assertEquals(6,StorageCache(app).snapshot().limitGB)
         val upgraded = Registry(base,legacyCacheLimit(app)).list().single()
         assertEquals(6,StorageCache(app,upgraded).snapshot().limitGB)
         assertEquals("",selectedBulk(app,upgraded))
         assertEquals(16,defaultCacheLimit(app))
+    }
+
+    @Test fun changingTheDefaultDoesNotTrimLegacyDownloadsAtStartup() {
+        val app=RuntimeEnvironment.getApplication()
+        val shared=StorageCache(app)
+        shared.setLimit(8)
+        val archive=File(app.cacheDir,"luminux-downloads-v1/"+"c".repeat(64)+".cache")
+        RandomAccessFile(archive,"rw").use { it.setLength(2_000_000_001L) }
+        setDefaultCacheLimit(app,2)
+        StorageCache(app).prepare()
+        assertTrue(archive.exists())
+        assertEquals(2,defaultCacheLimit(app))
+        assertEquals(8,legacyCacheLimit(app))
+        shared.clear()
+        assertEquals(2,defaultCacheLimit(app))
+    }
+
+    @Test fun failedCommitsRollBackThePublishedStorageSelection() {
+        val prefs=RuntimeEnvironment.getApplication().getSharedPreferences(temp.root.name,Context.MODE_PRIVATE)
+        prefs.edit().putString("bulkTree","original").apply()
+        val edit=prefs.edit().putString("bulkTree","new")
+        val failed=object:SharedPreferences.Editor by edit {
+            override fun commit():Boolean {
+                edit.apply()
+                return false
+            }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            checkedSave(failed,prefs.edit().putString("bulkTree","original"))
+        }
+        assertEquals("original",prefs.getString("bulkTree",""))
     }
 
     @Test fun seedingAPinnedImageNeverEvictsTheOtherSystemsDownloads() {

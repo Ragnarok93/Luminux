@@ -2,6 +2,7 @@
 package app.luminux.android
 
 import android.content.ContentResolver
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -27,6 +28,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Path
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
@@ -55,9 +58,9 @@ private const val DUPLICATE="That filename already exists. Rename the source or 
 private const val FORMAT="Choose storage that allows new folders, files and renaming."
 private const val MIME="application/octet-stream"
 
-private fun ContentResolver.writableTree(uri:Uri):Uri {
+private fun ContentResolver.writableTree(uri:Uri,requirePersisted:Boolean=true):Uri {
     require(uri.scheme==ContentResolver.SCHEME_CONTENT && Docs.isTreeUri(uri))
-    if(persistedUriPermissions.none { it.uri==uri && it.isReadPermission && it.isWritePermission })
+    if(requirePersisted && persistedUriPermissions.none { it.uri==uri && it.isReadPermission && it.isWritePermission })
         throw TransferError(LOST_FOLDER)
     val root=Docs.buildDocumentUriUsingTree(uri,Docs.getTreeDocumentId(uri))
     query(root,arrayOf(Document.COLUMN_MIME_TYPE,Document.COLUMN_FLAGS),null,null,null)?.use {
@@ -68,47 +71,119 @@ private fun ContentResolver.writableTree(uri:Uri):Uri {
     return root
 }
 
+private const val TREE_FLAGS=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+private val bulkLock=Any()
+private val currentChoices=mutableSetOf<String>()
+private var bulkRecovered=false
+private fun ownedTrees(app:Context)=app.getSharedPreferences("luminux-bulk-grants-v1",Context.MODE_PRIVATE)
+
+// The temporary picker grant is enough for validation. Never claim ownership
+// of permissions which another feature had already acquired.
+internal fun acquireBulkTree(app:Context,tree:Uri) {
+    val resolver=app.contentResolver
+    resolver.writableTree(tree,requirePersisted=false)
+    synchronized(bulkLock) {
+        val previous=resolver.persistedUriPermissions.firstOrNull { it.uri==tree }
+        if(previous==null || !previous.isReadPermission || !previous.isWritePermission)
+            resolver.takePersistableUriPermission(tree,TREE_FLAGS)
+        val saved=resolver.persistedUriPermissions.firstOrNull {
+            it.uri==tree && it.isReadPermission && it.isWritePermission
+        } ?: throw TransferError(LOST_FOLDER)
+        val token=tree.toString()
+        currentChoices.add(token)
+        if(previous==null && saved.persistedTime>0) {
+            ownedTrees(app).edit().putLong(token,saved.persistedTime).apply()
+        }
+    }
+}
+
+private val privateStage=Regex("[.]luminux-bulk-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.]partial")
+
+internal fun cleanBulkStage(item:Installed) {
+    item.folder.listFiles().orEmpty().filter {
+        privateStage.matches(it.name) && Files.isRegularFile(it.toPath(),NOFOLLOW_LINKS)
+    }.forEach { Files.deleteIfExists(it.toPath()) }
+}
+
+// Recover once after the full registry is loaded. Never query a drive to
+// decide whether it is still selected. Disconnected drives retain access.
+// Give abandoned setup choices a day for Android to restore an in-flight form.
+internal fun recoverBulk(app:Context,items:List<Installed>) = synchronized(bulkLock) {
+    if(bulkRecovered) return@synchronized
+    bulkRecovered=true
+    items.forEach { runCatching { cleanBulkStage(it) } }
+    val active=items.mapTo(mutableSetOf()) { selectedBulk(app,it) }
+    active.addAll(currentChoices)
+    releaseUnusedBulkTrees(app,active,System.currentTimeMillis())
+}
+
+internal fun releaseUnusedBulkTrees(app:Context,active:Set<String>,now:Long) {
+    val resolver=app.contentResolver
+    val prefs=ownedTrees(app)
+    val grants=resolver.persistedUriPermissions.associateBy { it.uri.toString() }
+    for((token,whenSaved) in prefs.all) {
+        if(whenSaved !is Long || token in active || whenSaved<=0 || now-whenSaved<86_400_000L) continue
+        val grant=grants[token]
+        if(grant!=null && grant.persistedTime==whenSaved && grant.isReadPermission &&
+            grant.isWritePermission && Docs.isTreeUri(grant.uri)) {
+            // A permission renewed elsewhere no longer belongs to this feature.
+            try { resolver.releasePersistableUriPermission(grant.uri,TREE_FLAGS) }
+            catch(_:Exception) { continue }
+        }
+        prefs.edit().remove(token).apply()
+    }
+}
+
 @Composable
-internal fun BulkPicker(selection:String,onChange:(String)->Unit) {
-    val resolver=LocalContext.current.contentResolver
+internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->Unit,onChange:suspend (String)->Unit) {
+    val app=LocalContext.current.applicationContext
+    val resolver=app.contentResolver
     val scope=rememberCoroutineScope()
     var error by remember(selection) { mutableStateOf<String?>(null) }
-    var checking by remember { mutableStateOf(false) }
+    var unavailable by remember(selection) { mutableStateOf(false) }
     val resumed=(LocalActivity.current as? MainActivity)?.resumed ?: true
     LaunchedEffect(resumed,selection) {
         if(resumed && selection.isNotEmpty()) {
             val valid=withContext(Dispatchers.IO) { runCatching { resolver.writableTree(Uri.parse(selection)) }.isSuccess }
-            error=if(valid) null else LOST_FOLDER
+            unavailable=!valid
+        }
+    }
+    fun choose(tree:Uri?) {
+        if(checking) return
+        onChecking(true)
+        error=null
+        scope.launch {
+            try {
+                if(tree!=null) {
+                    try { withContext(Dispatchers.IO) { acquireBulkTree(app,tree) } }
+                    catch(e:CancellationException) { throw e }
+                    catch(_:Exception) {
+                        error="Couldn’t keep read and write access. Pick a writable folder on this device, SD card or USB drive."
+                        return@launch
+                    }
+                }
+                onChange(tree?.toString().orEmpty())
+                unavailable=false
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { error="Couldn’t save the storage location. Check free space and try again." }
+            finally { onChecking(false) }
         }
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if(tree!=null) scope.launch {
-            checking=true
-            try {
-                withContext(Dispatchers.IO) {
-                    val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    resolver.takePersistableUriPermission(tree,flags)
-                    resolver.writableTree(tree)
-                }
-                error=null
-                onChange(tree.toString())
-            } catch(e:CancellationException) { throw e }
-            catch(_:Exception) { error="Couldn’t keep read and write access. Pick a writable folder on this device, SD card or USB drive." }
-            finally { checking=false }
-        }
+        if(tree!=null) choose(tree)
     }
     Text("Bulk storage",style=MaterialTheme.typography.titleMedium)
     Text(bulkLabel(selection),color=colors.primary,style=MaterialTheme.typography.bodyLarge)
     Text("Use Clipboard and files to save large files here. Each system gets its own folder. Linux and its cache stay internal. Changing folders leaves existing files in place.",
         color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
     if(checking) LinearProgressIndicator(Modifier.fillMaxWidth())
-    error?.let { Text(it,color=colors.error) }
+    (error ?: LOST_FOLDER.takeIf { unavailable })?.let { Text(it,color=colors.error) }
     OutlinedButton({
         runCatching { picker.launch(null) }.onFailure { error="No Android folder picker is available." }
     },enabled=!checking,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
         Text(if(selection.isEmpty()) "Choose folder on device, SD or USB" else "Change folder")
     }
-    if(selection.isNotEmpty()) TextButton({ onChange("") },enabled=!checking) { Text("Use internal storage") }
+    if(selection.isNotEmpty()) TextButton({ choose(null) },enabled=!checking) { Text("Use internal storage") }
 }
 
 // Stream real file bytes without materializing another full copy in /tmp.
@@ -161,16 +236,55 @@ private fun <T> guestFolder(item:Installed,leaf:String,block:(File)->T):T {
     return open(item.folder,0)
 }
 
-internal fun newBulkFile(folder:File,name:String,write:(OutputStream)->Unit) {
-    require(validBulkName(name))
-    val file=File(folder,name).toPath()
-    if(Files.exists(file,NOFOLLOW_LINKS)) throw TransferError(DUPLICATE)
-    val out=Files.newOutputStream(file,CREATE_NEW,WRITE)
-    try { out.use(write) }
-    catch(t:Throwable) {
-        runCatching { Files.deleteIfExists(file) }
-        throw t
+private object BulkPublish {
+    private external fun move(stage:ByteArray,target:ByteArray):Int
+
+    fun publish(stage:Path,target:Path) {
+        // Link + unlink gives the same exclusive, atomic publication on
+        // ordinary filesystems and on the JVM. Use renameat2 on Android
+        // devices whose storage policy disallows hard links.
+        try {
+            Files.createLink(target,stage)
+            return
+        } catch(_:FileAlreadyExistsException) {
+            throw TransferError(DUPLICATE)
+        } catch(_:IOException) {
+            if(Files.exists(target,NOFOLLOW_LINKS)) throw TransferError(DUPLICATE)
+        } catch(_:UnsupportedOperationException) { /* use native publication */ }
+        try {
+            System.loadLibrary("luminux-bulk")
+            when(move(stage.toString().toByteArray(),target.toString().toByteArray())) {
+                0 -> return
+                EEXIST -> throw TransferError(DUPLICATE)
+                else -> throw TransferError("Can’t safely save this file. Check free space and try again.")
+            }
+        } catch(_:LinkageError) {
+            throw TransferError("Safe file transfer is unavailable on this device.")
+        }
     }
+}
+
+// Android writes only to a private staging name outside the guest rootfs.
+// A competing guest file, including a symlink, is never replaced or removed.
+internal fun newBulkFile(folder:File,name:String,staging:File=folder,write:(OutputStream)->Unit) {
+    require(validBulkName(name))
+    val target=File(folder,name).toPath()
+    if(Files.exists(target,NOFOLLOW_LINKS)) throw TransferError(DUPLICATE)
+    val stage=File(staging,".luminux-bulk-"+UUID.randomUUID()+".partial").toPath()
+    val out=Files.newOutputStream(stage,CREATE_NEW,WRITE)
+    try {
+        out.use(write)
+        BulkPublish.publish(stage,target)
+    } finally { runCatching { Files.deleteIfExists(stage) } }
+}
+
+internal const val BULK_PAGE_SIZE=128
+internal data class BulkPage(val names:List<String>,val more:Boolean)
+private val pendingDocument=Regex("Luminux-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.]partial")
+internal fun bulkPage(entries:Sequence<String>,offset:Int):BulkPage {
+    val names=entries.filter { validBulkName(it) && !pendingDocument.matches(it) }
+        .drop(offset).take(BULK_PAGE_SIZE+1).toList()
+    return BulkPage(names.take(BULK_PAGE_SIZE).sorted(),names.size>BULK_PAGE_SIZE)
 }
 
 private data class Doc(val uri:Uri,val name:String,val type:String,val bytes:Long?)
@@ -179,7 +293,8 @@ private class ExternalBulk(private val resolver:ContentResolver,token:String,ite
     private val tree=Uri.parse(token)
     private val child=bulkChild(item)
 
-    private fun children(folder:Uri,match:String?=null):List<Doc> {
+    private fun children(folder:Uri,match:String?=null,offset:Int=0):List<Doc> {
+        var skip=offset
         val list=Docs.buildChildDocumentsUriUsingTree(tree,Docs.getDocumentId(folder))
         val columns=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE)
         val result=mutableListOf<Doc>()
@@ -189,10 +304,13 @@ private class ExternalBulk(private val resolver:ContentResolver,token:String,ite
                 if(match!=null && name!=match) continue
                 if(!validBulkName(name)) continue
                 val type=cursor.getString(2) ?: continue
-                if(match==null && type==Document.MIME_TYPE_DIR) continue
+                if(match==null) {
+                    if(type==Document.MIME_TYPE_DIR || pendingDocument.matches(name)) continue
+                    if(skip>0) { skip--; continue }
+                }
                 val bytes=if(cursor.isNull(3)) null else cursor.getLong(3).takeIf { it>=0 }
                 result.add(Doc(Docs.buildDocumentUriUsingTree(tree,cursor.getString(0)),name,type,bytes))
-                if(match!=null || result.size>=256) break
+                if(match!=null || result.size>BULK_PAGE_SIZE) break
             }
         } ?: throw TransferError(LOST_FOLDER)
         return result
@@ -208,7 +326,7 @@ private class ExternalBulk(private val resolver:ContentResolver,token:String,ite
         return Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,child) ?: throw TransferError(FORMAT)
     }
 
-    fun list()=children(directory()).map { it.name }.sorted()
+    fun page(offset:Int)=bulkPage(children(directory(),offset=offset).asSequence().map { it.name },0)
     fun read(name:String,consume:(InputStream,Long?)->Unit) {
         val doc=children(directory(),name).firstOrNull() ?: throw TransferError(LOST_FOLDER)
         check(doc.type!=Document.MIME_TYPE_DIR)
@@ -243,12 +361,14 @@ internal class BulkFiles(private val item:Installed,private val resolver:Content
         catch(_:Exception) { throw TransferError(LOST_FOLDER) }
     }
 
-    fun list(linux:Boolean=false):List<String> {
-        if(!linux && token.isNotEmpty()) return access { it.list() }
+    fun list(linux:Boolean=false):List<String> = page(linux,0).names
+    fun page(linux:Boolean,offset:Int):BulkPage {
+        require(offset>=0)
+        if(!linux && token.isNotEmpty()) return access { it.page(offset) }
         return guestFolder(item,if(linux) "Android" else "Bulk") { dir ->
             Files.newDirectoryStream(dir.toPath()).use { entries ->
-                entries.asSequence().filter { Files.isRegularFile(it,NOFOLLOW_LINKS) }
-                    .map { it.fileName.toString() }.filter(::validBulkName).take(256).sorted().toList()
+                bulkPage(entries.asSequence().filter { Files.isRegularFile(it,NOFOLLOW_LINKS) }
+                    .map { it.fileName.toString() },offset)
             }
         }
     }
@@ -264,7 +384,7 @@ internal class BulkFiles(private val item:Installed,private val resolver:Content
 
     private fun saveLinux(folder:String,name:String,input:InputStream,bytes:Long?,tick:(Long)->Unit) =
         guestFolder(item,folder) { dir ->
-            newBulkFile(dir,name) { out ->
+            newBulkFile(dir,name,item.folder) { out ->
                 copyBulk(input,out,bytes,{ item.folder.usableSpace-CACHE_RESERVE_BYTES },tick)
             }
         }
@@ -295,6 +415,8 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
     val store=remember(token,item.folder) { BulkFiles(item,resolver,token) }
     val scope=rememberCoroutineScope()
     var linux by remember(store) { mutableStateOf(false) }
+    var offset by remember(store) { mutableIntStateOf(0) }
+    var more by remember(store) { mutableStateOf(false) }
     var files by remember(store) { mutableStateOf(emptyList<String>()) }
     var status by remember(store) { mutableStateOf("") }
     var busy by remember(store) { mutableStateOf(false) }
@@ -319,14 +441,17 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
             finally { busy=false }
         }
     }
-    fun browse(sourceLinux:Boolean) {
+    fun browse(sourceLinux:Boolean,start:Int=0) {
         files=emptyList()
+        offset=start
+        more=false
         linux=sourceLinux
         transfer {
-            val names=store.list(sourceLinux)
-            files=names
+            val page=store.page(sourceLinux,start)
+            files=page.names
+            more=page.more
             when {
-                names.isEmpty() -> "This folder has no supported files."
+                files.isEmpty() -> if(start==0) "This folder has no supported files." else "No more files."
                 sourceLinux -> "Choose a file to copy to bulk storage."
                 else -> "Choose a file to copy to ~/Android."
             }
@@ -335,6 +460,8 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
     val importFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) {
             files=emptyList()
+            more=false
+            offset=0
             transfer { tick ->
                 require(uri.scheme==ContentResolver.SCHEME_CONTENT)
                 var name="Document"
@@ -370,6 +497,13 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
                     Text(if(copied>0) "Copied ${copied/MIB} MiB" else "Working…")
                 }
                 if(status.isNotBlank()) Text(status,style=MaterialTheme.typography.bodyMedium)
+                if(!busy && (offset>0 || more)) {
+                    Text("Page "+(1+offset/BULK_PAGE_SIZE),style=MaterialTheme.typography.labelLarge)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                        TextButton({ browse(linux,offset-BULK_PAGE_SIZE) },enabled=offset>0) { Text("Previous") }
+                        TextButton({ browse(linux,offset+BULK_PAGE_SIZE) },enabled=more) { Text("Next") }
+                    }
+                }
                 for(name in files) {
                     TextButton({
                         transfer { tick ->

@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Let a pending limit change or clear finish across rotation and tab changes.
-internal class CacheSettingsModel(app:Context, item:Installed?=null) : ViewModel() {
+internal class CacheSettingsModel(private val app:Context, private val item:Installed?=null) : ViewModel() {
     private val cache by lazy {
         if (item == null) {
             legacyCacheLimit(app)
@@ -44,7 +44,35 @@ internal class CacheSettingsModel(app:Context, item:Installed?=null) : ViewModel
     var error by mutableStateOf<String?>(null)
         private set
 
-    fun refresh() = update("Couldn’t check cache usage.") { snapshot() }
+    var defaultGB by mutableIntStateOf(if(item==null) defaultCacheLimit(app) else DEFAULT_CACHE_GB)
+        private set
+    var savingDefault by mutableStateOf(false)
+        private set
+    var defaultError by mutableStateOf(false)
+        private set
+
+    fun resizeDefault(gb:Int) {
+        if(item!=null || savingDefault) return
+        savingDefault=true
+        defaultError=false
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { setDefaultCacheLimit(app,gb) }
+                defaultGB=gb
+            } catch(cancelled:CancellationException) {
+                throw cancelled
+            } catch(_:Exception) {
+                defaultError=true
+            } finally {
+                savingDefault=false
+            }
+        }
+    }
+
+    fun refresh() {
+        if(item==null && !savingDefault) defaultGB=defaultCacheLimit(app)
+        update("Couldn’t check cache usage.") { snapshot() }
+    }
     fun resize(gb: Int) = update("Couldn’t update the cache limit.") { setLimit(gb) }
     fun clearDownloads() = update("Couldn’t clear all cached downloads.") { clear() }
 
@@ -76,6 +104,17 @@ internal fun CacheSettings(item:Installed?=null) {
     LaunchedEffect(model, resumed) { if (resumed) model.refresh() }
     Column(Modifier.fillMaxWidth().background(colors.surface).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if(item==null) {
+            Text("Default for new systems", style=MaterialTheme.typography.labelLarge, color=colors.onSurfaceVariant)
+            Text("${model.defaultGB} GB", color=colors.primary,
+                style=MaterialTheme.typography.headlineMedium, fontWeight=FontWeight.Bold)
+            Text("Each system has its own cache. Change an installed system’s limit in Storage settings.",
+                style=MaterialTheme.typography.bodyMedium, color=colors.onSurfaceVariant)
+            CacheSizes(model.defaultGB,model.savingDefault,model::resizeDefault)
+            if(model.defaultError) Text("Couldn’t save the default. Check free space and try again.",color=colors.error)
+            HorizontalDivider()
+            Text("Shared downloads from earlier versions", style=MaterialTheme.typography.labelLarge)
+        }
         val usage = model.usage
         val error = model.error
         when {
@@ -86,13 +125,13 @@ internal fun CacheSettings(item:Installed?=null) {
                 OutlinedButton(onClick = model::refresh) { Text("Reload storage details") }
             }
             usage == null -> Text("Checking storage…", color = colors.onSurfaceVariant)
-            else -> CacheControls(usage, model.busy, model::resize, model::clearDownloads, defaults = item == null)
+            else -> CacheControls(usage, model.busy, model::resize, model::clearDownloads, legacy = item == null)
         }
     }
 }
 
 @Composable
-internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) -> Unit, clear: () -> Unit, defaults:Boolean=false) {
+internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) -> Unit, clear: () -> Unit, legacy:Boolean=false) {
     val context = LocalContext.current
     val limit = usage.limitGB * 1_000_000_000L
     val used = Formatter.formatShortFileSize(context, usage.usedBytes)
@@ -103,25 +142,25 @@ internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) ->
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var smallerLimit by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    Text(if (defaults) "Default for new systems" else "Cache limit", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-    Text("${usage.limitGB} GB", color = colors.primary,
-        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-    Text(if (defaults) "Each system has its own cache. Change an installed system’s limit in Storage settings."
-        else "This system keeps verified downloads on internal storage. Space is used only as needed.",
-        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-    CacheSizes(usage.limitGB, busy) { size ->
-        if (usage.usedBytes > size * 1_000_000_000L) smallerLimit = size
-        else resize(size)
+    if (!legacy) {
+        Text("Cache limit",style=MaterialTheme.typography.labelLarge,color=colors.onSurfaceVariant)
+        Text("${usage.limitGB} GB",color=colors.primary,
+            style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
+        Text("This system keeps verified downloads on internal storage. Space is used only as needed.",
+            style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+        CacheSizes(usage.limitGB,busy) { size ->
+            if(usage.usedBytes > size * 1_000_000_000L) smallerLimit=size
+            else resize(size)
+        }
+        LinearProgressIndicator(progress = { (usage.usedBytes.toFloat() / limit).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth())
     }
-    if (defaults) Text("Shared downloads from earlier versions", style=MaterialTheme.typography.labelLarge)
-    LinearProgressIndicator(progress = { (usage.usedBytes.toFloat() / limit).coerceIn(0f, 1f) },
-        modifier = Modifier.fillMaxWidth())
     Text(if (busy) "Updating storage…" else "$files cached ($used) · $free free on device",
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         color = colors.onSurface, style = MaterialTheme.typography.bodyMedium)
     Text("$hits · $reused reused", style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurfaceVariant)
-    if (!defaults && usage.freeBytes - CACHE_RESERVE_BYTES < limit - usage.usedBytes) {
+    if (!legacy && usage.freeBytes - CACHE_RESERVE_BYTES < limit - usage.usedBytes) {
         Text("Available storage may limit how many downloads Luminux keeps.",
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
@@ -204,8 +243,9 @@ internal fun InstanceStorage(item:Installed) {
     if (open) {
         val app=LocalContext.current.applicationContext
         val selection=rememberBulkSelection(item)
+        var choosingBulk by remember(item.folder) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest={ open=false },
+            onDismissRequest={ if(!choosingBulk) open=false },
             title={ Text("Storage settings") },
             text={
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -213,12 +253,14 @@ internal fun InstanceStorage(item:Installed) {
                     Text(item.name+" · "+item.folder.name.takeLast(6),style=MaterialTheme.typography.titleMedium)
                     Text("Changes apply only to this system. Existing files stay where you saved them.",
                         style=MaterialTheme.typography.bodyMedium)
-                    BulkPicker(selection) { setBulk(app,item,it) }
+                    BulkPicker(selection,choosingBulk,{ choosingBulk=it }) { token ->
+                        withContext(Dispatchers.IO) { setBulk(app,item,token) }
+                    }
                     HorizontalDivider()
                     CacheSettings(item)
                 }
             },
-            confirmButton={ TextButton(onClick={open=false}) { Text("Done") } }
+            confirmButton={ TextButton(onClick={open=false},enabled=!choosingBulk) { Text("Done") } }
         )
     }
 }

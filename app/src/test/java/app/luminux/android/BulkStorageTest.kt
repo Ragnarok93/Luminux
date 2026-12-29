@@ -108,6 +108,88 @@ class BulkStorageTest {
         assertEquals("saved document",source.readText())
     }
 
+    @Test fun publicationIsExclusiveAndNeverCleansUpAGuestReplacement() {
+        val privateDir=temp.newFolder()
+        val guest=temp.newFolder()
+        val dest=File(guest,"report.pdf")
+        assertThrows(TransferError::class.java) {
+            newBulkFile(guest,dest.name,privateDir) {
+                it.write("in progress".toByteArray())
+                assertFalse(dest.exists())
+                dest.writeText("created in Linux")
+            }
+        }
+        assertEquals("created in Linux",dest.readText())
+        assertTrue(privateDir.listFiles()!!.isEmpty())
+        val other=File(guest,"other.pdf")
+        assertThrows(IOException::class.java) {
+            newBulkFile(guest,other.name,privateDir) {
+                other.writeText("still here")
+                throw IOException("cancelled")
+            }
+        }
+        assertEquals("still here",other.readText())
+        assertTrue(privateDir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun cleanupOnlyTouchesReservedPrivateStagingFiles() {
+        val item=Installed(temp.newFolder("linux-private"),"Test",Mode.PROOT,0,"local")
+        val name=".luminux-bulk-"+java.util.UUID.randomUUID()+".partial"
+        val partial=File(item.folder,name).apply { writeText("unfinished") }
+        val other=File(item.folder,"backup.partial").apply { writeText("keep") }
+        val guest=File(item.folder,"rootfs").apply { mkdir() }
+        val personal=File(guest,name).apply { writeText("guest") }
+        val link=File(item.folder,".luminux-bulk-"+java.util.UUID.randomUUID()+".partial")
+        Files.createSymbolicLink(link.toPath(),other.toPath())
+        cleanBulkStage(item)
+        assertFalse(partial.exists())
+        assertTrue(Files.isSymbolicLink(link.toPath()))
+        assertEquals("keep",other.readText())
+        assertEquals("guest",personal.readText())
+    }
+
+    @Test fun pagingCanReachBeyondTheOldLimitWithoutListingPendingDocuments() {
+        val files=(1..315).map { "file-$it.txt" }
+        val entries=(listOf("Luminux-"+java.util.UUID.randomUUID()+".partial",".hidden")+files).asSequence()
+        val names=mutableListOf<String>()
+        do {
+            val page=bulkPage(entries,names.size)
+            assertTrue(page.names.size in 1..BULK_PAGE_SIZE)
+            names+=page.names
+        } while(page.more)
+        assertEquals(files.sorted(),names.sorted())
+        assertFalse(bulkPage(entries,files.size).more)
+        assertEquals(listOf("mine.partial"),bulkPage(sequenceOf("mine.partial"),0).names)
+    }
+
+    @Test fun grantCleanupProtectsOtherFeaturesAndSharedOrRecentlyChosenTrees() {
+        val app=RuntimeEnvironment.getApplication()
+        val resolver=app.contentResolver
+        val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        fun grant(id:String)=DocumentsContract.buildTreeDocumentUri("test.bulk",id).also {
+            resolver.takePersistableUriPermission(it,flags)
+        }
+        val shared=grant("shared")
+        val other=grant("other")
+        val renewed=grant("renewed")
+        val stale=grant("stale")
+        val prefs=app.getSharedPreferences("luminux-bulk-grants-v1",android.content.Context.MODE_PRIVATE)
+        val times=resolver.persistedUriPermissions.associate { it.uri to it.persistedTime }
+        for(uri in listOf(shared,renewed,stale)) {
+            val time=times.getValue(uri)
+            prefs.edit().putLong(uri.toString(),if(uri==renewed) time-1 else time).apply()
+        }
+        val active=setOf(shared.toString())
+        fun held(uri:Uri)=resolver.persistedUriPermissions.any { it.uri==uri }
+        releaseUnusedBulkTrees(app,active,times.getValue(stale)+1000L)
+        assertTrue(held(stale))
+        releaseUnusedBulkTrees(app,active,times.getValue(stale)+172_800_000L)
+        assertFalse(held(stale))
+        assertTrue(held(other))
+        assertTrue(held(shared))
+        assertTrue(held(renewed))
+    }
+
     @Test fun lowSpaceAndUnsafeNamesFailBeforeWriting() {
         for(name in listOf("","../escape","../","/etc/hosts","one\\two","bad\nname",".hidden","x".repeat(200)))
             assertFalse(name,validBulkName(name))

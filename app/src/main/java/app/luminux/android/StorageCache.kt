@@ -44,19 +44,45 @@ internal data class CacheSnapshot(
 
 private const val BULK_TREE = "bulkTree"
 private const val LIMIT = "limitGB"
+private const val NEW_SYSTEM_LIMIT = "newSystemLimitGB"
 
 private fun downloadDefaults(context:Context) =
     context.applicationContext.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE)
 
-internal fun defaultCacheLimit(context:Context):Int = downloadDefaults(context)
-    .getInt(LIMIT,DEFAULT_CACHE_GB).takeIf { it in cacheLimitsGB } ?: DEFAULT_CACHE_GB
+internal fun defaultCacheLimit(context:Context):Int = downloadDefaults(context).let {
+    it.getInt(NEW_SYSTEM_LIMIT,it.getInt(LIMIT,DEFAULT_CACHE_GB)).takeIf { gb -> gb in cacheLimitsGB } ?: DEFAULT_CACHE_GB
+}
+
+// SharedPreferences publishes to memory before reporting disk errors. Restore
+// the old in-memory selection on failure so retrying the same choice works.
+internal fun checkedSave(change:SharedPreferences.Editor,rollback:SharedPreferences.Editor) {
+    try {
+        check(change.commit()) { "Could not save storage settings." }
+    } catch(failure:Exception) {
+        rollback.apply()
+        throw failure
+    }
+}
+
+// Defaults never resize the legacy cache, even on the next startup.
+@Synchronized internal fun setDefaultCacheLimit(context:Context,gb:Int) {
+    require(gb in cacheLimitsGB)
+    val prefs=downloadDefaults(context)
+    val rollback=prefs.edit()
+    if(prefs.contains(NEW_SYSTEM_LIMIT)) rollback.putInt(NEW_SYSTEM_LIMIT,defaultCacheLimit(context))
+    else rollback.remove(NEW_SYSTEM_LIMIT)
+    checkedSave(prefs.edit().putInt(NEW_SYSTEM_LIMIT,gb),rollback)
+}
 
 // Snapshot the old shared limit exactly once, independently of later defaults.
 // Older image.properties files lack an initial limit.
 @Synchronized internal fun legacyCacheLimit(context:Context):Int {
     val prefs = downloadDefaults(context)
     val key = "legacyLimitGB"
-    if (!prefs.contains(key)) prefs.edit().putInt(key,defaultCacheLimit(context)).apply()
+    if (!prefs.contains(key)) {
+        val old=prefs.getInt(LIMIT,DEFAULT_CACHE_GB).takeIf { it in cacheLimitsGB } ?: DEFAULT_CACHE_GB
+        prefs.edit().putInt(key,old).apply()
+    }
     return prefs.getInt(key,DEFAULT_CACHE_GB)
 }
 
@@ -66,9 +92,10 @@ internal fun storagePreferences(context:Context, item:Installed):SharedPreferenc
 internal fun selectedBulk(context:Context, item:Installed):String =
     storagePreferences(context,item).getString(BULK_TREE,item.initialBulk).orEmpty()
 
-internal fun setBulk(context:Context, item:Installed, token:String) {
+@Synchronized internal fun setBulk(context:Context, item:Installed, token:String) {
     // Persist the empty token too. It overrides an external setup choice.
-    storagePreferences(context,item).edit().putString(BULK_TREE,token).apply()
+    val prefs=storagePreferences(context,item)
+    checkedSave(prefs.edit().putString(BULK_TREE,token),prefs.edit().putString(BULK_TREE,prefs.getString(BULK_TREE,null)))
 }
 
 private const val HASH_BYTES = 32L
@@ -207,7 +234,7 @@ internal class StorageCache(
         require(gb in cacheLimitsGB)
         val capacity = gb*this.gb
         check(room(0, 0, capacity)) { "Could not reduce the download cache." }
-        check(prefs.edit().putInt(LIMIT, gb).commit()) { "Could not save the cache limit." }
+        checkedSave(prefs.edit().putInt(LIMIT,gb),prefs.edit().putInt(LIMIT,limit()))
         snapshot()
     }
 

@@ -193,6 +193,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
     val context=LocalContext.current
     var cacheGB by rememberSaveable(id) { mutableIntStateOf(defaultCacheLimit(context)) }
     var bulk by rememberSaveable(id) { mutableStateOf("") }
+    var choosingBulk by remember(id) { mutableStateOf(false) }
     var driver by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableStateOf(CANVAS) }
     var sha by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var trusted by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -225,7 +226,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
                 formatSize(spec.bytes)+" download · about "+formatSize(spec.installed)+" installed", Icons.Rounded.PhoneAndroid)
             Column(Modifier.fillMaxWidth().background(colors.surface).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                BulkPicker(bulk) { bulk=it }
+                BulkPicker(bulk,choosingBulk,{ choosingBulk=it }) { bulk=it }
             }
             Column(Modifier.fillMaxWidth().background(colors.surface).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -238,7 +239,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
         if (known!=null) Note(java.net.URL(known.url).host+" · SHA-256 checked before extraction")
         Note("Desktop packages install separately. Keep Luminux open during installation. Each installation uses separate storage.")
         Button({confirm=true},Modifier.fillMaxWidth().heightIn(min=56.dp),
-            enabled=known!=null || (uri!=null && trusted && valid)) { Text("Install with "+selected.label) }
+            enabled=!choosingBulk && (known!=null || (uri!=null && trusted && valid))) { Text("Install with "+selected.label) }
     })
     if (confirm) AlertDialog(onDismissRequest={confirm=false},
         title={Text("Install "+spec.name+"?")},
@@ -247,7 +248,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             (if(selected==Mode.CHROOT) "Luminux will request root to enter the filesystem. " else "No Android root needed. ")+
             (if(known==null && spec.sha.isBlank()) "This archive is unverified. " else "")+
             "A shell check runs before the system is saved.",Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null,driver,cacheGB,bulk)}){Text("Install")}},
+        confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null,driver,cacheGB,bulk)},enabled=!choosingBulk){Text("Install")}},
         dismissButton={TextButton({confirm=false}){Text("Cancel")}})
 }
 
