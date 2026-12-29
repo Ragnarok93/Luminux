@@ -57,8 +57,15 @@ object Sessions {
         opening=true
         scope.launch {
             try {
-                if(homeSelection(app,item).token.isNotEmpty()) {
-                    openingHome="Opening Home…"
+                withContext(Dispatchers.IO) { HomeStorage(app,item).recover() }
+                val choice=homeSelection(app,item)
+                val mode=runtimeFor(item,task,options?.mode)
+                val interactive=task==Task.DESKTOP || task==Task.SHELL
+                if(choice.legacy && item.mode==Mode.PROOT) error(LEGACY_PORTABLE)
+                if(choice.legacy && !interactive) error("Start the chroot shell or desktop once to upgrade Home before managing packages.")
+                if((choice.live || choice.legacy) && interactive) check(mode==Mode.CHROOT) { LIVE_REQUIRES_ROOT }
+                if((choice.legacy || choice.live) && interactive) {
+                    openingHome=if(choice.legacy && item.mode==Mode.CHROOT) "Upgrading Home on the selected drive…" else "Opening Home…"
                     withContext(Dispatchers.IO) {
                         var last=-1L
                         HomeStorage(app,item).start { count ->
@@ -70,7 +77,10 @@ object Sessions {
                     }
                     openingHome=null
                 }
-                val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options) }
+                val cmd=withContext(Dispatchers.IO) {
+                    val ticket=MountedHomes.reserve(app,item,task,mode)
+                    plan(app,item,task,names,options,homeTicket=ticket)
+                }
                 val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
                     cmd.lease?.close()
                     cmd.aptStage?.let { withContext(Dispatchers.IO) { removeTree(it) } }
@@ -92,6 +102,7 @@ object Sessions {
                     throw e
                 }
             } catch(e: Exception) {
+                withContext(Dispatchers.IO) { runCatching { MountedHomes.close(item) } }
                 failure=if(e is IllegalArgumentException || e is IllegalStateException) e.message ?: "Invalid setup."
                     else "Could not start this session (${e.javaClass.simpleName}). Check the installation."
             } finally { openingHome=null; opening=false }
@@ -271,14 +282,17 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
             store?.finish()
+            val mountFailed=MountedHomes.failed(item)
+            runCatching { Homes.release(item) }.onFailure { Sessions.failure=LIVE_UNAVAILABLE }
             val home=homeSelection(app,item)
-            if(home.needsSave && mode==Mode.CHROOT && task==Task.SHELL &&
+            if(mountFailed && finishedSession.exitStatus==125) Sessions.failure=LIVE_UNAVAILABLE
+            if(home.pending!=null && mode==Mode.CHROOT && task==Task.SHELL &&
                 (requested || finishedSession.exitStatus!=0)) {
                 Homes.interrupted(app,item)
                 Sessions.failure=HOME_INTERRUPTED
-            } else if(home.needsSave) {
+            } else if(home.pending!=null) {
                 try { Homes.save(app,item,home.destination) }
-                catch(_:Exception) { Sessions.failure=HOME_SAVE_FAILED }
+                catch(e:Exception) { Sessions.failure=storageError(e) }
             }
             exit=finishedSession.exitStatus
             ending=false

@@ -271,7 +271,7 @@ internal fun InstanceStorage(item:Installed) {
             scope.launch {
                 try { Homes.change(app,item,next) }
                 catch(e:CancellationException) { throw e }
-                catch(e:Exception) { error=if(e.message==HOME_LOST) HOME_LOST else HOME_SAVE_FAILED }
+                catch(e:Exception) { error=storageError(e) }
                 finally { selecting=false }
             }
         }
@@ -282,7 +282,11 @@ internal fun InstanceStorage(item:Installed) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(item.name+" · "+item.folder.name.takeLast(6),style=MaterialTheme.typography.titleMedium)
-                    BulkPicker(selection,choosingBulk,{ selecting=it }) { token -> target=token }
+                    BulkPicker(selection,choosingBulk,{ selecting=it },item.mode) { token -> target=token }
+                    if(choice.live) Text("Live encrypted Home · Keep the drive connected until the session ends.")
+                    if(choice.legacy) Text(if(item.mode==Mode.CHROOT)
+                        "Your first chroot launch will convert the old archive directly on the drive. Allow space for the conversion."
+                        else LEGACY_PORTABLE)
                     if(choice.pending!=null) {
                         val running=session!=null && session.exit==null
                         Text((if(running) "Home will move when this session ends." else "Home move pending.")+
@@ -301,7 +305,7 @@ internal fun InstanceStorage(item:Installed) {
                             TextButton({ change(selection) },enabled=!choosingBulk) { Text("Retry saving Home") }
                     }
                     val previous=rememberBulkSelection(item)
-                    if(previous.isNotEmpty() && choice.token.isEmpty() && choice.pending==null)
+                    if(item.mode==Mode.CHROOT && previous.isNotEmpty() && choice.token.isEmpty() && choice.pending==null)
                         TextButton({target=previous},enabled=!choosingBulk) { Text("Use previous file transfer folder for Home") }
                     HorizontalDivider()
                     CacheSettings(item)
@@ -312,9 +316,12 @@ internal fun InstanceStorage(item:Installed) {
         target?.let { next ->
             val active=session!=null && session.exit==null
             AlertDialog(onDismissRequest={target=null},title={Text("Move Home?")},
-                text={Text("Move files, hidden settings, browser profiles, Reef apps and Windows drive C to "+bulkLabel(next)+
+                text={Text((if(isPortable(choice.token) || isPortable(next))
+                    "Move your six personal folders to " else
+                    "Move files, hidden settings, browser profiles, Reef apps and Windows drive C to ")+bulkLabel(next)+
                     ". "+(if(active) "Your session will stay open. The move starts when it ends. " else "")+
-                    (if(next.isNotEmpty()) "Keep the drive connected. Allow room for a second copy during updates. Clearing Luminux data or uninstalling it removes the encryption key. " else "")+
+                    (if(isPortable(next)) "These folders are in app-specific storage and can be removed on uninstall. "
+                    else if(next.isNotEmpty()) "Keep the drive connected. The new volume needs root and FUSE. Clearing Luminux data or uninstalling it removes the encryption key. " else "")+
                     "Back up important files first. Linux system packages stay internal.",
                     Modifier.verticalScroll(rememberScrollState()))},
                 confirmButton={TextButton({target=null;change(next)},enabled=!choosingBulk) {

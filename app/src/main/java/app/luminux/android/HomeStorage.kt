@@ -21,15 +21,17 @@ internal fun isHomeSocket(path:Path)=OsConstants.S_ISSOCK(Os.lstat(path.toString
 
 private const val HOME_TREE="home-tree"
 private const val HOME_PENDING="home-pending"
+private const val HOME_LIVE="live-home-v1"
 private const val HOME_IMAGE="home-image"
 private const val HOME_ERROR="home-error"
 
-internal data class HomeSelection(val token:String,val pending:String?,val error:String?) {
+internal data class HomeSelection(val token:String,val pending:String?,val error:String?,val live:Boolean=false) {
     val destination get()=pending ?: token
-    val needsSave get()=token.isNotEmpty() || pending!=null
+    val legacy get()=token.isNotEmpty() && !live && !isPortable(token)
+    val needsSave get()=legacy || pending!=null
 }
 private fun selection(p:SharedPreferences)=HomeSelection(
-    p.getString(HOME_TREE,null).orEmpty(),p.getString(HOME_PENDING,null),p.getString(HOME_ERROR,null)
+    p.getString(HOME_TREE,null).orEmpty(),p.getString(HOME_PENDING,null),p.getString(HOME_ERROR,null),p.contains(HOME_LIVE)
 )
 
 internal fun homeSelection(app:Context,item:Installed)=selection(storagePreferences(app,item))
@@ -42,30 +44,45 @@ private fun SharedPreferences.image():HomeImage? {
     return HomeImage(values[0],values[1].toInt(),values[2].toLong(),Base64.getDecoder().decode(values[3]))
 }
 
-private fun SharedPreferences.publish(token:String,volume:HomeImage?) {
-    require(token.isEmpty()==(volume==null))
+internal fun SharedPreferences.liveRef()=getString(HOME_LIVE,null)?.let { LiveRef.parse(it) }
+
+internal fun publishPortable(app:Context,item:Installed,target:String) {
+    require(item.mode==Mode.PROOT && (target.isEmpty() || isPortable(target)))
+    storagePreferences(app,item).publish(target,null)
+}
+
+private fun SharedPreferences.publish(token:String,volume:HomeImage?,live:LiveRef?=null) {
+    require(listOf(volume!=null,live!=null,isPortable(token)).count { it }==if(token.isEmpty()) 0 else 1)
     val rollback=edit()
-    for(key in listOf(HOME_TREE,HOME_IMAGE,HOME_PENDING,HOME_ERROR,"bulkTree"))
+    for(key in listOf(HOME_TREE,HOME_IMAGE,HOME_LIVE,HOME_PENDING,HOME_ERROR,"bulkTree"))
         rollback.putString(key,getString(key,null))
     // All fields and the new key must reach disk before retiring the old copy.
     val ref=volume?.run { listOf(id,parts,bytes,Base64.getEncoder().encodeToString(key)).joinToString("|") }
     checkedSave(edit().putString(HOME_TREE,token).putString(HOME_IMAGE,ref)
-        .putString("bulkTree",token).remove(HOME_PENDING).remove(HOME_ERROR),rollback)
+        .putString(HOME_LIVE,live?.encode())
+        .putString("bulkTree",if(isPortable(token)) "" else token).remove(HOME_PENDING).remove(HOME_ERROR),rollback)
 }
 
-internal const val HOME_INTERRUPTED="The chroot terminal stopped without confirming that every background job finished. Home is still on this device. Once those jobs stop, retry saving in Storage settings."
+internal const val LEGACY_PORTABLE="This installation uses a 0.7.106 Home archive. In Storage settings, choose Use internal storage to restore it once before switching to removable folders."
+internal fun storageError(e:Exception)=e.message?.takeIf { it in setOf(HOME_LOST,HOME_SAVE_FAILED,
+    LIVE_UNAVAILABLE,LIVE_MOVE_ERROR,LIVE_REQUIRES_ROOT,PORTABLE_UNSAFE,PORTABLE_UNAVAILABLE,
+    PORTABLE_MOVE_FAILED,LEGACY_PORTABLE) } ?: HOME_SAVE_FAILED
+
+internal const val HOME_INTERRUPTED="The chroot terminal stopped without confirming that every background job finished. Home hasn’t moved. Once those jobs stop, retry the move in Storage settings."
 internal const val HOME_LOST="Couldn’t open Home. Reconnect the original drive, grant access to the same folder and check free internal space. No empty Home was created."
-internal const val HOME_SAVE_FAILED="Home wasn’t saved to the selected folder. Your working files are safe on this device. Reconnect the drive and retry in Storage settings, or choose internal storage."
+internal const val HOME_SAVE_FAILED="Couldn’t save Home to the selected folder. Reconnect the drive and retry in Storage settings."
 
 // The stopped installation is the transaction boundary. All paths here are
 // under one installation. Never enter a guest symlink to find a working tree.
 internal class HomeStorage(
     private val folder:File,
     private val prefs:SharedPreferences,
+    private val live:LiveVolumes?=null,
     private val disk:(String,Boolean)->HomeDisk
 ) {
     constructor(app:Context,item:Installed,folder:File=item.folder):
-        this(folder,storagePreferences(app,item),{ token,create ->
+        this(folder,storagePreferences(app,item),
+            if(item.mode==Mode.CHROOT) AndroidVolumes(app,item,folder) else null,{ token,create ->
             ExternalBulk(app.contentResolver,token,item).homeDisk(create)
         })
 
@@ -73,15 +90,91 @@ internal class HomeStorage(
     private val parent=root.resolve("home")
     private val home=parent.resolve("luminux")
 
+    // The ID in private preferences determines which side of the move won.
+    // Recover before *any* launcher can recreate an empty mount point.
+    fun recover() {
+        if(folder.listFiles()?.any { it.name.startsWith(".home-source-") || it.name.startsWith(".home-return-") }==true)
+            prepare()
+    }
+
     private fun prepare() {
         check(Files.isDirectory(root,NOFOLLOW_LINKS))
         if(Files.notExists(parent,NOFOLLOW_LINKS)) Files.createDirectory(parent)
         check(Files.isDirectory(parent,NOFOLLOW_LINKS))
+        val selected=prefs.liveRef()?.id
+        for(entry in checkNotNull(folder.listFiles())) {
+            val match=Regex("[.]home-(source|return)-([0-9a-f-]{36})").matchEntire(entry.name) ?: continue
+            val id=UUID.fromString(match.groupValues[2])
+            val source=match.groupValues[1]=="source"
+            val path=entry.toPath()
+            check(Files.isDirectory(path,NOFOLLOW_LINKS))
+            if(if(source) selected==id else selected!=null) {
+                check(selected==id)
+                discardPrivateHome(path)
+            } else {
+                check(selected==null && (source || selection(prefs).token.isEmpty()))
+                if(!Files.notExists(home,NOFOLLOW_LINKS)) requireEmptyHome(home)
+                Files.move(path,home,ATOMIC_MOVE)
+            }
+        }
         // Only directories created outside the guest by a completed detach
         // can be collected. A live or interrupted local Home always wins.
         folder.listFiles().orEmpty().filter {
             it.name.matches(Regex("[.](?:retired-home|home-load)-[0-9a-f-]{36}"))
         }.forEach { runCatching { discardPrivateHome(it.toPath()) } }
+    }
+
+    private fun moveLive(volumes:LiveVolumes,previous:HomeSelection,target:String,progress:(Long)->Unit) {
+        val old=prefs.liveRef()
+        val archive=prefs.image()
+        check((old!=null)==previous.live && (archive!=null)==previous.legacy)
+        if(old!=null && previous.token==target) {
+            // Re-granting the same drive must never duplicate its contents.
+            volumes.mounted(target,old,false) { check(Files.isDirectory(it,NOFOLLOW_LINKS)) }
+            prefs.publish(target,null,old)
+            return
+        }
+        if(old!=null && !Files.notExists(home,NOFOLLOW_LINKS)) requireEmptyHome(home)
+        if(old==null && archive==null && Files.notExists(home,NOFOLLOW_LINKS)) Files.createDirectory(home)
+        fun populate(dst:Path):Map<String,String> {
+            if(old!=null) return volumes.mounted(previous.token,old,false) { src -> copyHome(src,dst,progress) }
+            // A retained working directory from an interrupted 106 save
+            // is newer than the corresponding external snapshot.
+            if(!Files.notExists(home,NOFOLLOW_LINKS)) return copyHome(home,dst,progress)
+            loadHome(dst,disk(previous.token,false),checkNotNull(archive),progress,intoLive=true)
+            return copyHome(dst,null,progress)
+        }
+        val next=if(target.isNotEmpty()) LiveRef() else null
+        if(next!=null) {
+            var published=false
+            try {
+                val manifest=volumes.mounted(target,next,true,::populate)
+                volumes.mounted(target,next,false) { path ->
+                    check(manifest==copyHome(path,null,progress))
+                }
+                // The source stays intact under a recoverable name until
+                // the new ID and key have been committed together.
+                if(old==null && !Files.notExists(home,NOFOLLOW_LINKS))
+                    Files.move(home,folder.toPath().resolve(".home-source-"+next.id),ATOMIC_MOVE)
+                prefs.publish(target,null,next)
+                published=true
+            } finally {
+                if(!published) runCatching { volumes.discard(target,next) }
+                recover()
+            }
+        } else {
+            val stage=Files.createDirectory(folder.toPath().resolve(".home-return-"+checkNotNull(old).id))
+            try {
+                check(populate(stage)==copyHome(stage,null,progress))
+                if(!Files.notExists(home,NOFOLLOW_LINKS)) requireEmptyHome(home)
+                prefs.publish("",null)
+            } finally {
+                // Never delete the verified stage once the commit succeeded.
+                recover()
+            }
+        }
+        if(old!=null) runCatching { volumes.discard(previous.token,old) }
+        if(archive!=null) runCatching { archive.discard(disk(previous.token,false)) }
     }
 
     private fun open(progress:(Long)->Unit,changing:Boolean) {
@@ -101,7 +194,21 @@ internal class HomeStorage(
     }
 
     fun start(progress:(Long)->Unit={}) {
-        if(selection(prefs).token.isEmpty()) return
+        recover()
+        val choice=selection(prefs)
+        if(choice.token.isEmpty() || isPortable(choice.token)) return
+        if(choice.live) {
+            prepare()
+            checkNotNull(prefs.liveRef()) { LIVE_UNAVAILABLE }
+            if(Files.notExists(home,NOFOLLOW_LINKS)) Files.createDirectory(home)
+            requireEmptyHome(home)
+            return
+        }
+        if(live!=null) {
+            // Stream an existing .lxh archive straight to the live filesystem.
+            move(choice.token,progress)
+            return
+        }
         try {
             open(progress,false)
         } catch(_:Exception) {
@@ -111,6 +218,16 @@ internal class HomeStorage(
 
     fun move(target:String,progress:(Long)->Unit={}) {
         val previous=selection(prefs)
+        if(previous.live || (live!=null && target.isNotEmpty())) {
+            try {
+                prepare()
+                moveLive(checkNotNull(live),previous,target,progress)
+            } catch(e:Exception) {
+                prefs.edit().putString(HOME_ERROR,LIVE_MOVE_ERROR).apply()
+                throw IllegalStateException(LIVE_MOVE_ERROR,e)
+            }
+            return
+        }
         try {
             open(progress,true)
             val old=prefs.image()
@@ -148,7 +265,7 @@ internal object Homes {
     val working=mutableStateMapOf<File,String>()
     private val access=mutableMapOf<File,Mutex>()
 
-    // Serialize the final Home snapshot with any Android file copy still
+    // Serialize a Home move with any Android file copy still
     // finishing after a guest exit. Never import into a detached Home.
     private fun gate(item:Installed)=access.getOrPut(item.folder) { Mutex() }
     suspend fun <T> transfer(item:Installed,block:suspend ()->T):T = gate(item).withLock {
@@ -159,6 +276,10 @@ internal object Homes {
 
     // Entry points run on the main dispatcher. Reserve the instance before
     // suspension and finish transactions even if Android recreates the dialog.
+    suspend fun release(item:Installed) {
+        gate(item).withLock { withContext(Dispatchers.IO) { MountedHomes.close(item) } }
+    }
+
     fun interrupted(app:Context,item:Installed) {
         storagePreferences(app,item).edit().putString(HOME_ERROR,HOME_INTERRUPTED).apply()
     }
@@ -190,13 +311,17 @@ internal object Homes {
                 gate(item).withLock {
                     withContext(Dispatchers.IO) {
                         var last=-1L
-                        HomeStorage(app,item).move(target) { bytes ->
+                        val progress:(Long)->Unit={ bytes ->
                             val mib=bytes/MIB
                             if(mib!=last) {
                                 last=mib
                                 working[item.folder]="Moving and verifying Home · $mib MiB processed"
                             }
                         }
+                        if(item.mode==Mode.PROOT && homeSelection(app,item).legacy && target.isNotEmpty()) error(LEGACY_PORTABLE)
+                        if(isPortable(target) || isPortable(homeSelection(app,item).token))
+                            movePortable(app,item,target,item.folder,progress)
+                        else HomeStorage(app,item).move(target,progress)
                     }
                 }
             }

@@ -95,6 +95,14 @@ class InstallerTest {
     }
     @Test fun runtimeSelectionIsExplicit() {
         val runtime=GuestRuntime(File("/lib"),base)
+        val ticket=java.util.UUID.randomUUID()
+        for(action in listOf("home","shell")) {
+            val cmd=runtime.chroot(base,action,home=ticket)
+            assertEquals("su",cmd.first())
+            assertTrue(cmd.last().endsWith(" home-$ticket"))
+        }
+        assertTrue(runCatching { runtime.chroot(base,"home") }.isFailure)
+        assertTrue(runCatching { runtime.chroot(base,"probe",home=ticket) }.isFailure)
         for (probe in listOf(false,true)) {
             val rootless=runtime.command(Mode.PROOT,base,probe)
             assertEquals("/lib/libproot.so",rootless.first())

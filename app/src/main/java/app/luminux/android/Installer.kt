@@ -126,9 +126,11 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
     fun install(spec: ImageSpec, mode: Mode, uri: Uri?, driver:String=CANVAS,
                 cacheGB:Int=defaultCacheLimit(app), bulk:String="") = perform(mode,"Base system installed",
         if(spec==cutefishBase) "Open the new system and choose Install Cutefish preview." else "Select the system to open its terminal.") { task ->
+        check(bulk.isEmpty() || (mode==Mode.PROOT)==isPortable(bulk)) { "Choose storage for this runtime again." }
         registry.install(spec,mode,driver,cacheGB,bulk,initialize={ stage,item ->
             status=Status("Preparing Home","Checking and verifying your selected folder.")
-            HomeStorage(app,item,stage).move(bulk) { task.ensureActive() }
+            if(isPortable(bulk)) movePortable(app,item,bulk,stage) { task.ensureActive() }
+            else HomeStorage(app,item,stage).move(bulk) { task.ensureActive() }
         }) { stage ->
             val cache = StorageCache(app,Installed(stage,spec.name,mode,0,spec.sha,initialCacheGB=cacheGB))
             runtime.verify(mode,stage,true) { task.ensureActive() }

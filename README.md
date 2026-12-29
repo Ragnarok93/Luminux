@@ -44,6 +44,12 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
+**Upgrading from 0.7.106?** Back up important files and end the session
+before installing over the existing app. Leave the original drive connected.
+The first native chroot launch converts an existing encrypted Home on the
+drive. See [Home and storage settings](#home-and-storage-settings) for
+space requirements and PRoot migration.
+
 **Upgrading from 0.7.99 through 0.7.105?** Save your work, end the session, install the APK
 over Luminux and restart the native Cutefish shell. The session loads its
 compositor, Settings, Store and the browser, Reef and Windows launchers from the APK. Your installed Debian
@@ -345,9 +351,9 @@ interactive shell in its original runtime. Tap the terminal to show the
 on-screen keyboard when no physical keyboard is connected. Back minimizes the session. Select it again to resume, or type
 `exit` and tap **Done** to finish. Each system can run one session at a time.
 When a native chroot terminal exits, Luminux waits for background jobs
-before closing Home. Stop long-running jobs first. If you force-stop the
-terminal, the working files stay internal until a safe save. Once the jobs
-have stopped, use **Storage settings → Retry saving Home**.
+before closing Home. Stop long-running jobs first. A forced exit can
+interrupt a pending location change. Once all jobs have stopped, use
+**Storage settings → Retry saving Home** to finish the move.
 Android may end the process in the background. Save your work regularly.
 
 Use **Refresh packages** before **Install packages** and enter names separated
@@ -1050,26 +1056,41 @@ or in **Session details**. A folder selected for manual transfers by an older
 version stays a transfer folder until you select **Use previous file transfer
 folder for Home** and confirm. Back up important files first.
 
-**Internal storage** keeps the working Home in the private installation.
-To move it, choose a writable folder on the device, SD card or USB drive.
-Confirm **Move Home**. An active session can keep running until you end it.
-The move includes the contents of `/home/luminux`, including hidden settings,
-documents, browser profiles, user-installed apps, Reef apps and Windows
-drive C. Apps still use the same Linux paths. System packages in directories
-such as `/usr`, the base system and the download cache stay internal.
+**Native chroot** can use one live encrypted Home. Choose a local writable
+folder on an SD card or USB drive and confirm **Move Home**. If a session
+is open, the move waits until it ends. Luminux moves `/home/luminux`,
+including hidden settings, browser profiles, documents, user-installed
+apps, Reef apps and Windows drive C. The Linux paths stay the same.
+The root filesystem, packages under `/usr` and the download cache stay
+internal. Reconnect the original drive and select **Use internal storage**
+to move Home back. Moving back needs enough free phone storage for Home.
 
-External Home uses encrypted files under `Luminux-<id>/Home`. Android folder
-access cannot provide all the Linux filesystem operations that apps need.
-Luminux restores a private working copy when the session opens, then saves,
-flushes and reads back a new generation after the guest closes. The old
-generation is retired only after the new one is verified and recorded.
-Use a provider that supports file synchronization. Allow internal space
-for the whole working copy plus 512 MiB, and room
-on the drive for two generations. Larger Homes take longer to open and save.
-Keep the drive connected and Luminux open until saving finishes. If saving
-fails, your working copy stays on the device. Reconnect the drive and choose
-**Retry saving Home**. A missing saved volume never starts an empty profile.
-To move Home back, reconnect the drive and select **Use internal storage**.
+The root helper mounts a private FUSE filesystem. A process running as the
+app serves files from one encrypted `.lxhdb` document in
+`Luminux-<id>/Home`. Android passes the open document to the process.
+The drive must support random writes, locking, memory mapping and sync.
+Use a filesystem that supports large files. FAT32 caps a single volume
+at just under 4 GiB. Free pages are reused inside the volume, so deleting
+a file may leave its size on the drive unchanged. Keep the drive connected
+until all sessions and transfers finish. Pulling it during use can lose data.
+If the mount fails, restore access to the drive and root. Luminux refuses
+to hide local files or silently start a second profile in compatibility mode.
+
+Only a move or the initial conversion needs space for both old and new data.
+The destination is reopened and checked before switching. Normal launches
+and exits do not unpack or rebuild Home. During an upgrade, a retained
+working directory from an interrupted 0.7.106 save takes precedence. Otherwise
+the archive streams directly into the new volume. Allow room for the new
+volume on the drive and keep Luminux open until the conversion finishes.
+
+**PRoot** offers direct storage for Documents, Downloads, Music, Pictures,
+Movies and Videos on removable drives Android exposes as writable app
+directories. These files are unencrypted and Android can remove them on
+uninstall. Each installation gets separate folders. Links and special files
+must be moved out of those folders first. Profiles, apps and settings stay
+internal to retain Linux permissions and links. For a 0.7.106 PRoot archive,
+restore it once with **Use internal storage** before moving personal folders.
+PRoot needs neither Android root nor Shizuku.
 
 **Uninstalling Luminux or clearing its data destroys the private key needed
 to read external Home.** Keep separate backups of important files. To share

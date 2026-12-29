@@ -14,9 +14,8 @@ import java.security.SecureRandom
 import java.util.UUID
 import kotlin.math.min
 
-// A document tree is not a POSIX filesystem. Keep an authenticated, segmented
-// volume there, with only its descriptor and key in app-private storage.
-// The per-session working tree has native Linux permissions, links and mmap.
+// Reader and compatibility writer for the segmented 0.7.106 Home format.
+// A rooted upgrade can decode straight into a fresh live volume.
 internal interface HomeDisk {
     fun create(name:String):OutputStream
     fun read(name:String):InputStream
@@ -96,13 +95,13 @@ private const val HARD=4
 
 private val androidRuntime=System.getProperty("java.vm.name")=="Dalvik"
 
-private fun permissions(path:Path):Int {
+internal fun permissions(path:Path):Int {
     if(androidRuntime) return android.system.Os.lstat(path.toString()).st_mode and 0x1ff
     val flags=Files.getPosixFilePermissions(path,NOFOLLOW_LINKS)
     return flags.fold(0) { mode,bit -> mode or (1 shl (8-bit.ordinal)) }
 }
 
-private fun Path.original():String {
+internal fun Path.original():String {
     val text=toString()
     require(fileSystem.getPath(text)==this) { "A filename cannot be represented safely." }
     return text
@@ -195,7 +194,7 @@ internal fun saveHome(home:Path,disk:HomeDisk,partSize:Int=256*1024*1024,
     }
 }
 
-private data class HomeAttributes(val path:Path,val mode:Int,val time:Long) {
+internal data class HomeAttributes(val path:Path,val mode:Int,val time:Long) {
     fun apply() {
         Files.setLastModifiedTime(path,FileTime.fromMillis(time))
         if(androidRuntime) android.system.Os.chmod(path.toString(),mode)
@@ -229,15 +228,15 @@ internal fun discardPrivateHome(path:Path) {
 // Extract only inside a fresh private directory. Links are created last, so
 // even absolute guest links such as Wine's Z: -> / are never traversed.
 internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->Unit={},
-                      staging:Path=home.parent) {
-    check(!Files.exists(home,NOFOLLOW_LINKS))
-    val stage=Files.createDirectory(staging.resolve(".home-load-"+UUID.randomUUID()))
+                      staging:Path=home.parent,intoLive:Boolean=false) {
+    if(intoLive) requireEmptyHome(home) else check(!Files.exists(home,NOFOLLOW_LINKS))
+    val stage=if(intoLive) home else Files.createDirectory(staging.resolve(".home-load-"+UUID.randomUUID()))
     val links=linkedMapOf<Path,Path>()
     val dirs=mutableListOf<HomeAttributes>()
     val buffer=ByteArray(256*1024)
     fun member(name:String):Path {
         val path=stage.resolve(name)
-        require(name.isNotEmpty() && !name.startsWith("/") && path.normalize()==path &&
+        require(name.isNotEmpty() && !name.startsWith("/") && name.split('/').none { it==".." || it=="." || it.isEmpty() } &&
                 path.startsWith(stage) && path!=stage)
         return path
     }
@@ -298,8 +297,8 @@ internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->U
         }
         links.forEach { (path,target) -> Files.createSymbolicLink(path,target) }
         dirs.asReversed().forEach { it.apply() }
-        Files.move(stage,home,StandardCopyOption.ATOMIC_MOVE)
+        if(!intoLive) Files.move(stage,home,StandardCopyOption.ATOMIC_MOVE)
     } finally {
-        runCatching { discardPrivateHome(stage) }
+        if(!intoLive) runCatching { discardPrivateHome(stage) }
     }
 }

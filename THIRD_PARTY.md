@@ -1,8 +1,15 @@
 # Installer and session sources
 
+The live Home server uses [go-fuse v2.8.0](https://github.com/hanwen/go-fuse/tree/v2.8.0)
+(New BSD), [bbolt v1.4.0](https://github.com/etcd-io/bbolt/tree/v1.4.0)
+(MIT), [x/sys v0.29.0](https://github.com/golang/sys/tree/v0.29.0)
+and the Go standard library (BSD). See `tools/homefs/go.mod` and
+`go.sum`. GitHub Actions builds the static ARM64 executable, packages the
+licenses in `assets/licenses/homefs` and includes vendored dependencies
+with the native sources artifact.
+
 [Google Tink for Android 1.24.0](https://github.com/tink-crypto/tink-java/tree/v1.24.0)
-provides the streaming AES-GCM-HKDF implementation for removable Home
-volumes. Gradle resolves `com.google.crypto.tink:tink-android:1.24.0` from
+provides streaming AES-GCM-HKDF for legacy 0.7.106 Home archives. Gradle resolves `com.google.crypto.tink:tink-android:1.24.0` from
 Maven Central. Tink is distributed under the
 [Apache License 2.0](https://github.com/tink-crypto/tink-java/blob/v1.24.0/LICENSE).
 

@@ -39,6 +39,7 @@ internal class TransferError(val explanation:String):IOException(explanation)
 
 internal fun bulkLabel(token:String):String {
     if(token.isEmpty()) return "Internal storage"
+    if(isPortable(token)) return "Removable storage · "+token.removePrefix("portable:")
     return runCatching {
         val id=Docs.getTreeDocumentId(Uri.parse(token))
         val device=id.substringBefore(':',"").let { if(it=="primary") "Device" else it }
@@ -135,16 +136,23 @@ internal fun releaseUnusedBulkTrees(app:Context,active:Set<String>,now:Long) {
     }
 }
 
+private class LocalHomePicker:ActivityResultContracts.OpenDocumentTree() {
+    override fun createIntent(context:Context,input:Uri?)=
+        super.createIntent(context,input).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+}
+
 @Composable
-internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->Unit,onChange:suspend (String)->Unit) {
+internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->Unit,mode:Mode,onChange:suspend (String)->Unit) {
     val app=LocalContext.current.applicationContext
     val resolver=app.contentResolver
     val scope=rememberCoroutineScope()
     var error by remember(selection) { mutableStateOf<String?>(null) }
     var unavailable by remember(selection) { mutableStateOf(false) }
     val resumed=(LocalActivity.current as? MainActivity)?.resumed ?: true
-    LaunchedEffect(resumed,selection) {
-        if(resumed && selection.isNotEmpty()) {
+    var drives by remember { mutableStateOf(emptyMap<String,String>()) }
+    LaunchedEffect(resumed,selection,mode) {
+        if(resumed && mode==Mode.PROOT) drives=withContext(Dispatchers.IO) { portableChoices(app) }
+        if(resumed && selection.isNotEmpty() && !isPortable(selection)) {
             val valid=withContext(Dispatchers.IO) { runCatching { resolver.writableTree(Uri.parse(selection)) }.isSuccess }
             unavailable=!valid
         }
@@ -156,6 +164,10 @@ internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->
         scope.launch {
             try {
                 if(tree!=null) {
+                    if(mode==Mode.PROOT && tree.toString()!=selection) {
+                        error=LEGACY_PORTABLE
+                        return@launch
+                    }
                     try { withContext(Dispatchers.IO) { acquireBulkTree(app,tree) } }
                     catch(e:CancellationException) { throw e }
                     catch(_:Exception) {
@@ -174,19 +186,27 @@ internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->
             finally { onChecking(false) }
         }
     }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+    val picker=rememberLauncherForActivityResult(LocalHomePicker()) { tree ->
         if(tree!=null) choose(tree)
     }
     Text("Home",style=MaterialTheme.typography.titleMedium)
     Text(bulkLabel(selection),color=colors.primary,style=MaterialTheme.typography.bodyLarge)
-    Text("Home holds your files, app settings and user-installed apps. External Home needs internal space for a working copy while running. Luminux saves and verifies an encrypted copy when you stop. System packages and the download cache stay internal.",
+    Text(if(mode==Mode.CHROOT)
+        "Keep one live Home on a USB drive or SD card. Includes apps, settings and personal files. Requires root, FUSE and a local drive. System packages and the cache stay internal."
+    else "PRoot can use removable storage directly for Documents, Downloads, Pictures, Music, Movies and Videos. These are ordinary unencrypted files. Apps and settings stay internal.",
         color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
+    if(mode==Mode.PROOT && (selection.isEmpty() || isPortable(selection))) {
+        if(drives.isEmpty()) Text("No compatible removable storage detected.",style=MaterialTheme.typography.bodySmall)
+        for((token,label) in drives) if(token!=selection) OutlinedButton({
+            scope.launch { onChange(token) }
+        },enabled=!checking,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text(label) }
+    }
     if(checking) LinearProgressIndicator(Modifier.fillMaxWidth())
     (error ?: LOST_FOLDER.takeIf { unavailable })?.let { Text(it,color=colors.error) }
-    OutlinedButton({
+    if(mode==Mode.CHROOT || (selection.isNotEmpty() && !isPortable(selection))) OutlinedButton({
         runCatching { picker.launch(null) }.onFailure { error="No Android folder picker is available." }
     },enabled=!checking,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
-        Text(if(selection.isEmpty()) "Choose folder on device, SD or USB" else "Change folder")
+        Text(if(selection.isEmpty()) "Choose folder on device, SD or USB" else if(mode==Mode.PROOT) "Reconnect original folder" else "Change folder")
     }
     if(selection.isNotEmpty()) TextButton({ choose(null) },enabled=!checking) { Text("Use internal storage") }
 }
@@ -242,7 +262,8 @@ private fun <T> guestFolder(item:Installed,leaf:String,block:(File)->T):T {
             open(File(dir,name),index+1)
         }
     }
-    return open(item.folder,0)
+    val external=MountedHomes.root(item)
+    return if(external==null) open(item.folder,0) else open(external,3)
 }
 
 private object BulkPublish {
@@ -325,25 +346,53 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
         return result
     }
 
-    private fun directory():Uri {
+    private fun directory(create:Boolean=true):Uri {
         val parent=resolver.writableTree(tree)
         val found=children(parent,child).firstOrNull()
         if(found!=null) {
             if(found.type!=Document.MIME_TYPE_DIR) throw TransferError(DUPLICATE)
             return found.uri
         }
+        if(!create) throw TransferError(LOST_FOLDER)
         return Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,child) ?: throw TransferError(FORMAT)
     }
 
     // Encrypted Home parts are separate from ordinary file transfers.
-    fun homeDisk(create:Boolean):HomeDisk {
-        val parent=directory()
-        val volume=children(parent,"Home").firstOrNull()?.let {
+    private fun homeDirectory(create:Boolean):Uri {
+        val parent=directory(create)
+        return children(parent,"Home").firstOrNull()?.let {
             require(it.type==Document.MIME_TYPE_DIR)
             it.uri
         } ?: if(create) {
             checkNotNull(Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,"Home"))
         } else throw TransferError(LOST_FOLDER)
+    }
+
+    fun openLive(ref:LiveRef,create:Boolean):ParcelFileDescriptor {
+        val parent=homeDirectory(create)
+        val existing=children(parent,ref.name).singleOrNull()
+        val uri=if(create) {
+            check(existing==null)
+            checkNotNull(Docs.createDocument(resolver,parent,MIME,ref.name))
+        } else checkNotNull(existing?.takeUnless { it.type==Document.MIME_TYPE_DIR }?.uri)
+        // Request a seekable document. Never resolve a provider path on the
+        // host, truncate an existing file or accept an auto-renamed document.
+        check(children(parent,ref.name).single().uri==uri)
+        return checkNotNull(resolver.openFileDescriptor(uri,"rw")).also { fd ->
+            try {
+                val st=Os.fstat(fd.fileDescriptor)
+                check(S_ISREG(st.st_mode) && (if(create) st.st_size==0L else st.st_size>0L))
+            } catch(e:Exception) { fd.close(); throw e }
+        }
+    }
+
+    fun discardLive(ref:LiveRef) {
+        val doc=children(homeDirectory(false),ref.name).singleOrNull() ?: return
+        if(doc.type!=Document.MIME_TYPE_DIR) Docs.deleteDocument(resolver,doc.uri)
+    }
+
+    fun homeDisk(create:Boolean):HomeDisk {
+        val volume=homeDirectory(create)
         return object:HomeDisk {
             private fun find(name:String):Uri? {
                 val entry=children(volume,name).firstOrNull() ?: return null
@@ -436,8 +485,9 @@ internal class BulkFiles(private val item:Installed,private val resolver:Content
 
     private fun saveLinux(folder:String,name:String,input:InputStream,bytes:Long?,tick:(Long)->Unit) =
         guestFolder(item,folder) { dir ->
-            newBulkFile(dir,name,item.folder) { out ->
-                copyBulk(input,out,bytes,{ item.folder.usableSpace-CACHE_RESERVE_BYTES },tick)
+            val live=MountedHomes.root(item)!=null
+            newBulkFile(dir,name,if(live) dir else item.folder) { out ->
+                copyBulk(input,out,bytes,{ if(live) dir.usableSpace else item.folder.usableSpace-CACHE_RESERVE_BYTES },tick)
             }
         }
 

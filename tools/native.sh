@@ -48,6 +48,7 @@ for f in "$out"/*.so; do
 done
 cp "$here"/{talloc-config.h,native.sh} "$sources/"
 "$cc" -O2 -fPIE -pie -Wl,-z,max-page-size=16384,-z,noexecstack "$here/chroot.c" -o "$out/libluminux-chroot.so"
-cp "$here/chroot.c" "$here/desktop.h" "$sources/"
+cp "$here/chroot.c" "$here/desktop.h" "$here/home-mount.h" "$sources/"
+(cd "$here/.." && bash ci/home.sh)
 "$cc" -O2 -Wall -Werror -fPIC -shared -Wl,-z,max-page-size=16384,-z,noexecstack "$here/bulk.c" -o "$out/libluminux-bulk.so"
 cp "$here/bulk.c" "$sources/"

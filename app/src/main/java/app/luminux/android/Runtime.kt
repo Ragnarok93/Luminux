@@ -21,13 +21,15 @@ internal class GuestRuntime(private val libs: File, private val temp: File) {
         return chroot(root, if (probe) "probe" else "check")
     }
 
-    internal fun chroot(root: File, action: String, display: java.util.UUID? = null, node:RenderNode?=null): List<String> {
+    internal fun chroot(root: File, action: String, display: java.util.UUID? = null, node:RenderNode?=null, home:java.util.UUID?=null): List<String> {
         val desktop=action=="desktop" || action=="desktop-browser"
         require(node==null || desktop)
-        require(if(display==null) action in setOf("probe","check","shell") else desktop)
+        require(if(display==null) action in setOf("probe","check","shell","home") else desktop)
+        require(if(action=="home") home!=null else home==null || desktop || action=="shell")
         val safe = Regex("[a-zA-Z0-9/_.=+~-]+")
         require(listOf(helper.path,root.path).all { safe.matches(it) && ".." !in it })
-        val token = display?.let { " $it" }.orEmpty() + node?.let { " ${it.token}" }.orEmpty()
+        val token = display?.let { " $it" }.orEmpty() + node?.let { " ${it.token}" }.orEmpty() +
+            home?.let { " home-$it" }.orEmpty()
         return listOf("su","-c","exec '${helper.path}' $action '${root.path}'$token")
     }
 
