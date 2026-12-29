@@ -821,6 +821,19 @@ def native_preview():
                     ("privacy",581),("power",612)):
         click(282,y)
         snapshot(panel,lambda im: True)
+        if panel=="sound":
+            events=tmp/"test-mute"
+            for state in ("yes","no"):
+                click(1022,246)
+                for i in range(50):
+                    latest=events.read_text().splitlines() if events.exists() else []
+                    if latest and latest[-1]=="Mute: "+state:
+                        break
+                    time.sleep(.1)
+                else:
+                    snapshot("mute-failed",lambda im: True)
+                    raise AssertionError(("Desktop sink mute",state,latest[-3:]))
+            print("Verified desktop mute and unmute on the PulseAudio sink",runtime,flush=True)
         click(630,128)
         confirm(panel)
     print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
@@ -990,6 +1003,7 @@ if cutefish:
             dbus-send --session --print-reply --reply-timeout=4000 --dest=org.cutefish.Services \\
               /org/cutefish/Services/Appearance org.cutefish.Services.Appearance."$1" "$2"
         }
+        rm -f /tmp/restore-wall /tmp/background-done
         send setBackgroundColor 'string:#19b758'
         send setBackgroundType int32:1
         while [ ! -f /tmp/restore-wall ]; do sleep .1; done
@@ -1006,10 +1020,12 @@ if cutefish:
             picture=frame()
             rgb=picture.getpixel((45,410))[:3]
             green=max(abs(a-b) for a,b in zip(rgb,(25,183,88)))<8
-            if green==solid and (solid or (tmp/"background-done").is_file()):
+            restored=max(abs(a-b) for a,b in zip(rgb,after.getpixel((45,410))))<8
+            matched=green if solid else restored and (tmp/"background-done").is_file()
+            if matched:
                 break
         picture.save(tmp/("wayland-panel-color.png" if solid else "wayland-panel-image.png"))
-        assert green==solid and (solid or (tmp/"background-done").is_file()),("panel wallpaper",solid,rgb)
+        assert matched,("panel wallpaper",solid,rgb)
     print("Verified live wallpaper and color on the compatibility panel",flush=True)
     # Use the real desktop user and bus. Check the entry point used by the
     # Bundled tab, including the dynamically loaded libraries after startup.

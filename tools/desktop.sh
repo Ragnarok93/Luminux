@@ -1155,13 +1155,16 @@ if [ "$wayland" = on ]; then
     # Keep labwc's background in step with the same guest preference as
     # native Cutefish. QSettings reads the service's escaped INI format.
     python3 - "$prefs" "$background" <<'PANEL_BACKGROUND' &
-import os, re, subprocess, sys
+import os, re, subprocess, sys, tempfile
 from PyQt6.QtCore import QCoreApplication, QFileSystemWatcher, QSettings, QTimer, QUrl
+from PyQt6.QtGui import QColor, QImage
 
 app = QCoreApplication([])
 config, default = sys.argv[1:]
 watcher = QFileSystemWatcher([os.path.dirname(config)])
 active, child = None, None
+work = tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"])
+tile = os.path.join(work.name, "solid.png")
 
 def update():
     global active, child
@@ -1181,7 +1184,15 @@ def update():
     if args == active and child and child.poll() is None:
         return
     previous = child
-    candidate = subprocess.Popen(["/usr/bin/swaybg", *args])
+    # Avoid stretching a single-pixel buffer. On the Pixman backend its
+    # edges fade to black instead of staying the chosen solid colour.
+    launch = list(args)
+    if "-i" not in launch:
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(QColor(color))
+        if image.save(tile):
+            launch.extend(["-m", "tile", "-i", tile])
+    candidate = subprocess.Popen(["/usr/bin/swaybg", *launch])
     try:
         candidate.wait(timeout=.18)
         if previous and previous.poll() is None:
