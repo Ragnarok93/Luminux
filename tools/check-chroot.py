@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import tempfile
 import uuid
 
 helper, base, path = sys.argv[1:4]
@@ -13,20 +14,39 @@ root = Path(path)
 subprocess.run(["sudo","grep","-qx","luminux",root/"home/luminux/inputcheck"],check=True)
 subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/runuid"],check=True)
 
-# The first subshell exits immediately and leaves a writer behind. The
-# manager can detach Home as soon as the helper returns. Do not capture
-# output with pipes whose inherited descriptors could hide an early exit.
+# Fork directly so the test does not depend on interactive shell job
+# control, /dev/null or whether ash sends SIGHUP to a background job.
+# Never pipe the child's output, which could mask an early helper exit.
 marker = ".shell-job-" + str(uuid.uuid4())
-commands = f"""trap '' HUP
-( ( sleep 1; id -u > {marker} ) < /etc/os-release & )
-exit 23
-"""
-shell = subprocess.run(["sudo", helper, "shell", root], input=commands, text=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-assert shell.returncode == 23, shell.returncode
 written = root/"home/luminux"/marker
-subprocess.run(["sudo", "grep", "-qx", "11001", written], check=True)
-subprocess.run(["sudo", "rm", written], check=True)
+program = root/"home/luminux"/(marker + ".test")
+with tempfile.TemporaryDirectory() as scratch:
+    binary = Path(scratch)/"writer"
+    subprocess.run(["gcc", "-static", "-x", "c", "-o", binary, "-"], check=True, text=True, input=r"""
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    pid_t child = fork();
+    if (child != 0) return child < 0;
+    if (setsid() < 0) return 2;
+    sleep(1);
+    int fd = open(argv[1], O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0) return 3;
+    dprintf(fd, "%u\n", (unsigned)geteuid());
+    return close(fd);
+}
+""")
+    subprocess.run(["sudo", "install", "-m", "755", binary, program], check=True)
+try:
+    commands = f"./{program.name} {marker} || exit 99\nexit 23\n"
+    shell = subprocess.run(["sudo", helper, "shell", root], input=commands, text=True,
+                           stdout=subprocess.DEVNULL, timeout=15)
+    assert shell.returncode == 23, shell.returncode
+    subprocess.run(["sudo", "grep", "-qx", "11001", written], check=True)
+finally:
+    subprocess.run(["sudo", "rm", "-f", written, program], check=True)
 print("Verified interactive shell exit status and unprivileged orphan completion before Home detaches")
 
 token = str(uuid.uuid4())
