@@ -556,6 +556,18 @@ def check_profile(profile, environment):
             assert original_start in desktop
             desktop = desktop.replace(original_start,
                 """  start_cutefish_services
+  # The nested guest has no PAM account. A service request must fail
+  # without opening a guest login prompt or reporting a lock that never
+  # happened. The interactive Lock desktop command has a separate test.
+  saver=org.freedesktop.ScreenSaver
+  if dbus-send --session --print-reply --reply-timeout=3000 --dest=$saver /ScreenSaver $saver.Lock; then
+    echo "Guest unexpectedly accepted a Linux lock" >&2
+    exit 1
+  fi
+  dbus-send --session --print-reply --reply-timeout=3000 --dest=$saver /ScreenSaver $saver.GetActive |
+      grep -q 'boolean false' || exit 1
+  test ! -e /tmp/lock-desktop.request || exit 1
+  echo "Verified idle lock rejection in the nested Cutefish guest"
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
     while [ ! -f /tmp/reef-test ]; do sleep .2; done
