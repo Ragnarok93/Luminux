@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch

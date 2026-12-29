@@ -87,7 +87,9 @@ jobs:
         if: matrix.desktop == 'cutefish-native'
         run: |
           python3 tools/check-reef.py
-          python3 tools/check-windows.py
+      - name: Check Windows executable handling and drive initialization
+        if: matrix.desktop == 'cutefish-windows'
+        run: python3 tools/check-windows.py
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail

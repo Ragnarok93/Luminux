@@ -1092,11 +1092,13 @@ off or unavailable, refresh and scale changes, clipboard text, visible motion
 in both graphics tests and stereo PCM. The [glibc driver check](.github/workflows/glibc-vulkan.yml)
 loads each driver and checks XCB and Wayland Vulkan instance extensions
 inside both ARM64 images. Hardware rendering requires a separate device check.
-The `cutefish-windows` job also checks an in-session Hangover install,
+The [Windows verification run](https://github.com/Ragnarok93/Luminux/actions/runs/52478826447)
+passed in PRoot and chroot on a Debian 13 ARM64 guest using software rendering.
+The `cutefish-windows` job checks an in-session Hangover install,
 the launcher and three PE console programs on Debian ARM64. It creates a
 Wayland window from an x64 program, dispatches its messages and checks
 the exit status. The chroot pass reuses the PRoot test's installed prefix
-in an isolated copy. Store, chooser and desktop captures are in the
+in an isolated copy. Store and desktop captures are in the
 `desktop-debian-cutefish-windows` workflow artifact.
 The [0.7.91 desktop matrix](https://github.com/Ragnarok93/Luminux/actions/runs/52186442478)
 passed all twelve X11 launches and all four Debian Wayland launches on
