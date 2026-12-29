@@ -258,6 +258,10 @@ STORE
         rm -rf -- "$base/$old"
       fi
     )
+    if [ "${include_reef:-on}" = on ]; then
+      echo "Installing Reef and its ARM64 dependencies from Cutefish."
+      reef_sync install
+    fi
   fi
   # A preexisting account (e.g. ubuntu) owns UID 1000 on some images.
   # PRoot uses this UID and HOME explicitly. Do not renumber or delete it.

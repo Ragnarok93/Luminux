@@ -63,6 +63,11 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         && ::access("/tmp/luminux-store", X_OK) == 0) {
         arguments.emplace_back("/tmp/luminux-store");
         arguments.insert(arguments.end(), command.begin() + 1, command.end());
+    } else if (name == "reef" && ::access("/tmp/luminux-reef", X_OK) == 0) {
+        // The bundle registry can still resolve the system handler even
+        // when the chooser with the same desktop ID is visible in Launchpad.
+        arguments.emplace_back("/tmp/luminux-reef");
+        arguments.insert(arguments.end(), command.begin() + 1, command.end());
     } else if (!id.empty() && ::access(browser, X_OK) == 0) {
         arguments.emplace_back(browser);
         if (id != "chromium")

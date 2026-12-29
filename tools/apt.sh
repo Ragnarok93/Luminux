@@ -132,11 +132,116 @@ install_store_package() {
     echo "Verified $requested $version (ARM64)."
 }
 
+# Keep both nightly repositories outside Debian's configured sources.
+# Read each signed index separately so one feed cannot replace the other's
+# packages. Resolve dependencies against the user's ordinary Debian lists.
+reef_sync() (
+    set -eu
+    [ "$(dpkg --print-architecture)" = arm64 ] || exit 100
+    mode=$1
+    state=/var/lib/luminux-reef
+    if [ "$mode" != install ]; then
+        [ -f "$state/managed" ] && [ -x /usr/bin/reef ] || exit 0
+    fi
+    export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+    echo LUMINUX_STORE_REEF
+    work=$(mktemp -d /tmp/reef.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    cd "$work"
+    mkdir -m 700 gnupg
+    export GNUPGHOME="$work/gnupg"
+    mkdir -p reef/partial debian/partial
+    cat > reef.asc <<'REEF_KEY'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEavwcfBYJKwYBBAHaRw8BAQdAqiD1vZsBjbLqBb87vGNDQY7lT92XKrC2E6iX
+kkvRQiu0NkN1dGVmaXNoIFJlZWYgQXJjaGl2ZSBTaWduaW5nIEtleSA8aGVsbG9A
+Y3V0ZWZpc2gub3JnPoiQBBMWCgA4FiEELBEw9w+lXZMT1bH8IHmSPyJ60B4FAmr8
+HHwCGwMFCwkIBwIGFQoJCAsCBBYCAwECHgECF4AACgkQIHmSPyJ60B4MigD8DsEj
+iF0X2eDPY6INPEgFSBKkOB1My+Wq9xBRC1XJsLoA/RxBfg9MrQWsoblrOEeEwI84
+cqsg4pWqw0RnhI6rOFYP
+=jutL
+-----END PGP PUBLIC KEY BLOCK-----
+REEF_KEY
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 45 --max-filesize 1048576 \
+        https://download.cutefish.org/debian/cutefish.asc -o debian.asc
+    index() {
+        cmd=$1
+        shift
+        "$cmd" -o Dir::Etc::SourceList="$work/$feed.list" -o Dir::Etc::SourceParts=- \
+            -o Dir::State::Lists="$work/$feed" -o Dir::State::status=/dev/null \
+            -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
+            -o Dir::Etc::preferences=/dev/null -o Dir::Etc::preferencesparts=- \
+            -o Acquire::Languages=none -o Acquire::Retries=2 -o APT::Update::Error-Mode=any \
+            -o Acquire::Check-Valid-Until=true -o Acquire::AllowInsecureRepositories=false \
+            -o APT::Get::AllowUnauthenticated=false "$@"
+    }
+    for feed in reef debian; do
+        if [ "$feed" = reef ]; then pin=2C1130F70FA55D9313D5B1FC2079923F227AD01E
+        else pin=5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7; fi
+        gpg --batch --no-options --with-colons --show-keys "$feed.asc" > keys
+        [ "$(awk -F: '$1=="pub" {p=1} $1=="fpr" && p {print $10;p=0}' keys)" = "$pin" ] || exit 100
+        echo "deb [arch=arm64 signed-by=$work/$feed.asc,$pin] https://download.cutefish.org/$feed trixie-nightly main" > "$feed.list"
+        index apt-get update
+        grep -Fx 'Origin: Cutefish' "$feed"/*_InRelease
+        grep -Fx 'Codename: trixie-nightly' "$feed"/*_InRelease
+    done
+    mkdir -p "$state"
+    : > candidates
+    set --
+    for pkg in cutefish-reef cutefish-webkit cutefish-toolkit; do
+        if [ "$pkg" = cutefish-reef ]; then feed=reef; else feed=debian; fi
+        index apt-cache show "$pkg:arm64" > metadata
+        version=$(awk '/^Version: / {print $2; exit}' metadata)
+        dpkg --validate-version "$version"
+        installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg:arm64" 2>/dev/null || true)
+        if [ "$installed" = "installed $version" ]; then continue; fi
+        case "$installed" in
+            "installed "*) old=${installed#installed }
+                dpkg --compare-versions "$old" lt "$version" || continue
+                if apt-mark showhold | grep -Fxq -e "$pkg" -e "$pkg:arm64"; then
+                    echo "Keeping held package $pkg."
+                    continue
+                fi ;;
+            *) old=- ;;
+        esac
+        printf '%s %s %s\n' "$pkg" "$old" "$version" >> candidates
+        if [ "$mode" != check ]; then
+            index apt-get download "$pkg:arm64=$version"
+            file=$(echo "$work/${pkg}_"*.deb)
+            [ -f "$file" ] && [ ! -L "$file" ] && [ "$(dpkg-deb -f "$file" Package)" = "$pkg" ] &&
+              [ "$(dpkg-deb -f "$file" Architecture)" = arm64 ] && [ "$(dpkg-deb -f "$file" Version)" = "$version" ] || exit 100
+            set -- "$@" "$file"
+        fi
+    done
+    if [ "$mode" != check ]; then
+        if [ "$#" -gt 0 ] || [ ! -x /usr/bin/7z ]; then
+            apt-get -q check
+            apt-get -y --no-remove --no-install-recommends -o Dpkg::Use-Pty=0 \
+                -o Dpkg::Options::=--force-confold -o APT::Get::allow-downgrades=false \
+                -o APT::Get::allow-change-held-packages=false install "$@" 7zip
+            apt-get -q check
+        fi
+        [ -x /usr/bin/reef ] || exit 100
+        for pkg in cutefish-reef cutefish-webkit cutefish-toolkit; do
+            [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture}' "$pkg:arm64")" = "installed arm64" ] || exit 100
+            dpkg-query -W "$pkg:arm64"
+        done
+        touch "$state/managed"
+        : > candidates
+        echo "Verified ARM64 Reef, WebKit and Toolkit."
+    fi
+    stage=$(mktemp "$state/.versions.XXXXXXXX")
+    cat candidates > "$stage"
+    chmod 644 "$stage"
+    mv -Tf "$stage" "$state/versions"
+)
+
 # An independent PRoot worker owns this /tmp. A running desktop never gets
 # a root socket, an APT lock override or access to the Android archive cache.
 live_store() (
     [ "$#" = 1 ] || exit 64
-    case "$1" in check|update|install-*) ;; *) exit 64 ;; esac
+    case "$1" in check|update|reef-update|install-*) ;; *) exit 64 ;; esac
     grep -Eq '^ID=(debian|"debian")$' /etc/os-release &&
         grep -Eq '^VERSION_ID=(13|"13")$' /etc/os-release || exit 64
     [ -f /tmp/cutefish-store.py ] && [ -d /opt/luminux-cutefish/current/store ] || exit 64
@@ -162,7 +267,13 @@ for lock in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
         os.close(fd)
 PY
     case "$1" in
-        check) store_refresh ;;
+        check) store_refresh; reef_sync check ;;
+        install-cutefish-reef) store_refresh; reef_sync install ;;
+        reef-update)
+            [ -f /var/lib/luminux-reef/managed ] && [ -x /usr/bin/reef ] || exit 0
+            store_refresh
+            reef_sync update
+            ;;
         install-*) install_store_package "${1#install-}" ;;
         update)
             store_refresh
@@ -176,6 +287,7 @@ PY
             fi
             apt-get -o Dpkg::Use-Pty=0 "$@"
             apt-get -q check
+            reef_sync update
             ;;
     esac
     # The Store writes a complete SQLite database and atomically replaces

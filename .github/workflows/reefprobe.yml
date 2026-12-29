@@ -16,7 +16,7 @@ jobs:
           set -euo pipefail
           cd /tmp
           apt-get -qq update
-          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file
           curl -fsSL https://download.cutefish.org/debian/cutefish.asc > fish.asc
           gpg --show-keys --with-colons fish.asc|grep 'fpr:::::::::5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7:'
           cat > reef.asc <<'KEY'
@@ -50,3 +50,15 @@ jobs:
           /usr/bin/reef --help || :
           /usr/bin/reef 2>&1 || :
           dpkg-query -L cutefish-reef|grep -E '^/usr/(bin|libexec|share/applications|share/dbus|lib/systemd)'
+          mkdir -p Hello.app/Contents/MacOS
+          echo 'int main(void){return 37;}' | clang -x c -target arm64-apple-macos11 -c -ffreestanding -O2 -o hello.o -
+          ld64=$(find /usr/lib/llvm-* -name ld64.lld | head -1)
+          "$ld64" -arch arm64 -platform_version macos 11.0 11.0 -e _main -o Hello.app/Contents/MacOS/Hello hello.o
+          file Hello.app/Contents/MacOS/Hello
+          echo '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Hello</string></dict></plist>' > Hello.app/Contents/Info.plist
+          mkdir -p /tmp/user && chown nobody /tmp/user
+          set +e
+          for p in Hello.app/Contents/MacOS/Hello Hello.app; do
+            runuser -u nobody -- env HOME=/tmp/user timeout 15 /usr/bin/reef "/tmp/$p"
+            echo "Reef status $?"
+          done

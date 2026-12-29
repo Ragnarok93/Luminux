@@ -414,6 +414,13 @@ def check_profile(profile, environment):
         desktop = "wayland=on\n" + desktop
     if environment == "cutefish":
         desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
+        if not native or browser:
+            provision = "include_reef=off\n" + provision
+        elif native:
+            original_start = "  start_cutefish_services\n  cutefish-terminal &"
+            assert original_start in desktop
+            desktop = desktop.replace(original_start,
+                "  start_cutefish_services\n  QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1\n  cutefish-terminal &")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -434,7 +441,7 @@ def check_profile(profile, environment):
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
         if environment == "cutefish":
-            for asset, launcher in (("chromium", "browser"), ("store", "store")):
+            for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
                 staged.chmod(0o700)
@@ -468,6 +475,14 @@ def check_profile(profile, environment):
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
+        if environment == "cutefish" and not browser:
+            if not native:
+                assert not (guest / "usr/bin/reef").exists()
+                store = Path("tools/apt.sh").read_text() + '\nlive_store install-cutefish-reef'
+                subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", store],
+                               check=True, timeout=500)
+            assert (guest / "usr/bin/reef").is_file()
+            assert (guest / "var/lib/luminux-reef/managed").is_file()
     if browser:
         subprocess.run(["bash", "tools/check-brave.sh"], check=True)
         with tempfile.TemporaryDirectory() as stage:

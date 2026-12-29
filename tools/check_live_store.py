@@ -46,6 +46,8 @@ def live_store_test(session, runtime, operation):
         if operation == "install-galculator":
             expected.insert(1, "LUMINUX_STORE_INSTALL")
             assert "Verified galculator " in result.stdout
+        else:
+            expected.insert(1, "LUMINUX_STORE_REEF")
         assert phases == expected, phases
 
     assert app.is_file() and original.st_ino != index.stat().st_ino

@@ -27,6 +27,9 @@ DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 APPS = DATA / "applications"
 PRIVATE = DATA / "luminux-store"
 MAX_APP = 128 * 1024 * 1024
+REEF = "cutefish-reef"
+REEF_LAUNCHER = "/tmp/luminux-reef"
+REEF_INFO = Path("/var/lib/luminux-reef/versions")
 BROWSERS = {
     "chromium": "Chromium",
     "brave-browser": "Brave",
@@ -343,13 +346,13 @@ def installed_desktop_apps():
 
 def request_install(app):
     if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
-            or not any(row.id == app.id for row in repository(app.id))):
+            or (app.id != REEF and not any(row.id == app.id for row in repository(app.id)))):
         raise StoreError("This package must be installed from the terminal.")
     send_request("install-" + app.id)
 
 
-OPERATIONS = {"check", "update", "auto-on", "auto-off"}
-ACTIVE_PHASES = {"confirm", "refresh", "install", "upgrade", "index"}
+OPERATIONS = {"reef-update", "check", "update", "auto-on", "auto-off"}
+ACTIVE_PHASES = {"reef", "confirm", "refresh", "install", "upgrade", "index"}
 RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space"}
 
 
@@ -398,12 +401,13 @@ def package_status():
 
 def operation_message(status):
     name = status.action[8:] if is_install(status.action) else ""
-    done = {"check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
+    done = {"reef-update": "Reef is up to date.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
             "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
     return {
         "confirm": "Confirm the request in Luminux. Cutefish will stay open.",
         "refresh": f"Checking repositories for {name}…" if name else "Refreshing Debian package lists…",
         "install": f"Installing {name} and dependencies…",
+        "reef": "Checking signed Reef packages…" if status.action == "check" else "Verifying and installing Reef components…",
         "upgrade": "Updating installed Debian packages…",
         "index": "Refreshing the App Store catalog…",
         "done": done.get(status.action, f"Installed {name}."),
@@ -439,6 +443,11 @@ def update_plan():
             shared += 1
         else:
             items.append((name, previous, version))
+    if REEF in installed_packages() and REEF_INFO.is_file():
+        for line in read_file(REEF_INFO, 4096).decode("ascii").splitlines():
+            package, old, new = line.split()
+            if package in (REEF, "cutefish-webkit", "cutefish-toolkit") and not any(p[0] == package for p in items):
+                items.append((package, "" if old == "-" else old, new))
     return sorted(items), shared
 
 
@@ -459,6 +468,8 @@ class App:
 
     @property
     def source(self):
+        if self.id == REEF:
+            return "Cutefish Reef · ARM64"
         if self.repo and self.id in BROWSERS and self.id != "chromium":
             return f"{self.id} · {self.architecture.upper()}"
         return f"Debian 13 · {self.architecture.upper()}" if self.repo else ("Cutefish" if self.bundled else "Offline")
@@ -471,6 +482,8 @@ class App:
 
     @property
     def can_open(self):
+        if self.id == REEF:
+            return Path(REEF_LAUNCHER).is_file()
         return not self.repo or bool(launcher_for(self.id))
 
     @property
@@ -539,6 +552,12 @@ def catalog():
             raise ValueError("Invalid app catalog")
         apps[key] = App(key, name, item.get("description", ""), icon, item.get("category", "Utilities"), False)
     apps.update((app.id, app) for app in BUILTINS if app.binary.is_file())
+    if os.environ.get("LUMINUX_CATALOG_INSTALL") == "1":
+        apps[REEF] = App(REEF, "Reef", "Run compatible Apple silicon and Universal Mac apps.",
+                         "applications-other", bundled=False, repo=True, architecture="arm64",
+                         details="Open a trusted .app, ZIP or DMG from your Mac software developer. "
+                         "Reef is closed source and downloads directly from Cutefish with WebKit and Toolkit. "
+                         "It uses the session GPU when available. Intel-only apps and Apple services are unsupported.")
     return apps
 
 
@@ -626,6 +645,10 @@ def remove(app):
 
 
 def launch_args(app):
+    if app.id == REEF:
+        if app.installed and app.can_open:
+            return REEF_LAUNCHER, []
+        raise StoreError("Install Reef from the Cutefish section first.")
     if app.repo:
         desktop = launcher_for(app.id) if app.installed else None
         if not desktop:
@@ -1048,6 +1071,8 @@ def window(apps):
             toggle.setChecked(bool(enabled))
             auto.addWidget(toggle)
 
+            if REEF in apps:
+                rows.addWidget(self.row(apps[REEF], False))
             if self.working():
                 title = "Waiting for Luminux…" if self.awaiting else operation_message(self.state)
             elif self.scan_failed:
@@ -1157,7 +1182,7 @@ def window(apps):
                 except (OSError, sqlite3.Error, subprocess.SubprocessError):
                     error = "Could not list additional Debian applications."
             elif section == "Cutefish":
-                choices = [a for a in choices if a.bundled]
+                choices = sorted((a for a in choices if a.bundled or a.id == REEF), key=lambda a: a.id != REEF)
             elif section == "Offline":
                 choices = [a for a in choices if not a.repo and not a.bundled]
             elif section == "Discover":
@@ -1292,7 +1317,8 @@ def window(apps):
                 base.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 base.setWordWrap(True)
                 box.addWidget(base)
-                box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
+                if app.id != REEF:
+                    box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
                 if not app.installed:
                     note = ("Confirm in Luminux to install while Cutefish stays open. "
                             "Dependencies may require additional space." if allow_install else

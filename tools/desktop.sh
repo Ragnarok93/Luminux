@@ -407,11 +407,14 @@ if [ "$reason" != accelerated ] && { [ "$vk_status" = xclipse ] || [ "$vk_status
 fi
 # This opt-in must survive both shell and Store process launches.
 # Only expose an acceleration candidate after the Linux presentation tests.
-unset LUMINUX_BROWSER_GPU
+unset LUMINUX_BROWSER_GPU LUMINUX_REEF_GPU LUMINUX_REEF_GL
 if [ "$environment" = cutefish ] && [ "$gpu" = auto ] &&
    [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ]; then
   case "$vk_status" in
-    adreno|xclipse) export LUMINUX_BROWSER_GPU="$vk_status" ;;
+    adreno|xclipse)
+      export LUMINUX_BROWSER_GPU="$vk_status" LUMINUX_REEF_GPU="$vk_status"
+      if [ "$reason" = zink ]; then export LUMINUX_REEF_GL=zink; fi
+      ;;
   esac
 fi
 echo "Luminux Vulkan: $vk_status $vk_device"
@@ -728,6 +731,17 @@ test_request() (
 ) &
 mkdir -p /tmp/.ICE-unix
 cd "$HOME"
+# Session launcher only. No Linux filename or URI crosses this request.
+mkdir -p /tmp/luminux-share/applications
+cat > /tmp/luminux-share/applications/luminux-bulk.desktop <<'BULK'
+[Desktop Entry]
+Type=Application
+Name=Luminux Bulk Files
+Icon=folder
+Categories=Utility;
+Exec=/bin/sh -c ": > /tmp/bulk-files.request"
+Terminal=false
+BULK
 prepare_cutefish() {
   mkdir -p Desktop "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
   # The toolkit's own registry and theme loader ignore XDG_DATA_DIRS.
@@ -736,6 +750,27 @@ prepare_cutefish() {
     if [ -e "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then ln -sT "$1" "$2"; fi
   }
   link_default "$cf/share/icons/Cutefish" "$XDG_DATA_HOME/icons/Cutefish"
+  link_default /tmp/luminux-share/applications/luminux-bulk.desktop "$XDG_DATA_HOME/applications/luminux-bulk.desktop"
+  # Cutefish's bundle registry looks for an application/x-apple-app handler
+  # in the home directory even when XDG_DATA_DIRS includes the private tree.
+  # Expose the handler only in a session with our unprivileged launcher.
+  if [ -x /tmp/luminux-reef ]; then
+    mkdir -p "$HOME/Applications" || echo "Reef needs a writable Applications folder."
+    cat > /tmp/luminux-reef.desktop <<'REEF'
+[Desktop Entry]
+Type=Application
+Name=Reef
+Comment=Open Apple silicon or Universal Mac apps
+Icon=application-x-executable
+TryExec=/tmp/luminux-reef
+Exec=/tmp/luminux-reef %f
+MimeType=application/x-apple-app;
+Categories=Utility;
+Terminal=false
+REEF
+    # Same ID as the packaged handler, so only one entry handles bundles.
+    link_default /tmp/luminux-reef.desktop "$XDG_DATA_HOME/applications/cutefish-reef.desktop"
+  fi
   for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
     link_default "$source" "$XDG_DATA_HOME/applications/${source##*/}"
   done
@@ -802,12 +837,14 @@ if [ "${native_cutefish:-off}" = on ]; then
       export LUMINUX_REFRESH="$refresh" LUMINUX_GEOMETRY="$geometry" LUMINUX_PARENT_DISPLAY="$parent"
       if [ "$cf_mode" = zink ]; then
         enable_zink
+        export LUMINUX_REEF_GL=zink
         # Require GL_RENDERER in the actual EGL context to identify hardware
         # Zink before accepting a frame. The outer GLX probe is independent.
         # The ICD is already pinned. Mesa's implicit device selector can
         # round-trip to cutefish-0 before its event loop is dispatching.
         export NODEVICE_SELECT=1 LUMINUX_REQUIRE_ZINK=1
       else
+        unset LUMINUX_REEF_GL
         unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2 LUMINUX_REQUIRE_ZINK
         export LIBGL_ALWAYS_SOFTWARE=1
       fi
@@ -857,6 +894,7 @@ if [ "${native_cutefish:-off}" = on ]; then
   } > /tmp/cutefish.status.tmp
   mv -Tf /tmp/cutefish.status.tmp /tmp/cutefish.status
   echo "Native Cutefish on $WAYLAND_DISPLAY · $cf_mode · $geometry · $refresh Hz target"
+  if [ "$cf_mode" = zink ]; then export LUMINUX_REEF_GL=zink; else unset LUMINUX_REEF_GL; fi
   # No DMA-BUF protocol is exposed on the nested socket. Keep native
   # applications on the tested shared memory path independently of the shell.
   unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
