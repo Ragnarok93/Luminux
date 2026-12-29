@@ -116,11 +116,9 @@ jobs:
           chown testuser /home/test/.config/cutefish
           app=/home/test/Applications/Hello.app
           bin="$app/Contents/MacOS/Hello"
-          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[1],"--launch-items",sys.argv[1]])' "$bin"
-          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[1],sys.argv[1]])' "$bin"
-          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",["Hello","--launch-items",sys.argv[1]])' "$bin"
-          cp gpu /home/test/MetalCheck
-          attempt /usr/bin/reef /home/test/MetalCheck
-          ls -lAR /home/test/.local | head -20
-          ls -lah /home/test/.config/cutefish
-          tail -7 events
+          aliaspath=/home/test/.local/share/cutefish-reef/bin/Hello
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],"--launch-items",sys.argv[1]])' "$bin" "$aliaspath"
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],sys.argv[1]])' "$bin" "$aliaspath"
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],sys.argv[3]])' "$bin" "$aliaspath" "$app"
+          attempt /usr/bin/reef "$app"
+          tail -12 events
