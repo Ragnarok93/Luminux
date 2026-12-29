@@ -42,6 +42,8 @@ class ExternalDisplayTest {
                 val monitor=GuestScreen(activity,desktop,true)
                 val phone=GuestScreen(activity,desktop)
                 fun render(view:GuestScreen) {
+                    view.measure(View.MeasureSpec.makeMeasureSpec(1024,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY))
                     view.layout(0,0,1024,640)
                     view.draw(Canvas(bitmap))
                 }

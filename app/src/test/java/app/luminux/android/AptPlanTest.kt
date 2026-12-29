@@ -261,7 +261,11 @@ class AptPlanTest {
                     val script=command.args.last()
                     assertTrue(script.contains("refresh_apt()"))
                     assertTrue(script.trimEnd().endsWith("\nrefresh_apt"))
-                    assertFalse(script.contains("--refresh-index"))
+                    // The common helper defines live_store, but ordinary
+                    // refresh must execute only the distribution refresh.
+                    val helper=context.assets.open("apt.sh").bufferedReader().use { it.readText() }
+                    assertEquals(helper+"\nrefresh_apt",script)
+                    assertFalse(File(stage,"cutefish-store.py").exists())
                     assertFalse(script.contains("Check-Valid-Until=false"))
                 } finally {
                     removeTree(stage)

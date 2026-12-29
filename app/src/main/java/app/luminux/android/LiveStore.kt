@@ -10,7 +10,9 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.util.concurrent.TimeUnit
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.StandardOpenOption.WRITE
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
@@ -42,10 +44,10 @@ internal fun readStoreProgress(input:InputStream,emit:(String)->Unit) {
 
 internal fun publishStoreStatus(dir:File,status:String) {
     // Replace the directory entry itself. Never truncate a guest-chosen file.
-    val tmp=Files.createTempFile(dir.toPath(),".store-",null)
+    val tmp=dir.toPath().resolve(".store-"+UUID.randomUUID())
+    val output=Files.newOutputStream(tmp,CREATE_NEW,WRITE)
     try {
-        Files.newOutputStream(tmp,java.nio.file.LinkOption.NOFOLLOW_LINKS,
-            java.nio.file.StandardOpenOption.WRITE).use { it.write(status.toByteArray()) }
+        output.use { it.write(status.toByteArray()) }
         Files.move(tmp,dir.toPath().resolve("luminux-store.status"),ATOMIC_MOVE,REPLACE_EXISTING)
     } finally { Files.deleteIfExists(tmp) }
 }
@@ -73,7 +75,8 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
                 val output=launch(Dispatchers.IO) {
                     runCatching { process.inputStream.use { readStoreProgress(it,emit) } }
                 }
-                if(!process.waitFor(60,TimeUnit.MINUTES)) process.destroyForcibly()
+                // A slow upgrade may already be replacing system libraries.
+                // Keep draining output and let dpkg finish even after logout.
                 result=process.waitFor()
                 output.join()
             }
