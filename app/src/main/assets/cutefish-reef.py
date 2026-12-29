@@ -102,6 +102,7 @@ def validate(path):
         with binary.open("rb") as file:
             if not mac_arm64(file):
                 raise BundleError("Choose an Apple silicon or Universal Mac application. Intel-only apps cannot run here.")
+        return name
     except (plistlib.InvalidFileException, KeyError, TypeError, ValueError, OSError) as exc:
         raise BundleError("Could not read the Mac app. Check its files and try again.") from exc
 
@@ -360,6 +361,19 @@ def chooser(self_test=False):
     return dialog.chosen, software.isChecked()
 
 
+def reef_command(path, documents):
+    name = validate(path)
+    argv0 = REEF
+    if os.environ.get("LUMINUX_PIDS", "proot") == "proot":
+        # Linux normally exposes the app-specific launcher path via AT_EXECFN.
+        # PRoot uses argv[0] instead. Preserve the expected name so Reef does
+        # not keep restarting itself. Always execute the installed /usr/bin/reef.
+        argv0 = Path.home() / ".local/share/cutefish-reef/bin" / name
+    args = [str(argv0), str(path.absolute())]
+    args.extend(str(Path(p).absolute()) for p in documents if p.startswith("/") and Path(p).exists())
+    return args
+
+
 def run_reef(args, env):
     from PyQt6.QtCore import QEventLoop, QThread
 
@@ -368,7 +382,7 @@ def run_reef(args, env):
 
         def run(self):
             try:
-                self.result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL,
+                self.result = subprocess.run(args, executable=str(REEF), env=env, stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
             except OSError:
                 pass
@@ -387,15 +401,11 @@ def run_reef(args, env):
 def launch(path, documents, force_cpu):
     from PyQt6.QtWidgets import QMessageBox
     try:
-        validate(path)
+        args = reef_command(path, documents)
     except Exception as exc:
         report("unsupported")
         QMessageBox.warning(None, "Reef", str(exc) if isinstance(exc, BundleError) else "Invalid Mac app bundle.")
         return 1
-    # Only send resolved local file arguments. Desktop entries must never
-    # become command options, arbitrary URL schemes or environment overrides.
-    args = [str(REEF), str(path.absolute())]
-    args.extend(str(Path(p).absolute()) for p in documents if p.startswith("/") and Path(p).exists())
     while True:
         route, env = graphics(force_cpu)
         report("launching", route)

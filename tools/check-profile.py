@@ -486,14 +486,15 @@ def check_profile(profile, environment):
     cp -R /tmp/ReefFixture.app "$HOME/Applications/"
     /usr/bin/reef --list-missing "$app" || :
     result=0
-    WAYLAND_DEBUG=client timeout 15 /usr/bin/reef "$app" 2>/tmp/reef.log || result=$?
-    grep -E 'set_title|wl_pointer.+button|^reef:|[Pp]ermission denied|[Ff]ailed' /tmp/reef.log | tail -12 || :
-    if [ "$result" != 37 ]; then
-      ls -ld "$HOME/.config/cutefish" "$HOME/.config/cutefish/reef.conf" "$HOME/.local/share/cutefish-reef/bin" || :
-      code=0
-      timeout 6 /usr/bin/reef "$app/Contents/MacOS/ReefFixture" || code=$?
-      echo "Reef standalone command exited $code"
-    fi
+    timeout 15 python3 - "$app" <<'TEST_REEF' || result=$?
+from pathlib import Path
+import runpy, sys
+from PyQt6.QtWidgets import QApplication
+qt = QApplication(["reef-test"])
+reef = runpy.run_path("/tmp/luminux-reef")
+command = reef["reef_command"](Path(sys.argv[1]), [])
+sys.exit(reef["run_reef"](command, reef["graphics"]()[1]))
+TEST_REEF
     echo "Reef ARM64 bundle exit $result"
     echo "$result" > /tmp/reef-result
   ) &
