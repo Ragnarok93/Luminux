@@ -832,6 +832,11 @@ WINDOWS
   done
   prefs="$XDG_CONFIG_HOME/cutefish/services.conf"
   background="$cf/share/backgrounds/cutefishos/default.jpg"
+  # The appearance service classifies system images by pathname. Use the
+  # standard alias where it points to our bundle so the stock photo is not
+  # imported into the user's library on first launch.
+  stock=/usr/share/backgrounds/cutefishos/default.jpg
+  if [ "$stock" -ef "$background" ]; then background=$stock; fi
   if [ -f "$background" ] && [ ! -e "$prefs" ] && [ ! -L "$prefs" ]; then
     (set -C; printf '[Appearance]\nWallpaper=%s\n\n[Power]\nBatteryScreenOff=-1\nACScreenOff=-1\n' "$background" > "$prefs")
   fi

@@ -475,6 +475,15 @@ def native_preview():
     left=final_pointer(after,92,121)
     right=final_pointer(left,w-94,121)
     right.save(tmp/"wayland-pointer.png")
+    # PRoot exits with a personal image selected. Check its actual pixels in
+    # a new session on the same Home, before launching Files or Settings.
+    personal=(26,183,88)
+    def personal_wall(im):
+        return all(max(abs(a-b) for a,b in zip(im.getpixel(xy),personal))<15
+                   for xy in ((135,220),(1190,440)))
+    if runtime=="chroot":
+        assert personal_wall(right),"Wallpaper lost on restart"
+        print("Verified wallpaper persisted from PRoot to chroot",flush=True)
     movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
     assert movement,"No pointer movement in the native shell capture"
 
@@ -810,12 +819,12 @@ def native_preview():
     snapshot("picker",lambda im: True)
     tap(0xff54)  # First photo
     tap(0xff0d)
-    personal=(26,183,88)
-    snapshot("personal",lambda im: near(im,135,220,personal) and near(im,1190,440,personal))
+    snapshot("personal",personal_wall)
     assert (home/"Pictures/Lake view.png").is_file()
     print("Verified wallpaper through the Files chooser",runtime,flush=True)
-    click(510,312)
-    snapshot("restored-image",lambda im: not near(im,135,220,personal))
+    if runtime=="chroot":
+        click(510,312)
+        snapshot("restored-image",lambda im: not personal_wall(im))
 
     for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
                     ("privacy",581),("power",612)):
