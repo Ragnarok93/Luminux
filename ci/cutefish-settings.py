@@ -10,7 +10,11 @@ def adapt(path, anchor, replacement):
     include = '#include "window/pagelist.h"'
     if source.count(anchor) != 1 or source.count(include) != 1:
         raise ValueError(f"Unexpected Cutefish Settings source in {path}")
-    source = source.replace(include, include + '\n#include "luminux_android.h"')
+    feature = {
+        "pages/sound/soundpage.cpp": "#define LUMINUX_SOUND_PAGE\n",
+        "pages/display/displaypage.cpp": "#define LUMINUX_DISPLAY_PAGE\n",
+    }.get(path, "")
+    source = source.replace(include, include + '\n' + feature + '#include "luminux_android.h"')
     target.write_text(source.replace(anchor, replacement))
 
 
@@ -21,7 +25,7 @@ adapt("window/pagelist.cpp", "            const auto it = registrations().find(p
       """            const auto* desktop = std::getenv("XDG_CURRENT_DESKTOP");
             if (desktop && std::string_view(desktop) == "LXQt:labwc" &&
                     (page.id == "dock" || page.id == "menubar" ||
-                     page.id == "notifications" || page.id == "background")) {
+                     page.id == "notifications")) {
                 page.create = [title = page.title](SettingsWindow& window) {
                     using cutefish::i18n::tr;
                     auto result = std::make_unique<Page>(window, tr(title.c_str()));
@@ -88,14 +92,43 @@ adapt("pages/keyboard/keyboardpage.cpp", 'Section* inputMethods = content()->add
         luminux::addPanel(*this, luminux_android::ime);
         Section* inputMethods = content()->addChild<Section>(tr("Input method"));""")
 
-# Preserve guest-specific settings alongside the corresponding host actions.
-for name, panel, first in [
-    ("network", "internet", "Card* card = content()->addChild<Card>(Card::Style::List);"),
-    ("sound", "audio", "m_connecting = content()->addChild<Card>();"),
-    ("display", "screen", "m_screens = content()->addChild<ColumnLayout>();"),
-]:
-    adapt(f"pages/{name}/{name}page.cpp", first,
-          f"luminux::addPanel(*this, luminux_android::{panel});\n        {first}")
+def change(path, anchor, replacement):
+    target = Path("src") / path
+    source = target.read_text()
+    if source.count(anchor) != 1:
+        raise ValueError(f"Unexpected Cutefish Settings source in {path}")
+    target.write_text(source.replace(anchor, replacement))
+
+
+# The Debian guest uses the private PulseAudio sink, without PipeWire.
+adapt("pages/sound/soundpage.cpp", "return std::make_unique<SoundPage>(window);",
+      "return std::make_unique<luminux::PulsePage>(window);")
+change("pages/sound/page.cmake", "target_link_libraries(settings-core PUBLIC Cutefish::AudioClient)",
+       "target_link_libraries(settings-core PUBLIC Cutefish::AudioClient pulse)")
+
+# Preserve output and night-light controls if a service actually offers them.
+adapt("pages/display/displaypage.cpp", "m_screens = content()->addChild<ColumnLayout>();",
+      """luminux::addPanel(*this, luminux_android::screen);
+        content()->addChild<luminux::Workspace>();
+        m_screens = content()->addChild<ColumnLayout>();""")
+change("pages/display/displaypage.cpp",
+       "m_screen.loaded() && (!m_screen.available() || !m_screen.error().empty())",
+       "m_screen.loaded() && m_screen.available() && !m_screen.error().empty()")
+change("pages/privacy/privacypage.cpp",
+       "Computer control is managed by the Cutefish compositor, which is not running.",
+       "Luminux does not grant desktop apps unattended control of your screen, keyboard or mouse.")
+change("pages/keyboard/keyboardpage.cpp",
+       "Input methods can only be selected in a Cutefish Wayland session.",
+       "Use the Android on-screen keyboard settings above to choose your input method.")
+change("pages/shortcuts/shortcutsmodel.cpp",
+       '        {"toggle-app-list", kGeneral, trNoop("Open Apps")},',
+       '''        {"toggle-app-list", kGeneral, trNoop("Open Apps")},
+        {"open-terminal", kGeneral, trNoop("Open Terminal")},
+        {"open-files", kGeneral, trNoop("Open Files")},''')
+
+adapt("pages/network/networkpage.cpp", "Card* card = content()->addChild<Card>(Card::Style::List);",
+      """luminux::addPanel(*this, luminux_android::internet);
+        Card* card = content()->addChild<Card>(Card::Style::List);""")
 
 # Android's tethering settings work independently of NetworkManager.
 network = Path("src/pages/network/networkpage.cpp")
