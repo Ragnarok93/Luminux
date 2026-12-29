@@ -483,10 +483,17 @@ def check_profile(profile, environment):
     unset LD_LIBRARY_PATH
     mkdir -p "$HOME/Applications" "$HOME/.local/share" "$HOME/.config" "$HOME/.cache"
     app="$HOME/Applications/ReefFixture.app"
-    cp -R /tmp/ReefFixture.app "$app"
+    cp -R /tmp/ReefFixture.app "$HOME/Applications/"
     /usr/bin/reef --list-missing "$app" || :
     result=0
-    timeout 15 /usr/bin/reef "$app" || result=$?
+    WAYLAND_DEBUG=client timeout 15 /usr/bin/reef "$app" 2>/tmp/reef.log || result=$?
+    grep -E 'set_title|wl_pointer.+button|^reef:|[Pp]ermission denied|[Ff]ailed' /tmp/reef.log | tail -12 || :
+    if [ "$result" != 37 ]; then
+      ls -ld "$HOME/.config/cutefish" "$HOME/.config/cutefish/reef.conf" "$HOME/.local/share/cutefish-reef/bin" || :
+      code=0
+      timeout 6 /usr/bin/reef "$app/Contents/MacOS/ReefFixture" || code=$?
+      echo "Reef standalone command exited $code"
+    fi
     echo "Reef ARM64 bundle exit $result"
     echo "$result" > /tmp/reef-result
   ) &

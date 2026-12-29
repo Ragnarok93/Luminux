@@ -606,6 +606,12 @@ def native_preview():
 
     # Only this isolated test guest runs the local fixture. Reef asks
     # before starting an unsigned app. Leave that prompt intact in production.
+    # Give FeatherPad time to map its surface and take keyboard focus
+    # before opening a second window in the middle of the desktop.
+    time.sleep(1.6)
+    for offset in range(5):
+        point(132+offset,155)
+        cutefish_frame()
     (tmp/"reef-test").touch()
     accepted=False
     for i in range(100):
@@ -624,7 +630,8 @@ def native_preview():
                 current.save(tmp/"wayland-reef-open.png")
                 click(718+sum(x for x,y in pts)//len(pts),314+sum(y for x,y in pts)//len(pts))
                 accepted=True
-    assert (tmp/"reef-result").read_text().strip()=="37", "Reef ARM64 app failed"
+    result=(tmp/"reef-result").read_text().strip()
+    assert result=="37", ("Reef ARM64 app failed",runtime,result,accepted)
     print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
     time.sleep(.5)
     for offset in range(5):
