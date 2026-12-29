@@ -21,7 +21,7 @@ jobs:
           cp app/src/main/assets/cutefish-reef.py /tmp/launcher.py
           cd /tmp
           apt-get -qq update
-          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim wlrctl python3-pyqt6 qt6-wayland mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim wlrctl xvfb xdotool xauth python3-pyqt6 qt6-wayland mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
           curl -fsSL https://download.cutefish.org/debian/cutefish.asc > fish.asc
           gpg --show-keys --with-colons fish.asc|grep 'fpr:::::::::5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7:'
           cat > reef.asc <<'KEY'
@@ -71,10 +71,14 @@ jobs:
           echo '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Hello</string><key>CFBundleIdentifier</key><string>app.luminux.hello</string><key>CFBundleName</key><string>Hello</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > Hello.app/Contents/Info.plist
           chown -R nobody /tmp/user
           chmod 700 /tmp/user
-          export XDG_RUNTIME_DIR=/tmp/user WAYLAND_DISPLAY=wayland-0 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+          export XDG_RUNTIME_DIR=/tmp/user WAYLAND_DISPLAY=wayland-0 WLR_BACKENDS=x11 DISPLAY=:97 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+          Xvfb :97 -screen 0 1280x720x24 -nolisten tcp &
+          sleep 1
           runuser -u nobody -- env HOME=/tmp/user labwc >/tmp/w.log 2>&1 &
           sleep 2; tail -9 /tmp/w.log
           set +e
+          xdotool search --name . getwindowgeometry
+          xdotool mousemove 500 400
           cp gpu Hello.app/Contents/MacOS/Hello
           export QT_QPA_PLATFORM=wayland
           runuser -u nobody -- env HOME=/tmp/user timeout 16 python3 /tmp/launcher.py /tmp/user/Hello.app &
@@ -86,6 +90,12 @@ jobs:
           runuser -u nobody -- env HOME=/tmp/user wlrctl pointer move 802 392
           sleep .2
           runuser -u nobody -- env HOME=/tmp/user grim -c /tmp/user/cursor.png
+          xdotool mousemove 780 380
+          sleep .2
+          xdotool mousemove 802 392
+          sleep .1
+          xdotool mousedown 1 sleep .17 mouseup 1
+          sleep 1
           runuser -u nobody -- env HOME=/tmp/user wlrctl pointer click
           sleep 3
           runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/after.png
