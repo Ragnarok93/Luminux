@@ -23,19 +23,56 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 /** Held by the live console, independent of any phone or monitor surface. */
-internal class DesktopLock {
-    var pending by mutableStateOf(false)
+internal class DesktopLock(private val now:()->Long=System::nanoTime) {
+    var prompt by mutableStateOf<Any?>(null)
+        private set
+    val pending get()=prompt!=null
     var locked by mutableStateOf(false)
         private set
     private var attempt:Any? by mutableStateOf(null)
     val busy get()=attempt!=null
+    @Volatile private var marker:AtomicBoolean?=null
+    @Volatile private var dismissedAt:Long?=null
 
-    fun confirm(available:Boolean) {
-        if(pending && available) locked=true
-        pending=false
+    // A session marker is meaningful only while the foreground desktop is
+    // interactive. Claim on the observer thread before posting to the UI.
+    fun arm() { if(!pending && !locked) marker=AtomicBoolean() }
+    fun disarm() { marker=null }
+    fun claim():Any? {
+        val ticket=marker ?: return null
+        dismissedAt?.let { if(now()-it<700_000_000L) return null }
+        return ticket.takeIf { it.compareAndSet(false,true) }
+    }
+
+    fun receive(ticket:Any) {
+        if(ticket===marker) request()
+    }
+
+    // A deliberate Android action never waits for the guest cooldown.
+    fun request() {
+        disarm()
+        if(!pending && !locked) prompt=Any()
+    }
+
+    fun dismiss(request:Any) {
+        if(request!==prompt) return
+        dismissedAt=now()
+        prompt=null
+    }
+
+    fun pause() {
+        disarm()
+        prompt=null
+    }
+
+    fun confirm(request:Any,available:Boolean) {
+        if(request!==prompt) return
+        if(available) locked=true
+        dismiss(request)
     }
 
     fun begin():Any? {
@@ -68,25 +105,25 @@ private fun available(activity:Activity):Boolean = runCatching {
 }.getOrDefault(false)
 
 @Composable
-internal fun LockDesktopPrompt(console:Console) {
+internal fun LockDesktopPrompt(console:Console,request:Any) {
     val activity=LocalActivity.current as? MainActivity ?: return
     if(!activity.resumed) return
     val gate=console.desktopLock
     val ready=remember(activity,activity.resumeEpoch) { available(activity) }
-    var enabled by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { delay(450); enabled=true }
-    fun dismiss() { gate.pending=false }
+    var enabled by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(request) { delay(450); enabled=true }
+    fun dismiss() { gate.dismiss(request) }
     AlertDialog(
         onDismissRequest=::dismiss,
         title={ Text(if(ready) "Lock this desktop?" else "Android screen lock required") },
         text={ Text(if(ready) "Hide this desktop on both screens. Your apps will keep running. Use your Android PIN, pattern or password to resume. This locks only this desktop view."
                     else "Set up a PIN, pattern or password in Android and try again. Your Linux desktop is still open.") },
         confirmButton={ Button({
-            if(!activity.resumed || !gate.pending || Sessions.visible!==console || console.exit!=null ||
+            if(!activity.resumed || gate.prompt!==request || Sessions.visible!==console || console.exit!=null ||
                     console.ending || console.confirmEnd) return@Button
             if(ready && available(activity)) {
                 console.desktop?.textTap?.cancel()
-                gate.confirm(true)
+                gate.confirm(request,true)
             } else {
                 dismiss()
                 if(ready) Toast.makeText(activity,"Screen lock unavailable. Desktop remains open.",Toast.LENGTH_LONG).show()

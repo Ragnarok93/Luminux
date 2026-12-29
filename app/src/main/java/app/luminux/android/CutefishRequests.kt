@@ -32,6 +32,7 @@ internal sealed interface CutefishRequest {
         PRIVACY("privacy","Privacy",AndroidSettings.ACTION_PRIVACY_SETTINGS),
         SOUND("sound","Sound",AndroidSettings.ACTION_SOUND_SETTINGS),
         DISPLAY("display","Display",AndroidSettings.ACTION_DISPLAY_SETTINGS),
+        DEVICE("device","Device information",AndroidSettings.ACTION_DEVICE_INFO_SETTINGS),
         POWER("power","Battery Saver",AndroidSettings.ACTION_BATTERY_SAVER_SETTINGS),
         SECURITY("security","Security",AndroidSettings.ACTION_SECURITY_SETTINGS),
         CLOCK("clock","Date and time",AndroidSettings.ACTION_DATE_SETTINGS),

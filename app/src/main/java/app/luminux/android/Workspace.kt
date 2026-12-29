@@ -571,7 +571,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 DesktopControlsPanel(link)
                 OutlinedButton({
                     dismiss()
-                    console.desktopLock.pending=true
+                    console.desktopLock.request()
                 },enabled=link.ready) { Text("Lock desktop") }
                 DockControls(console)
                 InstanceStorage(console.item)
@@ -658,9 +658,20 @@ fun Workspace(console:Console) {
     }
     var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
-    if(console.desktopLock.pending && !details && !console.confirmEnd && !console.bulkOpen && console.exit==null)
-        LockDesktopPrompt(console)
+    val activity=LocalActivity.current as? MainActivity
+    val gate=console.desktopLock
+    val request=gate.prompt
+    val interactive=activity?.resumed==true && Sessions.visible===console && !details &&
+        !console.confirmEnd && !console.bulkOpen && console.exit==null
+    if(interactive && request==null && console.showDesktop && link?.ready==true && console.cutefishInbox?.pending==null)
+        DisposableEffect(gate,activity?.resumeEpoch) {
+            gate.arm()
+            onDispose { gate.disarm() }
+        }
+    if(request!=null && interactive) LockDesktopPrompt(console,request)
     else if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
+    if(request!=null && !interactive) SideEffect { gate.dismiss(request) }
+    DisposableEffect(gate) { onDispose { gate.pause() } }
     if(console.bulkOpen && !console.confirmEnd && console.exit==null) {
         BulkDialog(console.item) { console.bulkOpen=false }
     }
@@ -683,7 +694,6 @@ fun Workspace(console:Console) {
     val canExpand=phone && (externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand,externalHost) { mutableStateOf(false) }
     val immersive=canExpand && !controls
-    val activity=LocalActivity.current as? MainActivity
     if(externalHost && canExpand && activity!=null) DisposableEffect(activity,console) {
         val host=activity.window
         val previous=checkNotNull(host.callback)

@@ -179,7 +179,7 @@ internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->
     }
     Text("Home",style=MaterialTheme.typography.titleMedium)
     Text(bulkLabel(selection),color=colors.primary,style=MaterialTheme.typography.bodyLarge)
-    Text("Home holds your files, app settings and user-installed apps. External Home needs internal space for a working copy while running. Luminux saves and verifies an encrypted copy when you stop. System packages and downloads stay internal.",
+    Text("Home holds your files, app settings and user-installed apps. External Home needs internal space for a working copy while running. Luminux saves and verifies an encrypted copy when you stop. System packages and the download cache stay internal.",
         color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
     if(checking) LinearProgressIndicator(Modifier.fillMaxWidth())
     (error ?: LOST_FOLDER.takeIf { unavailable })?.let { Text(it,color=colors.error) }
@@ -235,7 +235,11 @@ private fun <T> guestFolder(item:Installed,leaf:String,block:(File)->T):T {
         return descriptor(path).use {
             check(S_ISDIR(Os.fstat(it.fileDescriptor).st_mode))
             val dir=File("/proc/self/fd/"+it.fd)
-            if(index==parts.size) block(dir) else open(File(dir,parts[index]),index+1)
+            if(index==parts.size) return@use block(dir)
+            // Keep old manual exports reachable after an upgrade.
+            val name=if(index==3 && leaf=="Transfers" &&
+                Files.isDirectory(File(dir,"Bulk").toPath(),NOFOLLOW_LINKS)) "Bulk" else parts[index]
+            open(File(dir,name),index+1)
         }
     }
     return open(item.folder,0)
@@ -351,7 +355,17 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
                 val fresh=checkNotNull(Docs.createDocument(resolver,volume,MIME,name))
                 try {
                     check(find(name)==fresh)
-                    return checkNotNull(resolver.openOutputStream(fresh,"w"))
+                    // External Home needs a real, syncable file. A pipe can
+                    // acknowledge a write before the removable drive does.
+                    val handle=checkNotNull(resolver.openFileDescriptor(fresh,"rw"))
+                    return object:ParcelFileDescriptor.AutoCloseOutputStream(handle) {
+                        override fun close() {
+                            try {
+                                flush()
+                                handle.fileDescriptor.sync()
+                            } finally { super.close() }
+                        }
+                    }
                 } catch(e:Exception) {
                     runCatching { Docs.deleteDocument(resolver,fresh) }
                     throw e
@@ -403,7 +417,7 @@ internal class BulkFiles(private val item:Installed,private val resolver:Content
     fun page(linux:Boolean,offset:Int):BulkPage {
         require(offset>=0)
         if(!linux && token.isNotEmpty()) return access { it.page(offset) }
-        return guestFolder(item,if(linux) "Android" else "Bulk") { dir ->
+        return guestFolder(item,if(linux) "Android" else "Transfers") { dir ->
             Files.newDirectoryStream(dir.toPath()).use { entries ->
                 bulkPage(entries.asSequence().filter { Files.isRegularFile(it,NOFOLLOW_LINKS) }
                     .map { it.fileName.toString() },offset)
@@ -429,7 +443,7 @@ internal class BulkFiles(private val item:Installed,private val resolver:Content
 
     fun save(name:String,input:InputStream,bytes:Long?,tick:(Long)->Unit) {
         require(validBulkName(name))
-        if(token.isEmpty()) saveLinux("Bulk",name,input,bytes,tick)
+        if(token.isEmpty()) saveLinux("Transfers",name,input,bytes,tick)
         else access { it.write(name) { out -> copyBulk(input,out,bytes,tick=tick) } }
     }
 
@@ -441,7 +455,7 @@ internal class BulkFiles(private val item:Installed,private val resolver:Content
     fun toLinux(name:String,tick:(Long)->Unit) {
         require(validBulkName(name))
         val consume={ input:InputStream,bytes:Long? -> saveLinux("Android",name,input,bytes,tick) }
-        if(token.isEmpty()) guestInput("Bulk",name,consume)
+        if(token.isEmpty()) guestInput("Transfers",name,consume)
         else access { it.read(name,consume) }
     }
 }
@@ -466,7 +480,7 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
         status=""
         scope.launch {
             try {
-                status=withContext(Dispatchers.IO) {
+                status=Homes.transfer(item) {
                     val task=currentCoroutineContext()
                     operation { count ->
                         task.ensureActive()

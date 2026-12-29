@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package app.luminux.android
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract as Docs
+import android.provider.DocumentsContract.Document
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.*
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption.CREATE_NEW
@@ -73,6 +82,9 @@ class HomeStorageTest {
         appData.writeText("user data")
         val empty=File(source,"Documents/Empty folder")
         empty.mkdirs()
+        val library=File(source,".local/lib/example").apply { mkdirs() }
+        File(library,"version").writeText("current")
+        check(library.setWritable(false,false))
         val sys=File(item.folder,"rootfs/usr/bin/test").apply { parentFile!!.mkdirs();writeText("system") }
         val hard=File(source,"shortcut")
         Files.createLink(hard.toPath(),c.toPath())
@@ -84,6 +96,7 @@ class HomeStorageTest {
         }
         storage().move("usb")
         assertFalse(source.exists())
+        assertFalse(item.folder.listFiles()!!.any { it.name.startsWith(".retired-home-") })
         assertEquals("usb",homeSelection(app,item).token)
         assertEquals("",homeSelection(app,second).token)
         assertEquals("system",sys.readText())
@@ -91,6 +104,8 @@ class HomeStorageTest {
         StorageCache(app,item).clear()
         storage().start()
         assertTrue(empty.isDirectory)
+        assertEquals("current",File(library,"version").readText())
+        assertFalse(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE in Files.getPosixFilePermissions(library.toPath()))
         assertEquals("user data",appData.readText())
         assertEquals("Position=Left",settings.readText())
         assertTrue(c.canExecute())
@@ -161,6 +176,66 @@ class HomeStorageTest {
         assertThrows(IOException::class.java) { loadHome(restored.toPath(),drive,image) }
         assertFalse(restored.exists())
         assertArrayEquals(data,File(src,"large").readBytes())
+    }
+
+    @Test fun removableDocumentTreeCreatesDistinctHomesAndRoundTripsTheWorkingFiles() {
+        val authority="test.luminux.home"
+        val tree=Docs.buildTreeDocumentUri(authority,"usb")
+        val base=temp.newFolder()
+        val provider=object:ContentProvider() {
+            override fun onCreate()=true
+            override fun insert(uri:Uri,values:ContentValues?):Uri?=null
+            override fun getType(uri:Uri):String?=null
+            override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?)=0
+            override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?)=0
+            fun file(uri:Uri)=File(base,Docs.getDocumentId(uri).removePrefix("usb").trimStart('/'))
+            override fun query(uri:Uri,projection:Array<out String>?,selection:String?,
+                               selectionArgs:Array<out String>?,sortOrder:String?):MatrixCursor {
+                val cursor=MatrixCursor(checkNotNull(projection))
+                if(uri.lastPathSegment!="children")
+                    cursor.addRow(arrayOf<Any>(Document.MIME_TYPE_DIR,Document.FLAG_DIR_SUPPORTS_CREATE))
+                else for(child in file(uri).listFiles().orEmpty())
+                    cursor.addRow(arrayOf<Any>("usb/"+child.relativeTo(base).path,child.name,
+                        if(child.isDirectory) Document.MIME_TYPE_DIR else "application/octet-stream",child.length()))
+                return cursor
+            }
+            override fun call(method:String,arg:String?,extras:Bundle?):Bundle {
+                checkNotNull(extras)
+                @Suppress("DEPRECATION") val uri=checkNotNull(extras.getParcelable<Uri>("uri"))
+                val result=Bundle()
+                when(method) {
+                    "android:createDocument" -> {
+                        val child=File(file(uri),checkNotNull(extras.getString(Document.COLUMN_DISPLAY_NAME)))
+                        if(extras.getString(Document.COLUMN_MIME_TYPE)==Document.MIME_TYPE_DIR) check(child.mkdir())
+                        else check(child.createNewFile())
+                        result.putParcelable("uri",Docs.buildDocumentUriUsingTree(tree,"usb/"+child.relativeTo(base).path))
+                    }
+                    "android:deleteDocument" -> check(file(uri).delete())
+                    else -> error(method)
+                }
+                return result
+            }
+            override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor =
+                ParcelFileDescriptor.open(file(uri),ParcelFileDescriptor.parseMode(mode))
+        }
+        ShadowContentResolver.registerProviderInternal(authority,provider)
+        acquireBulkTree(app,tree)
+        val a=installation(Mode.CHROOT)
+        val b=installation()
+        fun config(item:Installed)=File(item.folder,"rootfs/home/luminux/.profile")
+        for(item in listOf(a,b)) {
+            config(item).writeText(item.folder.name)
+            HomeStorage(app,item).move(tree.toString())
+            assertFalse(config(item).exists())
+            assertTrue(File(base,bulkChild(item)+"/Home").listFiles()!!.single().length()>0)
+        }
+        assertEquals(2,base.listFiles()!!.size)
+        for(item in listOf(b,a)) {
+            HomeStorage(app,item).start()
+            assertEquals(item.folder.name,config(item).readText())
+            HomeStorage(app,item).move("")
+            assertTrue(File(base,bulkChild(item)+"/Home").listFiles()!!.isEmpty())
+        }
     }
 
     @Test fun refusesSymlinkHomeAndLeavesItsTargetUntouched() {

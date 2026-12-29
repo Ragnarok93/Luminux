@@ -14,6 +14,8 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal fun isHomeSocket(path:Path)=OsConstants.S_ISSOCK(Os.lstat(path.toString()).st_mode)
 
@@ -78,7 +80,7 @@ internal class HomeStorage(
         // can be collected. A live or interrupted local Home always wins.
         folder.listFiles().orEmpty().filter {
             it.name.matches(Regex("[.](?:retired-home|home-load)-[0-9a-f-]{36}"))
-        }.forEach { runCatching { removeTree(it) } }
+        }.forEach { runCatching { discardPrivateHome(it.toPath()) } }
     }
 
     private fun open(progress:(Long)->Unit,changing:Boolean) {
@@ -126,7 +128,7 @@ internal class HomeStorage(
                 // never leave a half-deleted tree at the normal HOME path.
                 val retired=File(folder,".retired-home-"+UUID.randomUUID()).toPath()
                 Files.move(home,retired,ATOMIC_MOVE)
-                runCatching { removeTree(retired.toFile()) }
+                runCatching { discardPrivateHome(retired) }
             }
             if(old!=null) runCatching { old.discard(disk(previous.token,false)) }
         } catch(e:Exception) {
@@ -140,6 +142,16 @@ internal class HomeStorage(
 
 internal object Homes {
     val working=mutableStateMapOf<File,String>()
+    private val access=mutableMapOf<File,Mutex>()
+
+    // Serialize the final Home snapshot with any Android file copy still
+    // finishing after a guest exit. Never import into a detached Home.
+    private fun gate(item:Installed)=access.getOrPut(item.folder) { Mutex() }
+    suspend fun <T> transfer(item:Installed,block:suspend ()->T):T = gate(item).withLock {
+        val session=Sessions.live[item.folder]
+        check(session!=null && session.exit==null && !session.ending && item.folder !in working)
+        withContext(Dispatchers.IO) { block() }
+    }
 
     // Entry points run on the main dispatcher. Reserve the instance before
     // suspension and finish transactions even if Android recreates the dialog.
@@ -161,13 +173,17 @@ internal object Homes {
         check(item.folder !in working)
         working[item.folder]="Saving Home…"
         try {
-            withContext(NonCancellable+Dispatchers.IO) {
-                var last=-1L
-                HomeStorage(app,item).move(target) { bytes ->
-                    val mib=bytes/MIB
-                    if(mib!=last) {
-                        last=mib
-                        working[item.folder]="Moving and verifying Home · $mib MiB processed"
+            withContext(NonCancellable) {
+                gate(item).withLock {
+                    withContext(Dispatchers.IO) {
+                        var last=-1L
+                        HomeStorage(app,item).move(target) { bytes ->
+                            val mib=bytes/MIB
+                            if(mib!=last) {
+                                last=mib
+                                working[item.folder]="Moving and verifying Home · $mib MiB processed"
+                            }
+                        }
                     }
                 }
             }

@@ -33,6 +33,7 @@ class CutefishRequestsTest {
             "privacy" to AndroidSettings.ACTION_PRIVACY_SETTINGS,
             "sound" to AndroidSettings.Panel.ACTION_VOLUME,
             "display" to AndroidSettings.ACTION_DISPLAY_SETTINGS,
+            "device" to AndroidSettings.ACTION_DEVICE_INFO_SETTINGS,
             "power" to AndroidSettings.ACTION_BATTERY_SAVER_SETTINGS,
             "security" to AndroidSettings.ACTION_SECURITY_SETTINGS,
             "clock" to AndroidSettings.ACTION_DATE_SETTINGS,

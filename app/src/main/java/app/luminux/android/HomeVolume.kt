@@ -3,6 +3,8 @@ package app.luminux.android
 
 import com.google.crypto.tink.subtle.AesGcmHkdfStreaming
 import java.io.*
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
 import java.nio.file.*
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.attribute.*
@@ -92,9 +94,12 @@ private const val REGULAR=2
 private const val LINK=3
 private const val HARD=4
 
+private val androidRuntime=System.getProperty("java.vm.name")=="Dalvik"
+
 private fun permissions(path:Path):Int {
+    if(androidRuntime) return android.system.Os.lstat(path.toString()).st_mode and 0x1ff
     val flags=Files.getPosixFilePermissions(path,NOFOLLOW_LINKS)
-    return flags.fold(0) { mode,bit -> mode or (1 shl bit.ordinal) }
+    return flags.fold(0) { mode,bit -> mode or (1 shl (8-bit.ordinal)) }
 }
 
 private fun Path.original():String {
@@ -193,10 +198,32 @@ internal fun saveHome(home:Path,disk:HomeDisk,partSize:Int=256*1024*1024,
 private data class HomeAttributes(val path:Path,val mode:Int,val time:Long) {
     fun apply() {
         Files.setLastModifiedTime(path,FileTime.fromMillis(time))
-        Files.setPosixFilePermissions(path,PosixFilePermission.values().filterTo(mutableSetOf()) {
-            mode and (1 shl it.ordinal)!=0
+        if(androidRuntime) android.system.Os.chmod(path.toString(),mode)
+        else Files.setPosixFilePermissions(path,PosixFilePermission.values().filterTo(mutableSetOf()) {
+            mode and (1 shl (8-it.ordinal))!=0
         })
     }
+}
+
+// Only for detached or incomplete trees outside the guest. Package and
+// language caches often use read-only directories. Do not follow their links.
+internal fun discardPrivateHome(path:Path) {
+    if(!Files.exists(path,NOFOLLOW_LINKS)) return
+    Files.walkFileTree(path,object:SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
+            check(dir.toFile().setWritable(true,true))
+            return FileVisitResult.CONTINUE
+        }
+        override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {
+            Files.delete(file)
+            return FileVisitResult.CONTINUE
+        }
+        override fun postVisitDirectory(dir:Path,failure:IOException?):FileVisitResult {
+            if(failure!=null) throw failure
+            Files.delete(dir)
+            return FileVisitResult.CONTINUE
+        }
+    })
 }
 
 // Extract only inside a fresh private directory. Links are created last, so
@@ -235,7 +262,8 @@ internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->U
                         REGULAR -> {
                             var size=input.readLong()
                             check(size in 0..left)
-                            Files.newOutputStream(path,StandardOpenOption.CREATE_NEW).use { output ->
+                            FileChannel.open(path,StandardOpenOption.WRITE,StandardOpenOption.CREATE_NEW).use { channel ->
+                                val output=Channels.newOutputStream(channel)
                                 while(size>0) {
                                     val n=input.read(buffer,0,min(size,buffer.size.toLong()).toInt())
                                     check(n>0)
@@ -244,6 +272,7 @@ internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->U
                                     left-=n
                                     progress(image.bytes-left)
                                 }
+                                channel.force(true)
                             }
                             metadata.apply()
                         }
@@ -257,6 +286,7 @@ internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->U
                                 // Some Android policies deny hard links. Keep the bytes
                                 // in that case, still refusing a preexisting path.
                                 Files.copy(target,path,NOFOLLOW_LINKS)
+                                FileChannel.open(path,StandardOpenOption.READ).use { it.force(true) }
                                 metadata.apply()
                             }
                         }
@@ -270,6 +300,6 @@ internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->U
         dirs.asReversed().forEach { it.apply() }
         Files.move(stage,home,StandardCopyOption.ATOMIC_MOVE)
     } finally {
-        runCatching { removeTree(stage.toFile()) }
+        runCatching { discardPrivateHome(stage) }
     }
 }

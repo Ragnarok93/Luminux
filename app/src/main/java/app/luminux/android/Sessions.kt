@@ -144,15 +144,15 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
 
     internal fun pauseRequests() {
         cutefishInbox?.clear()
-        desktopLock.pending=false
+        desktopLock.pause()
     }
 
     // Existing end-session requests only ask for a confirmation.
-    internal fun desktopRequest(name:String?) {
+    internal fun desktopRequest(name:String?,ticket:Any?=null) {
         if(desktopLock.locked || desktopLock.pending) return
-        if(name=="lock-desktop.request" && Sessions.visible===this && showDesktop &&
+        if(name=="lock-desktop.request" && ticket!=null && Sessions.visible===this && showDesktop &&
             desktop?.ready==true && exit==null && !ending && !confirmEnd && !bulkOpen &&
-            cutefishInbox?.pending==null) desktopLock.pending=true
+            cutefishInbox?.pending==null) desktopLock.receive(ticket)
         // A Linux request may open the chooser only. The transfer direction
         // and file must always be selected by the user in Android.
         if(name=="bulk-files.request" && Sessions.visible===this && showDesktop &&
@@ -176,7 +176,10 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
                                 !ending && !confirmEnd && cutefishInbox?.pending==null) action.run()
                         }
                     }
-                } else if(path=="end-session.request" || path=="bulk-files.request" || path=="lock-desktop.request")
+                } else if(path=="lock-desktop.request") {
+                    val ticket=desktopLock.claim() ?: return
+                    main.post { desktopRequest(path,ticket) }
+                } else if(path=="end-session.request" || path=="bulk-files.request")
                     main.post { desktopRequest(path) }
                 else if(path!=null && path.startsWith("luminux-") && path.endsWith(".request"))
                     cutefishInbox?.offer(path,main)
@@ -185,7 +188,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     private fun stopWatching() {
         desktop?.textTap?.cancel()
-        cutefishInbox?.clear()
+        pauseRequests()
         watcher?.stopWatching()
         watcher=null
     }
