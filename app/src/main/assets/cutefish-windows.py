@@ -263,14 +263,14 @@ def run_tool(name, env, started=None):
 
 def chooser(selected=None, self_test=False):
     from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
-    from PyQt6.QtGui import QIcon
+    from PyQt6.QtGui import QIcon, QPixmap
     from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QMenu,
                                  QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
                                  QVBoxLayout, QFrame)
 
     dialog = QDialog()
     dialog.setWindowTitle("Windows Apps")
-    dialog.resize(734, 480)
+    dialog.resize(724, 458)
     dialog.setStyleSheet("""
         QFrame#panel { background-color: rgba(105,125,150,15); border-radius: 14px; }
         QLineEdit, QListWidget { background: palette(base); border: 1px solid rgba(125,135,149,50);
@@ -281,6 +281,7 @@ def chooser(selected=None, self_test=False):
                       background: rgba(115,135,155,18); }
         QPushButton:hover { background: rgba(82,135,205,42); }
         QPushButton:focus, QLineEdit:focus { border-color: #3587e6; }
+        QPushButton::menu-indicator { subcontrol-position: right center; right: 7px; }
         QPushButton#primary:enabled { background: #0964d4; color: white; font-weight: 600; }
         QPushButton#primary:hover { background: #0857bd; }
         QPushButton:disabled { color: palette(mid); }
@@ -307,13 +308,32 @@ def chooser(selected=None, self_test=False):
 
     top = QHBoxLayout()
     layout.addLayout(top)
-    top.addWidget(text("Windows Apps", "font-size: 22px; font-weight: 600"), 1)
+    art = QPixmap()
+    art.loadFromData(b"""<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 24 24">
+        <defs><linearGradient id="dusk" x2=".4" y2="1">
+          <stop stop-color="#6e99ff"/><stop offset="1" stop-color="#4743db"/>
+        </linearGradient></defs>
+        <rect width="24" height="24" rx="6" fill="url(#dusk)"/>
+        <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#fff"/>
+        <path d="M3 8Q3 5 6 5H18Q21 5 21 8V9H3Z" fill="#dce8ff"/>
+        <circle cx="5.75" cy="7" r=".8" fill="#536bf0"/>
+        <circle cx="8.5" cy="7" r=".8" fill="#536bf0"/>
+        <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
+    </svg>""", "SVG")
+    if not art.isNull():
+        badge = QLabel()
+        dialog.setWindowIcon(QIcon(art))
+        badge.setPixmap(art.scaledToWidth(38, Qt.TransformationMode.SmoothTransformation))
+        top.addWidget(badge)
+    top.addSpacing(4)
+    top.addWidget(text("Windows Apps", "font-size: 21px; font-weight: 600"), 1)
     browse_c = button("Browse drive C…")
     browse_c.setEnabled((PREFIX / "drive_c").is_dir())
     top.addWidget(browse_c)
     tools = button("Tools")
     menu = QMenu(tools)
     tools.setMenu(menu)
+    tools.setMinimumWidth(88)
     top.addWidget(tools)
     body = QHBoxLayout()
     layout.addLayout(body, 1)
@@ -335,12 +355,12 @@ def chooser(selected=None, self_test=False):
     detail.setContentsMargins(16, 15, 16, 15)
     detail.setSpacing(9)
     choose = button("Choose an .exe or .msi…", True)
-    detail.addWidget(choose)
     heading = text("", "font-size: 16px; font-weight: 600")
     detail.addWidget(heading)
     description = text("")
     description.setMaximumWidth(370)
     detail.addWidget(description)
+    detail.addWidget(choose)
     attach = button("Open with a document…")
     detail.addWidget(attach)
     detail.addStretch()
@@ -348,14 +368,22 @@ def chooser(selected=None, self_test=False):
     gpu = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
     cpu = QCheckBox("Use software rendering" if gpu else "Software rendering")
     cpu.setChecked(not gpu)
-    cpu.setEnabled(bool(gpu))
+    cpu.setVisible(bool(gpu))
     detail.addWidget(cpu)
     x11 = QCheckBox("Prefer X11 for older apps")
     x11.setVisible(bool(os.getenv("DISPLAY")))
     x11.setChecked(os.getenv("LUMINUX_WINDOWS_X11") == "1")
     detail.addWidget(x11)
-    detail.addWidget(text(("Zink over " + gpu + " requested" if gpu else "Hardware Zink unavailable") +
-                          ("  ·  Wine Mono" if mono_ready() else "  ·  Check for Wine Mono updates"), "font-size: 12px"))
+    rendering = text("", "font-size: 12px")
+    mono_text = "  ·  Wine Mono" if mono_ready() else "  ·  Check for Wine Mono updates"
+
+    def update_rendering():
+        value = "Software rendering" if not gpu or cpu.isChecked() else f"Zink over {gpu} requested"
+        rendering.setText(value + mono_text)
+
+    cpu.toggled.connect(update_rendering)
+    update_rendering()
+    detail.addWidget(rendering)
     layout.addWidget(text("Only run software you trust. Windows programs can read and change your Linux files and shared data."))
     actions = QHBoxLayout()
     layout.addLayout(actions)
@@ -375,8 +403,9 @@ def chooser(selected=None, self_test=False):
         run.setText("Open")
         attach.hide()
         attach.setText("Open with a document…")
+        choose.setText("Choose an .exe or .msi…" if not path and not tool else "Choose another file…")
         heading.setText("Open a program or installer")
-        description.setText("Pick an installed program or choose a local Windows file. Use Tools to change Windows settings or remove an app.")
+        description.setText("Choose a Windows file or select an installed program. Open Tools to adjust display scaling, change the Windows version or remove a program.")
         if tool is not None:
             heading.setText(tool)
             description.setText({"Windows settings": "Change the Windows version, display scaling and application preferences.",
@@ -444,7 +473,7 @@ def chooser(selected=None, self_test=False):
         programs.clear()
         if not paths:
             placeholder = QListWidgetItem("No programs found")
-            placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+            placeholder.setFlags(Qt.ItemFlag.ItemIsEnabled)
             programs.addItem(placeholder)
             return
         for path in paths:

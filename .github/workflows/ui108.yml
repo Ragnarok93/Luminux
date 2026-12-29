@@ -39,10 +39,29 @@ jobs:
               d.reject()
           QTimer.singleShot(500,inspect)
           assert ui["chooser"]() is None
+          exe = Path('/tmp/Mock/drive_c/Program Files/Document Suite/Editor.exe')
+          exe.parent.mkdir(parents=True)
+          header = bytearray(512)
+          header[:2] = b'MZ'
+          struct.pack_into('<I',header,60,128)
+          struct.pack_into('<4sHH12xHHH',header,128,b"PE\x00\x00",0x8664,1,240,2,0x20b)
+          struct.pack_into('<H',header,128+24+68,2)
+          exe.write_bytes(header)
+          def choose_app():
+              d=app.activeModalWidget()
+              d.findChild(QLineEdit).setText('Editor')
+              widget=d.findChild(QListWidget)
+              widget.setCurrentRow(0)
+              app.processEvents()
+              assert d.choice[0]==exe
+              d.grab().save("selected.png")
+              d.accept()
+          QTimer.singleShot(700,choose_app)
+          assert ui['chooser']()[0][0]==exe
           QTimer.singleShot(3200,lambda: exit(1))
           ui['chooser'](self_test=True)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Windows-launcher
-          path: windows.png
+          path: '*.png'
