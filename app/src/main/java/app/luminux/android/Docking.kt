@@ -7,7 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
+import androidx.core.graphics.drawable.toDrawable
+import android.view.KeyEvent
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.provider.Settings
@@ -179,8 +180,36 @@ internal fun DockLaunch(installer:Installer,home:Boolean) {
         }) {Text("Start desktop")}})
 }
 
+// Intercept only the external desktop's shortcut, including with mouse
+// capture. Leave every other event with the window's existing callback.
+internal class DesktopShortcut(
+    private val previous:Window.Callback,
+    private val toggle:()->Unit
+):Window.Callback by previous {
+    private var held=false
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        if(event.keyCode==KeyEvent.KEYCODE_M) {
+            if(held) {
+                if(event.action==KeyEvent.ACTION_UP) held=false
+                return true
+            }
+            if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 &&
+                event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+                held=true
+                toggle()
+                return true
+            }
+        }
+        return previous.dispatchKeyEvent(event)
+    }
+    override fun onWindowFocusChanged(hasFocus:Boolean) {
+        if(!hasFocus) held=false
+        previous.onWindowFocusChanged(hasFocus)
+    }
+}
+
 @Composable
-internal fun MonitorPresentation(console:Console):GuestScreen? {
+internal fun monitorPresentation(console:Console):GuestScreen? {
     val link=console.desktop ?: return null
     val dock=console.dock
     val context=LocalContext.current
@@ -207,7 +236,7 @@ internal fun MonitorPresentation(console:Console):GuestScreen? {
             }
             val window=checkNotNull(panel.window)
             window.requestFeature(Window.FEATURE_NO_TITLE)
-            window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            window.setBackgroundDrawable(Color.BLACK.toDrawable())
             WindowCompat.setDecorFitsSystemWindows(window,false)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val full=ViewGroup.LayoutParams.MATCH_PARENT

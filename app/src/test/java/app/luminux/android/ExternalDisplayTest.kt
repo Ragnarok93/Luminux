@@ -114,7 +114,7 @@ class ExternalDisplayTest {
         }
         fun shortcut()=ui.runOnIdle {
             for(action in listOf(KeyEvent.ACTION_DOWN,KeyEvent.ACTION_UP)) {
-                assertTrue(activity.dispatchKeyEvent(KeyEvent(0L,0L,action,KeyEvent.KEYCODE_M,0,KeyEvent.META_CTRL_ON)))
+                assertTrue(checkNotNull(activity.window.callback).dispatchKeyEvent(KeyEvent(0L,0L,action,KeyEvent.KEYCODE_M,0,KeyEvent.META_CTRL_ON)))
             }
         }
         ui.onNodeWithText("Stop").assertDoesNotExist()
@@ -138,7 +138,7 @@ class ExternalDisplayTest {
         ui.runOnIdle { external.value=false }
         ui.onNodeWithText("Stop").assertIsDisplayed()
         ui.runOnIdle {
-            assertNull(activity.externalControls)
+            assertFalse(activity.window.callback is DesktopShortcut)
             console.desktop?.stop()
         }
     }

@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.os.Bundle
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -30,30 +29,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
-    internal var externalControls:(()->Unit)?=null
-    private var controlsKeyHeld=false
-    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
-        // Handle the shortcut above AndroidView so it also works before the
-        // first click, with pointer capture and when the toolbar has focus.
-        if(event.keyCode==KeyEvent.KEYCODE_M) {
-            if(controlsKeyHeld) {
-                if(event.action==KeyEvent.ACTION_UP) controlsKeyHeld=false
-                return true
-            }
-            val controls=externalControls
-            if(controls!=null && event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 &&
-                event.hasModifiers(KeyEvent.META_CTRL_ON)) {
-                controlsKeyHeld=true
-                controls()
-                return true
-            }
-        }
-        return super.dispatchKeyEvent(event)
-    }
-    override fun onWindowFocusChanged(hasFocus:Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if(!hasFocus) controlsKeyHeld=false
-    }
     internal var resumed by mutableStateOf(false)
         private set
     internal var resumeEpoch by mutableIntStateOf(0)

@@ -620,7 +620,7 @@ fun Workspace(console:Console) {
     if(!details && console.showDesktop) CutefishPrompt(console)
     val nativeCutefish=console.media?.nativeCutefish==true
     val ended=console.exit!=null
-    val external=MonitorPresentation(console)
+    val external=monitorPresentation(console)
     val phone=phoneRequired(console.dock.route,external!=null)
     if(!ended && link!=null && console.showDesktop && phone) {
         LocalActivity.current?.window?.let { DesktopRefresh(it,LocalView.current,link,false) }
@@ -639,8 +639,11 @@ fun Workspace(console:Console) {
     val immersive=canExpand && !controls
     val activity=LocalActivity.current as? MainActivity
     if(externalHost && canExpand && activity!=null) DisposableEffect(activity,console) {
-        activity.externalControls={ controls=!controls }
-        onDispose { activity.externalControls=null }
+        val host=activity.window
+        val previous=checkNotNull(host.callback)
+        val shortcut=DesktopShortcut(previous) { controls=!controls }
+        host.callback=shortcut
+        onDispose { if(host.callback===shortcut) host.callback=previous }
     }
     BackHandler { if(immersive) controls=true else leave() }
     if(immersive) ImmersiveDesktop()

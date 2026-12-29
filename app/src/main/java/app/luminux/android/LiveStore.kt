@@ -2,6 +2,7 @@
 package app.luminux.android
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -151,7 +152,7 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
         when(action) {
             CutefishRequest.Maintenance.ENABLE, CutefishRequest.Maintenance.DISABLE -> {
                 enabled=action==CutefishRequest.Maintenance.ENABLE
-                prefs.edit().putBoolean(key,enabled).apply()
+                prefs.edit { putBoolean(key,enabled) }
                 report(op,"done")
                 if(enabled) run("update")
             }
@@ -162,7 +163,7 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     private fun run(op:String) {
         check(validStoreOperation(op))
         busy=true
-        if(op=="update") prefs.edit().putLong(last,clock()).apply()
+        if(op=="update") prefs.edit { putLong(last,clock()) }
         report(op,"refresh")
         work=scope.launch {
             var phase="refresh"
