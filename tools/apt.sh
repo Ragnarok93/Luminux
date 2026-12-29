@@ -351,6 +351,20 @@ HANGOVER
         while read -r pkg old version; do
             [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$pkg:arm64")" = "installed arm64 $version" ] || exit 100
         done < candidates
+        # Wine builds its CentralProcessor registry keys from this file.
+        # FEX needs them even for simple console programs. Keep the host's
+        # sysfs private and leave any existing guest topology untouched.
+        python3 - <<'PY'
+import os
+from pathlib import Path
+online = Path("/sys/devices/system/cpu/online")
+if not online.is_file():
+    online.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    count = max(1, min(os.cpu_count() or 1, 256))
+    with online.open("x") as f:
+        f.write(("0" if count == 1 else "0-%d" % (count-1)) + "\n")
+        os.fchmod(f.fileno(), 0o644)
+PY
         mkdir -p "$state"
         touch "$state/managed"
         : > candidates

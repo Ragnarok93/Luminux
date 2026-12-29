@@ -436,18 +436,28 @@ def stage_windows_apps(directory):
             subprocess.run(["lld-link", "/entry:entry", "/nodefaultlib", "/subsystem:console",
                             "/out:"+str(directory/(target+".exe")), "app.obj"], cwd=tmp, check=True)
         definition = Path(tmp) / "user.def"
-        definition.write_text("LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\n")
+        definition.write_text("LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\nPeekMessageA\nTranslateMessage\nDispatchMessageA\nSetTimer\nGetMessageA\n")
         subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "user.def", "-l", "user.lib"],
                        cwd=tmp, check=True)
         window = """
 typedef void *H;
 __declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
 __declspec(dllimport) int ShowWindow(H,int),UpdateWindow(H),DestroyWindow(H);
+__declspec(dllimport) int PeekMessageA(H,H,unsigned,unsigned,unsigned),TranslateMessage(H);
+__declspec(dllimport) long long DispatchMessageA(H);
+__declspec(dllimport) unsigned long long SetTimer(H,unsigned long long,unsigned,H);
+__declspec(dllimport) int GetMessageA(H,H,unsigned,unsigned);
 int entry(void) {
-    H w=CreateWindowExA(0,"STATIC","Hello from Luminux",0x10cf0000,80,100,440,260,0,0,0,0);
+    H w=CreateWindowExA(0,"STATIC","Hello from Luminux",0x00cf0000,80,100,440,260,0,0,0,0);
     if(!w) return 49;
     ShowWindow(w,1);
     UpdateWindow(w);
+    struct { H hwnd; unsigned id; unsigned pad[16]; } msg;
+    if(!SetTimer(w,1,1800,0)) return 48;
+    while (GetMessageA(&msg,0,0,0)>0 && msg.id!=0x113) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
     DestroyWindow(w);
     return 37;
 }"""
