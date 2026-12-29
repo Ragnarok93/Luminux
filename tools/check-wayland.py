@@ -613,21 +613,24 @@ def native_preview():
             break
         time.sleep(.16)
         point(72+i,156)
-        current=frame()
+        current,_=cutefish_frame()
         if i in (9,28,50):
             current.save(tmp/f"wayland-reef-fixture-{i}.png")
         if not accepted:
             region=current.crop((718,314,895,468))
             pts=[(x,y) for y in range(0,region.height,2) for x in range(0,region.width,2)
                  if (lambda r,g,b: r<66 and 65<g<160 and b>205)(*region.getpixel((x,y))[:3])]
-            if len(pts)>260:
+            if len(pts)>260 and i>=4:
                 current.save(tmp/"wayland-reef-open.png")
                 click(718+sum(x for x,y in pts)//len(pts),314+sum(y for x,y in pts)//len(pts))
                 accepted=True
     assert (tmp/"reef-result").read_text().strip()=="37", "Reef ARM64 app failed"
     print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
     time.sleep(.5)
-    last=snapshot("returned",launched)
+    for offset in range(5):
+        point(180+offset,145)
+        last,_=cutefish_frame()
+    assert launched(last)
 
     # Change geometry with both 720p slots still owned by the viewer.
     # The first parent capture must refresh every tile of the new mode.
