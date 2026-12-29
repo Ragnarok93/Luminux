@@ -436,7 +436,7 @@ def stage_windows_apps(directory):
             subprocess.run(["lld-link", "/entry:entry", "/nodefaultlib", "/subsystem:console",
                             "/out:"+str(directory/(target+".exe")), "app.obj"], cwd=tmp, check=True)
         definition = Path(tmp) / "user.def"
-        definition.write_text("LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\nPeekMessageA\nTranslateMessage\nDispatchMessageA\nSetTimer\nGetMessageA\n")
+        definition.write_text("LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\nTranslateMessage\nDispatchMessageA\nSetTimer\nGetMessageA\n")
         subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "user.def", "-l", "user.lib"],
                        cwd=tmp, check=True)
         # A freestanding entry point has no CRT exit handler. Returning
@@ -449,7 +449,7 @@ typedef void *H;
 __declspec(dllimport) void ExitProcess(unsigned);
 __declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
 __declspec(dllimport) int ShowWindow(H,int),UpdateWindow(H),DestroyWindow(H);
-__declspec(dllimport) int PeekMessageA(H,H,unsigned,unsigned,unsigned),TranslateMessage(H);
+__declspec(dllimport) int TranslateMessage(H);
 __declspec(dllimport) long long DispatchMessageA(H);
 __declspec(dllimport) unsigned long long SetTimer(H,unsigned long long,unsigned,H);
 __declspec(dllimport) int GetMessageA(H,H,unsigned,unsigned);
@@ -495,8 +495,8 @@ for filename,arch in [("aarch64", "arm64"), ("i686","x86"), ("x86_64","x64"), ("
 prefix = Path(env["WINEPREFIX"])
 assert (prefix / "drive_c/windows").is_dir()
 assert (prefix / ".luminux-driver").read_text() == "wayland,x11"
-assert (prefix / "user.reg").is_file()
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
+assert (prefix / "user.reg").is_file()
 """)
 
 

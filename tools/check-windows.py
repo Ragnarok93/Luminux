@@ -74,6 +74,26 @@ class Windows(unittest.TestCase):
             self.assertEqual(env["HODLL"], "libwow64fex.dll")
             self.assertEqual(env["HODLL64"], "libarm64ecfex.dll")
 
+    def test_windows_driver_selection(self):
+        # Exercise the same graphics helper that the APK stages, with
+        # temporary driver paths. No hardware or driver loading is implied.
+        helper = windows.runpy.run_path(windows.REEF)
+        icd = self.root / "guest-vk.json"
+        helper["graphics"].__globals__["ICD"] = icd
+        icd.touch()
+        icd.with_suffix(".so").touch()
+        for gpu in ("xclipse", "adreno"):
+            with patch.dict(os.environ, {"LUMINUX_REEF_GL": "zink", "LUMINUX_REEF_GPU": gpu}, clear=True), \
+                    patch.object(windows.runpy, "run_path", return_value=helper):
+                route, env = windows.graphics()
+                self.assertEqual(route, gpu)
+                self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                self.assertEqual(env["VK_DRIVER_FILES"], str(icd))
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+                self.assertEqual(windows.graphics(True)[0], "software")
+                os.environ["LUMINUX_REEF_GL"] = "software"
+                self.assertEqual(windows.graphics()[0], "software")
+
     def test_launch_argument_and_status(self):
         with patch.object(windows, "initialize"), patch.object(windows.subprocess, "Popen") as create:
             create.return_value.__enter__.return_value.wait.return_value = 37
@@ -110,6 +130,28 @@ class Windows(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             windows.initialize({"LUMINUX_WINDOWS_X11": "1", "DISPLAY": ":1"})
             self.assertIn("x11,wayland", run.call_args.args[0])
+
+    def test_first_launch_waits_for_registry_save(self):
+        registry = windows.PREFIX / "user.reg"
+        marker = windows.PREFIX / ".luminux-driver"
+
+        def delayed(command, **kwargs):
+            if command == ["/usr/bin/wineserver", "-w"]:
+                self.assertFalse(marker.exists())
+                registry.touch()
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(windows.os, "geteuid", return_value=1000), patch.object(windows.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0)
+            with self.assertRaises(windows.WindowsError):
+                windows.initialize({})
+            self.assertFalse(marker.exists())
+            run.side_effect = delayed
+            windows.initialize({})
+            self.assertTrue(marker.is_file())
+            run.reset_mock()
+            windows.initialize({})
+            run.assert_not_called()
 
     def test_reject_root(self):
         with patch.object(windows.os, "geteuid", return_value=0):

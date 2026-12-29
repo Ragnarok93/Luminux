@@ -104,6 +104,15 @@ def initialize(env):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=PREFIX)
             if result.returncode:
                 raise WindowsError("Windows setup failed. Check free space and update Hangover in the App Store.")
+        # Wine can defer the first registry write until its server exits.
+        # Keep initialization serialized until a subsequent launch can
+        # safely reuse the new drive, even after an immediate session stop.
+        if not (PREFIX / "user.reg").is_file():
+            wait = subprocess.run(["/usr/bin/wineserver", "-w"], env=env, timeout=60,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, cwd=PREFIX)
+            if wait.returncode or not (PREFIX / "user.reg").is_file():
+                raise WindowsError("Wine could not save its settings. Check available space and try again.")
         with tempfile.NamedTemporaryFile(dir=PREFIX, delete=False) as f:
             f.write(backend.encode())
         os.replace(f.name, marker)
