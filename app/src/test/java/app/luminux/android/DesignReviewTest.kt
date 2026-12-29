@@ -283,7 +283,7 @@ class DesignReviewTest {
         ui.runOnIdle { console.stop() }
     }
 
-    @Test fun cutefishRearmsAfterSettingsAndKeepsOnlyAnApprovedInstallOnPause() {
+    @Test fun cutefishApprovesPackagesWithoutClosingTheDesktopOrReplayingOnResume() {
         val activity=ui.activity
         val folder=File(activity.filesDir,"linux-fish-requests").apply { mkdirs() }
         val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
@@ -312,7 +312,7 @@ class DesignReviewTest {
             ui.onNodeWithText("Open Android browser?").assertIsDisplayed()
             ui.onNodeWithText("Your desktop will keep running",substring=true).assertExists()
             ui.onNodeWithText("Open settings").assertDoesNotExist()
-            ui.onNodeWithText("End session and install").assertDoesNotExist()
+            ui.onNodeWithText("Install").assertDoesNotExist()
             ui.onNodeWithText("Cancel").performClick()
             ui.onNodeWithText("Open Android browser?").assertDoesNotExist()
             ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
@@ -320,29 +320,27 @@ class DesignReviewTest {
             ui.runOnIdle { inbox.offer(brave.name,main) }
             ui.onNodeWithText("Open Brave on Android?").assertIsDisplayed()
             ui.onNodeWithText("default browser",substring=true).assertExists()
-            ui.onNodeWithText("End session and install").assertDoesNotExist()
+            ui.onNodeWithText("Install").assertDoesNotExist()
             ui.onNodeWithText("Cancel").performClick()
             ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
             // A request that has not been approved expires on pause.
             ui.runOnIdle { inbox.offer(marker.name,main) }
             ui.onNodeWithText("Install kate?").assertIsDisplayed()
-            ui.onNodeWithText("this chroot session",substring=true).assertExists()
+            ui.onNodeWithText("chroot desktop will stay open",substring=true).assertExists()
             ui.onNodeWithText("ARM64 package and its dependencies in Debian",substring=true).assertExists()
-            ui.onNodeWithText("PRoot lets package scripts update Linux files without Android root",substring=true).assertExists()
-            ui.onNodeWithText("Apps use the runtime you choose",substring=true).assertExists()
+            ui.onNodeWithText("Package scripts run in PRoot without Android root",substring=true).assertExists()
             roundTrip()
             ui.onNodeWithText("Install kate?").assertDoesNotExist()
             ui.runOnIdle { inbox.offer(marker.name,main) }
             ui.onNodeWithText("Install kate?").assertIsDisplayed()
             ui.mainClock.advanceTimeBy(600)
-            ui.onNodeWithText("End session and install").assertIsEnabled().performClick()
+            ui.onNodeWithText("Install").assertIsEnabled().performClick()
             roundTrip()
-            ui.onNodeWithText("Preparing to install kate").assertIsDisplayed()
-            ui.onNodeWithText("Return to desktops").assertDoesNotExist()
+            ui.onNodeWithText("Install kate?").assertDoesNotExist()
             ui.runOnIdle {
                 Sessions.resume()
-                check(Sessions.visible===console && console.approvedInstall?.name=="kate")
-                check(!lease.channel.isOpen && console.ending && console.exit==null && !Sessions.opening)
+                check(Sessions.visible===console && console.showDesktop)
+                check(lease.channel.isOpen && !console.ending && console.exit==null && !Sessions.opening)
             }
         } finally {
             ui.runOnIdle {

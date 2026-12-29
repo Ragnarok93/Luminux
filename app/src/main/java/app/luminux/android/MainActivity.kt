@@ -37,7 +37,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumeEpoch++
         resumed=true
-        Sessions.visible?.resumeRequests()
     }
     override fun onPause() {
         resumed=false
@@ -62,8 +61,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if(savedInstanceState==null && intent.action==SessionService.RESUME) Sessions.resume()
         setContent {
-            val monitor=rememberMonitor()
-            CompositionLocalProvider(LocalPhysicalKeyboard provides keyboards.connected, LocalMonitor provides monitor) { Luminux() }
+            val displays=rememberDesktopDisplays()
+            CompositionLocalProvider(LocalPhysicalKeyboard provides keyboards.connected, LocalMonitor provides displays.monitor,
+                LocalExternalHost provides displays.hostExternal) { Luminux() }
         }
     }
 }

@@ -81,7 +81,11 @@ internal sealed interface CutefishRequest {
         }
     }
 
-    data class Install(val name:String):CutefishRequest
+    sealed interface PackageAction:CutefishRequest { val operation:String }
+    data class Install(val name:String):PackageAction { override val operation="install-$name" }
+    enum class Maintenance(override val operation:String):PackageAction {
+        CHECK("check"), UPDATE("update"), ENABLE("auto-on"), DISABLE("auto-off")
+    }
 
     companion object {
         private val binaryName=Regex("[a-z0-9][a-z0-9.+-]{0,78}[a-z0-9]")
@@ -91,7 +95,9 @@ internal sealed interface CutefishRequest {
             if(filename=="luminux-browser.request") return Browser.DEFAULT
             if(filename=="luminux-brave.request") return Browser.BRAVE
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
-            if(!catalog || !filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
+            if(!catalog) return null
+            Maintenance.entries.firstOrNull { filename=="luminux-store-${it.operation}.request" }?.let { return it }
+            if(!filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
             val name=filename.removePrefix("luminux-install-").removeSuffix(".request")
             return if(valid(name)) Install(name) else null
         }
@@ -157,6 +163,21 @@ internal fun CutefishPrompt(console:Console) {
     }
     val request=inbox.pending ?: return
     fun dismiss() { inbox.clear(); inbox.arm() }
+    val store=console.store
+    if(request is CutefishRequest.PackageAction) {
+        if(store==null || store.busy || request==CutefishRequest.Maintenance.CHECK) {
+            LaunchedEffect(request) {
+                if(store!=null && !store.busy && inbox.pending===request && activity.resumed)
+                    console.performStoreAction(request)
+                dismiss()
+            }
+            return
+        }
+        DisposableEffect(request) {
+            store.prompt(request.operation)
+            onDispose { store.cancelPrompt(request.operation) }
+        }
+    }
     // Never let a queued click on a Linux window approve a package operation.
     var canConfirm by remember(request) { mutableStateOf(false) }
     LaunchedEffect(request) { delay(450); canConfirm=true }
@@ -166,6 +187,10 @@ internal fun CutefishPrompt(console:Console) {
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
             is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
             is CutefishRequest.Install -> "Install ${request.name}?"
+            CutefishRequest.Maintenance.UPDATE -> "Update Debian packages?"
+            CutefishRequest.Maintenance.ENABLE -> "Enable automatic updates?"
+            CutefishRequest.Maintenance.DISABLE -> "Turn off automatic updates?"
+            CutefishRequest.Maintenance.CHECK -> "Check for updates"
         })},
         text={Text(when(request) {
             is CutefishRequest.Panel ->
@@ -175,9 +200,14 @@ internal fun CutefishPrompt(console:Console) {
                 else "You can use your phone’s browser separately. ")+
                 "Your desktop will keep running. Luminux won’t send a web address."
             is CutefishRequest.Install ->
-                "Save your work. All apps in this ${console.mode.label} session will close.\n\n"+
-                "Luminux will refresh Debian’s package lists and install the ARM64 package and its dependencies in ${console.item.name}. PRoot lets package scripts update Linux files without Android root.\n\n"+
-                "Apps use the runtime you choose when you restart the desktop."
+                "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."
+            CutefishRequest.Maintenance.UPDATE ->
+                "Luminux will refresh the package lists and upgrade installed Debian packages in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
+            CutefishRequest.Maintenance.ENABLE ->
+                "Luminux will update installed Debian packages in ${console.item.name} now and daily while Cutefish is running. This can use mobile data. Package scripts run in PRoot without Android root. You can turn this off in App Store → Updates."
+            CutefishRequest.Maintenance.DISABLE ->
+                "Luminux will stop scheduling Debian updates for ${console.item.name}. You can still check for updates in the App Store."
+            CutefishRequest.Maintenance.CHECK -> ""
         },Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={Button({
             if(activity.resumed && Sessions.visible===console && inbox.pending===request &&
@@ -191,14 +221,21 @@ internal fun CutefishPrompt(console:Console) {
                         dismiss()
                         request.open(activity)
                     }
-                    is CutefishRequest.Install -> console.installAfterExit(request)
+                    is CutefishRequest.PackageAction -> {
+                        console.performStoreAction(request)
+                        dismiss()
+                    }
                 }
             }
         },enabled=canConfirm && !Sessions.opening) {
             Text(when(request) {
                 is CutefishRequest.Panel -> "Open settings"
                 is CutefishRequest.Browser -> "Open browser"
-                is CutefishRequest.Install -> "End session and install"
+                is CutefishRequest.Install -> "Install"
+                CutefishRequest.Maintenance.UPDATE -> "Update all"
+                CutefishRequest.Maintenance.ENABLE -> "Enable"
+                CutefishRequest.Maintenance.DISABLE -> "Turn off"
+                CutefishRequest.Maintenance.CHECK -> "Check"
             })
         }},
         dismissButton={TextButton(::dismiss) { Text("Cancel") }}

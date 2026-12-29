@@ -234,7 +234,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     }
                     Text("${size.width} × ${size.height}  ·  "+if(gpu) "GPU requested" else "Software rendering")
                     Text("Refresh rate · Auto (highest available)",style=MaterialTheme.typography.bodyMedium)
-                    Text("The desktop stays at 16∶9. Tap GPU to check graphics or use the arrow in the side margin to show the toolbar.",style=MaterialTheme.typography.bodyMedium)
+                    Text("The phone keeps a 16∶9 view. The desktop fills external screens by default. In DeX, press Ctrl+M for the toolbar.",style=MaterialTheme.typography.bodyMedium)
                     HorizontalDivider()
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
@@ -590,7 +590,8 @@ internal fun EndSessionDialog(console:Console) {
     if(!console.confirmEnd || console.exit!=null || console.ending) return
     fun cancel() { console.confirmEnd=false }
     val warning=when(console.task) {
-        Task.DESKTOP -> "All Linux apps in this session will close. Unsaved work will be lost. Your phone will stay on."
+        Task.DESKTOP -> "All Linux apps in this session will close. Unsaved work will be lost. Your phone will stay on."+
+            if(console.store?.busy==true) " Luminux will finish the App Store operation before releasing this installation." else ""
         Task.SHELL -> "Open programs in this terminal will close. Unsaved work may be lost."
         else -> "Interrupting a package operation may require repair."
     }
@@ -604,14 +605,12 @@ internal fun EndSessionDialog(console:Console) {
 fun Workspace(console:Console) {
     EndSessionDialog(console)
     if(console.ending) {
-        val approved=console.approvedInstall
-        BackHandler { if(approved==null) Sessions.visible=null }
+        BackHandler { Sessions.visible=null }
         Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
-                Text("Ending session…",color=colors.onBackground)
-                if(approved==null) TextButton({Sessions.visible=null}) { Text("Return to desktops") }
-                else Text("Preparing to install ${approved.name}",color=colors.onSurface)
+                Text(if(console.store?.busy==true) "Finishing App Store changes…" else "Ending session…",color=colors.onBackground)
+                TextButton({Sessions.visible=null}) { Text("Return to desktops") }
             }
         }
         return
@@ -621,7 +620,7 @@ fun Workspace(console:Console) {
     if(!details && console.showDesktop) CutefishPrompt(console)
     val nativeCutefish=console.media?.nativeCutefish==true
     val ended=console.exit!=null
-    val external=MonitorPresentation(console)
+    val external=monitorPresentation(console)
     val phone=phoneRequired(console.dock.route,external!=null)
     if(!ended && link!=null && console.showDesktop && phone) {
         LocalActivity.current?.window?.let { DesktopRefresh(it,LocalView.current,link,false) }
@@ -631,16 +630,29 @@ fun Workspace(console:Console) {
         Sessions.visible=null
     }
     val window=LocalWindowInfo.current.containerSize
-    // Reserve a 48dp control outside the image. Keep the toolbar on
-    // narrower windows where the side margin cannot fit a touch target.
+    val externalHost=LocalExternalHost.current
+    // Only the phone reserves a margin for session buttons. A DeX window
+    // gets the entire available desktop even on a 16:9 or 16:10 monitor.
     val margin=with(LocalDensity.current) { ((window.width-window.height*16/9)/2).toDp() }
-    val canExpand=phone && margin>=56.dp && !ended && console.showDesktop && link?.ready==true
-    var controls by remember(console,canExpand) { mutableStateOf(false) }
+    val canExpand=phone && (externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
+    var controls by remember(console,canExpand,externalHost) { mutableStateOf(false) }
     val immersive=canExpand && !controls
+    val activity=LocalActivity.current as? MainActivity
+    if(externalHost && canExpand && activity!=null) DisposableEffect(activity,console) {
+        val host=activity.window
+        val previous=checkNotNull(host.callback)
+        val shortcut=DesktopShortcut(previous) { controls=!controls }
+        host.callback=shortcut
+        onDispose { if(host.callback===shortcut) host.callback=previous }
+    }
     BackHandler { if(immersive) controls=true else leave() }
     if(immersive) ImmersiveDesktop()
     var screen by remember(console) { mutableStateOf<GuestScreen?>(null) }
-    val padding=if(immersive) Modifier.imePadding() else Modifier.safeDrawingPadding().imePadding()
+    val padding=when {
+        !immersive -> Modifier.safeDrawingPadding()
+        externalHost -> Modifier.windowInsetsPadding(WindowInsets.captionBar)
+        else -> Modifier
+    }.imePadding()
     Box(Modifier.fillMaxSize().background(colors.background).then(padding)) {
     Column(Modifier.fillMaxSize()) {
         val bar=if(immersive) Modifier.height(0.dp) else Modifier.padding(4.dp)
@@ -685,7 +697,12 @@ fun Workspace(console:Console) {
                 Text(link.message,Modifier.padding(20.dp),color=colors.onSurface)
             } else key(link.size) { AndroidView(factory={ GuestScreen(it,link).apply {screen=this; requestFocus()} },
                 onReset=null,onRelease={if(screen===it) screen=null},
-                modifier=Modifier.weight(1f).fillMaxWidth(),update={link.revision;it.refresh()}) }
+                modifier=Modifier.weight(1f).fillMaxWidth(),update={
+                    it.fillOutput=externalHost && console.dock.fillExternal
+                    it.onTopEdge=if(externalHost && immersive) ({ controls=true }) else null
+                    link.revision
+                    it.refresh()
+                }) }
         } else {
             DisposableEffect(console) { onDispose {console.terminal=null} }
             AndroidView(factory={ console.attach(it) },modifier=Modifier.fillMaxWidth().weight(1f).background(Color.Black))
@@ -718,7 +735,7 @@ fun Workspace(console:Console) {
                     color=Color.White,style=MaterialTheme.typography.labelMedium)
             }
         }
-        if(immersive) {
+        if(immersive && !externalHost) {
             Column(Modifier.align(Alignment.CenterEnd).width(margin).verticalScroll(rememberScrollState()),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 FilledTonalIconButton({controls=true},Modifier.size(48.dp)) {

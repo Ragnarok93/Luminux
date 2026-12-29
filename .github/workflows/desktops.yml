@@ -16,6 +16,7 @@ on:
       - 'tools/check-brave.sh'
       - 'tools/test-pid-namespace.c'
       - 'tools/check-profile.py'
+      - 'tools/check_live_store.py'
       - 'tools/check-wayland.py'
       - 'ci/wayland.*'
       - 'ci/cutefish-*'

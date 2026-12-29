@@ -6,11 +6,16 @@ import android.app.Presentation
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Color
+import androidx.core.graphics.drawable.toDrawable
+import android.view.KeyEvent
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.provider.Settings
 import android.view.Display
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +31,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 internal const val DOCK_SYSTEM="dock-system"
 internal const val DOCK_MODE="dock-mode"
@@ -40,6 +48,8 @@ internal fun phoneRequired(route:OutputRoute,monitorActive:Boolean)=
 // current activity and are recreated when a monitor changes resolution.
 internal class DockState(enabled:Boolean) {
     var route by mutableStateOf(if(enabled) OutputRoute.BOTH else OutputRoute.PHONE)
+    // External scaling is independent of the shared Linux resolution.
+    var fillExternal by mutableStateOf(true)
     var active by mutableStateOf(false)
     var failed by mutableStateOf(false)
     var retry by mutableIntStateOf(0)
@@ -52,19 +62,25 @@ internal class DockState(enabled:Boolean) {
 
 internal data class Monitor(val display:Display,val width:Int,val height:Int)
 internal val LocalMonitor=staticCompositionLocalOf<Monitor?> { null }
+internal val LocalExternalHost=staticCompositionLocalOf { false }
+internal data class DesktopDisplays(val hostExternal:Boolean,val monitor:Monitor?)
 
 @Composable
-internal fun rememberMonitor():Monitor? {
+internal fun rememberDesktopDisplays():DesktopDisplays {
     val context=LocalContext.current
     val source=LocalView.current
     val manager=remember(context) { context.getSystemService(DisplayManager::class.java) }
     var monitor by remember(manager) { mutableStateOf<Monitor?>(null) }
+    var hostExternal by remember(source) { mutableStateOf(false) }
     DisposableEffect(manager,source) {
         val listener=object:DisplayManager.DisplayListener,View.OnAttachStateChangeListener {
             fun update() {
                 val self=source.display?.displayId ?: Display.DEFAULT_DISPLAY
+                // In DeX the Activity can itself be on the lapdock. Never
+                // create a second Presentation on the Activity's own screen.
+                hostExternal=self>Display.DEFAULT_DISPLAY
                 val displays=manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-                    .filter { it.isValid && it.displayId!=self }
+                    .filter { it.isValid && it.displayId!=self && it.displayId!=Display.DEFAULT_DISPLAY }
                 val chosen=displays.firstOrNull { it.displayId==monitor?.display?.displayId } ?: displays.firstOrNull()
                 monitor=chosen?.let {
                     val mode=it.mode
@@ -78,14 +94,19 @@ internal fun rememberMonitor():Monitor? {
             override fun onViewDetachedFromWindow(view:View) {}
         }
         manager.registerDisplayListener(listener,null)
+        // An already-connected display can receive a running DeX window
+        // without a hotplug event or Activity recreation.
+        val focus=android.view.ViewTreeObserver.OnWindowFocusChangeListener { if(it) listener.update() }
+        source.viewTreeObserver.addOnWindowFocusChangeListener(focus)
         source.addOnAttachStateChangeListener(listener)
         listener.update()
         onDispose {
+            source.viewTreeObserver.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)
             source.removeOnAttachStateChangeListener(listener)
             manager.unregisterDisplayListener(listener)
         }
     }
-    return monitor
+    return DesktopDisplays(hostExternal,monitor)
 }
 
 internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):LaunchOptions? {
@@ -159,8 +180,36 @@ internal fun DockLaunch(installer:Installer,home:Boolean) {
         }) {Text("Start desktop")}})
 }
 
+// Intercept only the external desktop's shortcut, including with mouse
+// capture. Leave every other event with the window's existing callback.
+internal class DesktopShortcut(
+    private val previous:Window.Callback,
+    private val toggle:()->Unit
+):Window.Callback by previous {
+    private var held=false
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        if(event.keyCode==KeyEvent.KEYCODE_M) {
+            if(held) {
+                if(event.action==KeyEvent.ACTION_UP) held=false
+                return true
+            }
+            if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 &&
+                event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+                held=true
+                toggle()
+                return true
+            }
+        }
+        return previous.dispatchKeyEvent(event)
+    }
+    override fun onWindowFocusChanged(hasFocus:Boolean) {
+        if(!hasFocus) held=false
+        previous.onWindowFocusChanged(hasFocus)
+    }
+}
+
 @Composable
-internal fun MonitorPresentation(console:Console):GuestScreen? {
+internal fun monitorPresentation(console:Console):GuestScreen? {
     val link=console.desktop ?: return null
     val dock=console.dock
     val context=LocalContext.current
@@ -174,6 +223,7 @@ internal fun MonitorPresentation(console:Console):GuestScreen? {
         return null
     }
     val view=remember(panel,link) { GuestScreen(panel.context,link,true) }
+    SideEffect { view.fillOutput=dock.fillExternal }
     DisposableEffect(panel,view) {
         var disposed=false
         val attached=runCatching {
@@ -184,12 +234,23 @@ internal fun MonitorPresentation(console:Console):GuestScreen? {
                     link.monitor=null
                 }
             }
-            panel.setContentView(view)
-            panel.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val window=checkNotNull(panel.window)
+            window.requestFeature(Window.FEATURE_NO_TITLE)
+            window.setBackgroundDrawable(Color.BLACK.toDrawable())
+            WindowCompat.setDecorFitsSystemWindows(window,false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val full=ViewGroup.LayoutParams.MATCH_PARENT
+            panel.setContentView(view,ViewGroup.LayoutParams(full,full))
             panel.show()
+            window.setLayout(full,full)
+            WindowCompat.getInsetsController(window,view).apply {
+                systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
             view.requestFocus()
             panel.isShowing
         }.getOrDefault(false)
+        if(!attached) runCatching { panel.dismiss() }
         dock.active=attached
         dock.failed=!attached
         onDispose {
@@ -213,19 +274,30 @@ internal fun MonitorPresentation(console:Console):GuestScreen? {
 internal fun DockControls(console:Console) {
     val dock=console.dock
     val monitor=LocalMonitor.current
+    val onExternal=LocalExternalHost.current
     Text("Desktop screens",style=MaterialTheme.typography.titleSmall)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    if(!onExternal || monitor!=null) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         for(option in OutputRoute.entries) {
-            FilterChip(dock.route==option,{dock.choose(option)},label={Text(option.title)})
+            val label=if(onExternal && option==OutputRoute.PHONE) "Main window" else option.title
+            FilterChip(dock.route==option,{dock.choose(option)},label={Text(label)})
         }
     }
     val link=console.desktop
-    if(link!=null && monitor!=null) {
+    if(onExternal || monitor!=null) {
+        Text("External display scaling",style=MaterialTheme.typography.titleSmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilterChip(dock.fillExternal,{dock.fillExternal=true},label={Text("Fill display")})
+            FilterChip(!dock.fillExternal,{dock.fillExternal=false},label={Text("Fit 16:9")})
+        }
+        Text("Fill stretches the desktop to each edge. Fit preserves its proportions.",style=MaterialTheme.typography.bodySmall)
+    }
+    if(link!=null && (monitor!=null || onExternal)) {
         fun choices(rates:OutputRates)=rates.supported.map { kotlin.math.round(it).toInt() }.distinct()
         for(isExternal in listOf(false,true)) {
             val rates=(if(isExternal) link.externalRates else link.mainRates) ?: continue
             val current=if(isExternal) link.monitorHz else link.phoneHz
-            Text(if(isExternal) "Monitor refresh" else "Phone refresh",style=MaterialTheme.typography.titleSmall)
+            Text(if(isExternal) "Monitor refresh" else if(onExternal) "Main display refresh" else "Phone refresh",
+                style=MaterialTheme.typography.titleSmall)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 for(hz in listOf(0)+choices(rates)) {
                     FilterChip(current==hz,{
@@ -236,6 +308,7 @@ internal fun DockControls(console:Console) {
         }
     }
     Text(when {
+        monitor==null && onExternal -> "External desktop window · Press Ctrl+M or pause the pointer at the top edge for session controls."
         monitor==null -> "No monitor connected. The phone stays available until you connect one."
         dock.failed -> "Monitor unavailable. Select the screen again to retry."
         dock.active -> "${monitor.width} × ${monitor.height} monitor · One shared Linux desktop"

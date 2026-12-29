@@ -199,8 +199,20 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
         subprocess.run(["pgrep", "-u", str(uid), "-x", "labwc" if wayland else "openbox"], check=True)
         if wayland:
             # The bridge closes after its only viewer disconnects.
-            with open("tools/check-wayland.py", "rb") as source:
-                subprocess.run(reader, stdin=source, check=True, timeout=300 if native else 240)
+            with open("tools/check-wayland.py", "rb") as source, tempfile.TemporaryDirectory() as files:
+                live = native and "--chromium" not in reader
+                if live:
+                    # Run package work as the app UID, outside the desktop's
+                    # chroot. Only expose the exact test helper and inputs.
+                    root = command[-2] if lease else command[command.index("-r") + 1]
+                    for path in ("tools/check_live_store.py", "tools/apt.sh", "luminux-apt.so",
+                                 "proot/src/proot", "proot/src/loader/loader",
+                                 "app/src/main/assets/cutefish-store.py"):
+                        shutil.copy(path, files)
+                    Path(files).chmod(0o755)
+                    pos = reader.index("/usr/bin/python3")
+                    reader[pos:pos] = ["/usr/bin/env", f"PYTHONPATH={files}", f"TEST_ROOT={root}"]
+                subprocess.run(reader, stdin=source, check=True, timeout=780 if live else 300 if native else 240)
         else:
             with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
                 subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
@@ -286,6 +298,24 @@ assert not marker.exists()
 os.environ["LUMINUX_CATALOG_INSTALL"] = "1"
 api["perform"](app, "install")
 assert marker.read_bytes() == b""
+for op in ("check", "update", "auto-on", "auto-off"):
+    api["send_request"](op)
+    assert Path("/tmp/luminux-store-" + op + ".request").read_bytes() == b""
+for op in ("install-galculator:amd64", "update --force-yes", "auto-on/", "install-../x"):
+    try:
+        api["send_request"](op)
+    except api["StoreError"]:
+        pass
+    else:
+        raise AssertionError(op)
+state = Path("/tmp/luminux-store.status")
+state.write_text("18 update upgrade on\n")
+assert api["package_status"]() == api["PackageStatus"](18, "update", "upgrade", True)
+state.write_text("19 bad invalid off\n")
+assert api["package_status"]() is None
+state.unlink()
+state.symlink_to(marker)
+assert api["package_status"]() is None
 """)
         for rejected in ("chromium:amd64", "debian-archive-keyring", "luminux-no-such-package-001"):
             guest("0:0", install, rejected, code=100)
@@ -310,6 +340,54 @@ executable, args = api["launch_args"](app)
 assert executable == "/usr/bin/gio" and Path(executable).exists()
 assert args == ["launch", "/usr/share/applications/galculator.desktop"], args
 print("Verified repository search, request, unavailable package rejection, install, refresh and launcher", flush=True)
+""")
+        # Pin every other package in the disposable rootfs out of this test.
+        # Exercise real apt/dpkg with an older, empty fixture and the signed
+        # ARM64 candidate, even on days with no outstanding Debian updates.
+        shutil.copyfile("app/src/main/assets/cutefish-store.py", folder / "cutefish-store.py")
+        live = Path("tools/apt.sh").read_text() + '\nlive_store "$1"\n'
+        guest("0:0", live, "update --force-yes", code=64)
+        guest("0:0", live, "install-galculator:amd64", code=100)
+        root = Path(proot[proot.index("-r") + 1])
+        with (root / "var/lib/dpkg/lock-frontend").open("r+b") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            guest("0:0", live, "check", code=103)
+        guest("0:0", """mkdir -p /tmp/older/DEBIAN
+cat >/tmp/older/DEBIAN/control <<'END'
+Package: galculator
+Version: 0~luminux
+Architecture: arm64
+Maintainer: CI <ci@example.invalid>
+Description: Empty update fixture
+END
+cat >/etc/apt/preferences.d/luminux-ci <<'END'
+Package: galculator
+Pin: version *
+Pin-Priority: 900
+
+Package: *
+Pin: release *
+Pin-Priority: -1
+END
+dpkg-deb --build --root-owner-group /tmp/older /tmp/older.deb
+dpkg --remove galculator
+dpkg -i /tmp/older.deb
+apt-mark hold galculator""")
+        guest("0:0", live, "update")
+        guest("0:0", """test "$(dpkg-query -W -f='${Version}' galculator)" = '0~luminux'
+apt-mark unhold galculator""")
+        check("""
+items, common = api["update_plan"]()
+assert len(items) == 1 and items[0][:2] == ("galculator", "0~luminux") and not common, (items, common)
+""")
+        guest("0:0", live, "update")
+        check("""
+import subprocess
+app = api["repository"]("galculator")[0]
+version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "galculator"], text=True)
+assert app.version == version != "0~luminux" and app.installed and app.can_open
+assert api["update_plan"]() == ([], 0)
+print("Verified package lock refusal, held item, signed upgrade and empty update plan", flush=True)
 """)
 
 
@@ -355,6 +433,7 @@ def check_profile(profile, environment):
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
+        if environment == "cutefish":
             for asset, launcher in (("chromium", "browser"), ("store", "store")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
@@ -556,6 +635,10 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
             subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell, "-ec",
                             "/opt/luminux-cutefish/current/usr/bin/luminux-store --remove featherpad"],
                            check=True, timeout=30)
+            # Start the chroot clone and the cache test with the same absent
+            # calculator. Only remove the package installed by this fixture.
+            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec",
+                            "dpkg --remove galculator"], check=True, timeout=60)
 
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.

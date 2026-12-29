@@ -115,7 +115,7 @@ class AptPlanTest {
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py")) {
                     val staged=File(dir,name)
-                    if(flag=="on" && item.hasCutefishStore()) {
+                    if(item.hasCutefishStore()) {
                         assertTrue(staged.canExecute())
                         assertArrayEquals(context.assets.open(asset).use { it.readBytes() },staged.readBytes())
                     } else assertFalse(staged.exists())
@@ -215,30 +215,31 @@ class AptPlanTest {
             val item=Installed(folder,"Debian",mode,0,cutefishBase.sha)
             val options=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH)
             val pkg="libstdc++6"
-            val command=plan(context,item,Task.INSTALL,pkg,options,storeInstall=true)
+            val command=plan(context,item,Task.INSTALL,"",options,storeOp="install-$pkg")
             try {
                 assertEquals(Mode.PROOT,command.mode)
                 assertTrue("-0" in command.args)
                 val rootAt=command.args.indexOf("-r")
                 assertTrue(rootAt>=0)
                 assertEquals(File(folder,"rootfs").path,command.args[rootAt+1])
-                assertEquals(listOf("luminux-install",pkg),command.args.takeLast(2))
+                assertEquals(listOf("luminux-store","install-$pkg"),command.args.takeLast(2))
                 val script=command.args.dropLast(2).last()
                 assertTrue(script.endsWith(storePackageScript))
                 assertFalse(script.contains(pkg))
                 assertTrue(script.contains("--no-remove"))
                 assertTrue(script.contains("--no-install-recommends"))
                 assertTrue(script.contains("install_store_package()"))
-                assertTrue(script.endsWith("install_store_package \"\$1\""))
+                assertTrue(script.endsWith("live_store \"\$1\""))
+                assertTrue(File(command.aptStage,"cutefish-store.py").length()>0)
             } finally { removeTree(checkNotNull(command.aptStage)) }
             assertThrows(IllegalArgumentException::class.java) {
-                plan(context,item,Task.INSTALL,"nano git",options,storeInstall=true)
+                plan(context,item,Task.INSTALL,"",options,storeOp="install-nano git")
             }
             assertThrows(IllegalArgumentException::class.java) {
-                plan(context,item.copy(digest=images[0].sha),Task.INSTALL,pkg,options,storeInstall=true)
+                plan(context,item.copy(digest=images[0].sha),Task.INSTALL,"",options,storeOp="check")
             }
             assertThrows(IllegalArgumentException::class.java) {
-                plan(context,item.copy(digest="unknown"),Task.INSTALL,pkg,options,storeInstall=true)
+                plan(context,item.copy(digest="unknown"),Task.INSTALL,"",options,storeOp="update")
             }
         }
     }
@@ -260,7 +261,11 @@ class AptPlanTest {
                     val script=command.args.last()
                     assertTrue(script.contains("refresh_apt()"))
                     assertTrue(script.trimEnd().endsWith("\nrefresh_apt"))
-                    assertFalse(script.contains("--refresh-index"))
+                    // The common helper defines live_store, but ordinary
+                    // refresh must execute only the distribution refresh.
+                    val helper=context.assets.open("apt.sh").bufferedReader().use { it.readText() }
+                    assertEquals(helper+"\nrefresh_apt",script)
+                    assertFalse(File(stage,"cutefish-store.py").exists())
                     assertFalse(script.contains("Check-Valid-Until=false"))
                 } finally {
                     removeTree(stage)

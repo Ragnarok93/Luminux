@@ -52,6 +52,10 @@ install_apt() {
     # missing. Resolve that state before asking APT for the desktop. Never
     # let the resolver drop installed packages as a shortcut to recovery.
     if ! apt-get -q check; then
+        if [ "${luminux_live:-}" = 1 ]; then
+            echo "Repair the existing package database before installing apps." >&2
+            exit 100
+        fi
         echo "Repairing incomplete package dependencies before installation."
         apt-get -o Dpkg::Use-Pty=0 -y --no-remove --no-install-recommends --fix-broken install
         apt-get -q check
@@ -62,12 +66,34 @@ install_apt() {
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
 }
 
+store_refresh() {
+    export DEBIAN_FRONTEND=noninteractive
+    [ "$(dpkg --print-architecture)" = arm64 ] || exit 100
+    # Limit this transaction even when a user has enabled foreign
+    # architectures. Keep the existing per-operation dpkg wrapper.
+    export APT_CONFIG=/tmp/luminux-apt.conf
+    cat >> "$APT_CONFIG" <<'ARCH'
+APT::Architecture "arm64";
+#clear APT::Architectures;
+APT::Architectures { "arm64"; };
+Dpkg::Options { "--force-confold"; };
+APT::Get::allow-downgrades "false";
+APT::Get::allow-change-held-packages "false";
+APT::Get::AllowUnauthenticated "false";
+ARCH
+    if [ "${luminux_live:-}" = 1 ]; then
+        echo LUMINUX_STORE_REFRESH
+        refresh_apt || exit 101
+    else
+        refresh_apt
+    fi
+}
+
 # APT supports names that can also be patterns or removal operations. Only
 # proceed for a real ARM64 binary with a current signed index entry. $1
 # is argv, never script text. APT can still fetch architecture-independent
 # dependencies such as fonts, documentation and shared application data.
 install_store_package() {
-    export DEBIAN_FRONTEND=noninteractive
     requested="$1"
     unavailable() {
         echo "No ARM64 version of this app is available. Use Refresh packages to update the catalog." >&2
@@ -76,16 +102,7 @@ install_store_package() {
     case "$requested" in
         ''|?|*[!a-z0-9.+-]*|[!a-z0-9]*|*[!a-z0-9]) unavailable ;;
     esac
-    [ "$(dpkg --print-architecture)" = arm64 ] || unavailable
-    # Limit this transaction even when a user has enabled foreign
-    # architectures. Keep the existing per-operation dpkg wrapper.
-    export APT_CONFIG=/tmp/luminux-apt.conf
-    cat >> "$APT_CONFIG" <<'ARCH'
-APT::Architecture "arm64";
-#clear APT::Architectures;
-APT::Architectures { "arm64"; };
-ARCH
-    refresh_apt
+    store_refresh
     apt-cache pkgnames "$requested" | grep -Fx -- "$requested" >/dev/null || unavailable
     version=$(apt-cache --no-all-versions show "$requested:arm64" | awk -v requested="$requested" '
         BEGIN { RS=""; FS="\n" }
@@ -105,6 +122,7 @@ ARCH
             }
         }')
     test -n "$version" || unavailable
+    if [ "${luminux_live:-}" = 1 ]; then echo LUMINUX_STORE_INSTALL; fi
     install_apt --no-install-recommends "$requested:arm64=$version"
     installed=$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$requested:arm64")
     if [ "$installed" != "installed arm64 $version" ]; then
@@ -113,6 +131,58 @@ ARCH
     fi
     echo "Verified $requested $version (ARM64)."
 }
+
+# An independent PRoot worker owns this /tmp. A running desktop never gets
+# a root socket, an APT lock override or access to the Android archive cache.
+live_store() (
+    [ "$#" = 1 ] || exit 64
+    case "$1" in check|update|install-*) ;; *) exit 64 ;; esac
+    grep -Eq '^ID=(debian|"debian")$' /etc/os-release &&
+        grep -Eq '^VERSION_ID=(13|"13")$' /etc/os-release || exit 64
+    [ -f /tmp/cutefish-store.py ] && [ -d /opt/luminux-cutefish/current/store ] || exit 64
+    luminux_live=1
+    export LC_ALL=C.UTF-8
+    # Reject concurrent manual package work before requesting a network
+    # refresh. APT and dpkg still take their own locks for every mutation.
+    python3 - <<'PY'
+import fcntl, os, shutil, sys
+if shutil.disk_usage("/").free < 128 * 1024 * 1024:
+    sys.exit(102)
+for lock in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
+             "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"):
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        continue
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        sys.exit(103)
+    finally:
+        os.close(fd)
+PY
+    case "$1" in
+        check) store_refresh ;;
+        install-*) install_store_package "${1#install-}" ;;
+        update)
+            store_refresh
+            echo LUMINUX_STORE_UPGRADE
+            apt-get -q check
+            # Keep local configuration and holds. New dependencies are
+            # allowed, removals and dist-upgrade are never requested.
+            set -- -y --no-remove --no-install-recommends --with-new-pkgs upgrade
+            if stage_apt_archives apt-get -o Dir::Cache::archives=/tmp/ "$@"; then
+                set -- -o Dir::Cache::archives=/tmp/ -o APT::Keep-Downloaded-Packages=true "$@"
+            fi
+            apt-get -o Dpkg::Use-Pty=0 "$@"
+            apt-get -q check
+            ;;
+    esac
+    # The Store writes a complete SQLite database and atomically replaces
+    # the old one so active readers can finish against their original index.
+    echo LUMINUX_STORE_INDEX
+    python3 /tmp/cutefish-store.py --refresh-index
+)
 
 # Only called after Cutefish's key and isolated archive have been selected.
 nightly() {

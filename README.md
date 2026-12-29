@@ -43,7 +43,7 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.99?** Save your work, end the session, install the APK
+**Upgrading from 0.7.99 or 0.7.100?** Save your work, end the session, install the APK
 over Luminux and restart the native Cutefish shell. The session loads its
 compositor, Store and browser launcher from the APK. Your installed Debian
 packages and browser profile stay in place.
@@ -120,28 +120,31 @@ Luminux does not include FEX or offer x86-only packages here.
   Debian picks, plus other installed Debian apps with desktop launchers.
   Search for installed command-line packages by name.
 
-**Installing from Debian closes this desktop.** On a Debian 13 system created
-from the Luminux catalog, select **Install** and check the package name in
-the Android prompt. Choose **Cancel** to keep working. Once you have saved
-your work, choose **End session and install**. Luminux waits for the desktop
-to exit, refreshes the package lists online, installs the package and its
-dependencies, then verifies the ARM64 version. Keep Luminux open until it
-finishes.
+**Install while you work.** In a Debian 13 installation from the Luminux
+catalog, choose **Install** in the Store and confirm the package name in
+Luminux. If you are using **Monitor**, check the phone for confirmation.
+Cutefish stays open while Luminux refreshes Debian's package lists, installs
+the ARM64 version and its dependencies, and updates the catalog. Choose
+**Open** when the app is ready. Some packages require a terminal, X11 or
+additional services. Use APT for removal or for imported systems.
 
-**Why PRoot maintenance?** PRoot lets package scripts update files in this
-same Debian installation without giving them Android root. When you start
-the desktop again, your apps use the runtime you select, including native
-chroot.
+**App Store → Updates** shows available updates from the last package lists.
+Choose **Check for updates** to refresh them online, then **Update all** to
+review and confirm a Debian upgrade. Held packages and local configuration
+files are preserved. Upgrades that need package removals are skipped. Reopen
+an updated app to use its new version. The private Cutefish preview bundle
+and offline apps are separate from Debian updates.
 
-After a successful install, tap **Done** and **Start Cutefish preview** again.
-Search for the package and choose **Open** if it has a desktop launcher.
-Some packages require a terminal, X11 or additional services. Use APT to
-remove Debian packages. On imported systems, use the terminal for Debian
-package installation too.
+**Automatic updates** is off by default for each installation. Turn it on and
+confirm once to update immediately and then daily while Cutefish runs.
+If the desktop is closed when a check is due, Luminux checks on the next
+launch. Updates can use mobile data. You can turn them off in **Updates**.
 
-Browsing and search work offline after setup. To update the Debian catalog,
-end the desktop, select **Cutefish preview** and choose **Refresh packages**
-in Luminux. If the index fails to update, repeat **Install Cutefish preview**.
+Luminux uses a separate PRoot process for package scripts so they can
+change this installation without Android root. Your running desktop keeps
+its selected runtime, including native chroot. Only one package operation
+runs at a time. Let it finish before closing Luminux. Browsing and search
+still work offline after setup.
 
 Offline apps stay in `~/.local/share/luminux-store` with launchers in
 `~/.local/share/applications`
@@ -304,11 +307,12 @@ are unavailable in this session.
 
 Select 720p, 900p or 1080p and tap **Continue**. The resolution is saved per
 installation. All three choices use 16:9, including installations that used
-to match the phone. Start a fresh session to apply the change. On a 2340 ×
+to match the phone. Start a fresh session to apply this setting. On a 2340 ×
 1080 screen the centered desktop leaves 210 pixels on either side. The
-monitor and portrait views also fit the entire desktop without stretching.
+phone keeps this aspect ratio in portrait too. See **Docking, files and
+clipboard** for external display sizing.
 
-On wide screens, tap **GPU** in the right margin for session details and the
+On wide phones, tap **GPU** in the right margin for session details and the
 Vulkan test. The arrow above **GPU** reveals the toolbar. Tap **Full screen**
 to hide it again. The power button below **GPU** ends the session after
 confirmation. Narrower windows keep the toolbar visible. Use the toolbar's
@@ -531,6 +535,15 @@ the installation and home directory in place.
   Both or Monitor. Unplugging a monitor returns the desktop to the phone.
   Reconnecting restores the selected route while the session is active.
   Set each screen's preferred refresh rate independently when connected.
+- **External display scaling** defaults to **Fill display**. Luminux scales
+  the whole desktop to the external window, including on a lapdock. For
+  displays wider or taller than 16:9, this can change the shape of objects.
+  Choose **Fit 16:9** to keep the original proportions with margins. Switch
+  at any time without changing the guest resolution or the phone view.
+- In Samsung DeX, maximize the Luminux window. The toolbar hides when the
+  desktop is ready. Press **Ctrl+M**, use **Back** or pause the pointer at
+  the top edge of the desktop to reveal the controls. **Ctrl+M** hides them
+  again. Android can still reserve space for window controls.
 - **GPU → Live resolution** switches the running Wayland output among 720p,
   900p and 1080p. **Desktop scale** adjusts logical size separately.
   X11 keeps its launch resolution and supports live DPI changes. Some X11
@@ -990,6 +1003,15 @@ ARM64 Linux runners using software Mesa. The Debian and Ubuntu LXQt jobs
 each resolved an APT SHA-256 plan and reused the matching package with
 downloads blocked. The tests simulate Android's cache handoff. FileObserver
 delivery and cache eviction under Android storage pressure need phone tests.
+
+The [live Store check](https://github.com/Ragnarok93/Luminux/actions/runs/52460031668)
+installed Galculator 2.1.4-2 for ARM64 and refreshed the Debian catalog while
+the same Store process stayed open in PRoot and native chroot. It exercised
+the automatic update controls in each runtime. A separate package test
+verified lock contention, a held version and an upgrade to the signed Debian
+package after removing the hold. The runner simulated Android's approval
+and status messages. Real phone approvals, lapdock sizing and input after
+reconnection still need device checks.
 
 The [Cutefish package check](https://github.com/Ragnarok93/Luminux/actions/runs/52186442513)
 verified the signed archive. The [nightly cache check](https://github.com/Ragnarok93/Luminux/actions/runs/52188548016)
