@@ -225,7 +225,8 @@ class HomeStorageTest {
         })
         ShadowContentResolver.registerProviderInternal(authority,provider)
         acquireBulkTree(app,tree)
-        val a=installation(Mode.CHROOT)
+        // Preserve the 106 legacy document format for upgrade coverage.
+        val a=installation()
         val b=installation()
         fun config(item:Installed)=File(item.folder,"rootfs/home/luminux/.profile")
         for(item in listOf(a,b)) {

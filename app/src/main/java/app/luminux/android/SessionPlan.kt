@@ -214,7 +214,7 @@ internal fun updateResolver(root:File, servers:List<String>) {
 internal const val storePackageScript="live_store \"\$1\""
 
 internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null,
-                  storeOp:String?=null):Command {
+                  storeOp:String?=null,homeTicket:java.util.UUID?=null):Command {
     val mode=runtimeFor(item,task,options?.mode)
     val resolution=options?.resolution ?: Resolution.HD.standard
     val root=File(item.folder,"rootfs")
@@ -267,6 +267,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         node==RenderNode.KGSL -> "Adreno · KGSL"
         else -> (family?.title ?: "Unknown GPU")+" · renderD"+node.token
     }
+    val storage=homeSelection(context,item)
+    val liveHome=storage.live || storage.legacy
+    if(shell || desktop) check(!liveHome || (mode==Mode.CHROOT && homeTicket!=null)) { LIVE_REQUIRES_ROOT }
+    val mediaBinds=portableBinds(context,item)
     prepareHome(root)
     val network=context.getSystemService(ConnectivityManager::class.java)
     val servers=network.activeNetwork?.let {network.getLinkProperties(it)}?.dnsServers.orEmpty()
@@ -274,7 +278,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     updateResolver(root,servers)
     if(shell && item.mode==Mode.CHROOT) {
         val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
-        return Command(manager.chroot(root,"shell"),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)
+        return Command(manager.chroot(root,"shell",home=homeTicket),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)
     }
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
     val command=when(task) {
@@ -397,7 +401,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(account)
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             val action=if(cutefish && profile==DesktopProfile.DEBIAN) "desktop-browser" else "desktop"
-            return Command(manager.chroot(root,action,id,node), listOf("PATH=$path","TERM=xterm-256color"),
+            return Command(manager.chroot(root,action,id,node,homeTicket), listOf("PATH=$path","TERM=xterm-256color"),
                 dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
                 environment=environment,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
         } catch(e:Exception) {
@@ -406,6 +410,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
     }
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
+    argv.addAll(mediaBinds)
     if(!shell && !desktop) argv.add("-0")
     if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
     if(desktop) {
@@ -420,6 +425,15 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
     val packageTask=task==Task.SETUP || task==Task.REFRESH || task==Task.INSTALL
+    // Package maintenance runs in PRoot, including while chroot is live.
+    // It never writes to the internal mount point, nor does it need root.
+    fun packageHome(dir:File) {
+        if(liveHome) {
+            val isolated=File(dir,"package-home")
+            check(isolated.mkdir())
+            argv.addAll(listOf("-b",isolated.path+":/home/luminux"))
+        }
+    }
     val useMirror=alpine && packageTask
     val useApt=!alpine && packageTask
     val run=when {
@@ -448,6 +462,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             // ordinary dpkg whenever the filesystem permits hard links.
             if(task!=Task.REFRESH && !canLink(dir)) stageAsset("guest/luminux-apt.so")
             argv.addAll(listOf("-b","${dir.path}:/tmp"))
+            packageHome(dir)
             dir
         } catch(e:Exception) {
             removeTree(dir)
@@ -458,6 +473,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=Files.createTempDirectory(context.cacheDir.toPath(),"alpine-").toFile()
         try {
             argv.addAll(listOf("-b","${dir.path}:/tmp"))
+            packageHome(dir)
             AlpineMirror(dir,StorageCache(context,item))
         } catch(e:Exception) {
             removeTree(dir)

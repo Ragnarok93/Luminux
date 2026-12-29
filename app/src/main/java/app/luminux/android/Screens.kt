@@ -192,7 +192,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
     val selected=Mode.entries[mode]
     val context=LocalContext.current
     var cacheGB by rememberSaveable(id) { mutableIntStateOf(defaultCacheLimit(context)) }
-    var bulk by rememberSaveable(id) { mutableStateOf("") }
+    var bulk by rememberSaveable(id,mode) { mutableStateOf("") }
     var choosingBulk by remember(id) { mutableStateOf(false) }
     var driver by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableStateOf(CANVAS) }
     var sha by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -226,7 +226,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
                 formatSize(spec.bytes)+" download · about "+formatSize(spec.installed)+" installed", Icons.Rounded.PhoneAndroid)
             Column(Modifier.fillMaxWidth().background(colors.surface).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                BulkPicker(bulk,choosingBulk,{ choosingBulk=it }) { bulk=it }
+                BulkPicker(bulk,choosingBulk,{ choosingBulk=it },selected) { bulk=it }
             }
             Column(Modifier.fillMaxWidth().background(colors.surface).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -247,7 +247,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
              "Home · "+bulkLabel(bulk)+"\nCache · $cacheGB GB\n\n"+
             (if(selected==Mode.CHROOT) "Luminux will request root to enter the filesystem. " else "No Android root needed. ")+
             (if(known==null && spec.sha.isBlank()) "This archive is unverified. " else "")+
-            (if(bulk.isNotEmpty()) "Clearing Luminux data or uninstalling it permanently removes the Home key. " else "")+
+            (if(isPortable(bulk)) "Uninstalling Luminux can erase app-specific removable folders. " else if(bulk.isNotEmpty()) "Clearing Luminux data or uninstalling it permanently removes the Home key. " else "")+
             "A shell check runs before the system is saved.",Modifier.verticalScroll(rememberScrollState())) },
         confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null,driver,cacheGB,bulk)},enabled=!choosingBulk){Text("Install")}},
         dismissButton={TextButton({confirm=false}){Text("Cancel")}})
