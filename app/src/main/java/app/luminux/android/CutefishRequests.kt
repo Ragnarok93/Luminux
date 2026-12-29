@@ -186,7 +186,7 @@ internal fun CutefishPrompt(console:Console) {
         title={Text(when(request) {
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
             is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
-            is CutefishRequest.Install -> "Install ${request.name}?"
+            is CutefishRequest.Install -> if(request.name=="cutefish-reef") "Install Reef?" else "Install ${request.name}?"
             CutefishRequest.Maintenance.UPDATE -> "Update Debian packages?"
             CutefishRequest.Maintenance.ENABLE -> "Enable automatic updates?"
             CutefishRequest.Maintenance.DISABLE -> "Turn off automatic updates?"
@@ -199,10 +199,11 @@ internal fun CutefishPrompt(console:Console) {
                 (if(request==CutefishRequest.Browser.BRAVE) "If Brave is unavailable, Android will open your default browser instead. "
                 else "You can use your phone’s browser separately. ")+
                 "Your desktop will keep running. Luminux won’t send a web address."
-            is CutefishRequest.Install ->
-                "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."
+            is CutefishRequest.Install -> if(request.name=="cutefish-reef")
+                "Download the closed-source ARM64 Reef runtime, WebKit and Toolkit from Cutefish and dependencies from Debian in ${console.item.name}. Your desktop stays open. Scripts run in PRoot without Android root. Reef updates daily by default while Cutefish runs. Change this in session settings. Only open trusted Mac apps."
+                else "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."
             CutefishRequest.Maintenance.UPDATE ->
-                "Luminux will refresh the package lists and upgrade installed Debian packages in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
+                "Luminux will refresh the package lists and upgrade installed Debian packages and managed Reef components in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
             CutefishRequest.Maintenance.ENABLE ->
                 "Luminux will update installed Debian packages in ${console.item.name} now and daily while Cutefish is running. This can use mobile data. Package scripts run in PRoot without Android root. You can turn this off in App Store → Updates."
             CutefishRequest.Maintenance.DISABLE ->

@@ -78,8 +78,8 @@ internal class AptExchange(
 // Wake only on completed requests. Support separate bootstrap and desktop
 // resolutions without keeping a polling thread alive during package installs.
 @Suppress("DEPRECATION") // FileObserver(File, ...) requires API 29.
-internal class AptCache(app:Context, private val dir:File) : FileObserver(dir.path,FileObserver.CLOSE_WRITE) {
-    private val exchange by lazy { AptExchange(dir,StorageCache(app)) }
+internal class AptCache(app:Context, private val dir:File, item:Installed) : FileObserver(dir.path,FileObserver.CLOSE_WRITE) {
+    private val exchange by lazy { AptExchange(dir,StorageCache(app,item)) }
     private val requests = Channel<Int>(3)
     private var worker:Job? = null
 

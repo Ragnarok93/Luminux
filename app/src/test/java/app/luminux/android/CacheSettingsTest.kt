@@ -67,6 +67,24 @@ class CacheSettingsTest {
         ui.runOnIdle { assertEquals(1, clears) }
     }
 
+    @Test fun instanceSettingsChangeOnlyTheOpenInstallation() {
+        val dir = ui.activity.filesDir.resolve("linux-choice").apply { mkdirs() }
+        val item = Installed(dir,"Alpine",Mode.PROOT,0L,images.first().sha,initialCacheGB=4)
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme { InstanceStorage(item) }
+            }
+        }
+        ui.onNodeWithText("Storage settings").performClick()
+        ui.onNodeWithText("Bulk storage").assertExists()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("4 GB").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("12 gigabytes").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("12 GB").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Done").performClick()
+        assertEquals(12,StorageCache(ui.activity,item).snapshot().limitGB)
+        assertEquals(DEFAULT_CACHE_GB,defaultCacheLimit(ui.activity))
+    }
+
     @Test fun activityCanBeResetEvenAfterAndroidEvictsTheFiles() {
         var cleared = false
         ui.runOnIdle {

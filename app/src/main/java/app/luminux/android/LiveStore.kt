@@ -17,7 +17,7 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
-internal fun validStoreOperation(op:String) = op=="check" || op=="update" ||
+internal fun validStoreOperation(op:String) = op=="check" || op=="update" || op=="reef-update" || op=="debian-update" ||
     (op.startsWith("install-") && CutefishRequest.valid(op.removePrefix("install-")))
 
 // Do not forward arbitrary terminal lines, paths, URLs or package script output
@@ -35,6 +35,7 @@ internal fun readStoreProgress(input:InputStream,emit:(String)->Unit) {
                     "LUMINUX_STORE_REFRESH" -> emit("refresh")
                     "LUMINUX_STORE_INSTALL" -> emit("install")
                     "LUMINUX_STORE_UPGRADE" -> emit("upgrade")
+                    "LUMINUX_STORE_REEF" -> emit("reef")
                     "LUMINUX_STORE_INDEX" -> emit("index")
                 }
                 line.clear()
@@ -65,7 +66,7 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
             clear()
             for(pair in cmd.env) put(pair.substringBefore('='),pair.substringAfter('='))
             if(op!="check") {
-                cache=runCatching { AptCache(app,dir).also { it.start() } }.getOrNull()
+                cache=runCatching { AptCache(app,dir,item).also { it.start() } }.getOrNull()
                 if(cache!=null) put("LUMINUX_APT_CACHE","1")
             }
         }
@@ -101,6 +102,9 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     private val prefs=app.getSharedPreferences("cutefish-updates",Context.MODE_PRIVATE)
     private val key=item.folder.name
     private val last="last-$key"
+    private val reefLast="reef-last-$key"
+    private val reefMarker=File(item.folder,"rootfs/var/lib/luminux-reef/managed")
+    private fun reefEnabled()=prefs.getBoolean("reef-enabled-$key",true)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val out=Channel<String>(Channel.CONFLATED)
     private val writer=scope.launch(Dispatchers.IO,start=CoroutineStart.LAZY) {
@@ -126,7 +130,17 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
         schedule=scope.launch {
             delay(15_000)
             while(isActive) {
-                if(enabled && ready() && prompt==null && !busy && due(clock(),prefs.getLong(last,0))) run("update")
+                if(ready() && prompt==null && !busy) {
+                    if(enabled && due(clock(),prefs.getLong(last,0))) run("update",automatic=true)
+                    else if(reefEnabled() && due(clock(),prefs.getLong(reefLast,0))) {
+                        val installed=withContext(Dispatchers.IO) {
+                            Files.isRegularFile(reefMarker.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                                due(clock(),reefMarker.lastModified())
+                        }
+                        if(installed && !stopped && ready() && prompt==null && !busy && reefEnabled() &&
+                            due(clock(),prefs.getLong(reefLast,0))) run("reef-update")
+                    }
+                }
                 delay(15*60_000L)
             }
         }
@@ -154,22 +168,25 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 enabled=action==CutefishRequest.Maintenance.ENABLE
                 prefs.edit { putBoolean(key,enabled) }
                 report(op,"done")
-                if(enabled) run("update")
+                if(enabled) run("update",automatic=true)
             }
             else -> run(op)
         }
     }
 
-    private fun run(op:String) {
+    private fun run(op:String,automatic:Boolean=false) {
         check(validStoreOperation(op))
         busy=true
+        val operation=if(op=="update" && automatic && !reefEnabled()) "debian-update" else op
         if(op=="update") prefs.edit { putLong(last,clock()) }
+        if(operation=="update" || operation=="reef-update" || operation=="install-cutefish-reef")
+            prefs.edit { putLong(reefLast,clock()) }
         report(op,"refresh")
         work=scope.launch {
             var phase="refresh"
             val exit=try {
                 withContext(Dispatchers.IO) {
-                    execute(op) { step ->
+                    execute(operation) { step ->
                         if(step!=phase) {
                             phase=step
                             scope.launch { if(busy) report(op,step) }

@@ -92,7 +92,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     TerminalSessionClient,TerminalViewClient {
     private val aptCache=cmd.aptStage?.takeIf {
         item.catalogProfile!=null && (task==Task.SETUP || task==Task.INSTALL)
-    }?.let { dir -> runCatching { AptCache(app,dir) }.getOrNull() }
+    }?.let { dir -> runCatching { AptCache(app,dir,item) }.getOrNull() }
     private val session=TerminalSession(cmd.args.first(),app.filesDir.path,cmd.args.toTypedArray(),
         (if(aptCache!=null) cmd.env+"LUMINUX_APT_CACHE=1" else cmd.env).toTypedArray(),4000,this)
     var exit by mutableStateOf<Int?>(null)
@@ -109,6 +109,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     var showDesktop by mutableStateOf(desktop!=null)
     var confirmEnd by mutableStateOf(false)
+    internal var bulkOpen by mutableStateOf(false)
     var ending by mutableStateOf(false)
         private set
     private var watcher:FileObserver?=null
@@ -130,6 +131,11 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
 
     // Existing end-session requests only ask for a confirmation.
     internal fun desktopRequest(name:String?) {
+        // A Linux request may open the chooser only. The transfer direction
+        // and file must always be selected by the user in Android.
+        if(name=="bulk-files.request" && Sessions.visible===this && showDesktop &&
+            desktop?.ready==true && exit==null && !ending && !confirmEnd && cutefishInbox?.pending==null)
+            bulkOpen=true
         if(name=="end-session.request" && desktop!=null && exit==null && !ending)
             confirmEnd=true
     }
@@ -148,7 +154,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
                                 !ending && !confirmEnd && cutefishInbox?.pending==null) action.run()
                         }
                     }
-                } else if(path=="end-session.request") main.post { desktopRequest(path) }
+                } else if(path=="end-session.request" || path=="bulk-files.request") main.post { desktopRequest(path) }
                 else if(path!=null && path.startsWith("luminux-") && path.endsWith(".request"))
                     cutefishInbox?.offer(path,main)
             }
