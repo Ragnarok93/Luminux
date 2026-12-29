@@ -483,7 +483,8 @@ def check_profile(profile, environment):
     unset LD_LIBRARY_PATH
     /usr/bin/reef --list-missing /tmp/ReefFixture.app || :
     result=0
-    timeout 12 /usr/bin/reef /tmp/ReefFixture.app || result=$?
+    WAYLAND_DEBUG=client timeout 15 /usr/bin/reef /tmp/ReefFixture.app 2>/tmp/reef-probe.log || result=$?
+    grep -E 'get_.*surface|toplevel|ack_configure|set_title|^reef:' /tmp/reef-probe.log | head -n 22 || :
     echo "Reef ARM64 bundle exit $result"
     echo "$result" > /tmp/reef-result
   ) &

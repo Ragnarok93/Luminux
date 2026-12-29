@@ -311,8 +311,8 @@ internal fun reefSummary(raw:String):String? {
         else -> return null
     }
     val route=when(parts[1]) {
-        "adreno" -> " · Adreno Vulkan requested"
-        "xclipse" -> " · Xclipse Vulkan requested"
+        "adreno" -> " · Zink over Adreno Vulkan requested"
+        "xclipse" -> " · Zink over Xclipse Vulkan requested"
         "software" -> " · Software rendering requested"
         "none" -> ""
         else -> return null

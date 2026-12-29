@@ -42,13 +42,13 @@ def graphics(force_cpu=False):
                 "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "MESA_VK_WSI_DEBUG"):
         env.pop(key, None)
     gpu = env.get("LUMINUX_REEF_GPU")
-    if not force_cpu and gpu in ("adreno", "xclipse") and ICD.is_file() and ICD.with_suffix(".so").is_file():
+    # Reef translates Metal to OpenGL. A Vulkan device alone cannot
+    # accelerate it if the desktop's Zink probe did not succeed.
+    if (not force_cpu and gpu in ("adreno", "xclipse") and env.get("LUMINUX_REEF_GL") == "zink"
+            and ICD.is_file() and ICD.with_suffix(".so").is_file()):
         env.update(VK_DRIVER_FILES=str(ICD), VK_ICD_FILENAMES=str(ICD), NODEVICE_SELECT="1",
                    MESA_VK_WSI_DEBUG="sw,noshm" if gpu == "xclipse" else "sw")
-        if env.get("LUMINUX_REEF_GL") == "zink":
-            env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
-        else:
-            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
         return gpu, env
     env["LIBGL_ALWAYS_SOFTWARE"] = "1"
     software = next(Path("/usr/share/vulkan/icd.d").glob("lvp*.json"), None)
@@ -272,7 +272,10 @@ def chooser(self_test=False):
     status.setMinimumHeight(35)
     box.addWidget(status)
     route, _ = graphics()
-    software = QCheckBox("Use software rendering for this launch")
+    label = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
+    if label:
+        box.addWidget(QLabel(f"Graphics · Zink over {label} Vulkan requested"))
+    software = QCheckBox("Use software rendering for this launch" if label else "Software rendering · Hardware Zink unavailable")
     software.setChecked(route == "software")
     software.setEnabled(route != "software")
     box.addWidget(software)

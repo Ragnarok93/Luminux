@@ -103,6 +103,7 @@ class Reef(unittest.TestCase):
                 self.assertEqual(env["GALLIUM_DRIVER"], "zink")
                 self.assertEqual(reef.graphics(force_cpu=True)[0], "software")
             del os.environ["LUMINUX_REEF_GL"]
+            self.assertEqual(reef.graphics()[0], "software")
             self.assertEqual(reef.graphics()[1]["LIBGL_ALWAYS_SOFTWARE"], "1")
             del os.environ["LUMINUX_REEF_GPU"]
             self.assertEqual(reef.graphics()[0], "software")

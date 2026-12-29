@@ -604,6 +604,31 @@ def native_preview():
     last=snapshot("featherpad",launched)
     print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
 
+    # Only this isolated test guest runs the local fixture. Reef asks
+    # before starting an unsigned app. Leave that prompt intact in production.
+    (tmp/"reef-test").touch()
+    accepted=False
+    for i in range(100):
+        if (tmp/"reef-result").is_file():
+            break
+        time.sleep(.16)
+        point(72+i,156)
+        current=frame()
+        if i in (9,28,50):
+            current.save(tmp/f"wayland-reef-fixture-{i}.png")
+        if not accepted:
+            region=current.crop((718,314,895,468))
+            pts=[(x,y) for y in range(0,region.height,2) for x in range(0,region.width,2)
+                 if (lambda r,g,b: r<66 and 65<g<160 and b>205)(*region.getpixel((x,y))[:3])]
+            if len(pts)>260:
+                current.save(tmp/"wayland-reef-open.png")
+                click(718+sum(x for x,y in pts)//len(pts),314+sum(y for x,y in pts)//len(pts))
+                accepted=True
+    assert (tmp/"reef-result").read_text().strip()=="37", "Reef ARM64 app failed"
+    print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
+    time.sleep(.5)
+    last=snapshot("returned",launched)
+
     # Change geometry with both 720p slots still owned by the viewer.
     # The first parent capture must refresh every tile of the new mode.
     change_output("mode-900",52)
@@ -626,17 +651,6 @@ def native_preview():
     right,_=cutefish_frame(1)
     assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
     assert alive(),"Calculator exited during display recovery"
-    (tmp/"reef-test").touch()
-    for i in range(80):
-        if (tmp/"reef-result").is_file():
-            break
-        time.sleep(.2)
-        if i in (8, 22):
-            point(620+i,155)
-            current,_=cutefish_frame(1)
-            current.save(tmp/"wayland-reef-fixture.png")
-    assert (tmp/"reef-result").read_text().strip()=="37", "Reef ARM64 app failed"
-    print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
     check_retained()
     s.sendall(bytes(10+slot for slot,_ in retained))
     print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
