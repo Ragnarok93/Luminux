@@ -42,14 +42,13 @@ for action in ("Reboot", "Shutdown"):
            f'        object->addMethod("request{action}", [this] {{ m_powerActions.request(PowerActions::{action}); }});',
            '')
 
-# The default Command convention omits PC window shortcuts. Support physical
-# PC keyboards without replacing Command shortcuts or changing saved settings.
-# Use Cutefish's normal close request so applications can prompt to save.
+# The Android bridge feeds InputManager's PC seat. In Command mode its
+# positionalKey() swaps Alt and Meta, so physical Alt+Tab already arrives
+# as Meta+Tab. Bind F4 with that same modifier. The PC shortcut table
+# already has both bindings. Keep the normal, cancellable close request.
 command_keys = "inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({"
 change("src/accelerators/accelerator_table.h", command_keys, command_keys + """
-        {true, XKB_KEY_F4, AltDown, AcceleratorAction::CloseWindow},
-        {true, XKB_KEY_Tab, AltDown, AcceleratorAction::CycleForwardMru},
-        {true, XKB_KEY_Tab, AltDown | ShiftDown, AcceleratorAction::CycleBackwardMru},""")
+        {true, XKB_KEY_F4, MetaDown, AcceleratorAction::CloseWindow},""")
 
 # The virtual seat accepts keyboard layouts, shortcut conventions and repeat
 # rates. Never share a guest layout with the host login manager.
