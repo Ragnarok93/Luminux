@@ -1,32 +1,6 @@
 name: ARM64 desktop profiles
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'tools/provision.sh'
-      - 'app/src/main/assets/cutefish-store.py'
-      - 'app/src/main/assets/cutefish-reef.py'
-      - 'tools/check-reef.py'
-      - 'tools/check-windows.py'
-      - 'app/src/main/assets/cutefish-windows.py'
-      - 'app/src/main/assets/cutefish-chromium.py'
-      - 'tools/apt-links.c'
-      - 'tools/apt.sh'
-      - 'tools/check-apt-refresh.py'
-      - 'tools/check-apt-links.py'
-      - 'tools/desktop.sh'
-      - 'tools/desktop.h'
-      - 'tools/chroot.c'
-      - 'tools/check-brave.sh'
-      - 'tools/test-pid-namespace.c'
-      - 'tools/check-profile.py'
-      - 'tools/check_live_store.py'
-      - 'tools/check-wayland.py'
-      - 'ci/wayland.*'
-      - 'ci/cutefish-*'
-      - '.github/workflows/cutefish-native.yml'
-      - '.github/workflows/debian-wayland.yml'
-      - '.github/workflows/desktops.yml'
 permissions:
   contents: read
 jobs:

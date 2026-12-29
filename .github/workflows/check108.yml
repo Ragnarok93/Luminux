@@ -1,0 +1,40 @@
+name: Verify Windows fixtures
+on:
+  push:
+    paths: ['.github/workflows/check108.yml']
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify Mono archive
+        run: |
+          curl -fsSL --retry 3 'https://github.com/wine-mono/wine-mono/releases/download/wine-mono-11.3.0/wine-mono-11.3.0-arm64.tar.xz' -o mono.tar.xz
+          echo '227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf  mono.tar.xz' | sha256sum -c -
+          tar tvJf mono.tar.xz > list
+          grep -E 'winemono-support.msi|libmono-2.0.*dll' list | head -20
+          awk '{print substr($1,1,1)}' list | sort | uniq -c
+          grep -E '^l' list | head -5
+      - name: Build and inspect MSI and .NET fixtures
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y wixl mono-mcs clang lld llvm msitools
+          python3 tools/check-windows.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import runpy, tempfile, subprocess, shutil
+          src=Path("tools/check-profile.py").read_text()
+          exec(src[src.index("def stage_windows_apps"):src.index("def stage_arm64_app")])
+          win=runpy.run_path("app/src/main/assets/cutefish-windows.py")
+          with tempfile.TemporaryDirectory() as folder:
+              stage_windows_apps(Path(folder))
+              for path in Path(folder).iterdir():
+                  if path.suffix in (".exe",".msi"):
+                      print(path.name,win['file_kind'](path))
+                      if path.suffix==".msi": subprocess.run(["msiinfo","suminfo",path],check=True)
+          PY

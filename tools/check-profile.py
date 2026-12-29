@@ -441,7 +441,8 @@ def stage_windows_apps(directory):
                        cwd=tmp, check=True)
         # A freestanding entry point has no CRT exit handler. Returning
         # only ends the main thread and leaves Wine's Wayland thread running.
-        (Path(tmp)/"kernel.def").write_text("LIBRARY KERNEL32.dll\nEXPORTS\nExitProcess\n")
+        (Path(tmp)/"kernel.def").write_text("LIBRARY KERNEL32.dll\nEXPORTS\nExitProcess\n"
+                                          "CreateFileW\nReadFile\nWriteFile\nFlushFileBuffers\nCloseHandle\n")
         subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "kernel.def", "-l", "kernel.lib"],
                        cwd=tmp, check=True)
         window = """
@@ -472,6 +473,32 @@ int entry(void) {
                         "-O2","-c","-","-o","gui.obj"], cwd=tmp, input=window, text=True, check=True)
         subprocess.run(["lld-link","/entry:entry","/nodefaultlib","/subsystem:windows",
                         "/out:"+str(directory/"window.exe"),"gui.obj","user.lib","kernel.lib"], cwd=tmp, check=True)
+        # Keep the Windows installer fixture in CI. No third-party app,
+        # Windows SDK or redistributable is shipped in the Android package.
+        subprocess.run(["clang", "-target", "x86_64-pc-windows-msvc", "-ffreestanding",
+                        "-O2", "-c", str(Path("tools/windows-document.c").resolve()), "-o", "editor.obj"],
+                       cwd=tmp, check=True)
+        subprocess.run(["lld-link", "/entry:entry", "/nodefaultlib", "/subsystem:console",
+                        "/out:editor.exe", "editor.obj", "kernel.lib"], cwd=tmp, check=True)
+        shutil.copyfile("tools/windows-document.wxs", Path(tmp)/"editor.wxs")
+        subprocess.run(["wixl", "-a", "x64", "-o", str((directory/"Luminux Editor Setup.msi").resolve()),
+                        "editor.wxs"], cwd=tmp, check=True)
+        # A second application opens the native editor's output through the
+        # .NET Framework file API and writes a managed document to drive C.
+        (Path(tmp)/"Review.cs").write_text(r"""
+using System.IO;
+class Review {
+    static int Main() {
+        string text = File.ReadAllText(@"C:\Reviewed notes.txt");
+        if (!text.StartsWith("REVIEW ")) return 51;
+        File.WriteAllText(@"C:\Managed notes.txt", "Approved " + text);
+        return 0;
+    }
+}
+""")
+        subprocess.run(["mcs", "-platform:x86", "-target:exe",
+                        "-out:"+str((directory/"Review Notes.exe").resolve()), "Review.cs"],
+                       cwd=tmp, check=True)
     (directory / "check-windows-guest.py").write_text("""
 from pathlib import Path
 import runpy, subprocess, os
@@ -495,6 +522,39 @@ for filename,arch in [("aarch64", "arm64"), ("i686","x86"), ("x86_64","x64"), ("
 prefix = Path(env["WINEPREFIX"])
 assert (prefix / "drive_c/windows").is_dir()
 assert (prefix / ".luminux-driver").read_text() == "wayland,x11"
+installer = Path("/tmp/Luminux Editor Setup.msi")
+name = "Luminux Editor.exe"
+def editors():
+    return [p for p in api["installed_programs"]() if p.name == name]
+assert not editors(), "The MSI fixture remained installed from a previous run"
+print("Installing x64 document editor via Windows Installer")
+code = api["run_msi"](installer, env, quiet=True, approved=installer.stat())
+assert code == 0, ("MSI install", code)
+matches = editors()
+assert len(matches) == 1, ("Windows app discovery", matches)
+editor = matches[0]
+assert editor.parent.name == "Luminux Test" and api["pe_arch"](editor) == "x64"
+drive = prefix / "drive_c"
+notes = drive / "Project notes.txt"
+reviewed = drive / "Reviewed notes.txt"
+# Use unique text on each launch, so a previous result cannot pass this check.
+payload = b"Review " + os.urandom(16).hex().encode("ascii") + b"\\r\\n"
+notes.write_bytes(payload)
+code = api["run_exe"](editor, env, approved=editor.stat())
+assert code == 0, ("Document edit", code)
+assert reviewed.read_bytes() == payload.upper()
+code = api["run_msi"](installer, env, quiet=True, uninstall=True, approved=installer.stat())
+assert code == 0, ("MSI uninstall", code)
+assert not editor.exists() and not editors()
+assert notes.read_bytes() == payload and reviewed.read_bytes() == payload.upper()
+print("Verified MSI install, x64 app discovery, Win32 document editing, uninstall and preserved files")
+managed = Path("/tmp/Review Notes.exe")
+assert api["pe_arch"](managed) == "x86"
+print("Starting x86 .NET Framework document reviewer")
+code = api["run_exe"](managed, env, approved=managed.stat())
+assert code == 0, ("Wine Mono", code)
+assert (drive / "Managed notes.txt").read_bytes() == b"Approved " + payload.upper()
+print("Verified x86 managed application and .NET Framework file I/O via Wine Mono")
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
 assert (prefix / "user.reg").is_file()
 """)

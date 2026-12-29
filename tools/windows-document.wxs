@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="92891B24-944E-43C7-A478-E5C412A37E01" Name="Luminux Editor"
+           Language="1033" Version="1.0.0" Manufacturer="Luminux">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <Media Id="1" Cabinet="editor.cab" EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Luminux Test">
+          <Component Id="App" Guid="57733677-8658-4DB4-ABAA-8377909BC5C5" Win64="yes">
+            <File Id="Editor" Source="editor.exe" Name="Luminux Editor.exe" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="Document editor" Level="1">
+      <ComponentRef Id="App" />
+    </Feature>
+  </Product>
+</Wix>
