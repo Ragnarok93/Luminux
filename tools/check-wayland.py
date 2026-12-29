@@ -609,9 +609,10 @@ def native_preview():
     side=(0,80,72,h-80)
     def new_edges(im):
         return sharp_edges(im.crop(side))-sharp_edges(initial.crop(side))
-    click(530,155)
+    # 80 px previews with 24 px spacing, starting at the card inset.
+    click(495,155)
     snapshot("dock-left",lambda im: dock_values().getint("Direction")==0 and new_edges(im)>100)
-    click(744,155)
+    click(599,155)
     snapshot("dock-bottom",lambda im: dock_values().getint("Direction")==1 and new_edges(im)<100)
     print("Verified Cutefish settings services, live dock movement and saved preferences",runtime,flush=True)
 
@@ -628,7 +629,7 @@ def native_preview():
         raise AssertionError(("Missing Android request",name,runtime))
 
     for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
-                    ("privacy",581),("power",617)):
+                    ("privacy",581),("power",612)):
         click(282,y)
         snapshot(panel,lambda im: True)
         click(630,128)

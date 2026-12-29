@@ -77,7 +77,7 @@ internal class HomeStorage(
         // Only directories created outside the guest by a completed detach
         // can be collected. A live or interrupted local Home always wins.
         folder.listFiles().orEmpty().filter {
-            it.name.matches(Regex("[.]retired-home-[0-9a-f-]{36}"))
+            it.name.matches(Regex("[.](?:retired-home|home-load)-[0-9a-f-]{36}"))
         }.forEach { runCatching { removeTree(it) } }
     }
 
@@ -93,7 +93,7 @@ internal class HomeStorage(
             if(!changing && image!=null) disk(choice.token,false)
         } else if(image!=null) {
             check(folder.usableSpace-CACHE_RESERVE_BYTES>=image.bytes)
-            loadHome(home,disk(choice.token,false),image,progress)
+            loadHome(home,disk(choice.token,false),image,progress,folder.toPath())
         } else Files.createDirectory(home)
     }
 

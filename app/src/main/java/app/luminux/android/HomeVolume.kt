@@ -193,7 +193,7 @@ internal fun saveHome(home:Path,disk:HomeDisk,partSize:Int=256*1024*1024,
 private data class HomeAttributes(val path:Path,val mode:Int,val time:Long) {
     fun apply() {
         Files.setLastModifiedTime(path,FileTime.fromMillis(time))
-        Files.setPosixFilePermissions(path,PosixFilePermission.entries.filterTo(mutableSetOf()) {
+        Files.setPosixFilePermissions(path,PosixFilePermission.values().filterTo(mutableSetOf()) {
             mode and (1 shl it.ordinal)!=0
         })
     }
@@ -201,9 +201,10 @@ private data class HomeAttributes(val path:Path,val mode:Int,val time:Long) {
 
 // Extract only inside a fresh private directory. Links are created last, so
 // even absolute guest links such as Wine's Z: -> / are never traversed.
-internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->Unit={}) {
+internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->Unit={},
+                      staging:Path=home.parent) {
     check(!Files.exists(home,NOFOLLOW_LINKS))
-    val stage=Files.createTempDirectory(home.parent,".home-load-")
+    val stage=Files.createDirectory(staging.resolve(".home-load-"+UUID.randomUUID()))
     val links=linkedMapOf<Path,Path>()
     val dirs=mutableListOf<HomeAttributes>()
     val buffer=ByteArray(256*1024)
@@ -250,7 +251,14 @@ internal fun loadHome(home:Path,disk:HomeDisk,image:HomeImage,progress:(Long)->U
                         HARD -> {
                             val target=member(input.readUTF())
                             check(Files.isRegularFile(target,NOFOLLOW_LINKS))
-                            Files.createLink(path,target)
+                            try {
+                                Files.createLink(path,target)
+                            } catch(_:IOException) {
+                                // Some Android policies deny hard links. Keep the bytes
+                                // in that case, still refusing a preexisting path.
+                                Files.copy(target,path,NOFOLLOW_LINKS)
+                                metadata.apply()
+                            }
                         }
                         else -> error("Unknown Home entry.")
                     }
