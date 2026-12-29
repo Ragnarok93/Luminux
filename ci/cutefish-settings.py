@@ -18,7 +18,21 @@ def adapt(path, anchor, replacement):
 # Keep native page routing and search, but skip the guest hardware watchers
 # for these pages. Battery and fingerprint are covered by Power and Users.
 adapt("window/pagelist.cpp", "            const auto it = registrations().find(page.id);",
-      """            if (page.id == "softwareupdate") {
+      """            const auto* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+            if (desktop && std::string_view(desktop) == "LXQt:labwc" &&
+                    (page.id == "dock" || page.id == "menubar" ||
+                     page.id == "notifications" || page.id == "background")) {
+                page.create = [title = page.title](SettingsWindow& window) {
+                    using cutefish::i18n::tr;
+                    auto result = std::make_unique<Page>(window, tr(title.c_str()));
+                    result->content()->addChild<NoteCard>(tr(
+                        "This session uses the LXQt panel. To use these controls, enable "
+                        "Native Cutefish shell and dock in Luminux the next time you start the desktop."));
+                    return result;
+                };
+                continue;
+            }
+            if (page.id == "softwareupdate") {
                 page.create = [title = page.title](SettingsWindow& window) {
                     auto result = std::make_unique<Page>(window, cutefish::i18n::tr(title.c_str()));
                     luminux::addUpdates(*result);
@@ -47,6 +61,22 @@ adapt("window/pagelist.cpp", "            const auto it = registrations().find(p
 
 adapt("pages/privacy/privacypage.cpp", "content()->addChild<DeviceAccess>(dbus::Connection::system());",
       "luminux::addPanel(*this, luminux_android::privacy);")
+
+# A nested desktop has no hostnamed or BlueZ authority. Keep the Linux
+# host name visible for diagnostics without presenting a failed rename.
+adapt("pages/about/aboutpage.cpp",
+      """        Card* card = content()->addChild<Card>(Card::Style::List);
+        ListRow* nameRow = card->addChild<ListRow>(tr("Device name"));
+        nameRow->setInteractive(false);
+        m_nameRow = nameRow;
+        m_name = nameRow->addContent<TextField>();""",
+      """        luminux::addPanel(*this, luminux_android::device);
+        Card* card = content()->addChild<Card>(Card::Style::List);
+        ListRow* nameRow = card->addChild<ListRow>(tr("Linux host name"));
+        nameRow->setInteractive(false);
+        m_nameRow = nameRow;
+        m_name = nameRow->addContent<TextField>();
+        m_name->setEnabled(false);""")
 
 adapt("pages/datetime/datetimepage.cpp", "note->setVisible(!m_time.canNtp());",
       """note->setVisible(false);

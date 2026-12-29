@@ -45,6 +45,9 @@ inline constexpr Panel screen{
 inline constexpr Panel power{
     "power", "/tmp/luminux-power.request", "Open battery saver settings",
     "Android manages power and sleep. Change the screen timeout in Android display settings."};
+inline constexpr Panel device{
+    "about", "/tmp/luminux-device.request", "Open device information",
+    "Android manages the device name. The Linux host name shown below can differ from it."};
 inline constexpr Panel security{
     "accounts", "/tmp/luminux-security.request", "Open device security settings",
     "This desktop uses a single Linux user. Set up your device PIN, password or biometrics in Android."};
