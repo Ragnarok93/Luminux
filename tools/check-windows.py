@@ -131,6 +131,28 @@ class Windows(unittest.TestCase):
             windows.initialize({"LUMINUX_WINDOWS_X11": "1", "DISPLAY": ":1"})
             self.assertIn("x11,wayland", run.call_args.args[0])
 
+    def test_first_launch_waits_for_registry_save(self):
+        registry = windows.PREFIX / "user.reg"
+        marker = windows.PREFIX / ".luminux-driver"
+
+        def delayed(command, **kwargs):
+            if command == ["/usr/bin/wineserver", "-w"]:
+                self.assertFalse(marker.exists())
+                registry.touch()
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(windows.os, "geteuid", return_value=1000), patch.object(windows.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0)
+            with self.assertRaises(windows.WindowsError):
+                windows.initialize({})
+            self.assertFalse(marker.exists())
+            run.side_effect = delayed
+            windows.initialize({})
+            self.assertTrue(marker.is_file())
+            run.reset_mock()
+            windows.initialize({})
+            run.assert_not_called()
+
     def test_reject_root(self):
         with patch.object(windows.os, "geteuid", return_value=0):
             with self.assertRaises(windows.WindowsError):

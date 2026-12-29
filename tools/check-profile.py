@@ -495,8 +495,8 @@ for filename,arch in [("aarch64", "arm64"), ("i686","x86"), ("x86_64","x64"), ("
 prefix = Path(env["WINEPREFIX"])
 assert (prefix / "drive_c/windows").is_dir()
 assert (prefix / ".luminux-driver").read_text() == "wayland,x11"
-assert (prefix / "user.reg").is_file()
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
+assert (prefix / "user.reg").is_file()
 """)
 
 
