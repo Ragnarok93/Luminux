@@ -1,0 +1,81 @@
+name: Probe Hangover on Wayland and PRoot
+on:
+  push:
+    paths: ['.github/workflows/wineprobe.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie-slim
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cp app/src/main/assets/cutefish-reef.py /tmp/launcher.py
+          cd /tmp
+          apt-get -qq update
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim wlrctl xvfb xdotool xauth python3-pyqt6 qt6-wayland mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin strace passwd make libtalloc-dev gawk libc6-dev llvm fonts-liberation libfreetype6 libfontconfig1 libxkbcommon0 libwayland-client0 libegl1 libvulkan1
+          curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
+          echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
+          mkdir proot
+          tar xzf proot.tar.gz --strip-components=1 -C proot
+          mkdir -p proot/src/linux
+          curl -fsSL --retry 6 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
+          sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
+          make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
+
+          curl -fLsS --retry 3 'https://github.com/AndreRH/hangover/releases/download/hangover-12.0-rc3/hangover_12.0-rc3_debian13_trixie_arm64.tar' -o packages.tar
+          echo '0dd5089160a469ed511f8ba9fa73399126247be03638429df5d4009ffae14940  packages.tar' | sha256sum -c -
+          tar -xf packages.tar
+          find . -name '*.deb' | head -60
+          apt-get -y --no-remove --no-install-recommends install $(find . -name 'hangover*.deb') > /tmp/apt_log || { tail -40 /tmp/apt_log; exit 1; }
+          which wine && wine --version
+          useradd -m -d /home/test testuser
+          cd /home/test
+          ls -la /usr/bin/wine*
+          find /usr -name 'winewayland*' -o -name '*fex*' |head -27
+          export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0
+          chmod 700 /home/test
+          runuser -u testuser -- env HOME=/home/test labwc >/tmp/w.log 2>&1 &
+          sleep 1;tail /tmp/w.log
+          for arch in aarch64 x86_64 i686; do
+            echo 'int entry(void){return 37;}' | clang -target "$arch-pc-windows-msvc" -O2 -ffreestanding -x c -c - -o "$arch.obj"
+            lld-link /entry:entry /nodefaultlib /subsystem:console /out:"$arch.exe" "$arch.obj"
+            file "$arch.exe"
+          done
+          printf 'LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\n' > app.def
+          llvm-dlltool -m i386:x86-64 -d app.def -l app.lib
+          cat > gui.c <<'C'
+          typedef void * H;
+          __declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
+          __declspec(dllimport) int ShowWindow(H,int), UpdateWindow(H), DestroyWindow(H);
+          int entry(void){ H w=CreateWindowExA(0,"STATIC","Hello from Luminux",0x10cf0000,80,100,440,260,0,0,0,0);
+          if(!w) return 49; ShowWindow(w,1); UpdateWindow(w); DestroyWindow(w);return 37; }
+          C
+          clang -target x86_64-pc-windows-msvc -O2 -ffreestanding -c gui.c -o gui.obj
+          lld-link /entry:entry /nodefaultlib /subsystem:windows /out:gui.exe gui.obj app.lib
+          cat > control <<'SH'
+          set -u
+          export WINEPREFIX=/home/test/$1 WINEDEBUG=-all,err+all WINEDLLOVERRIDES="mscoree,mshtml=" HODLL=libwow64fex.dll HODLL64=libarm64ecfex.dll LIBGL_ALWAYS_SOFTWARE=1
+          timeout 70 wineboot -i > $1.log 2>&1; echo "$1 boot $?"
+          timeout 30 wine reg.exe add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland,x11 /f >>$1.log 2>&1; echo "$1 reg $?"
+          timeout 15 wineserver -w || :
+          for a in aarch64 x86_64 i686 gui; do
+            timeout 30 wine "$a.exe" >>$1.log 2>&1; echo "$1 $a exit $?"
+          done
+          tail -15 $1.log
+          SH
+          chown -R testuser /home/test
+          mkdir /tmp/guest /tmp/user-testing
+          chown testuser /tmp/user-testing
+          runuser -u testuser -- env HOME=/home/test bash control native &
+          pid=$!
+          runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot --kill-on-exit -r /tmp/guest -b /usr -b /lib -b /bin -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 PATH=/usr/bin:/bin /bin/bash control proot
+          wait "$pid"
