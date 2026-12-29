@@ -30,6 +30,13 @@ MAX_APP = 128 * 1024 * 1024
 REEF = "cutefish-reef"
 REEF_LAUNCHER = "/tmp/luminux-reef"
 REEF_INFO = Path("/var/lib/luminux-reef/versions")
+HANGOVER = "hangover-wine"
+HANGOVER_LAUNCHER = "/tmp/luminux-windows"
+HANGOVER_INFO = Path("/var/lib/luminux-windows/versions")
+HANGOVER_PACKAGES = {HANGOVER, "hangover-libarm64ecfex", "hangover-libwow64fex", "hangover-wowbox64"}
+# The Android worker fetches these two runtimes outside the Debian index.
+# Only their fixed package IDs can request that path.
+RUNTIMES = {REEF: REEF_LAUNCHER, HANGOVER: HANGOVER_LAUNCHER}
 BROWSERS = {
     "chromium": "Chromium",
     "brave-browser": "Brave",
@@ -346,7 +353,7 @@ def installed_desktop_apps():
 
 def request_install(app):
     if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
-            or (app.id != REEF and not any(row.id == app.id for row in repository(app.id)))):
+            or (app.id not in RUNTIMES and not any(row.id == app.id for row in repository(app.id)))):
         raise StoreError("This package must be installed from the terminal.")
     send_request("install-" + app.id)
 
@@ -401,12 +408,14 @@ def package_status():
 
 def operation_message(status):
     name = status.action[8:] if is_install(status.action) else ""
+    if name == HANGOVER:
+        name = "Windows Apps"
     done = {"reef-update": "Reef is up to date.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
             "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
     return {
         "confirm": "Confirm the request in Luminux. Cutefish will stay open.",
         "refresh": f"Checking repositories for {name}…" if name else "Refreshing Debian package lists…",
-        "install": f"Installing {name} and dependencies…",
+        "install": f"Installing {name or 'packages'} and dependencies…",
         "reef": "Checking signed Reef packages…" if status.action == "check" else "Verifying and installing Reef components…",
         "upgrade": "Updating installed Debian packages…",
         "index": "Refreshing the App Store catalog…",
@@ -443,10 +452,15 @@ def update_plan():
             shared += 1
         else:
             items.append((name, previous, version))
-    if REEF in installed_packages() and REEF_INFO.is_file():
-        for line in read_file(REEF_INFO, 4096, allow_empty=True).decode("ascii").splitlines():
+    for runtime, info, allowed in (
+        (REEF, REEF_INFO, {REEF, "cutefish-webkit", "cutefish-toolkit"}),
+        (HANGOVER, HANGOVER_INFO, HANGOVER_PACKAGES),
+    ):
+        if runtime not in installed_packages() or not info.is_file():
+            continue
+        for line in read_file(info, 4096, allow_empty=True).decode("ascii").splitlines():
             package, old, new = line.split()
-            if package in (REEF, "cutefish-webkit", "cutefish-toolkit") and not any(p[0] == package for p in items):
+            if package in allowed and not any(p[0] == package for p in items):
                 items.append((package, "" if old == "-" else old, new))
     return sorted(items), shared
 
@@ -470,20 +484,25 @@ class App:
     def source(self):
         if self.id == REEF:
             return "Cutefish Reef · ARM64"
+        if self.id == HANGOVER:
+            return "Hangover · ARM64"
         if self.repo and self.id in BROWSERS and self.id != "chromium":
             return f"{self.id} · {self.architecture.upper()}"
         return f"Debian 13 · {self.architecture.upper()}" if self.repo else ("Cutefish" if self.bundled else "Offline")
 
     @property
     def installed(self):
+        if self.id == HANGOVER:
+            return HANGOVER_INFO.with_name("managed").is_file() and HANGOVER_PACKAGES <= installed_packages() and all(
+                os.access(f"/usr/bin/{tool}", os.X_OK) for tool in ("wine", "wineboot", "wineserver"))
         if self.repo:
             return self.id in installed_packages()
         return self.bundled or (self.binary.is_file() and self.launcher.is_file())
 
     @property
     def can_open(self):
-        if self.id == REEF:
-            return Path(REEF_LAUNCHER).is_file()
+        if self.id in RUNTIMES:
+            return Path(RUNTIMES[self.id]).is_file()
         return not self.repo or bool(launcher_for(self.id))
 
     @property
@@ -558,6 +577,15 @@ def catalog():
                          details="Open a trusted .app, ZIP or DMG from your Mac software developer. "
                          "Reef is closed source and downloads directly from Cutefish with WebKit and Toolkit. "
                          "It uses the session GPU when available. Intel-only apps and Apple services are unsupported.")
+    if os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" or HANGOVER in installed_packages():
+        apps[HANGOVER] = App(HANGOVER, "Windows Apps", "Open ARM64, x86 and x64 .exe files with Hangover and FEX.",
+                             "application-x-ms-dos-executable", bundled=False, repo=True, architecture="arm64",
+                             version="12.0-rc3", size=292311040,
+                             details="Choose a trusted Windows program or installer. Hangover uses Wine for ARM64 "
+                             "programs and FEX for x86 and x64. Compatibility varies by app. Windows programs can "
+                             "access your Linux files. Keep at least 3 GiB free for installation. "
+                             "Luminux verifies the download from Hangover on GitHub. "
+                             "Check Updates after upgrading Luminux to get new Hangover releases.")
     return apps
 
 
@@ -645,10 +673,10 @@ def remove(app):
 
 
 def launch_args(app):
-    if app.id == REEF:
+    if app.id in RUNTIMES:
         if app.installed and app.can_open:
-            return REEF_LAUNCHER, []
-        raise StoreError("Install Reef from the Cutefish section first.")
+            return RUNTIMES[app.id], []
+        raise StoreError(f"Install {app.name} from the Cutefish section first.")
     if app.repo:
         desktop = launcher_for(app.id) if app.installed else None
         if not desktop:
@@ -765,10 +793,22 @@ def window(apps):
               stroke="white" stroke-width="1.9" stroke-linecap="round" fill="none"/>
         <circle cx="14" cy="5" r="1.35" fill="#fff"/>
     """))
+    windows_icon = QIcon(svg("""
+        <defs><linearGradient id="dusk" x2=".4" y2="1">
+          <stop stop-color="#6e99ff"/><stop offset="1" stop-color="#4743db"/>
+        </linearGradient></defs>
+        <rect width="24" height="24" rx="6" fill="url(#dusk)"/>
+        <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#fff"/>
+        <path d="M3 8Q3 5 6 5H18Q21 5 21 8V9H3Z" fill="#dce8ff"/>
+        <circle cx="5.75" cy="7" r=".8" fill="#536bf0"/>
+        <circle cx="8.5" cy="7" r=".8" fill="#536bf0"/>
+        <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
+    """))
+    runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
 
     def icon_for(app, size):
         key = str(app.icon_path)
-        icon = reef_icon if app.id == REEF else QIcon(key) if key.startswith("/") else QIcon.fromTheme(key)
+        icon = runtime_icons.get(app.id) or (QIcon(key) if key.startswith("/") else QIcon.fromTheme(key))
         pixmap = icon.pixmap(size, size)
         if pixmap.isNull():
             pixmap = tiles.get(app.category, tiles["Utilities"]).pixmap(size, size)
@@ -1047,7 +1087,7 @@ def window(apps):
             head.addSpacing(6)
             description = QVBoxLayout()
             description.addWidget(label("Software updates", "groupHeading"))
-            description.addWidget(label("Debian apps, system packages and dependencies", "sub", True))
+            description.addWidget(label("Debian packages and installed compatibility tools", "sub", True))
             head.addLayout(description, 1)
             summary.addLayout(head)
             actions = QHBoxLayout()
@@ -1069,7 +1109,9 @@ def window(apps):
             rows.addWidget(automatic)
             auto = layout(automatic, QHBoxLayout, (16, 14, 16, 14), 10)
             copy = QVBoxLayout()
-            copy.addWidget(label("Automatic Debian updates", "name"))
+            windows = HANGOVER in apps and apps[HANGOVER].installed and HANGOVER_INFO.with_name("managed").is_file()
+            update_title = "Automatic Debian and Hangover updates" if windows else "Automatic Debian updates"
+            copy.addWidget(label(update_title, "name", True))
             subtitle = label("Daily while running. Change Reef updates in session settings.", "sub")
             subtitle.setWordWrap(True)
             copy.addWidget(subtitle)
@@ -1077,13 +1119,15 @@ def window(apps):
             enabled = self.state and self.state.automatic
             toggle = control(("On" if enabled else "Off") if self.state else "Pending",
                              "auto-off" if enabled else "auto-on", self.state is not None)
-            toggle.setAccessibleName("Turn automatic updates " + ("off" if enabled else "on"))
+            toggle.setAccessibleName(update_title)
             toggle.setCheckable(True)
             toggle.setChecked(bool(enabled))
             auto.addWidget(toggle)
 
             if REEF in apps:
                 rows.addWidget(self.row(apps[REEF], False))
+            if windows:
+                rows.addWidget(self.row(apps[HANGOVER], False))
             if self.working():
                 title = "Waiting for Luminux…" if self.awaiting else operation_message(self.state)
             elif self.scan_failed:
@@ -1193,11 +1237,11 @@ def window(apps):
                 except (OSError, sqlite3.Error, subprocess.SubprocessError):
                     error = "Could not list additional Debian applications."
             elif section == "Cutefish":
-                choices = sorted((a for a in choices if a.bundled or a.id == REEF), key=lambda a: a.id != REEF)
+                choices = [apps[key] for key in RUNTIMES if key in apps] + [a for a in choices if a.bundled]
             elif section == "Offline":
                 choices = [a for a in choices if not a.repo and not a.bundled]
             elif section == "Discover":
-                choices = [a for a in choices if a.repo and a.version]
+                choices = [a for a in choices if a.repo and a.version and a.id not in RUNTIMES]
             else:
                 choices = [a for a in choices if a.category == section]
             content = QWidget()
@@ -1328,7 +1372,7 @@ def window(apps):
                 base.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 base.setWordWrap(True)
                 box.addWidget(base)
-                if app.id != REEF:
+                if app.id not in RUNTIMES:
                     box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
                 if not app.installed:
                     note = ("Confirm in Luminux to install while Cutefish stays open. "

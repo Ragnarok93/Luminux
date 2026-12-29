@@ -181,6 +181,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
             reader.append("--cutefish-native")
             if name.startswith("debian-cutefish-native-chromium-"):
                 reader.append("--chromium")
+            if name.startswith("debian-cutefish-native-windows-"):
+                reader.append("--windows")
         elif cutefish:
             reader.append("--cutefish")
         if lease:
@@ -424,6 +426,62 @@ dpkg --compare-versions "$(dpkg-query -W -f='${Version}' cutefish-reef)" gt '0~l
 echo "Verified signed automatic Reef upgrade from an older ARM64 package." """)
 
 
+def stage_windows_apps(directory):
+    """Standalone PE fixtures, compiled on Actions with no Windows SDK."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for target in ("aarch64", "x86_64", "i686"):
+            subprocess.run(["clang", "-target", target+"-pc-windows-msvc", "-ffreestanding",
+                            "-x", "c", "-O2", "-c", "-", "-o", "app.obj"], cwd=tmp, check=True,
+                           text=True, input="int entry(void){return 37;}")
+            subprocess.run(["lld-link", "/entry:entry", "/nodefaultlib", "/subsystem:console",
+                            "/out:"+str(directory/(target+".exe")), "app.obj"], cwd=tmp, check=True)
+        definition = Path(tmp) / "user.def"
+        definition.write_text("LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\n")
+        subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "user.def", "-l", "user.lib"],
+                       cwd=tmp, check=True)
+        window = """
+typedef void *H;
+__declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
+__declspec(dllimport) int ShowWindow(H,int),UpdateWindow(H),DestroyWindow(H);
+int entry(void) {
+    H w=CreateWindowExA(0,"STATIC","Hello from Luminux",0x10cf0000,80,100,440,260,0,0,0,0);
+    if(!w) return 49;
+    ShowWindow(w,1);
+    UpdateWindow(w);
+    DestroyWindow(w);
+    return 37;
+}"""
+        subprocess.run(["clang","-target","x86_64-pc-windows-msvc","-ffreestanding","-x","c",
+                        "-O2","-c","-","-o","gui.obj"], cwd=tmp, input=window, text=True, check=True)
+        subprocess.run(["lld-link","/entry:entry","/nodefaultlib","/subsystem:windows",
+                        "/out:"+str(directory/"window.exe"),"gui.obj","user.lib"], cwd=tmp, check=True)
+    (directory / "check-windows-guest.py").write_text("""
+from pathlib import Path
+import runpy, subprocess, os
+assert os.getuid() != 0
+store = runpy.run_path("/tmp/luminux-store")
+app = store["catalog"]()["hangover-wine"]
+assert app.installed and store["launch_args"](app) == ("/tmp/luminux-windows", [])
+assert (Path.home()/".local/share/applications/luminux-windows.desktop").is_file()
+subprocess.run(["/tmp/luminux-windows","--self-test"],check=True,timeout=20)
+api = runpy.run_path("/tmp/luminux-windows")
+route,env = api["graphics"](True)
+assert route == "software"
+for filename,arch in [("aarch64", "arm64"), ("i686","x86"), ("x86_64","x64"), ("window","x64")]:
+    path = Path("/tmp")/(filename+".exe")
+    assert api["pe_arch"](path) == arch
+    print("Starting",path.name,arch)
+    code = api["run_exe"](path,env)
+    print("Windows",path.name,arch,"returned",code)
+    assert code == 37
+prefix = Path(env["WINEPREFIX"])
+assert (prefix / "drive_c/windows").is_dir()
+assert (prefix / ".luminux-driver").read_text() == "wayland,x11"
+assert (prefix / "user.reg").is_file()
+subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
+""")
+
+
 def stage_arm64_app(directory):
     # Self-contained Mach-O executable. No Apple SDK or third-party software.
     # The temporary link stub only supplies an install name. Reef supplies libSystem.
@@ -451,12 +509,15 @@ def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
     shared = environment == "cutefish-chromium-shared"
     browser = environment == "cutefish-chromium" or shared
-    native = environment == "cutefish-native" or browser
+    windows = environment == "cutefish-windows"
+    native = environment == "cutefish-native" or browser or windows
     wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
         assert profile == "debian"
         environment = environment.removesuffix("-wayland")
     name = "debian-cutefish-native-chromium" if browser else f"{profile}-{environment}"
+    if windows:
+        name = "debian-cutefish-native-windows"
     if native:
         environment = "cutefish"
         # pgrep -x matches the first 15 bytes of the kernel process name.
@@ -470,7 +531,7 @@ def check_profile(profile, environment):
         desktop = "wayland=on\n" + desktop
     if environment == "cutefish":
         desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
-        if not native or browser:
+        if not native or browser or windows:
             provision = "include_reef=off\n" + provision
         else:
             original_start = "  start_cutefish_services\n  cutefish-terminal &"
@@ -499,6 +560,19 @@ TEST_REEF
     echo "$result" > /tmp/reef-result
   ) &
   cutefish-terminal &""")
+    if windows:
+        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
+            """  start_cutefish_services
+  (
+    while [ ! -f /tmp/windows-test ]; do sleep .25; done
+    unset LD_LIBRARY_PATH
+    result=0
+    timeout 300 python3 -u /tmp/check-windows-guest.py || result=$?
+    echo "Windows apps test exit $result"
+    echo "$result" > /tmp/windows-result.tmp
+    mv /tmp/windows-result.tmp /tmp/windows-result
+  ) &
+  cutefish-terminal &""")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -515,13 +589,15 @@ TEST_REEF
         if wayland:
             shutil.copy("bridge/luminux-wl", directory)
         if native:
-            if not browser:
+            if windows:
+                stage_windows_apps(directory)
+            elif not browser:
                 stage_arm64_app(directory)
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
         if environment == "cutefish":
-            for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef")):
+            for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
                 staged.chmod(0o700)
@@ -555,7 +631,7 @@ TEST_REEF
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
-        if environment == "cutefish" and not browser:
+        if environment == "cutefish" and not browser and not windows:
             if not native:
                 assert not (guest / "usr/bin/reef").exists()
                 store = Path("tools/apt.sh").read_text() + '\nlive_store install-cutefish-reef'
@@ -722,7 +798,7 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
-        if native and not browser:
+        if native and not browser and not windows:
             data = home / ".local/share"
             assert (data / "luminux-store/featherpad/app").is_file()
             assert (data / "applications/luminux-store-featherpad.desktop").is_file()
@@ -777,7 +853,10 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
             assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
         assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
         assert not (home / "saved-chroot").exists()
-    if native and not browser:
+    if windows:
+        for tree in (guest, root):
+            assert (tree / "home/luminux/.local/share/luminux-windows/prefix/user.reg").is_file()
+    if native and not browser and not windows:
         assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
         assert not (home / ".local/share/luminux-store/featherpad").exists()
         check_repository(proot, shell)

@@ -255,6 +255,51 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    if "--windows" in sys.argv:
+        from check_live_store import live_store_test
+
+        def snapshot_windows(name):
+            for i in range(7):
+                point(65+i,204)
+                shot,_=cutefish_frame()
+            shot.save(tmp/f"wayland-windows-{name}.png")
+
+        state=tmp/"luminux-store.status"
+        state.write_text("1 none idle off\n")
+        click(26,16)
+        click(85,108)
+        time.sleep(3)
+        snapshot_windows("discover")
+        click(225,247)
+        snapshot_windows("store")
+        if runtime=="proot":
+            click(1055,231)
+            prompt=tmp/"luminux-install-hangover-wine.request"
+            for _ in range(60):
+                if prompt.is_file(): break
+                time.sleep(.1)
+            assert not prompt.is_symlink() and prompt.read_bytes()==b""
+            prompt.unlink()
+            live_store_test(tmp,runtime,"install-hangover-wine")
+            snapshot_windows("installed")
+        # Start our own synthetic Windows applications with the launcher's
+        # real prefix initialization, driver selection and PE parser.
+        (tmp/"windows-test").touch()
+        end=time.monotonic()+315
+        iteration=0
+        while not (tmp/"windows-result").is_file():
+            assert time.monotonic()<end,"Windows apps timed out"
+            point(58+(iteration%20),180)
+            image,_=cutefish_frame()
+            if iteration in (3,15,55,100,200,400):
+                image.save(tmp/f"wayland-windows-{iteration}.png")
+            iteration+=1
+        assert (tmp/"windows-result").read_text().strip()=="0", "Windows test failed"
+        check_retained()
+        s.sendall(bytes(10+slot for slot,_ in retained))
+        print("Verified Windows launcher, ARM64, x86, x64 and window creation on",runtime,flush=True)
+        return
+
     if "--chromium" in sys.argv:
         # Exercise the installed Debian package through Cutefish itself.
         def wait_for(label,ready):

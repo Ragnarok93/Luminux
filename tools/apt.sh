@@ -241,6 +241,127 @@ REEF_KEY
     mv -Tf "$stage" "$state/versions"
 )
 
+# Hangover publishes a tarball rather than an APT repository. The digest,
+# length and exact component versions travel together in the signed APK.
+# Never trust a release name, an unverified redirect or a cache hit alone.
+hangover_plan() {
+    printf "'%s' %s %s SHA256:%s\n" "$url" "$archive" "$bytes" "$digest"
+}
+
+windows_sync() (
+    set -eu
+    mode=$1
+    state=/var/lib/luminux-windows
+    if [ "$mode" != install ]; then
+        [ -f "$state/managed" ] && [ -x /usr/bin/wine ] || exit 0
+    fi
+    release=12.0-rc3
+    bytes=292311040
+    digest=0dd5089160a469ed511f8ba9fa73399126247be03638429df5d4009ffae14940
+    archive="hangover_${release}_arm64.tar"
+    url="https://github.com/AndreRH/hangover/releases/download/hangover-$release/hangover_${release}_debian13_trixie_arm64.tar"
+    work=$(mktemp -d /tmp/hangover.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    cd "$work"
+    : > candidates
+    apt-mark showhold > held
+    set --
+    blocked=no
+    for pkg in hangover-wine hangover-libarm64ecfex hangover-libwow64fex hangover-wowbox64; do
+        version=$release
+        if [ "$pkg" = hangover-wine ]; then version="$release~trixie"; fi
+        installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg:arm64" 2>/dev/null || true)
+        case "$installed" in
+            "installed $version") continue ;;
+            "installed "*) old=${installed#installed }
+                if ! dpkg --compare-versions "$old" lt "$version"; then blocked=yes; fi ;;
+            *) old=- ;;
+        esac
+        if grep -Fxq -e "$pkg" -e "$pkg:arm64" held; then blocked=yes; fi
+        printf '%s %s %s\n' "$pkg" "$old" "$version" >> candidates
+        set -- "$@" "${pkg}_${version}_arm64.deb"
+    done
+    # Keep the Wine and emulator builds together, even if only one of the
+    # four packages was held. Never undo a manual upgrade to a newer build.
+    if [ "$blocked" = yes ]; then
+        echo "Leaving held or newer Hangover components in place."
+        [ "$mode" != install ] || exit 100
+        : > candidates
+    elif [ "$mode" != check ]; then
+        if [ "$#" -gt 0 ]; then
+            echo LUMINUX_STORE_INSTALL
+            apt-get -q check
+            python3 -c 'import shutil, sys
+if shutil.disk_usage("/").free < 3 * 1024**3:
+    sys.exit(102)'
+            # A combined upgrade can already have used rounds 1 (Debian)
+            # and 2-5 (Reef). Keep our release and dependencies in 6-7.
+            if [ "$luminux_cache_round" -lt 5 ]; then luminux_cache_round=5; fi
+            source="$work/$archive"
+            if stage_apt_archives hangover_plan; then source="/tmp/$archive"; fi
+            valid_archive() {
+                [ -f "$source" ] && [ ! -L "$source" ] &&
+                    [ "$(stat -c %s "$source")" = "$bytes" ] &&
+                    printf '%s  %s\n' "$digest" "$source" | sha256sum --check --status -
+            }
+            if ! valid_archive; then
+                curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+                    --max-time 1200 --max-filesize "$bytes" "$url" -o download || exit 101
+                mv -Tf download "$source"
+                valid_archive || { echo "Hangover archive verification failed." >&2; exit 100; }
+            fi
+            # Read only the expected flat, regular Debian packages. No
+            # links, upstream paths, nested archives or permissions restored.
+            python3 - "$source" "$bytes" "$@" <<'HANGOVER'
+import shutil, sys, tarfile
+remaining = int(sys.argv[2])
+wanted = set(sys.argv[3:])
+with tarfile.open(sys.argv[1], "r:") as payload:
+    for member in payload:
+        name = member.name.removeprefix("./")
+        if name not in wanted:
+            continue
+        if not member.isfile() or member.issparse() or not 0 < member.size <= remaining:
+            sys.exit(100)
+        remaining -= member.size
+        with payload.extractfile(member) as source, open(name, "xb") as target:
+            shutil.copyfileobj(source, target, 1024**2)
+        wanted.remove(name)
+if wanted:
+    sys.exit(100)
+HANGOVER
+            for file do
+                pkg=${file%%_*}
+                version=${file#*_}
+                version=${version%_arm64.deb}
+                [ "$(dpkg-deb -f "$file" Package)" = "$pkg" ] &&
+                  [ "$(dpkg-deb -f "$file" Version)" = "$version" ] &&
+                  [ "$(dpkg-deb -f "$file" Architecture)" = arm64 ] || exit 100
+            done
+            # The guest already has Mesa, Wayland, Xwayland and PulseAudio.
+            # Include libraries dynamically loaded by Wine without pulling
+            # in the full set of optional printer, camera and scanner drivers.
+            install_apt --no-install-recommends "$work"/*.deb fonts-liberation \
+                libgl1 libglu1-mesa libvulkan1 libxcomposite1 libxcursor1 libxi6 libxinerama1 \
+                libxrender1 libxrandr2 libxfixes3 libxxf86vm1 libpulse0 libasound2-plugins \
+                libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0
+            apt-get -q check
+        fi
+        [ -x /usr/bin/wine ] && [ -x /usr/bin/wineboot ] && [ -x /usr/bin/wineserver ] || exit 100
+        while read -r pkg old version; do
+            [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$pkg:arm64")" = "installed arm64 $version" ] || exit 100
+        done < candidates
+        mkdir -p "$state"
+        touch "$state/managed"
+        : > candidates
+        echo "Verified Hangover $release (ARM64) with FEX for x86 and x64."
+    fi
+    stage=$(mktemp "$state/.versions.XXXXXXXX")
+    cat candidates > "$stage"
+    chmod 644 "$stage"
+    mv -Tf "$stage" "$state/versions"
+)
+
 # An independent PRoot worker owns this /tmp. A running desktop never gets
 # a root socket, an APT lock override or access to the Android archive cache.
 live_store() (
@@ -271,8 +392,9 @@ for lock in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
         os.close(fd)
 PY
     case "$1" in
-        check) store_refresh; reef_sync check ;;
+        check) store_refresh; reef_sync check; windows_sync check ;;
         install-cutefish-reef) store_refresh; reef_sync install ;;
+        install-hangover-wine) store_refresh; windows_sync install ;;
         reef-update)
             [ -f /var/lib/luminux-reef/managed ] && [ -x /usr/bin/reef ] || exit 0
             store_refresh
@@ -293,6 +415,7 @@ PY
             apt-get -o Dpkg::Use-Pty=0 "$@"
             apt-get -q check
             if [ "$requested" = update ]; then reef_sync update; fi
+            windows_sync update
             ;;
     esac
     # The Store writes a complete SQLite database and atomically replaces
