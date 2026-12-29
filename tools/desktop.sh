@@ -1055,7 +1055,11 @@ if [ "$wayland" = on ]; then
     # copies, so neither the native symlinks nor other desktops change.
     for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
       [ -f "$source" ] || continue
-      sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"
+      if [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; then
+        sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/luminux-store|' "$source" > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
+      else
+        sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"
+      fi
     done
     start_cutefish_services
     cutefish-filemanager --daemon --desktop-window &

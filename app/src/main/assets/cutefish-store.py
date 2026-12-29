@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -264,7 +265,7 @@ def build_index(root, refresh=False):
 
 @functools.lru_cache(maxsize=1)
 def installed_packages():
-    # Read once, after returning from the manager's separate package session.
+    # Invalidated whenever an in-session APT job finishes.
     result = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Status}\n"],
                             capture_output=True, text=True, timeout=15)
     return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" arm64 installed")}
@@ -344,15 +345,101 @@ def request_install(app):
     if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
             or not any(row.id == app.id for row in repository(app.id))):
         raise StoreError("This package must be installed from the terminal.")
+    send_request("install-" + app.id)
+
+
+OPERATIONS = {"check", "update", "auto-on", "auto-off"}
+ACTIVE_PHASES = {"confirm", "refresh", "install", "upgrade", "index"}
+RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space"}
+
+
+def is_install(operation):
+    return operation.startswith("install-") and bool(SAFE_PACKAGE.fullmatch(operation[8:]))
+
+
+def send_request(operation):
     # No content, commands, intents, or URLs cross the session boundary.
-    path = "/tmp/luminux-install-" + app.id + ".request"
+    if os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
+        raise StoreError("Use the terminal to manage packages on this imported system.")
+    if operation in OPERATIONS:
+        operation = "store-" + operation
+    elif not is_install(operation):
+        raise StoreError("Unknown package operation.")
+    path = "/tmp/luminux-" + operation + ".request"
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size or info.st_nlink != 1:
-            raise StoreError("Could not request installation.")
+            raise StoreError("Could not request the package operation.")
     finally:
         os.close(fd)
+
+
+@dataclass(frozen=True)
+class PackageStatus:
+    seq: int
+    action: str
+    phase: str
+    automatic: bool
+
+
+def package_status():
+    try:
+        data = read_file("/tmp/luminux-store.status", 160).decode("ascii")
+        seq, action, phase, auto = data.split()
+        if (seq.isdigit() and len(seq) <= 20 and auto in ("on", "off")
+                and (action in OPERATIONS or action == "none" or is_install(action))
+                and phase in ACTIVE_PHASES | RESULT_PHASES | {"idle"}):
+            return PackageStatus(int(seq), action, phase, auto == "on")
+    except (StoreError, OSError, ValueError):
+        pass
+    return None
+
+
+def operation_message(status):
+    name = status.action[8:] if is_install(status.action) else ""
+    done = {"check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
+            "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
+    return {
+        "confirm": "Confirm the request in Luminux. Cutefish will stay open.",
+        "refresh": f"Checking repositories for {name}…" if name else "Refreshing Debian package lists…",
+        "install": f"Installing {name} and dependencies…",
+        "upgrade": "Updating installed Debian packages…",
+        "index": "Refreshing the App Store catalog…",
+        "done": done.get(status.action, f"Installed {name}."),
+        "cancelled": "Package request cancelled.",
+        "failed": "Package operation failed. Check for updates and try again.",
+        "busy": "Another package operation is running. Try again when it finishes.",
+        "offline": "Couldn’t reach the repository. Check your connection and retry.",
+        "space": "Free space on this device and try again.",
+    }.get(status.phase, "")
+
+
+def update_plan():
+    # Match the worker's APT resolver. Comparing version strings misses
+    # Debian epochs, held packages, pinning and required dependencies.
+    with tempfile.NamedTemporaryFile(mode="w") as config:
+        config.write('APT::Architecture "arm64";\n#clear APT::Architectures;\nAPT::Architectures { "arm64"; };\n')
+        config.flush()
+        result = subprocess.run(
+            ["apt-get", "-s", "--no-remove", "--no-install-recommends", "--with-new-pkgs", "upgrade"],
+            capture_output=True, text=True, timeout=60, check=True, errors="replace",
+            env=dict(os.environ, LC_ALL="C", APT_CONFIG=config.name))
+    items = []
+    shared = 0
+    for line in result.stdout.splitlines():
+        if not line.startswith("Inst "):
+            continue
+        found = re.match(r"Inst ([a-z0-9.+-]+)(?::(?:arm64|all))? (?:\[([^\]]+)\] )?"
+                         r"\((\S+) .*\[(arm64|all)\]\)", line)
+        if not found:
+            raise StoreError("Unable to read the Debian update plan.")
+        name, previous, version, architecture = found.groups()
+        if architecture == "all":
+            shared += 1
+        else:
+            items.append((name, previous, version))
+    return sorted(items), shared
 
 
 @dataclass(frozen=True)
@@ -592,6 +679,7 @@ def window(apps):
         "Installed": ("#18b776", "M5 5H19V19H5Z M8 12L11 15L16 9"),
         "Offline": ("#ee932b", "M12 4V15M7 10L12 15L17 10M5 15V19H19V15"),
         "Cutefish": ("#07b8d6", "M4 6Q15 18 21 12Q15 5 4 18M16 12H16.2"),
+        "Updates": ("#356bf7", "M20 10A8 8 0 0 0 6 7L4 10M4 5V10H9M4 14A8 8 0 0 0 18 17L20 14M20 19V14H15"),
         "Internet": ("#1786ff", "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0M4 12H20M12 4Q5 12 12 20Q19 12 12 4"),
         "Productivity": ("#ff9138", "M4 8H20V19H4ZM9 8V5H15V8M4 12H20M12 12V14"),
         "Graphics": ("#cc5cf4", "M4 5H20V19H4ZM5 17L10 11L16 18M13 14L16 11L20 16M15 8H15.5"),
@@ -733,10 +821,27 @@ def window(apps):
     with package_db() as db:
         index_ready = db is not None
 
+    class Scan(QThread):
+        def __init__(self, revision):
+            super().__init__()
+            self.revision, self.result = revision, None
+
+        def run(self):
+            try:
+                self.result = update_plan()
+            except (OSError, StoreError, subprocess.SubprocessError):
+                pass
+
     class Store(QWidget):
         def __init__(self):
             super().__init__()
             self.job = None
+            self.state = package_status() if allow_install else None
+            self.awaiting = None
+            self.scan = None
+            self.revision = 0
+            self.plan = None
+            self.scan_failed = False
             self.setObjectName("store")
             self.setWindowTitle("App Store")
             self.resize(984, 556)
@@ -760,6 +865,8 @@ def window(apps):
             links = QWidget()
             nav = layout(links)
             for name, icon in tiles.items():
+                if name == "Updates" and not allow_install:
+                    continue
                 if name == "Internet":
                     nav.addSpacing(14)
                     nav.addWidget(label("Categories", "caption"))
@@ -807,6 +914,13 @@ def window(apps):
             self.expire.timeout.connect(self.hint)
             self.current = "Discover"
             self.refresh()
+            if allow_install:
+                self.poll = QTimer(self)
+                self.poll.timeout.connect(self.check_status)
+                self.poll.start(500)
+                if self.state and self.state.phase in RESULT_PHASES:
+                    self.hint(operation_message(self.state))
+                    self.expire.start(9000)
 
         @staticmethod
         def scroller(parent):
@@ -822,8 +936,162 @@ def window(apps):
             self.search.clear()
             self.refresh()
 
+        def working(self):
+            return bool(self.awaiting or (self.state and self.state.phase in ACTIVE_PHASES))
+
+        def on_updates(self):
+            return self.current == "Updates" and not self.search.text().strip()
+
+        def redraw(self):
+            position = self.scroll.verticalScrollBar().value()
+            self.refresh()
+            QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
+
+        def check_status(self):
+            new = package_status()
+            if not new or (self.state and new.seq <= self.state.seq):
+                if self.awaiting and time.monotonic() > self.awaiting:
+                    self.awaiting = None
+                    self.redraw()
+                    self.hint("No response from Luminux. Return to the desktop and retry.")
+                    self.expire.start(9000)
+                return
+            old, self.state = self.state, new
+            self.awaiting = None
+            message = operation_message(new)
+            if new.phase in {"done", "failed", "offline", "space"}:
+                # A failed operation can still have refreshed indexes or
+                # installed some packages. Read dpkg again in either case.
+                self.revision += 1
+                self.plan, self.scan_failed = None, False
+                installed_packages.cache_clear()
+                installed_desktop_apps.cache_clear()
+                try:
+                    fresh = catalog()
+                    apps.clear()
+                    apps.update(fresh)
+                except (StoreError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
+                    message = "Could not reload the App Store catalog. Check for updates again."
+            if self.on_updates() or new.phase in RESULT_PHASES or not old or old.phase not in ACTIVE_PHASES:
+                self.redraw()
+            self.hint(message)
+            if new.phase in RESULT_PHASES:
+                self.expire.start(10000)
+
+        def manage(self, operation):
+            if self.working() or self.job:
+                return
+            try:
+                send_request(operation)
+            except (StoreError, OSError):
+                self.hint("Couldn’t contact Luminux. Try again.")
+                return
+            self.awaiting = time.monotonic() + 12
+            # Do not destroy the emitting button inside its click handler.
+            QTimer.singleShot(0, self.redraw)
+
+        def scanned(self):
+            scan, self.scan = self.scan, None
+            if scan.revision == self.revision:
+                self.plan = scan.result
+                self.scan_failed = self.plan is None
+            scan.deleteLater()
+            if self.on_updates():
+                self.redraw()
+
+        def updates(self):
+            self.count.setText("Debian 13  ·  ARM64")
+            content = QWidget()
+            rows = layout(content, margin=(22, 0, 22, 16), spacing=12)
+            group = frame("group")
+            rows.addWidget(group)
+            summary = layout(group, margin=(16, 16, 16, 16), spacing=10)
+            head = QHBoxLayout()
+            badge = QLabel()
+            badge.setPixmap(tiles["Updates"].pixmap(44, 44))
+            head.addWidget(badge)
+            head.addSpacing(6)
+            description = QVBoxLayout()
+            description.addWidget(label("Software updates", "groupHeading"))
+            description.addWidget(label("Debian apps, system packages and dependencies", "sub", True))
+            head.addLayout(description, 1)
+            summary.addLayout(head)
+            actions = QHBoxLayout()
+            summary.addLayout(actions)
+
+            def control(text, operation, enabled=True):
+                button = QPushButton(text)
+                button.setObjectName("action")
+                button.setFixedHeight(32)
+                button.setEnabled(enabled and not self.working())
+                button.clicked.connect(lambda: self.manage(operation))
+                return button
+
+            actions.addWidget(control("Check for updates", "check"))
+            items, shared = self.plan or ([], 0)
+            actions.addWidget(control("Update all", "update", bool(items or shared)))
+            actions.addStretch()
+            automatic = frame("group")
+            rows.addWidget(automatic)
+            auto = layout(automatic, QHBoxLayout, (16, 14, 16, 14), 10)
+            copy = QVBoxLayout()
+            copy.addWidget(label("Automatic updates", "name"))
+            subtitle = label("Update daily while this desktop is running.", "sub")
+            subtitle.setWordWrap(True)
+            copy.addWidget(subtitle)
+            auto.addLayout(copy, 1)
+            enabled = self.state and self.state.automatic
+            toggle = control(("On" if enabled else "Off") if self.state else "Pending",
+                             "auto-off" if enabled else "auto-on", self.state is not None)
+            toggle.setAccessibleName("Turn automatic updates " + ("off" if enabled else "on"))
+            toggle.setCheckable(True)
+            toggle.setChecked(bool(enabled))
+            auto.addWidget(toggle)
+
+            if self.working():
+                title = "Waiting for Luminux…" if self.awaiting else operation_message(self.state)
+            elif self.scan_failed:
+                title = "Couldn’t read available updates. Check for updates to retry."
+            elif self.plan is None:
+                title = "Reading installed versions…"
+                if not self.scan:
+                    self.scan = Scan(self.revision)
+                    self.scan.finished.connect(self.scanned)
+                    self.scan.start()
+            elif not items and not shared:
+                title = "No updates in the current package lists"
+            else:
+                title = f"{len(items)} ARM64 packages"
+                if shared:
+                    title += f"  ·  {shared} architecture-independent packages"
+            heading = label(title, "groupHeading")
+            heading.setWordWrap(True)
+            rows.addWidget(heading)
+            if not self.working() and items:
+                # Keep large system updates scrollable without constructing
+                # hundreds of individual app cards and icon pixmaps.
+                group = frame("group")
+                rows.addWidget(group)
+                details = layout(group, margin=(16, 14, 16, 14), spacing=6)
+                versions = "\n".join(f"{pkg}   ·   {old or 'New'}  →  {new}" for pkg, old, new in items)
+                listing = label(versions)
+                listing.setWordWrap(True)
+                listing.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                details.addWidget(listing)
+            rows.addStretch()
+            self.scroll.setWidget(content)
+            self.hint()
+
         def hint(self, message=""):
+            if not message and not self.working() and self.expire.isActive():
+                # Keep terminal results readable while a fresh local plan
+                # arrives or the user navigates to the installed app.
+                return
             self.expire.stop()
+            if self.awaiting:
+                message = "Waiting for Luminux…"
+            elif self.working():
+                message = operation_message(self.state)
             if not message:
                 if self.current == "Offline" and not self.search.text():
                     message = "Available without a connection. Installs apply only to your Linux account."
@@ -833,8 +1101,10 @@ def window(apps):
                     message = INDEX_HINT
                 elif not allow_install:
                     message = "Use the terminal to install Debian packages on this imported system."
+                elif self.on_updates():
+                    message = "Check for updates to refresh the lists. Held packages stay unchanged."
                 else:
-                    message = "Save your work before approving a Debian install in Luminux. Approval ends this session."
+                    message = "You can keep using Cutefish while Debian installs apps."
             self.status.original = message
             self.status.setToolTip(message)
             self.status.setText(self.status.fontMetrics().elidedText(
@@ -864,6 +1134,8 @@ def window(apps):
             query = self.search.text().strip().casefold()
             section = self.current
             self.heading.setText("Search results" if query else section)
+            if self.on_updates():
+                return self.updates()
             choices = list(apps.values())
             error = ""
             if query:
@@ -874,7 +1146,7 @@ def window(apps):
                         seen = {a.id for a in choices if a.repo}
                         choices.extend(a for a in repository(query) if a.id not in seen)
                     except (OSError, StoreError, ValueError, sqlite3.Error):
-                        error = "Debian search unavailable. Refresh the package lists in Luminux."
+                        error = "Debian search unavailable. Choose Check for updates in Updates."
                 choices.sort(key=lambda a: (a.id != query, not a.name.casefold().startswith(query),
                                             a.id == query and not a.installed))
             elif section == "Installed":
@@ -989,7 +1261,7 @@ def window(apps):
             button.setAccessibleName(f"{title} {app.name}")
             button.setObjectName("remove" if title == "Remove" else "action")
             button.setFixedHeight(29)
-            if title == "Installed":
+            if title == "Installed" or (app.repo and title == "Install" and self.working()):
                 button.setEnabled(False)
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))
@@ -1022,7 +1294,7 @@ def window(apps):
                 box.addWidget(base)
                 box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
                 if not app.installed:
-                    note = ("Save your work first. Approving the install in Luminux closes this session. "
+                    note = ("Confirm in Luminux to install while Cutefish stays open. "
                             "Dependencies may require additional space." if allow_install else
                             "Copy the package name above to install it in the terminal.")
                     explain = label(note, "sub")
@@ -1045,6 +1317,12 @@ def window(apps):
         def request(self, app, action):
             if self.job:
                 return
+            if action == "install" and app.repo:
+                if self.working():
+                    self.hint()
+                    return
+                if self.state:
+                    self.awaiting = time.monotonic() + 12
             if action == "remove":
                 choice = QMessageBox.question(self, f"Remove {app.name}?",
                     "This removes the app and its launcher. Your documents and preferences will be kept.",
@@ -1061,23 +1339,25 @@ def window(apps):
         def completed(self):
             job, self.job = self.job, None
             self.scroll.setEnabled(True)
-            if job.action != "open" and not job.app.repo:
-                position = self.scroll.verticalScrollBar().value()
-                self.refresh()
-                QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
+            if job.action != "open":
+                if job.error:
+                    self.awaiting = None
+                self.redraw()
             result = {"install": "installed", "remove": "removed", "open": "launched"}
             message = f"{job.app.name} {result[job.action]}"
             if job.action == "open" and job.app.repo and job.app.id in BROWSERS:
                 message = f"Starting {job.app.name} on Wayland…"
             if job.app.repo and job.action == "install":
-                message = f"Check Luminux for the install request for {job.app.name}."
+                message = (operation_message(self.state) if self.state and self.state.action == "install-" + job.app.id
+                           else f"Confirm the request for {job.app.name} in Luminux.")
             self.hint(job.error or message)
             self.expire.start(6000)
             job.deleteLater()
 
         def closeEvent(self, event):
-            if self.job:
+            if self.job or self.scan:
                 event.ignore()
+                self.hint("Finishing the current request…")
             else:
                 super().closeEvent(event)
 
@@ -1128,7 +1408,7 @@ def window(apps):
             QPushButton#info {{ background:transparent; padding:0; }}
             QPushButton#action {{ min-width:52px; font-size:12px; font-weight:600; padding:0 10px;
                                   border-radius:14px; color:{accent}; background:{tint}; }}
-            QPushButton#action:hover {{ color:white; background:#1574eb; }}
+            QPushButton#action:hover, QPushButton#action:checked {{ color:white; background:#0964d4; }}
             QPushButton#action:disabled {{ color:{muted}; background:{bg}; }}
             QPushButton#remove {{ color:{remove}; font-size:12px; padding:0 7px; }}
             QLineEdit:focus, QPushButton:focus {{ border-color:{accent}; }}
