@@ -1,0 +1,48 @@
+name: Review Windows launcher
+on:
+  push:
+    paths: ['.github/workflows/ui108.yml','app/src/main/assets/cutefish-windows.py','tools/check-windows.py']
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise a verified Mono unpack
+        run: |
+          curl -fsSL --retry 3 'https://github.com/wine-mono/wine-mono/releases/download/wine-mono-11.3.0/wine-mono-11.3.0-arm64.tar.xz' -o mono.tar.xz
+          echo '227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf  mono.tar.xz' | sha256sum -c -
+          sed -n "/<<'MONO'/,/^MONO$/p" tools/apt.sh | sed '1d;$d' | python3 - mono.tar.xz /tmp/share/wine/mono/wine-mono-11.3.0
+      - name: Review Windows launcher
+        run: |
+          python3 tools/check-windows.py
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-pyqt6
+          cp app/src/main/assets/cutefish-reef.py /tmp/luminux-reef
+          QT_QPA_PLATFORM=offscreen /usr/bin/python3 - <<'PY'
+          from PyQt6.QtWidgets import QApplication,QPushButton,QListWidget,QLineEdit
+          from PyQt6.QtCore import QTimer
+          import runpy, struct
+          from pathlib import Path
+          app=QApplication([])
+          ui=runpy.run_path('app/src/main/assets/cutefish-windows.py')
+          ui['chooser'].__globals__['MONO']=Path('/tmp/share/wine/mono/wine-mono-11.3.0')
+          ui['chooser'].__globals__['PREFIX']=Path('/tmp/Mock')
+          assert ui['mono_ready']()
+          def inspect():
+              d=app.activeModalWidget()
+              d.grab().save("windows.png")
+              d.reject()
+          QTimer.singleShot(500,inspect)
+          assert ui["chooser"]() is None
+          QTimer.singleShot(3200,lambda: exit(1))
+          ui['chooser'](self_test=True)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Windows-launcher
+          path: windows.png

@@ -250,7 +250,7 @@ def run_msi(path, env, started=None, approved=None, uninstall=False, quiet=False
     args = ["msiexec.exe", "/x" if uninstall else "/i", windows_path(path)]
     if quiet:
         args.append("/qn")
-    args.append("/norestart")
+    args.append("REBOOT=ReallySuppress")
     return execute(args, path.parent, env, started)
 
 
@@ -262,102 +262,240 @@ def run_tool(name, env, started=None):
 
 
 def chooser(selected=None, self_test=False):
-    from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
-                                 QLabel, QPushButton, QVBoxLayout)
+    from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
+    from PyQt6.QtGui import QIcon
+    from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QMenu,
+                                 QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                                 QVBoxLayout, QFrame)
 
     dialog = QDialog()
-    dialog.setWindowTitle("Windows applications")
-    dialog.resize(540, 350)
+    dialog.setWindowTitle("Windows Apps")
+    dialog.resize(734, 480)
+    dialog.setStyleSheet("""
+        QFrame#panel { background-color: rgba(105,125,150,15); border-radius: 14px; }
+        QLineEdit, QListWidget { background: palette(base); border: 1px solid rgba(125,135,149,50);
+                                  padding: 7px; border-radius: 10px; }
+        QListWidget::item { padding: 7px; border-radius: 6px; }
+        QListWidget::item:selected { color: white; background: #1567ca; }
+        QPushButton { padding: 7px 13px; border-radius: 10px; border: 1px solid rgba(125,135,149,50);
+                      background: rgba(115,135,155,18); }
+        QPushButton:hover { background: rgba(82,135,205,42); }
+        QPushButton:focus, QLineEdit:focus { border-color: #3587e6; }
+        QPushButton#primary:enabled { background: #0964d4; color: white; font-weight: 600; }
+        QPushButton#primary:hover { background: #0857bd; }
+        QPushButton:disabled { color: palette(mid); }
+    """)
     layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(24, 20, 24, 20)
+    layout.setContentsMargins(20, 18, 20, 16)
     layout.setSpacing(12)
-    heading = QLabel("Open a Windows application")
-    heading.setStyleSheet("font-size: 20px; font-weight: 600")
-    layout.addWidget(heading)
-    layout.addWidget(QLabel("Hangover  ·  ARM64, x86 and x64"))
-    file_label = QLabel()
-    file_label.setTextFormat(Qt.TextFormat.PlainText)
-    file_label.setWordWrap(True)
-    file_label.setStyleSheet("padding: 14px; background: rgba(110,125,145,24); border-radius: 12px;")
-    layout.addWidget(file_label, 1)
-    row = QHBoxLayout()
-    layout.addLayout(row)
-    choose = QPushButton("Choose .exe…")
-    installed = QPushButton("Browse drive C…")
-    installed.setEnabled((PREFIX / "drive_c").is_dir())
-    row.addWidget(choose)
-    row.addWidget(installed)
-    route, _ = graphics()
-    label = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
-    if label:
-        layout.addWidget(QLabel(f"Graphics · Zink over {label} Vulkan requested"))
-    cpu = QCheckBox("Use software rendering for this launch" if label else "Software rendering · Hardware Zink unavailable")
-    cpu.setChecked(not label)
-    cpu.setEnabled(bool(label))
-    layout.addWidget(cpu)
-    warning = QLabel("Only open apps you trust. Windows programs are not sandboxed. They can read and change your Linux files and shared data.")
-    warning.setWordWrap(True)
-    layout.addWidget(warning)
-    footer = QHBoxLayout()
-    footer.addStretch()
-    cancel = QPushButton("Cancel")
-    run = QPushButton("Open")
-    run.setStyleSheet("QPushButton {background:#0964d4;color:white;border-radius:15px;"
-                      "font-weight:600;padding:0 25px} QPushButton:disabled {background:#858995}")
-    footer.addWidget(cancel)
-    footer.addWidget(run)
-    layout.addLayout(footer)
-    for button in (choose, installed, cancel, run):
-        button.setAutoDefault(False)
-        button.setMinimumHeight(34)
-    cancel.setDefault(True)
-    dialog.choice = None
 
-    def select(path):
+    def text(value, style=None):
+        label = QLabel(value)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        if style:
+            label.setStyleSheet(style)
+        return label
+
+    def button(name, primary=False):
+        widget = QPushButton(name)
+        if primary:
+            widget.setObjectName("primary")
+        widget.setAutoDefault(False)
+        widget.setMinimumHeight(34)
+        return widget
+
+    top = QHBoxLayout()
+    layout.addLayout(top)
+    top.addWidget(text("Windows Apps", "font-size: 22px; font-weight: 600"), 1)
+    browse_c = button("Browse drive C…")
+    browse_c.setEnabled((PREFIX / "drive_c").is_dir())
+    top.addWidget(browse_c)
+    tools = button("Tools")
+    menu = QMenu(tools)
+    tools.setMenu(menu)
+    top.addWidget(tools)
+    body = QHBoxLayout()
+    layout.addLayout(body, 1)
+    body.setSpacing(16)
+    library = QVBoxLayout()
+    body.addLayout(library, 4)
+    library.addWidget(text("Installed programs", "font-weight: 600"))
+    search = QLineEdit()
+    search.setPlaceholderText("Search programs")
+    search.setAccessibleName("Search installed programs")
+    library.addWidget(search)
+    programs = QListWidget()
+    programs.setAccessibleName("Installed Windows programs")
+    library.addWidget(programs, 1)
+    panel = QFrame()
+    panel.setObjectName("panel")
+    body.addWidget(panel, 6)
+    detail = QVBoxLayout(panel)
+    detail.setContentsMargins(16, 15, 16, 15)
+    detail.setSpacing(9)
+    choose = button("Choose an .exe or .msi…", True)
+    detail.addWidget(choose)
+    heading = text("", "font-size: 16px; font-weight: 600")
+    detail.addWidget(heading)
+    description = text("")
+    description.setMaximumWidth(370)
+    detail.addWidget(description)
+    attach = button("Open with a document…")
+    detail.addWidget(attach)
+    detail.addStretch()
+    route, _ = graphics()
+    gpu = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
+    cpu = QCheckBox("Use software rendering" if gpu else "Software rendering")
+    cpu.setChecked(not gpu)
+    cpu.setEnabled(bool(gpu))
+    detail.addWidget(cpu)
+    x11 = QCheckBox("Prefer X11 for older apps")
+    x11.setVisible(bool(os.getenv("DISPLAY")))
+    x11.setChecked(os.getenv("LUMINUX_WINDOWS_X11") == "1")
+    detail.addWidget(x11)
+    detail.addWidget(text(("Zink over " + gpu + " requested" if gpu else "Hardware Zink unavailable") +
+                          ("  ·  Wine Mono" if mono_ready() else "  ·  Check for Wine Mono updates"), "font-size: 12px"))
+    layout.addWidget(text("Only run software you trust. Windows programs can read and change your Linux files and shared data."))
+    actions = QHBoxLayout()
+    layout.addLayout(actions)
+    actions.addWidget(text("Hangover  ·  ARM64, x86 and x64"), 1)
+    cancel = button("Cancel")
+    run = button("Open", True)
+    actions.addWidget(cancel)
+    actions.addWidget(run)
+    dialog.choice = None
+    dialog.document = None
+
+    def select(path=None, tool=None):
         dialog.choice = None
+        dialog.document = None
+        description.setToolTip("")
         run.setEnabled(False)
-        if path is None:
-            file_label.setText("Select a Windows app or installer. Installed programs stay on drive C in this Linux system.")
-            return
-        try:
-            arch = pe_arch(path)
-            file_label.setText(f"{LABELS[arch]}\n{path}")
-            dialog.choice = (path, arch, path.stat())
-            run.setEnabled(True)
-        except (OSError, WindowsError) as exc:
-            report("unsupported")
-            file_label.setText(str(exc) if isinstance(exc, WindowsError) else "Could not read this file. Choose a local .exe file.")
+        run.setText("Open")
+        attach.hide()
+        attach.setText("Open with a document…")
+        heading.setText("Open a program or installer")
+        description.setText("Pick an installed program or choose a local Windows file. Use Tools to change Windows settings or remove an app.")
+        if tool is not None:
+            heading.setText(tool)
+            description.setText({"Windows settings": "Change the Windows version, display scaling and application preferences.",
+                                 "Manage programs": "Open Wine’s program manager to change or uninstall applications.",
+                                 "File explorer": "Browse the Windows files and folders in this Linux installation."}[tool])
+            dialog.choice = (tool, "tools", None)
+        elif path is not None:
+            try:
+                stamp = path.lstat()
+                arch = file_kind(path)
+                check_identity(path, stamp)
+                dialog.choice = (path, arch, stamp)
+                heading.setText(LABELS[arch])
+                description.setText(description.fontMetrics().elidedText(str(path), Qt.TextElideMode.ElideMiddle, 338))
+                description.setToolTip(str(path))
+                if arch == "msi":
+                    run.setText("Install")
+                else:
+                    attach.show()
+            except (OSError, WindowsError) as exc:
+                report("unsupported")
+                heading.setText("Unable to open file")
+                description.setText(str(exc) if isinstance(exc, WindowsError) else "Choose a readable local Windows file.")
+        run.setEnabled(dialog.choice is not None)
 
     def browse(folder):
-        name, _ = QFileDialog.getOpenFileName(dialog, "Choose a Windows application", str(folder),
-                                              "Windows applications (*.exe *.EXE *.Exe)")
+        name, _ = QFileDialog.getOpenFileName(dialog, "Open a program or installer", str(folder),
+                                              "Windows files (*.[eE][xX][eE] *.[mM][sS][iI])")
         if name:
+            programs.clearSelection()
             select(Path(name))
 
+    def select_document():
+        if dialog.document:
+            dialog.document = None
+            attach.setText("Open with a document…")
+            return
+        name, _ = QFileDialog.getOpenFileName(dialog, "Choose a document", str(Path.home()))
+        if name:
+            file = Path(name)
+            try:
+                info = file.lstat()
+                check_identity(file, info)
+                dialog.document = (file, info)
+                attach.setText("Remove  ·  " + attach.fontMetrics().elidedText(file.name, Qt.TextElideMode.ElideMiddle, 201))
+            except (WindowsError, OSError):
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.warning(dialog, "Document unavailable", "Choose a local, regular file.")
+
+    def filter_list(query):
+        for i in range(programs.count()):
+            item = programs.item(i)
+            item.setHidden(query.casefold() not in item.text().casefold())
+
+    class Scan(QThread):
+        ready = pyqtSignal(list)
+
+        def run(self):
+            try:
+                self.ready.emit(installed_programs())
+            except OSError:
+                self.ready.emit([])
+
+    def populate(paths):
+        programs.clear()
+        if not paths:
+            placeholder = QListWidgetItem("No programs found")
+            placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+            programs.addItem(placeholder)
+            return
+        for path in paths:
+            item = QListWidgetItem(QIcon.fromTheme("application-x-ms-dos-executable"), path.stem)
+            item.setToolTip(str(path))
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            programs.addItem(item)
+        filter_list(search.text())
+
+    def pick_tool(name):
+        programs.clearSelection()
+        select(tool=name)
+
+    search.textChanged.connect(filter_list)
+    programs.itemSelectionChanged.connect(lambda: select(programs.selectedItems()[0].data(Qt.ItemDataRole.UserRole))
+                                          if programs.selectedItems() else None)
+    for name in TOOLS:
+        menu.addAction(name).triggered.connect(lambda checked=False, tool=name: pick_tool(tool))
+    attach.clicked.connect(select_document)
     choose.clicked.connect(lambda: browse(Path.home()))
-    installed.clicked.connect(lambda: browse(PREFIX / "drive_c"))
+    browse_c.clicked.connect(lambda: browse(PREFIX / "drive_c"))
     run.clicked.connect(dialog.accept)
     cancel.clicked.connect(dialog.reject)
     select(selected)
+    scan = Scan()
+    scan.ready.connect(populate)
+    scan.start()
     if self_test:
         def check():
             dialog.checked = dialog.isVisible() and choose.isEnabled() and not run.isEnabled()
+            pick_tool("Windows settings")
+            dialog.checked &= run.isEnabled() and dialog.choice[1] == "tools"
             dialog.reject()
-        QTimer.singleShot(500, check)
+        QTimer.singleShot(850, check)
     accepted = dialog.exec()
+    scan.wait()
     if self_test:
         if not getattr(dialog, "checked", False):
             raise RuntimeError("Windows chooser did not open correctly")
-        print("Verified Windows chooser and close", route, flush=True)
-    return (dialog.choice, cpu.isChecked()) if accepted else (None, False)
+        print("Verified Windows chooser and tools", route, flush=True)
+    if accepted:
+        return dialog.choice, cpu.isChecked(), x11.isChecked(), dialog.document
+    return None
 
 
-def launch(choice, cpu):
+def launch(choice, cpu, prefer_x11=False, document=None):
     from PyQt6.QtCore import QEventLoop, QThread, pyqtSignal, Qt
     from PyQt6.QtWidgets import QMessageBox, QProgressDialog
     path, arch, info = choice
     route, env = graphics(cpu)
+    env["LUMINUX_WINDOWS_X11"] = "1" if prefer_x11 else "0"
     report("launching", route, arch)
 
     class Runner(QThread):
@@ -370,10 +508,16 @@ def launch(choice, cpu):
 
         def run(self):
             try:
-                self.result = run_exe(path, env, self.on_open, approved=info)
+                if arch == "tools":
+                    self.result = run_tool(path, env, self.on_open)
+                elif arch == "msi":
+                    self.result = run_msi(path, env, self.on_open, approved=info)
+                else:
+                    self.result = run_exe(path, env, self.on_open, approved=info, document=document)
                 if self.result:
-                    self.error = (f"The program exited with code {self.result}. Check for Hangover updates or "
-                                  "try another graphics setting. Some Windows apps require unsupported features.")
+                    # Unix reports only the low byte of Windows exit codes.
+                    self.error = (f"Wine returned status {self.result}. Check App Store updates and try "
+                                  "software rendering. Some apps need Windows components unavailable in Wine.")
             except WindowsError as exc:
                 self.error = str(exc)
             except subprocess.TimeoutExpired:
@@ -414,14 +558,14 @@ def main(args):
     if not Path("/var/lib/luminux-windows/managed").is_file() or not all(
             os.access(p, os.X_OK) for p in (WINE, WINEBOOT)):
         report("missing")
-        QMessageBox.information(None, "Windows applications", "Install Hangover from the Cutefish App Store first.")
+        QMessageBox.information(None, "Windows applications", "Open App Store → Cutefish → Windows Apps and select Install.")
         return 1
     if len(args) > 1 or (args and not args[0].startswith("/")):
         report("unsupported")
-        QMessageBox.warning(None, "Windows applications", "Choose one local Windows .exe file.")
+        QMessageBox.warning(None, "Windows applications", "Choose a local .exe or .msi file.")
         return 1
-    choice, cpu = chooser(Path(args[0]) if args else None)
-    return launch(choice, cpu) if choice else 0
+    options = chooser(Path(args[0]) if args else None)
+    return launch(*options) if options else 0
 
 
 if __name__ == "__main__":

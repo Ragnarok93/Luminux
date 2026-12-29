@@ -154,6 +154,71 @@ class Windows(unittest.TestCase):
             windows.initialize({})
             run.assert_not_called()
 
+    def test_install_and_document_arguments_are_literal(self):
+        source = self.root / "Work tools & notes.msi"
+        data = bytearray(1024)
+        data[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+        struct.pack_into("<HHHH", data, 26, 3, 0xfffe, 9, 6)
+        source.write_bytes(data)
+        devices = windows.PREFIX / "dosdevices"
+        devices.mkdir(parents=True)
+        (devices / "z:").symlink_to("/")
+        winpath = "Z:" + str(source).replace("/", "\\")
+        with patch.object(windows, "initialize"), patch.object(windows, "execute", return_value=0) as proc:
+            windows.run_msi(source, {})
+            self.assertEqual(proc.call_args.args[0], ["msiexec.exe", "/i", winpath, "REBOOT=ReallySuppress"])
+            windows.run_msi(source, {}, quiet=True, uninstall=True)
+            self.assertEqual(proc.call_args.args[0][1:4], ["/x", winpath, "/qn"])
+            document = windows.PREFIX / "drive_c/Report $(touch other).txt"
+            document.parent.mkdir()
+            document.write_text("quarterly")
+            proof = document.stat()
+            windows.run_exe(self.exe, {}, document=(document, proof))
+            self.assertEqual(proc.call_args.args[0], [str(self.exe), r"C:\Report $(touch other).txt"])
+            document.write_text("changed report")
+            with self.assertRaises(windows.WindowsError):
+                windows.run_exe(self.exe, {}, document=(document, proof))
+            self.assertEqual(proc.call_count, 3)
+
+    def test_reject_fake_msi_and_alternate_drive(self):
+        installer = self.root / "setup.msi"
+        installer.write_bytes(image())
+        with self.assertRaises(windows.WindowsError):
+            windows.run_msi(installer, {})
+        with self.assertRaises(windows.WindowsError):
+            windows.windows_path(installer)
+        with self.assertRaises(windows.WindowsError):
+            windows.run_tool("cmd.exe", {})
+
+    def test_program_library_excludes_links_and_uninstallers(self):
+        folder = windows.PREFIX / "drive_c/Program Files (x86)/Accounting Suite"
+        folder.mkdir(parents=True)
+        editor = folder / "Editor.exe"
+        editor.write_bytes(image())
+        (folder / "unins000.exe").write_bytes(image())
+        (folder / "foreign").symlink_to(self.root)
+        (folder / "link.exe").symlink_to(self.exe)
+        (folder / "unsafe.lnk").touch()
+        self.assertEqual(windows.installed_programs(), [editor])
+
+    def test_mono_refresh_keeps_an_existing_prefix(self):
+        windows.PREFIX.mkdir()
+        user = windows.PREFIX / "user.reg"
+        user.write_text("existing")
+        (windows.PREFIX / ".luminux-driver").write_text("wayland,x11")
+        with patch.object(windows.os, "geteuid", return_value=1000), \
+                patch.object(windows, "mono_ready", return_value=True), \
+                patch.object(windows.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            env = windows.graphics(True)[1]
+            self.assertEqual(env["WINEDLLOVERRIDES"], "mshtml=")
+            windows.initialize(env)
+            self.assertEqual(run.call_args_list[0].args[0], [windows.WINEBOOT, "-u"])
+            self.assertEqual(user.read_text(), "existing")
+            run.reset_mock()
+            windows.initialize(env)
+            run.assert_not_called()
+
     def test_reject_root(self):
         with patch.object(windows.os, "geteuid", return_value=0):
             with self.assertRaises(windows.WindowsError):
