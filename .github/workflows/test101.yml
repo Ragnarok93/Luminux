@@ -158,3 +158,4 @@ jobs:
           done
 # Verify measured layout and isolated refresh
 # Verify public window callback and lint
+# Test the Reef defaults and runtime assets

@@ -1,0 +1,48 @@
+name: Evaluate Hangover on ARM64 Debian 13
+on:
+  push:
+    paths: ['.github/workflows/pe-test.yml']
+permissions: {}
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie-slim
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 8
+    steps:
+      - run: |
+          set -euo pipefail
+          cd /tmp
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get -y --no-install-recommends install curl ca-certificates clang lld file xvfb xauth >/dev/null
+          curl -fLsS --retry 3 'https://github.com/AndreRH/hangover/releases/download/hangover-12.0-rc3/hangover_12.0-rc3_debian13_trixie_arm64.tar' -o packages.tar
+          echo '0dd5089160a469ed511f8ba9fa73399126247be03638429df5d4009ffae14940  packages.tar' | sha256sum -c -
+          tar -xf packages.tar
+          find . -name '*.deb' | head -60
+          apt-get -y --no-remove --no-install-recommends install $(find . -name 'hangover*.deb') > /tmp/apt_log || { tail -40 /tmp/apt_log; exit 1; }
+          which wine && wine --version
+          mkdir -p /tmp/user
+          cd /tmp/user
+          for arch in aarch64 x86_64 i686; do
+            echo 'int entry(void){return 37;}' | clang -target "$arch-pc-windows-msvc" -O2 -ffreestanding -x c -c - -o "$arch.obj"
+            lld-link /entry:entry /nodefaultlib /subsystem:console /out:"$arch.exe" "$arch.obj"
+            file "$arch.exe"
+          done
+          chown -R nobody /tmp/user && chmod 700 /tmp/user
+          cat > /tmp/probe <<'SH'
+          set -u
+          export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX=/tmp/user/prefix
+          timeout 90 wineboot -i
+          failed=0
+          for arch in aarch64 x86_64 i686; do
+            HODLL=libwow64fex.dll timeout 45 wine "$arch.exe"
+            result=$?
+            echo "$arch.exe returned $result"
+            if [ $result != 37 ]; then failed=1; fi
+          done
+          exit "$failed"
+          SH
+          runuser -u nobody -- env HOME=/tmp/user XDG_RUNTIME_DIR=/tmp/user xvfb-run -a bash /tmp/probe
