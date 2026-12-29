@@ -268,8 +268,20 @@ Sources and notices are available from [Hangover](https://github.com/AndreRH/han
 [FEX](https://github.com/FEX-Emu/FEX) (MIT) and [Box64](https://github.com/ptitSeb/box64)
 (MIT). The launcher selects FEX for x86 and x64. Inspect installed components
 with `dpkg-query -W hangover-wine hangover-libarm64ecfex hangover-libwow64fex hangover-wowbox64`.
-The ARM64 Actions workflow builds tiny PE fixtures from source using clang,
-llvm-dlltool and lld. They stay in the disposable guest.
+The device also downloads [Wine Mono 11.3.0 for ARM64](https://github.com/wine-mono/wine-mono/releases/tag/wine-mono-11.3.0)
+directly from upstream. The installer verifies the 42,809,104-byte archive
+`wine-mono-11.3.0-arm64.tar.xz` against SHA-256
+`227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf`
+and stages the shared runtime under `/usr/share/wine/mono`. See the
+[component licenses and sources](https://github.com/wine-mono/wine-mono/blob/wine-mono-11.3.0/COPYING).
+The signed Debian repository provides Carlito and Caladea, cabinet and MSI
+tools, and audio, media, printing and ODBC client libraries. Upstream
+notices for Debian packages are in `/usr/share/doc` inside the guest.
+
+The ARM64 Actions workflow builds PE fixtures from source using clang,
+llvm-dlltool, lld, wixl and Mono's mcs. It downloads and SHA-256 verifies
+[7-Zip 26.06](https://github.com/ip7z/7zip/releases/tag/26.06) (`7zr.exe`)
+for a document round trip. All test binaries stay on the runner.
 
 The APK includes the [Luminux App Store](app/src/main/assets/cutefish-store.py)
 source under GPL-3.0-or-later. Debian 13 supplies Python, PyQt6, labwc,

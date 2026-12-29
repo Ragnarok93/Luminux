@@ -108,7 +108,7 @@ class AptCacheTest {
                 dest.writeText("abc")
             }
             exchange.remember()
-            assertTrue(runCatching { exchange.stage(8) }.isFailure)
+            assertTrue(runCatching { exchange.stage(11) }.isFailure)
         }
         assertEquals(1L,cache.snapshot().hits)
     }
@@ -131,6 +131,28 @@ class AptCacheTest {
             exchange.remember()
         }
         assertEquals(1L,cache.snapshot().hits)
+    }
+
+    @Test fun cutefishSetupRestoresWindowsDownloadsAfterReef() = runBlocking {
+        val cache=cache()
+        val archives=mapOf(8 to "hangover_12.0-rc3_arm64.tar",9 to name,10 to "wine-mono_11.3.0_arm64.tar.xz")
+        for(bad in listOf("wine-mono_11.3.0_amd64.tar.xz","wine-mono_11.3.0_arm64.tar","wine-mono_11/3/0_arm64.tar.xz"))
+            assertTrue(aptArchives(line.replace(name,bad)).isEmpty())
+        for(warm in listOf(false,true)) {
+            val stage=temp.newFolder()
+            val exchange=AptExchange(stage,cache,::read)
+            for((round,archive) in archives) {
+                File(stage,"luminux-cache-$round.plan").writeText(line.replace(name,archive))
+                exchange.stage(round)
+                val dest=File(stage,archive)
+                if(warm) assertEquals("abc",dest.readText()) else {
+                    assertFalse(dest.exists())
+                    dest.writeText("abc")
+                }
+            }
+            exchange.remember()
+        }
+        assertEquals(3L,cache.snapshot().hits)
     }
 
     @Test fun reefAndDependencyPlansRestoreOnlyTheirVerifiedPackages() = runBlocking {

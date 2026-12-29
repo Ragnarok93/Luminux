@@ -26,7 +26,7 @@ refresh_apt() {
 # download cache. Each new transaction resolves versions from APT again.
 luminux_cache_round=0
 stage_apt_archives() {
-    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 7 ] || return 1
+    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 10 ] || return 1
     luminux_cache_round=$((luminux_cache_round+1))
     request=/tmp/luminux-cache-$luminux_cache_round
     plan_command=$1
@@ -39,7 +39,7 @@ stage_apt_archives() {
     retries=0
     while [ ! -f "$request.ready" ]; do
         if [ "$retries" -ge 300 ] || { [ "$retries" -ge 20 ] && [ ! -f "$request.working" ]; }; then
-            luminux_cache_round=7
+            luminux_cache_round=10
             return 1
         fi
         retries=$((retries+1))
@@ -244,18 +244,113 @@ REEF_KEY
 # Hangover publishes a tarball rather than an APT repository. The digest,
 # length and exact component versions travel together in the signed APK.
 # Never trust a release name, an unverified redirect or a cache hit alone.
-hangover_plan() {
+windows_plan() {
     printf "'%s' %s %s SHA256:%s\n" "$url" "$archive" "$bytes" "$digest"
+}
+
+windows_fetch() {
+    source="$work/$archive"
+    if stage_apt_archives windows_plan; then source="/tmp/$archive"; fi
+    valid_archive() {
+        [ -f "$source" ] && [ ! -L "$source" ] &&
+            [ "$(stat -c %s "$source")" = "$bytes" ] &&
+            printf '%s  %s\n' "$digest" "$source" | sha256sum --check --status -
+    }
+    if ! valid_archive; then
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            --max-time 1200 --max-filesize "$bytes" "$url" -o download || exit 101
+        mv -Tf download "$source"
+        valid_archive || { echo "Windows runtime archive verification failed." >&2; exit 100; }
+    fi
+}
+
+# Wine's mscoree probes this exact version in the shared data directory.
+# Use the ARM64 host distribution (also contains x86 and x64 CLR libraries).
+# No third-party program runs in the package worker. Wine registers support
+# inside the user's prefix on its first normal launch.
+install_wine_mono() {
+    bytes=42809104
+    digest=227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf
+    archive="wine-mono_${mono}_arm64.tar.xz"
+    url="https://github.com/wine-mono/wine-mono/releases/download/wine-mono-$mono/wine-mono-$mono-arm64.tar.xz"
+    windows_fetch
+    python3 - "$source" "$mono_dir" <<'MONO'
+from pathlib import Path
+import os, shutil, sys, tarfile, tempfile
+
+dest = Path(sys.argv[2])
+os.umask(0o022)
+dest.parent.mkdir(parents=True, exist_ok=True)
+if dest.exists() or dest.is_symlink():
+    sys.exit("Wine Mono directory is incomplete. Move it aside before retrying.")
+with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".luminux-mono-") as stage:
+    root = Path(stage) / dest.name
+    remaining = 768 * 1024**2
+    links = []
+    regular = set()
+    with tarfile.open(sys.argv[1], "r:xz") as payload:
+        for count, member in enumerate(payload, 1):
+            name = Path(member.name)
+            if (count > 20000 or not name.parts or name.parts[0] != dest.name
+                    or ".." in name.parts or len(member.name) > 1024):
+                sys.exit(100)
+            path = Path(stage) / name
+            if member.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+                path.chmod(0o755)
+            elif member.isfile() and not member.issparse() and 0 <= member.size <= remaining:
+                remaining -= member.size
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with payload.extractfile(member) as src, path.open("xb") as out:
+                    shutil.copyfileobj(src, out, 1024**2)
+                    os.fchmod(out.fileno(), 0o755 if member.mode & 0o111 else 0o644)
+                regular.add(path)
+            elif member.issym() and path != root and 0 < len(member.linkname) <= 1024:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                links.append((path, member.linkname))
+            else:
+                sys.exit("Unexpected entry in Wine Mono archive.")
+    # Mono publishes relative aliases from lib/mono/4.5 into its GAC.
+    # Resolve every component while the tree contains no links. Accept
+    # only direct references to regular files from this verified archive.
+    for path, link in links:
+        if Path(link).is_absolute() or link.endswith("/"):
+            sys.exit(100)
+        target = path.parent
+        for part in Path(link).parts:
+            if not target.is_dir() or (part == ".." and target == root):
+                sys.exit(100)
+            target = target.parent if part == ".." else target / part
+        if target not in regular:
+            sys.exit("Unexpected Wine Mono link target.")
+    for path, link in links:
+        path.symlink_to(link)
+    for required in ("support/winemono-support.msi", "support/winemono-support.cab",
+                     "bin/libmono-2.0-x86.dll", "bin/libmono-2.0-x86_64.dll", "bin/libmono-2.0-arm64.dll"):
+        if not (root / required).is_file() or not (root / required).stat().st_size:
+            sys.exit("Wine Mono is missing a runtime component.")
+    os.rename(root, dest)
+MONO
 }
 
 windows_sync() (
     set -eu
     mode=$1
+    cache_base=${2:-5}
     state=/var/lib/luminux-windows
     if [ "$mode" != install ]; then
         [ -f "$state/managed" ] && [ -x /usr/bin/wine ] || exit 0
     fi
+    [ "$(dpkg --print-architecture)" = arm64 ] || exit 100
+    echo LUMINUX_STORE_WINDOWS
     release=12.0-rc3
+    mono=11.3.0
+    mono_dir=/usr/share/wine/mono/wine-mono-$mono
+    need_mono=no
+    for component in support/winemono-support.msi support/winemono-support.cab \
+        bin/libmono-2.0-arm64.dll bin/libmono-2.0-x86.dll bin/libmono-2.0-x86_64.dll; do
+        [ -s "$mono_dir/$component" ] || need_mono=yes
+    done
     bytes=292311040
     digest=0dd5089160a469ed511f8ba9fa73399126247be03638429df5d4009ffae14940
     archive="hangover_${release}_arm64.tar"
@@ -287,29 +382,22 @@ windows_sync() (
         echo "Leaving held or newer Hangover components in place."
         [ "$mode" != install ] || exit 100
         : > candidates
-    elif [ "$mode" != check ]; then
-        if [ "$#" -gt 0 ]; then
-            echo LUMINUX_STORE_INSTALL
+    elif [ "$mode" = check ]; then
+        if [ "$need_mono" = yes ]; then printf 'wine-mono - %s\n' "$mono" >> candidates; fi
+    else
+        if [ "$#" -gt 0 ] || [ "$need_mono" = yes ] || [ ! -f "$state/desktop-v1" ]; then
             apt-get -q check
-            python3 -c 'import shutil, sys
-if shutil.disk_usage("/").free < 3 * 1024**3:
-    sys.exit(102)'
-            # A combined upgrade can already have used rounds 1 (Debian)
-            # and 2-5 (Reef). Keep our release and dependencies in 6-7.
-            if [ "$luminux_cache_round" -lt 5 ]; then luminux_cache_round=5; fi
-            source="$work/$archive"
-            if stage_apt_archives hangover_plan; then source="/tmp/$archive"; fi
-            valid_archive() {
-                [ -f "$source" ] && [ ! -L "$source" ] &&
-                    [ "$(stat -c %s "$source")" = "$bytes" ] &&
-                    printf '%s  %s\n' "$digest" "$source" | sha256sum --check --status -
-            }
-            if ! valid_archive; then
-                curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
-                    --max-time 1200 --max-filesize "$bytes" "$url" -o download || exit 101
-                mv -Tf download "$source"
-                valid_archive || { echo "Hangover archive verification failed." >&2; exit 100; }
-            fi
+            python3 - "$#" <<'SPACE'
+import shutil, sys
+if shutil.disk_usage("/").free < (3 if int(sys.argv[1]) else 1) * 1024**3:
+    sys.exit(102)
+SPACE
+            # Nested subshells cannot publish their cache counter. Reserve
+            # 8-10 during setup or 6-8 in the Store for our three requests.
+            if [ "$luminux_cache_round" -lt "$cache_base" ]; then luminux_cache_round=$cache_base; fi
+        fi
+        if [ "$#" -gt 0 ]; then
+            windows_fetch
             # Read only the expected flat, regular Debian packages. No
             # links, upstream paths, nested archives or permissions restored.
             python3 - "$source" "$bytes" "$@" <<'HANGOVER'
@@ -338,15 +426,21 @@ HANGOVER
                   [ "$(dpkg-deb -f "$file" Version)" = "$version" ] &&
                   [ "$(dpkg-deb -f "$file" Architecture)" = arm64 ] || exit 100
             done
-            # The guest already has Mesa, Wayland, Xwayland and PulseAudio.
-            # Include libraries dynamically loaded by Wine without pulling
-            # in the full set of optional printer, camera and scanner drivers.
-            install_apt --no-install-recommends "$work"/*.deb fonts-liberation \
+            set -- "$work"/*.deb
+        fi
+        # Also upgrade the original .exe-only preview when the Wine packages
+        # are current. Bring in office font substitutes, MSI tools, database,
+        # printing and media libraries without host daemons or a second Wine.
+        if [ "$#" -gt 0 ] || [ ! -f "$state/desktop-v1" ]; then
+            install_apt --no-install-recommends "$@" fonts-liberation \
+                fonts-crosextra-carlito fonts-crosextra-caladea msitools cabextract \
+                libcups2t64 libodbc2 gstreamer1.0-plugins-base \
                 libgl1 libglu1-mesa libvulkan1 libxcomposite1 libxcursor1 libxi6 libxinerama1 \
                 libxrender1 libxrandr2 libxfixes3 libxxf86vm1 libpulse0 libasound2-plugins \
                 libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0
             apt-get -q check
         fi
+        if [ "$need_mono" = yes ]; then install_wine_mono; fi
         [ -x /usr/bin/wine ] && [ -x /usr/bin/wineboot ] && [ -x /usr/bin/wineserver ] || exit 100
         while read -r pkg old version; do
             [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$pkg:arm64")" = "installed arm64 $version" ] || exit 100
@@ -366,9 +460,9 @@ if not online.is_file():
         os.fchmod(f.fileno(), 0o644)
 PY
         mkdir -p "$state"
-        touch "$state/managed"
+        touch "$state/desktop-v1" "$state/managed"
         : > candidates
-        echo "Verified Hangover $release (ARM64) with FEX for x86 and x64."
+        echo "Verified Hangover $release (ARM64) with FEX for x86 and x64, Wine Mono $mono and desktop support."
     fi
     stage=$(mktemp "$state/.versions.XXXXXXXX")
     cat candidates > "$stage"
@@ -380,7 +474,10 @@ PY
 # a root socket, an APT lock override or access to the Android archive cache.
 live_store() (
     [ "$#" = 1 ] || exit 64
-    case "$1" in check|update|reef-update|debian-update|install-*) ;; *) exit 64 ;; esac
+    case "$1" in
+        check|update|reef-update|windows-update|runtimes-update|debian-update|debian-reef-update|debian-windows-update|install-*) ;;
+        *) exit 64 ;;
+    esac
     grep -Eq '^ID=(debian|"debian")$' /etc/os-release &&
         grep -Eq '^VERSION_ID=(13|"13")$' /etc/os-release || exit 64
     [ -f /tmp/cutefish-store.py ] && [ -d /opt/luminux-cutefish/current/store ] || exit 64
@@ -409,13 +506,18 @@ PY
         check) store_refresh; reef_sync check; windows_sync check ;;
         install-cutefish-reef) store_refresh; reef_sync install ;;
         install-hangover-wine) store_refresh; windows_sync install ;;
-        reef-update)
-            [ -f /var/lib/luminux-reef/managed ] && [ -x /usr/bin/reef ] || exit 0
+        reef-update|windows-update|runtimes-update)
+            requested=$1
+            if ! { [ "$requested" != windows-update ] && [ -f /var/lib/luminux-reef/managed ] && [ -x /usr/bin/reef ]; } &&
+               ! { [ "$requested" != reef-update ] && [ -f /var/lib/luminux-windows/managed ] && [ -x /usr/bin/wine ]; }; then
+                exit 0
+            fi
             store_refresh
-            reef_sync update
+            if [ "$requested" != reef-update ]; then windows_sync update; fi
+            if [ "$requested" != windows-update ]; then reef_sync update; fi
             ;;
         install-*) install_store_package "${1#install-}" ;;
-        update|debian-update)
+        update|debian-update|debian-reef-update|debian-windows-update)
             requested=$1
             store_refresh
             echo LUMINUX_STORE_UPGRADE
@@ -428,8 +530,8 @@ PY
             fi
             apt-get -o Dpkg::Use-Pty=0 "$@"
             apt-get -q check
-            if [ "$requested" = update ]; then reef_sync update; fi
-            windows_sync update
+            case "$requested" in update|debian-windows-update) windows_sync update ;; esac
+            case "$requested" in update|debian-reef-update) reef_sync update ;; esac
             ;;
     esac
     # The Store writes a complete SQLite database and atomically replaces

@@ -35,15 +35,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-private fun ReefUpdates(item:Installed) {
+private fun RuntimeUpdates(item:Installed,runtime:ManagedRuntime) {
     val prefs=LocalContext.current.getSharedPreferences("cutefish-updates",Context.MODE_PRIVATE)
-    val key="reef-enabled-${item.folder.name}"
+    val key=runtime.enabledKey(item.folder.name)
     var enabled by remember(key) { mutableStateOf(prefs.getBoolean(key,true)) }
-    SettingSwitch("Update Reef automatically",enabled) {
+    SettingSwitch("Update ${runtime.label} automatically",enabled) {
         prefs.edit().putBoolean(key,it).apply()
         enabled=it
     }
-    Text("Checks installed Reef components daily while Cutefish is running. May use mobile data.",
+    Text("Checks installed ${runtime.label} components daily while Cutefish is running. May use mobile data.",
         style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
 }
 
@@ -120,6 +120,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     }
     var gpu by rememberSaveable(keyName,cutefish){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,cutefish)) }
     var includeReef by rememberSaveable(id){ mutableStateOf(prefs.getBoolean("include-reef-$id",true)) }
+    var includeWindows by rememberSaveable(id){ mutableStateOf(prefs.getBoolean("include-windows-$id",true)) }
     var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
     var dock by rememberSaveable(keyName) { mutableStateOf(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) }
@@ -138,7 +139,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     fun open(task:Task) {
         dismiss()
         if(task==Task.SETUP || task==Task.DESKTOP) {
-            if(task==Task.SETUP && cutefish) prefs.edit().putBoolean("include-reef-$id",includeReef).apply()
+            if(task==Task.SETUP && cutefish) prefs.edit().putBoolean("include-reef-$id",includeReef)
+                .putBoolean("include-windows-$id",includeWindows).apply()
             prefs.edit().putString("environment-$id",environment.name)
                 .putString("profile-$id",if(known) null else profile?.name).apply()
         }
@@ -165,7 +167,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
         val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
-            environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect,includeReef=includeReef))
+            environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect,includeReef=includeReef,
+            includeWindows=includeWindows))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -297,13 +300,21 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     if(names.isNotEmpty()&&!valid) Text("Enter up to 20 package names separated by spaces.",color=colors.error)
                 }
                 if(selected==Task.SETUP && profile!=null) {
-                    Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
+                    Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment,includeWindows)} GiB free.")
                     if(cutefish) {
                         Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Choose the native shell at launch or keep the default LXQt panel.")
                         SettingSwitch("Include Reef for Mac apps",includeReef) { includeReef=it }
                         if(includeReef) {
                             Text("Downloads the closed-source Reef runtime, WebKit and Toolkit directly from Cutefish. Supports some Apple silicon apps. Only open apps you trust.")
-                            if(known) ReefUpdates(item)
+                            if(known) RuntimeUpdates(item,ManagedRuntime.REEF)
+                        }
+                        HorizontalDivider()
+                        SettingSwitch("Include Windows Apps",includeWindows) { includeWindows=it }
+                        if(includeWindows) {
+                            Text("Hangover and Wine Mono download from GitHub (335 MB) plus Debian dependencies. Open compatible .exe programs and .msi installers for ARM64, x86 and x64. Only open trusted files.")
+                            if(known) RuntimeUpdates(item,ManagedRuntime.WINDOWS)
+                        } else if(known) {
+                            Text("You can install Windows Apps later from the Cutefish App Store. Existing Windows apps stay installed.")
                         }
                         Text(if(known) "The App Store includes offline apps and a searchable catalog of ARM64 Debian packages. Online installs keep the desktop open."
                             else "The App Store includes offline apps. Use the terminal for repository packages on a custom image.")
@@ -317,7 +328,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             } else {
                 Text(item.mode.label+"  ·  Internal Linux system  ·  "+item.folder.name.takeLast(6))
                 InstanceStorage(item)
-                if(cutefish && known) ReefUpdates(item)
+                if(cutefish && known) ManagedRuntime.entries.forEach { RuntimeUpdates(item,it) }
                 DriverPicker(driver,profile!=null){
                     prefs.edit().putString(driverKey(item),it).apply()
                     driver=it
@@ -495,7 +506,8 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             }
             appReports.forEach { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(console.cutefishInbox!=null) {
-                if(console.item.catalogProfile==DesktopProfile.DEBIAN) ReefUpdates(console.item)
+                if(console.item.catalogProfile==DesktopProfile.DEBIAN)
+                    ManagedRuntime.entries.forEach { RuntimeUpdates(console.item,it) }
                 CutefishDeviceControls()
             }
             if(link?.wayland==true) {

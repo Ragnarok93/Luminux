@@ -214,7 +214,7 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     Path(files).chmod(0o755)
                     pos = reader.index("/usr/bin/python3")
                     reader[pos:pos] = ["/usr/bin/env", f"PYTHONPATH={files}", f"TEST_ROOT={root}"]
-                subprocess.run(reader, stdin=source, check=True, timeout=780 if live else 300 if native else 240)
+                subprocess.run(reader, stdin=source, check=True, timeout=950 if live else 300 if native else 240)
         else:
             with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
                 subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
@@ -310,7 +310,7 @@ assert marker.read_bytes() == b""
 for op in ("check", "update", "auto-on", "auto-off"):
     api["send_request"](op)
     assert Path("/tmp/luminux-store-" + op + ".request").read_bytes() == b""
-for op in ("install-galculator:amd64", "update --force-yes", "auto-on/", "install-../x"):
+for op in ("install-galculator:amd64", "update --force-yes", "auto-on/", "install-../x", "windows-update", "runtimes-update", "reef-update"):
     try:
         api["send_request"](op)
     except api["StoreError"]:
@@ -424,6 +424,20 @@ assert any(row[:2] == ("cutefish-reef", "0~luminux") for row in items), items
 test ! -s /var/lib/luminux-reef/versions
 dpkg --compare-versions "$(dpkg-query -W -f='${Version}' cutefish-reef)" gt '0~luminux'
 echo "Verified signed automatic Reef upgrade from an older ARM64 package." """)
+        # Simulate a managed pre-Mono installation in this disposable fixture.
+        guest("0:0", """test -f /var/lib/luminux-windows/managed
+mv /usr/share/wine/mono/wine-mono-11.3.0 /tmp/old-mono
+rm /var/lib/luminux-windows/desktop-v1""")
+        guest("0:0", live, "check")
+        check("""
+items, unused = api["update_plan"]()
+assert ("wine-mono", "", "11.3.0") in items, items
+""")
+        guest("0:0", live, "windows-update")
+        guest("0:0", """test -s /usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi
+test -f /var/lib/luminux-windows/desktop-v1
+test ! -s /var/lib/luminux-windows/versions
+echo "Verified independent Windows Apps upgrade from an EXE-only installation." """)
 
 
 def stage_windows_apps(directory):
@@ -441,7 +455,8 @@ def stage_windows_apps(directory):
                        cwd=tmp, check=True)
         # A freestanding entry point has no CRT exit handler. Returning
         # only ends the main thread and leaves Wine's Wayland thread running.
-        (Path(tmp)/"kernel.def").write_text("LIBRARY KERNEL32.dll\nEXPORTS\nExitProcess\n")
+        (Path(tmp)/"kernel.def").write_text("LIBRARY KERNEL32.dll\nEXPORTS\nExitProcess\n"
+                                          "CreateFileW\nReadFile\nWriteFile\nFlushFileBuffers\nCloseHandle\n")
         subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "kernel.def", "-l", "kernel.lib"],
                        cwd=tmp, check=True)
         window = """
@@ -472,6 +487,33 @@ int entry(void) {
                         "-O2","-c","-","-o","gui.obj"], cwd=tmp, input=window, text=True, check=True)
         subprocess.run(["lld-link","/entry:entry","/nodefaultlib","/subsystem:windows",
                         "/out:"+str(directory/"window.exe"),"gui.obj","user.lib","kernel.lib"], cwd=tmp, check=True)
+        # Keep the Windows installer fixture in CI. No third-party app,
+        # Windows SDK or redistributable is shipped in the Android package.
+        subprocess.run(["clang", "-target", "x86_64-pc-windows-msvc", "-ffreestanding",
+                        "-O2", "-c", str(Path("tools/windows-document.c").resolve()), "-o", "editor.obj"],
+                       cwd=tmp, check=True)
+        subprocess.run(["lld-link", "/entry:entry", "/nodefaultlib", "/subsystem:console",
+                        "/out:editor.exe", "editor.obj", "kernel.lib"], cwd=tmp, check=True)
+        shutil.copyfile("tools/windows-document.wxs", Path(tmp)/"editor.wxs")
+        subprocess.run(["wixl", "-a", "x64", "-o", str((directory/"Luminux Editor Setup.msi").resolve()),
+                        "editor.wxs"], cwd=tmp, check=True)
+        # A second application opens the native editor's output through the
+        # .NET Framework file API and writes a managed document to drive C.
+        (Path(tmp)/"Review.cs").write_text(r"""
+using System.IO;
+class Review {
+    static int Main() {
+        string text = File.ReadAllText(@"C:\Reviewed notes.txt");
+        if (!text.StartsWith("REVIEW ")) return 51;
+        File.WriteAllText(@"C:\Managed notes.txt", "Approved " + text);
+        return 0;
+    }
+}
+""")
+        subprocess.run(["mcs", "-platform:x86", "-target:exe",
+                        "-out:"+str((directory/"Review Notes.exe").resolve()), "Review.cs"],
+                       cwd=tmp, check=True)
+    shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "7zr.exe", directory / "7zr.exe")
     (directory / "check-windows-guest.py").write_text("""
 from pathlib import Path
 import runpy, subprocess, os
@@ -495,6 +537,51 @@ for filename,arch in [("aarch64", "arm64"), ("i686","x86"), ("x86_64","x64"), ("
 prefix = Path(env["WINEPREFIX"])
 assert (prefix / "drive_c/windows").is_dir()
 assert (prefix / ".luminux-driver").read_text() == "wayland,x11"
+installer = Path("/tmp/Luminux Editor Setup.msi")
+name = "Luminux Editor.exe"
+def editors():
+    return [p for p in api["installed_programs"]() if p.name == name]
+assert not editors(), "The MSI fixture remained installed from a previous run"
+print("Installing x64 document editor via Windows Installer")
+code = api["run_msi"](installer, env, quiet=True, approved=installer.stat())
+assert code == 0, ("MSI install", code)
+matches = editors()
+assert len(matches) == 1, ("Windows app discovery", matches)
+editor = matches[0]
+assert editor.parent.name == "Luminux Test" and api["pe_arch"](editor) == "x64"
+drive = prefix / "drive_c"
+notes = drive / "Project notes.txt"
+reviewed = drive / "Reviewed notes.txt"
+# Use unique text on each launch, so a previous result cannot pass this check.
+payload = b"Review " + os.urandom(16).hex().encode("ascii") + b"\\r\\n"
+notes.write_bytes(payload)
+code = api["run_exe"](editor, env, approved=editor.stat())
+assert code == 0, ("Document edit", code)
+assert reviewed.read_bytes() == payload.upper()
+code = api["run_msi"](installer, env, quiet=True, uninstall=True, approved=installer.stat())
+assert code == 0, ("MSI uninstall", code)
+assert not editor.exists() and not editors()
+assert notes.read_bytes() == payload and reviewed.read_bytes() == payload.upper()
+print("Verified MSI install, x64 app discovery, Win32 document editing, uninstall and preserved files")
+managed = Path("/tmp/Review Notes.exe")
+assert api["pe_arch"](managed) == "x86"
+print("Starting x86 .NET Framework document reviewer")
+code = api["run_exe"](managed, env, approved=managed.stat())
+assert code == 0, ("Wine Mono", code)
+assert (drive / "Managed notes.txt").read_bytes() == b"Approved " + payload.upper()
+print("Verified x86 managed application and .NET Framework file I/O via Wine Mono")
+import tempfile
+seven = Path("/tmp/7zr.exe")
+assert api["pe_arch"](seven) == "x86"
+with tempfile.TemporaryDirectory(dir=drive) as folder:
+    work = Path(folder)
+    document = work / "Reviewed notes.txt"
+    document.write_bytes(reviewed.read_bytes())
+    assert api["execute"]([str(seven), "a", "-mx1", "-mmt1", "notes.7z", document.name], work, env, None) == 0
+    document.unlink()
+    assert api["execute"]([str(seven), "x", "notes.7z"], work, env, None) == 0
+    assert document.read_bytes() == payload.upper()
+print("Verified document archive and extraction with upstream x86 7-Zip")
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
 assert (prefix / "user.reg").is_file()
 """)
@@ -550,7 +637,7 @@ def check_profile(profile, environment):
     if environment == "cutefish":
         desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
         if not native or browser or windows:
-            provision = "include_reef=off\n" + provision
+            provision = "include_reef=off\ninclude_windows=off\n" + provision
         else:
             original_start = "  start_cutefish_services\n  cutefish-terminal &"
             assert original_start in desktop
@@ -615,7 +702,7 @@ TEST_REEF
     while [ ! -f /tmp/windows-test ]; do sleep .25; done
     unset LD_LIBRARY_PATH
     result=0
-    timeout 300 python3 -u /tmp/check-windows-guest.py || result=$?
+    timeout 420 python3 -u /tmp/check-windows-guest.py || result=$?
     echo "Windows apps test exit $result"
     echo "$result" > /tmp/windows-result.tmp
     mv /tmp/windows-result.tmp /tmp/windows-result
@@ -681,6 +768,12 @@ TEST_REEF
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
+        if environment == "cutefish":
+            included = native and not browser and not windows
+            for member in ("usr/bin/wine", "var/lib/luminux-windows/managed",
+                           "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
+                assert (guest / member).is_file() == included, member
+            print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
         if environment == "cutefish" and not browser and not windows:
             if not native:
                 assert not (guest / "usr/bin/reef").exists()

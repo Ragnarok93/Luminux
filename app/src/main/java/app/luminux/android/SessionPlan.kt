@@ -33,9 +33,9 @@ enum class DesktopProfile(val label:String,val token:String,val server:String,pr
         DEBIAN -> DesktopEnvironment.entries
         UBUNTU -> listOf(DesktopEnvironment.LXQT,DesktopEnvironment.XFCE,DesktopEnvironment.PLASMA)
     }
-    fun freeGiB(desktop:DesktopEnvironment)=when(desktop) {
+    fun freeGiB(desktop:DesktopEnvironment,includeWindows:Boolean=true)=when(desktop) {
         DesktopEnvironment.PLASMA -> 4
-        DesktopEnvironment.CUTEFISH -> 3
+        DesktopEnvironment.CUTEFISH -> if(includeWindows) 6 else 3
         else -> baseFreeGiB
     }
     fun driverAsset(choice:String):String {
@@ -83,7 +83,8 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val vulkanCompositor:Boolean=false,
                          val environment:DesktopEnvironment=DesktopEnvironment.LXQT,
                          val importProfile:DesktopProfile?=null,
-                         val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true,val includeReef:Boolean=true)
+                         val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true,
+                         val includeReef:Boolean=true,val includeWindows:Boolean=true)
 
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
@@ -297,13 +298,17 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         Task.INSTALL -> if(storeOp!=null) storePackageScript else packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)
-            val needed=target.freeGiB(environment)*1024*MIB
+            val windows=cutefish && options?.includeWindows!=false
+            val freeGiB=target.freeGiB(environment,windows)
+            val needed=freeGiB*1024*MIB
             if(root.usableSpace<=needed) StorageCache(context,item).prepare(needed)
             check(root.usableSpace>needed) {
-                "Free at least ${target.freeGiB(environment)} GiB before installing ${environment.label}."
+                "Free at least $freeGiB GiB before installing ${environment.label}."+
+                    if(windows) " You can also turn off Windows Apps and install it later." else ""
             }
             target.scriptHeader(environment)+
-                (if(cutefish) "include_reef=${if(options?.includeReef==false) "off" else "on"}\n" else "")+
+                (if(cutefish) "include_reef=${if(options?.includeReef==false) "off" else "on"}\n"+
+                    "include_windows=${if(windows) "on" else "off"}\n" else "")+
                 script("provision")
         }
         Task.DESKTOP -> {

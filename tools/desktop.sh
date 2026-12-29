@@ -787,11 +787,11 @@ REEF
 [Desktop Entry]
 Type=Application
 Name=Windows Apps
-Comment=Open a Windows program with Hangover
+Comment=Install Windows software and open applications or documents
 Icon=application-x-ms-dos-executable
 TryExec=/usr/bin/wine
 Exec=/tmp/luminux-windows %f
-MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/x-ms-installer;
 Categories=Utility;
 Terminal=false
 WINDOWS

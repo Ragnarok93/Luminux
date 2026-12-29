@@ -44,6 +44,11 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
+**Upgrading from 0.7.107?** End the desktop session, install the APK over
+Luminux, then start Cutefish. For an existing Windows Apps installation,
+open **App Store → Updates → Check for updates → Update all** to add the
+new desktop libraries and Wine Mono. There is no need to recreate drive C.
+
 **Upgrading from 0.7.106?** Back up important files and end the session
 before installing over the existing app. Leave the original drive connected.
 The first native chroot launch converts an existing encrypted Home on the
@@ -69,7 +74,10 @@ Chromium package.
 2. On **Desktops**, select the system, then **Cutefish preview → Install
    Cutefish preview**. Luminux downloads the nightly apps from
    **download.cutefish.org** and the libraries and offline apps from Debian.
-   It builds a local catalog from the guest's APT package lists.
+   Both **Include Reef for Mac apps** and **Include Windows Apps** start
+   selected. Turn either off independently. Allow 6 GiB free with Windows
+   Apps selected or 3 GiB without it, plus room for your programs and files.
+   Setup builds a local catalog from the guest's APT package lists.
    Keep Luminux open and online. Setup runs under PRoot in both modes.
    It checks the signing key, repository metadata, architecture, package
    hashes and required libraries before switching the active bundle.
@@ -112,7 +120,7 @@ On catalog installations, **Update Reef automatically** is on by default.
 The active desktop checks managed Reef, WebKit and Toolkit at most daily,
 including after a relaunch. This may use mobile data. Change the switch
 in the system settings or Session details. **App Store → Updates → Check
-for updates** looks for Debian and managed Reef updates. **Update all**
+for updates** checks Debian, Reef and Windows Apps. **Update all**
 also updates Reef when automatic updates are off. Restart an updated
 application to pick up the change.
 
@@ -164,7 +172,7 @@ Alarm audio still needs a device check. Save your work before confirming
 
 The Store lists Debian packages built for ARM64. APT can also install
 architecture-independent dependencies such as fonts and shared data.
-The optional Windows Apps runtime downloads FEX for Windows executables only.
+Windows Apps uses FEX to translate x86 and x64 Windows programs.
 The Debian catalog continues to exclude x86-only Linux packages.
 
 - **Discover** shows popular Debian apps such as Firefox ESR, LibreOffice
@@ -172,7 +180,7 @@ The Debian catalog continues to exclude x86-only Linux packages.
   two characters into **Apps or packages** to search the wider catalog by
   package name or description. Select a result to see its source, package
   name, version and download size before dependencies.
-- **Cutefish** opens the bundled apps, including Files, Terminal, Text Editor,
+- **Cutefish** includes Windows Apps, Reef, Files, Terminal, Text Editor,
   Calculator, Clock, Calendar, System Monitor, Preview and Video Player.
 - **Offline** lets you install and open FeatherPad, Qalculate!, Qps and
   puzzle games without a connection or a desktop restart. **Remove** asks
@@ -213,41 +221,46 @@ by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
 
-#### Windows Apps preview
+#### Windows Apps
 
-On a catalog Debian 13 installation with the native Cutefish shell, open
-**App Store → Cutefish → Windows Apps → Install**. Confirm the download
-in Luminux. Allow at least 3 GiB of free internal space for setup, plus
-space for your programs. The desktop can stay open. The Store downloads
-[Hangover 12.0-rc3](https://github.com/AndreRH/hangover/releases/tag/hangover-12.0-rc3)
-and verifies the ARM64 archive against the digest shipped in the signed APK.
-You can skip this optional download on both new and existing installations.
+**Include Windows Apps** is on by default during **Install Cutefish preview**.
+Existing catalog Debian 13 systems can open **App Store → Cutefish → Windows
+Apps → Install** in the native shell. Confirm in Luminux. The desktop stays
+open. Allow 3 GiB free for this step plus space for your programs. The two
+verified downloads from GitHub total 335 MB before Debian dependencies.
+On an imported Debian 13 image, use desktop setup to install or update the
+runtime. The live package worker is limited to catalog systems.
 
-1. Select **Open → Choose .exe…** and pick a local executable or installer.
-   Review the detected architecture and path. Wine runs ARM64 programs
-   directly and uses FEX to translate x86 and x64 programs.
-2. Only open software you trust. Programs run as your Linux desktop user
-   and can access that user's files and shared data. Wine provides no
-   security sandbox. The first launch initializes a private drive C for
-   this installation and can take a few minutes.
-3. To reopen installed programs choose **Browse drive C…**. The prefix
-   persists under `~/.local/share/luminux-windows/prefix`. Clearing the
-   download cache leaves the prefix in place.
-4. When the session verifies Zink and hardware Vulkan, the launcher
-   requests that graphics route. Use **Use software rendering for this
-   launch** to troubleshoot. Session details show the requested route.
-   Individual Windows apps may still use a software renderer.
+1. Open **Windows Apps** from the desktop or the Store. Choose a local
+   `.exe` program or `.msi` installer. Review the selection and choose **Open**
+   or **Install**. Only use software you trust. Windows programs run as
+   your Linux desktop account and can change your files and shared data.
+2. First launch prepares drive C under `~/.local/share/luminux-windows/prefix`.
+   Each Linux installation has its own prefix. Applications within it share
+   Windows settings. Updating the runtime and clearing downloads preserve it.
+3. Use **Installed programs** to find executables in Program Files, Program
+   Files (x86) and each user's AppData/Local/Programs. **Browse drive C**
+   lets you locate other programs. **Open with a document** passes one
+   local file to a selected executable. The app must accept file arguments.
+4. Choose **Tools → Windows settings** for DPI and Windows version, **Manage
+   programs** to change or remove software, or **File explorer** to browse
+   Windows folders. If graphics fail, choose software rendering or try the
+   X11 preference in sessions with an X display. The default hardware
+   route requires successful guest Vulkan and Mesa Zink probes.
 
-Use **Updates → Check for updates** and **Update all** after upgrading
-Luminux. The optional **Automatic Debian and Hangover updates** switch
-also applies approved Hangover versions while Cutefish runs. Only versions
-pinned in Luminux can be installed this way. Held or newer packages are
-preserved. Exit running Windows programs before updating the runtime.
+Hangover uses Wine on ARM64 and FEX for x86 and x64. Wine Mono provides a
+shared runtime for compatible .NET Framework applications. Some applications
+require Microsoft's runtime, modern .NET, WebView2, kernel drivers or Windows
+services. These components are not bundled. Test the specific program and
+file formats you need. Session details show the selected graphics route
+and launch status without logging document paths.
 
-The ARM64 desktop workflow exercises simple Windows binaries. It uses
-software rendering. Test your own applications and graphics on the target
-device. This preview includes no DXVK, VKD3D-Proton, .NET or Windows
-kernel drivers. Compatibility with games and complex installers varies.
+On catalog systems, **Update Windows Apps automatically** starts enabled.
+The active desktop checks managed components daily, independently of Reef
+and Debian preferences. Only releases pinned by the installed Luminux APK
+are eligible. Check **App Store → Updates** after upgrading Luminux.
+Close running Windows programs before updating. Windows applications you
+install have their own update policies.
 
 #### Chromium, Brave and Vivaldi
 
@@ -1121,8 +1134,8 @@ from a current APT plan. Ineligible, missing or damaged entries fall back
 to the normal download path. Package setup still needs network access.
 Cutefish setup uses separate APT plans for 16 nightly archives and four
 Debian catalog packages. Reef downloads use additional signed plans. Setup refreshes the key and
-repository metadata online before reusing matching archives. The optional Hangover
-archive uses the APK's pinned size and SHA-256 for cache lookup and verification.
+repository metadata online before reusing matching archives. Hangover and Wine Mono
+use the APK's pinned sizes and SHA-256 digests for cache lookup and verification.
 The installed
 offline catalog stays in the guest when you clear the cache. Imported rootfs
 archives stay outside this cache. New cache writes leave at least 512 MiB free.
@@ -1154,12 +1167,17 @@ off or unavailable, refresh and scale changes, clipboard text, visible motion
 in both graphics tests and stereo PCM. The [glibc driver check](.github/workflows/glibc-vulkan.yml)
 loads each driver and checks XCB and Wayland Vulkan instance extensions
 inside both ARM64 images. Hardware rendering requires a separate device check.
-The [Windows verification run](https://github.com/Ragnarok93/Luminux/actions/runs/52478826447)
+The [Windows verification run](https://github.com/Ragnarok93/Luminux/actions/runs/52568997653)
 passed in PRoot and chroot on a Debian 13 ARM64 guest using software rendering.
 The `cutefish-windows` job checks an in-session Hangover install,
 the launcher and three PE console programs on Debian ARM64. It creates a
 Wayland window from an x64 program, dispatches its messages and checks
-the exit status. The chroot pass reuses the PRoot test's installed prefix
+the exit status. Additional checks build a small editor, package it as
+an x64 MSI, install it, find the program, edit a document and uninstall
+without removing the document. An x86 C# utility exercises managed file I/O.
+The workflow also tests archiving and restoring a document with the
+upstream x86 7-Zip console program.
+The chroot pass reuses the PRoot test's installed prefix
 in an isolated copy. Store and desktop captures are in the
 `desktop-debian-cutefish-windows` workflow artifact.
 The [0.7.91 desktop matrix](https://github.com/Ragnarok93/Luminux/actions/runs/52186442478)
