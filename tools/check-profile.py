@@ -396,6 +396,32 @@ assert app.version == version != "0~luminux" and app.installed and app.can_open
 assert api["update_plan"]() == ([], 0)
 print("Verified package lock refusal, held item, signed upgrade and empty update plan", flush=True)
 """)
+        # Simulate an older installed Reef in this disposable guest only.
+        # The automatic job must replace it from the dedicated signed source.
+        guest("0:0", """rm /etc/apt/preferences.d/luminux-ci
+mkdir -p /tmp/reef-old/DEBIAN /tmp/reef-old/usr/bin
+cat >/tmp/reef-old/DEBIAN/control <<'END'
+Package: cutefish-reef
+Version: 0~luminux
+Architecture: arm64
+Maintainer: CI <ci@example.invalid>
+Description: Empty Reef upgrade fixture
+END
+touch /tmp/reef-old/usr/bin/reef
+chmod 755 /tmp/reef-old/usr/bin/reef
+dpkg-deb --build --root-owner-group /tmp/reef-old /tmp/reef-old.deb
+dpkg -i /tmp/reef-old.deb
+test ! -s /usr/bin/reef""")
+        guest("0:0", live, "check")
+        check("""
+items, unused = api["update_plan"]()
+assert any(row[:2] == ("cutefish-reef", "0~luminux") for row in items), items
+""")
+        guest("0:0", live, "reef-update")
+        guest("0:0", """test -s /usr/bin/reef
+test ! -s /var/lib/luminux-reef/versions
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' cutefish-reef)" gt '0~luminux'
+echo "Verified signed automatic Reef upgrade from an older ARM64 package." """)
 
 
 def stage_arm64_app(directory):
@@ -410,9 +436,10 @@ def stage_arm64_app(directory):
     }))
     binary = bundle / "MacOS/ReefFixture"
     linker = shutil.which("ld64.lld") or str(next(Path("/usr/lib").glob("llvm-*/bin/ld64.lld")))
-    link = [linker, "-arch", "arm64", "-platform_version", "macos", "11.0", "11.0"]
+    link = [linker, "-arch", "arm64", "-platform_version", "macos", "13.0", "13.0", "-fixup_chains"]
     with tempfile.TemporaryDirectory() as scratch:
-        for name, source in [("app", "int main(void){return 37;}"), ("stub", "void dummy(void){}")]:
+        for name, source in [("app", "extern void _exit(int); int main(void){_exit(37); return 1;}"),
+                             ("stub", "void _exit(int status){}")]:
             subprocess.run(["clang", "-x", "c", "-target", "arm64-apple-macos11", "-c", "-ffreestanding",
                             "-O2", "-o", name+".o", "-"], input=source, text=True, check=True, cwd=scratch)
         subprocess.run([*link, "-dylib", "-install_name", "/usr/lib/libSystem.B.dylib", "-o", "system.dylib",
@@ -451,10 +478,15 @@ def check_profile(profile, environment):
             desktop = desktop.replace(original_start,
                 """  start_cutefish_services
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
-  result=0
-  env -u LD_LIBRARY_PATH timeout 15 /usr/bin/reef /tmp/ReefFixture.app || result=$?
-  echo "Reef ARM64 bundle exit $result"
-  [ "$result" = 37 ] || exit 1
+  (
+    while [ ! -f /tmp/reef-test ]; do sleep .2; done
+    unset LD_LIBRARY_PATH
+    /usr/bin/reef --list-missing /tmp/ReefFixture.app || :
+    result=0
+    timeout 12 /usr/bin/reef /tmp/ReefFixture.app || result=$?
+    echo "Reef ARM64 bundle exit $result"
+    echo "$result" > /tmp/reef-result
+  ) &
   cutefish-terminal &""")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop

@@ -755,9 +755,20 @@ def window(apps):
         widget.setObjectName(name)
         return widget
 
+    reef_icon = QIcon(svg("""
+        <defs><linearGradient id="tide" x2="0" y2="1">
+          <stop stop-color="#37d6d5"/><stop offset="1" stop-color="#1b6be9"/>
+        </linearGradient></defs>
+        <rect width="24" height="24" rx="6" fill="url(#tide)"/>
+        <path d="M4 15Q7 12 10 15T16 15T22 15V18Q22 22 18 22H6Q2 22 2 18V16Z" fill="#1752b3" opacity=".42"/>
+        <path d="M12 20V10M12 16Q6 16 6 10M12 13Q18 13 18 8M7 13L9 10M16 12L15 9M12 11Q9 10 9 6"
+              stroke="white" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+        <circle cx="14" cy="5" r="1.35" fill="#fff"/>
+    """))
+
     def icon_for(app, size):
         key = str(app.icon_path)
-        icon = QIcon(key) if key.startswith("/") else QIcon.fromTheme(key)
+        icon = reef_icon if app.id == REEF else QIcon(key) if key.startswith("/") else QIcon.fromTheme(key)
         pixmap = icon.pixmap(size, size)
         if pixmap.isNull():
             pixmap = tiles.get(app.category, tiles["Utilities"]).pixmap(size, size)

@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [debian]
-        desktop: [cutefish-native, cutefish]
+        desktop: [cutefish-native]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}

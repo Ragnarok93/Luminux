@@ -626,6 +626,17 @@ def native_preview():
     right,_=cutefish_frame(1)
     assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
     assert alive(),"Calculator exited during display recovery"
+    (tmp/"reef-test").touch()
+    for i in range(80):
+        if (tmp/"reef-result").is_file():
+            break
+        time.sleep(.2)
+        if i in (8, 22):
+            point(620+i,155)
+            current,_=cutefish_frame(1)
+            current.save(tmp/"wayland-reef-fixture.png")
+    assert (tmp/"reef-result").read_text().strip()=="37", "Reef ARM64 app failed"
+    print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
     check_retained()
     s.sendall(bytes(10+slot for slot,_ in retained))
     print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
