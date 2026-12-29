@@ -59,8 +59,12 @@ jobs:
           done
           printf 'LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\nPeekMessageA\nTranslateMessage\nDispatchMessageA\nSetTimer\nGetMessageA\n' > app.def
           llvm-dlltool -m i386:x86-64 -d app.def -l app.lib
+          printf 'LIBRARY KERNEL32.dll\nEXPORTS\nExitProcess\n' > kernel.def
+          llvm-dlltool -m i386:x86-64 -d kernel.def -l kernel.lib
+          llvm-dlltool -m arm64 -d kernel.def -l kernelarm.lib
           cat > gui.c <<'C'
           typedef void *H;
+          __declspec(dllimport) void ExitProcess(unsigned);
           __declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
           __declspec(dllimport) int ShowWindow(H,int),UpdateWindow(H),DestroyWindow(H);
           __declspec(dllimport) int PeekMessageA(H,H,unsigned,unsigned,unsigned),TranslateMessage(H);
@@ -79,14 +83,14 @@ jobs:
                   DispatchMessageA(&msg);
               }
               DestroyWindow(w);
-              return 37;
+              ExitProcess(37); return 37;
           }
           C
           clang -target x86_64-pc-windows-msvc -O2 -ffreestanding -c gui.c -o gui.obj
-          lld-link /entry:entry /nodefaultlib /subsystem:windows /out:gui.exe gui.obj app.lib
+          lld-link /entry:entry /nodefaultlib /subsystem:windows /out:gui.exe gui.obj app.lib kernel.lib
           llvm-dlltool -m arm64 -d app.def -l arm.lib
           clang -target aarch64-pc-windows-msvc -O2 -ffreestanding -c gui.c -o arm.obj
-          lld-link /entry:entry /nodefaultlib /subsystem:windows /out:arm.exe arm.obj arm.lib
+          lld-link /entry:entry /nodefaultlib /subsystem:windows /out:arm.exe arm.obj arm.lib kernelarm.lib
           cat > control <<'SH'
           set -u
           export WINEPREFIX=/home/test/$1 WINEDEBUG=-all,err+all WINEDLLOVERRIDES="mscoree,mshtml=" HODLL=libwow64fex.dll HODLL64=libarm64ecfex.dll LIBGL_ALWAYS_SOFTWARE=1
@@ -94,9 +98,9 @@ jobs:
           timeout 70 wineboot -i > $1.log 2>&1; echo "$1 boot $?"
           if [ "$1" != x11 ]; then timeout 30 wine reg.exe add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland,x11 /f >>$1.log 2>&1; echo "$1 reg $?"; fi
           timeout 15 wineserver -w || :
-          wine reg.exe query 'HKLM\Hardware\Description\System\CentralProcessor\0' >> $1.log 2>&1; echo "$1 query $?"
+          timeout 20 wine reg.exe query 'HKLM\Hardware\Description\System\CentralProcessor\0' >> $1.log 2>&1; echo "$1 query $?"
           for a in gui arm; do
-            WINEDLLOVERRIDES="mscoree,mshtml,winedbg.exe=" WAYLAND_DEBUG=client WINEDEBUG=-all,err+all,+waylanddrv,+seh timeout 24 wine "$a.exe" >$1.$a.log 2>&1
+            WINEDLLOVERRIDES="mscoree,mshtml,winedbg.exe=" WAYLAND_DEBUG=client WINEDEBUG=-all,err+all,+waylanddrv,+seh timeout 12 wine "$a.exe" >$1.$a.log 2>&1
             echo "$1 $a exit $?"
             if [ "$a" = gui ] || [ "$a" = arm ]; then grep -E "toplevel|set_title|ack_configure|err:|exception" $1.$a.log |tail -16 |sed "s/^/$1 $a /"; fi
           done
