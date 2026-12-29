@@ -74,7 +74,7 @@ internal class PortableFolders(
     private val receipt=folder.resolve(".portable-active")
     private val journal=folder.resolve(".portable-move")
     private val marker="Luminux-volume"
-    private val buffer=ByteArray(128*1024)
+    private val buffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128*1024) }
     private var done=0L
 
     private fun real(path:Path):Path {
@@ -156,7 +156,7 @@ internal class PortableFolders(
         return digest.digest()
     }
 
-    // Only ordinary directories and unlinked regular file contents can be
+    // Only ordinary directories and single-link regular file contents can be
     // represented on shared Android media. Do not follow links in either tree.
     private fun transfer(from:Path,to:Path,copy:Boolean,progress:(Long)->Unit={}) {
         real(from)
@@ -204,7 +204,7 @@ internal class PortableFolders(
             else runCatching { removeTree(path(after,toId).toFile()) }
         } else {
             check(selected==after)
-            if(after.isEmpty()) {
+            val destination=if(after.isEmpty()) {
                 real(stage)
                 for(name in mediaFolders) {
                     val dir=stage.resolve(name)
@@ -216,6 +216,7 @@ internal class PortableFolders(
                     real(target)
                 }
                 Files.deleteIfExists(receipt)
+                home
             } else {
                 val target=path(after,toId)
                 for(name in mediaFolders) real(target.resolve(name))
@@ -226,22 +227,38 @@ internal class PortableFolders(
                     for(name in mediaFolders) {
                         val original=home.resolve(name)
                         val retired=stage.resolve(name)
-                        if(Files.notExists(retired,NOFOLLOW_LINKS) && !Files.notExists(original,NOFOLLOW_LINKS)) {
+                        if(!Files.notExists(retired,NOFOLLOW_LINKS)) {
+                            if(verify) transfer(retired,target.resolve(name),false)
+                        } else if(!Files.notExists(original,NOFOLLOW_LINKS)) {
                             if(verify) transfer(original,target.resolve(name),false)
                             Files.move(real(original),retired,ATOMIC_MOVE)
                         }
                         empty(original)
                     }
+                    // Keep the journal until retirement finishes. A kill during
+                    // deletion must not leave a second internal tree behind.
+                    discardPrivateHome(stage)
                 }
+                target
             }
             if(before.isNotEmpty()) {
                 // If the source was physically removed after commit, leave it
                 // untouched. It is never reused as a working folder.
-                runCatching { removeTree(path(before,fromId).toFile()) }
+                val original=runCatching { path(before,fromId) }.getOrNull()
+                if(original!=null) {
+                    if(verify) for(name in mediaFolders) {
+                        val old=original.resolve(name)
+                        if(!Files.notExists(old,NOFOLLOW_LINKS)) transfer(old,destination.resolve(name),false)
+                    }
+                    for(name in mediaFolders) removeTree(original.resolve(name).toFile())
+                    Files.delete(original.resolve(marker))
+                    // Preserve any unrelated files next to the six folders.
+                    try { Files.delete(original) } catch(_:DirectoryNotEmptyException) {}
+                }
             }
         }
         Files.delete(journal)
-        if(Files.exists(stage,NOFOLLOW_LINKS)) discardPrivateHome(stage)
+        if(after.isEmpty()) Files.deleteIfExists(stage)
     }
 
     fun binds():List<String> {

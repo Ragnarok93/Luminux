@@ -3,6 +3,7 @@
 """Exercise the real daemon, descriptor hand-off and native guest on a disposable Actions host."""
 import array
 import fcntl
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -60,10 +61,20 @@ def client(ready, name, backing, phase):
                         out.write(b"from-android\n")
                         out.flush()
                         os.fsync(out.fileno())
-                    os.symlink("/", "z:", dir_fd=directory)
+                    os.symlink("/", "pending-link", dir_fd=directory)
+                    os.rename("pending-link", "z:", src_dir_fd=directory, dst_dir_fd=directory)
                 else:
                     assert os.readlink("z:", dir_fd=directory) == "/"
                     if phase == "verify":
+                        with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                            with mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE,
+                                           prot=mmap.PROT_READ | mmap.PROT_EXEC) as pages:
+                                assert pages[:] == b"from-android\n"
+                        # Read the last checkpoint from the mounted directory, even though
+                        # the Android-side client cannot resolve the guest's mount path.
+                        with os.fdopen(os.open("apps.db", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                            header = f.read(20)
+                            assert header[:16] == b"SQLite format 3\x00" and header[18:] == b"\x02\x02"
                         for entry, expected in [("profile", "from-android"), ("shell-result", str(uid)),
                                                 ("desktop-result", "from-desktop")]:
                             with os.fdopen(os.open(entry, os.O_RDONLY, dir_fd=directory)) as f:
@@ -91,7 +102,11 @@ def run(binary, root, backing, phase, *arguments):
     assert os.read(read_fd, 1) == b"R"
     os.close(read_fd)
     command = "home" if phase in ("create", "verify") else "desktop" if phase == "desktop" else "shell"
-    commands = '[ "$(/bin/busybox cat profile)" = from-android ] || exit 35\n/bin/busybox id -u > shell-result\nexit 0\n'
+    commands = """[ "$(/bin/busybox cat profile)" = from-android ] || exit 35
+/bin/busybox id -u > shell-result
+[ "$(/bin/sqlite3 -batch -bail apps.db 'PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE apps(id INTEGER); INSERT INTO apps VALUES(42); COMMIT;')" = wal ] || exit 36
+exit 0
+"""
     guest = subprocess.run([binary, command, root, *arguments, name], text=True, input=commands, timeout=60)
     assert os.waitpid(child, 0)[1] == 0, phase
     assert guest.returncode == (125 if phase == "blocked" else 0), (phase, guest.returncode)
@@ -119,6 +134,15 @@ def check(base, helper):
             (root / folder).mkdir()
         shutil.copy2(shutil.which("busybox"), root / "bin/busybox")
         (root / "bin/sh").symlink_to("busybox")
+        # Run SQLite in the guest so canonicalizing its filename never leaves
+        # the private mount namespace. Copy only the CI runner's CLI and libraries.
+        cli = shutil.which("sqlite3")
+        shutil.copy2(cli, root / "bin/sqlite3")
+        for path in subprocess.check_output(["ldd", cli], text=True).split():
+            if path.startswith("/"):
+                dest = root / path.lstrip("/")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dest)
         (root / "etc/passwd").write_text("luminux:x:1000:1000::/home/luminux:/bin/sh\n")
         session = str(uuid.uuid4())
         display = base / "files" / ("display-" + session)
@@ -127,6 +151,9 @@ def check(base, helper):
         (display / "desktop.sh").write_text("""set -eu
 cd /home/luminux
 [ "$(/bin/busybox cat shell-result)" = 11001 ]
+[ "$(/bin/sqlite3 -batch -bail apps.db 'PRAGMA journal_mode; SELECT id FROM apps; PRAGMA integrity_check;')" = "wal
+42
+ok" ]
 echo from-desktop > desktop-result
 """)
         subprocess.run(["chown", "-hR", f"{uid}:{uid}", base], check=True)
@@ -147,7 +174,8 @@ echo from-desktop > desktop-result
         (mountpoint / "pending").write_text("local")
         run(binary, root, backing, "blocked")
         assert (mountpoint / "pending").read_text() == "local"
-        print("Verified migration, shell, desktop, reopened Home, and refusal to hide local data", flush=True)
+        print("Verified migration, shell, desktop, SQLite WAL, executable mapping, symlink rename, "
+              "and refusal to hide local data", flush=True)
 
 
 if __name__ == "__main__":

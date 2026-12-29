@@ -68,9 +68,9 @@ internal fun storageError(e:Exception)=e.message?.takeIf { it in setOf(HOME_LOST
     LIVE_UNAVAILABLE,LIVE_MOVE_ERROR,LIVE_REQUIRES_ROOT,PORTABLE_UNSAFE,PORTABLE_UNAVAILABLE,
     PORTABLE_MOVE_FAILED,LEGACY_PORTABLE) } ?: HOME_SAVE_FAILED
 
-internal const val HOME_INTERRUPTED="The chroot terminal stopped without confirming that every background job finished. Home is still on this device. Once those jobs stop, retry saving in Storage settings."
+internal const val HOME_INTERRUPTED="The chroot terminal stopped without confirming that every background job finished. Home hasn’t moved. Once those jobs stop, retry the move in Storage settings."
 internal const val HOME_LOST="Couldn’t open Home. Reconnect the original drive, grant access to the same folder and check free internal space. No empty Home was created."
-internal const val HOME_SAVE_FAILED="Home wasn’t saved to the selected folder. Your working files are safe on this device. Reconnect the drive and retry in Storage settings, or choose internal storage."
+internal const val HOME_SAVE_FAILED="Couldn’t save Home to the selected folder. Reconnect the drive and retry in Storage settings."
 
 // The stopped installation is the transaction boundary. All paths here are
 // under one installation. Never enter a guest symlink to find a working tree.
@@ -90,10 +90,33 @@ internal class HomeStorage(
     private val parent=root.resolve("home")
     private val home=parent.resolve("luminux")
 
+    // The ID in private preferences determines which side of the move won.
+    // Recover before *any* launcher can recreate an empty mount point.
+    fun recover() {
+        if(folder.listFiles()?.any { it.name.startsWith(".home-source-") || it.name.startsWith(".home-return-") }==true)
+            prepare()
+    }
+
     private fun prepare() {
         check(Files.isDirectory(root,NOFOLLOW_LINKS))
         if(Files.notExists(parent,NOFOLLOW_LINKS)) Files.createDirectory(parent)
         check(Files.isDirectory(parent,NOFOLLOW_LINKS))
+        val selected=prefs.liveRef()?.id
+        for(entry in checkNotNull(folder.listFiles())) {
+            val match=Regex("[.]home-(source|return)-([0-9a-f-]{36})").matchEntire(entry.name) ?: continue
+            val id=UUID.fromString(match.groupValues[2])
+            val source=match.groupValues[1]=="source"
+            val path=entry.toPath()
+            check(Files.isDirectory(path,NOFOLLOW_LINKS))
+            if(if(source) selected==id else selected!=null) {
+                check(selected==id)
+                discardPrivateHome(path)
+            } else {
+                check(selected==null && (source || selection(prefs).token.isEmpty()))
+                if(!Files.notExists(home,NOFOLLOW_LINKS)) requireEmptyHome(home)
+                Files.move(path,home,ATOMIC_MOVE)
+            }
+        }
         // Only directories created outside the guest by a completed detach
         // can be collected. A live or interrupted local Home always wins.
         folder.listFiles().orEmpty().filter {
@@ -129,36 +152,29 @@ internal class HomeStorage(
                 volumes.mounted(target,next,false) { path ->
                     check(manifest==copyHome(path,null,progress))
                 }
-                // The old tree remains authoritative until this commit.
-                // A crash before detach is recovered using the recorded ID.
+                // The source stays intact under a recoverable name until
+                // the new ID and key have been committed together.
+                if(old==null && !Files.notExists(home,NOFOLLOW_LINKS))
+                    Files.move(home,folder.toPath().resolve(".home-source-"+next.id),ATOMIC_MOVE)
                 prefs.publish(target,null,next)
                 published=true
             } finally {
                 if(!published) runCatching { volumes.discard(target,next) }
+                recover()
             }
-            if(old==null && Files.exists(home,NOFOLLOW_LINKS)) retireSource(next)
         } else {
-            val stage=Files.createDirectory(folder.toPath().resolve(".home-load-"+UUID.randomUUID()))
+            val stage=Files.createDirectory(folder.toPath().resolve(".home-return-"+checkNotNull(old).id))
             try {
                 check(populate(stage)==copyHome(stage,null,progress))
-                if(Files.exists(home,NOFOLLOW_LINKS)) requireEmptyHome(home)
-                // Atomic replace can only replace an empty mount point.
-                Files.move(stage,home,ATOMIC_MOVE)
-                try { prefs.publish("",null) }
-                catch(e:Exception) {
-                    Files.move(home,stage,ATOMIC_MOVE)
-                    throw e
-                }
-            } finally { runCatching { discardPrivateHome(stage) } }
+                if(!Files.notExists(home,NOFOLLOW_LINKS)) requireEmptyHome(home)
+                prefs.publish("",null)
+            } finally {
+                // Never delete the verified stage once the commit succeeded.
+                recover()
+            }
         }
         if(old!=null) runCatching { volumes.discard(previous.token,old) }
         if(archive!=null) runCatching { archive.discard(disk(previous.token,false)) }
-    }
-
-    private fun retireSource(next:LiveRef) {
-        val retired=File(folder,".retired-home-"+next.id).toPath()
-        Files.move(home,retired,ATOMIC_MOVE)
-        runCatching { discardPrivateHome(retired) }
     }
 
     private fun open(progress:(Long)->Unit,changing:Boolean) {
@@ -178,6 +194,7 @@ internal class HomeStorage(
     }
 
     fun start(progress:(Long)->Unit={}) {
+        recover()
         val choice=selection(prefs)
         if(choice.token.isEmpty() || isPortable(choice.token)) return
         if(choice.live) {
@@ -248,7 +265,7 @@ internal object Homes {
     val working=mutableStateMapOf<File,String>()
     private val access=mutableMapOf<File,Mutex>()
 
-    // Serialize the final Home snapshot with any Android file copy still
+    // Serialize a Home move with any Android file copy still
     // finishing after a guest exit. Never import into a detached Home.
     private fun gate(item:Installed)=access.getOrPut(item.folder) { Mutex() }
     suspend fun <T> transfer(item:Installed,block:suspend ()->T):T = gate(item).withLock {

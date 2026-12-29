@@ -244,6 +244,114 @@ class HomeStorageTest {
         }
     }
 
+    private inner class Mounts:LiveVolumes {
+        val roots=mutableMapOf<String,File>()
+        val volume get()=roots.values.single()
+        var corrupt=false
+        var opens=0
+        override fun <T> mounted(token:String,ref:LiveRef,create:Boolean,block:(java.nio.file.Path)->T):T {
+            opens++
+            val id=token+"/"+ref.encode()
+            if(create) check(roots.put(id,temp.newFolder())==null)
+            val root=roots.getValue(id)
+            if(corrupt && !create) File(root,"doc").writeText("damaged")
+            // Exercise the same directory descriptor path as the Android broker.
+            Files.newDirectoryStream(root.toPath()).use {
+                val fd=File("/proc/self/fd").listFiles()!!.first { f ->
+                    runCatching { Files.readSymbolicLink(f.toPath())==root.toPath() }.getOrDefault(false)
+                }
+                return block(fd.toPath().resolve("."))
+            }
+        }
+        override fun discard(token:String,ref:LiveRef) {
+            removeTree(checkNotNull(roots.remove(token+"/"+ref.encode())))
+        }
+    }
+
+    @Test fun mountedHomeRemainsOnTheDriveBetweenSessionsAndMovesBothWays() {
+        val item=installation(Mode.CHROOT)
+        val prefs=storagePreferences(app,item)
+        val mounts=Mounts()
+        val home=File(item.folder,"rootfs/home/luminux")
+        val path=".config/luminux/app"
+        File(home,path).apply { parentFile!!.mkdirs();writeText("first") }
+        Files.createSymbolicLink(File(home,"link").toPath(),File("/").toPath())
+        val storage=HomeStorage(item.folder,prefs,mounts) { _,_ -> error("no snapshots") }
+        storage.move("usb")
+        assertTrue(homeSelection(app,item).live)
+        assertFalse(homeSelection(app,item).needsSave)
+        assertFalse(home.exists())
+        assertEquals("first",File(mounts.volume,path).readText())
+        File(mounts.volume,path).writeText("edited on removable drive")
+        repeat(3) {
+            storage.start { fail("no copy on startup") }
+            assertTrue(home.list()!!.isEmpty())
+        }
+        assertEquals(2,mounts.opens)
+        val hidden=File(home,"keep").apply { writeText("local") }
+        assertThrows(IllegalStateException::class.java) { storage.start() }
+        assertEquals("local",hidden.readText())
+        hidden.delete()
+        storage.move("sd")
+        assertTrue(home.list()!!.isEmpty())
+        assertEquals("edited on removable drive",File(mounts.volume,path).readText())
+        storage.move("")
+        assertEquals("",homeSelection(app,item).token)
+        assertTrue(mounts.roots.isEmpty())
+        assertEquals("edited on removable drive",File(home,path).readText())
+        assertEquals("/",Files.readSymbolicLink(File(home,"link").toPath()).toString())
+    }
+
+    @Test fun failedReadbackAndInterruptedDetachKeepOriginalHome() {
+        val item=installation(Mode.CHROOT)
+        val prefs=storagePreferences(app,item)
+        val mounts=Mounts()
+        val home=File(item.folder,"rootfs/home/luminux")
+        val doc=File(home,"doc").apply { writeText("original") }
+        val storage=HomeStorage(item.folder,prefs,mounts) { _,_ -> error("no snapshots") }
+        mounts.corrupt=true
+        assertThrows(IllegalStateException::class.java) { storage.move("usb") }
+        assertEquals("original",doc.readText())
+        assertTrue(mounts.roots.isEmpty())
+        Files.move(home.toPath(),File(item.folder,".home-source-"+LiveRef().id).toPath())
+        storage.start()
+        assertEquals("original",doc.readText())
+        mounts.corrupt=false
+        storage.move("usb")
+        val id=prefs.liveRef()!!.id
+        val stage=File(item.folder,".home-return-$id")
+        stage.mkdir()
+        File(stage,"doc").writeText("incomplete")
+        storage.start()
+        assertFalse(stage.exists())
+        assertFalse(doc.exists())
+        // Killed just after the switch back to internal storage.
+        stage.mkdir()
+        File(stage,"doc").writeText("verified")
+        prefs.edit().clear().commit()
+        storage.start()
+        assertEquals("verified",doc.readText())
+    }
+
+    @Test fun upgradesTheOldArchiveDirectlyToTheNewMount() {
+        val item=installation(Mode.CHROOT)
+        val drive=Drive(temp.newFolder())
+        val prefs=storagePreferences(app,item)
+        val mounts=Mounts()
+        val doc=File(item.folder,"rootfs/home/luminux/.profile").apply { writeText("legacy") }
+        HomeStorage(item.folder,prefs) { _,_ -> drive }.move("usb")
+        assertTrue(homeSelection(app,item).legacy)
+        val storage=HomeStorage(item.folder,prefs,mounts) { _,_ -> drive }
+        storage.start {
+            assertFalse(doc.exists())
+            assertFalse(item.folder.list()!!.any { it.startsWith(".home-load-") })
+        }
+        assertTrue(homeSelection(app,item).live)
+        assertEquals("legacy",File(mounts.volume,".profile").readText())
+        assertTrue(drive.folder.list()!!.isEmpty())
+        assertFalse(doc.exists())
+    }
+
     @Test fun refusesSymlinkHomeAndLeavesItsTargetUntouched() {
         val item=installation()
         val parent=File(item.folder,"rootfs/home")

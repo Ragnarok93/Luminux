@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 internal const val LIVE_UNAVAILABLE="Couldn’t mount Home. Reconnect the original drive, check root access and use a local writable drive with FUSE support. Luminux won’t open an empty Home."
-internal const val LIVE_MOVE_ERROR="Couldn’t finish moving Home. Your previous Home is still selected. Check root access, FUSE support and free space on the destination."
+internal const val LIVE_MOVE_ERROR="Couldn’t finish moving Home. Check root access, FUSE support and free space on the destination."
 internal const val LIVE_REQUIRES_ROOT="This Home uses a private Linux mount. Start it in chroot, or move Home back to internal storage before using PRoot."
 
 internal class LiveRef(val id:UUID=UUID.randomUUID(),
@@ -161,6 +161,7 @@ internal object MountedHomes {
             return channel.ticket
         } catch(_:Exception) { error(LIVE_UNAVAILABLE) }
     }
+    fun failed(item:Installed)=channels[item.folder]?.let { it.directory==null }==true
     fun root(item:Installed):File? {
         val channel=channels[item.folder] ?: return null
         val descriptor=channel.directory ?: throw TransferError(LIVE_UNAVAILABLE)

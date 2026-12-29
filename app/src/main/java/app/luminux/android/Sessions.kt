@@ -57,10 +57,12 @@ object Sessions {
         opening=true
         scope.launch {
             try {
+                withContext(Dispatchers.IO) { HomeStorage(app,item).recover() }
                 val choice=homeSelection(app,item)
                 val mode=runtimeFor(item,task,options?.mode)
                 val interactive=task==Task.DESKTOP || task==Task.SHELL
                 if(choice.legacy && item.mode==Mode.PROOT) error(LEGACY_PORTABLE)
+                if(choice.legacy && !interactive) error("Start the chroot shell or desktop once to upgrade Home before managing packages.")
                 if((choice.live || choice.legacy) && interactive) check(mode==Mode.CHROOT) { LIVE_REQUIRES_ROOT }
                 if((choice.legacy || choice.live) && interactive) {
                     openingHome=if(choice.legacy && item.mode==Mode.CHROOT) "Upgrading Home on the selected drive…" else "Opening Home…"
@@ -280,9 +282,10 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
             store?.finish()
+            val mountFailed=MountedHomes.failed(item)
             runCatching { Homes.release(item) }.onFailure { Sessions.failure=LIVE_UNAVAILABLE }
             val home=homeSelection(app,item)
-            if(home.live && finishedSession.exitStatus==125) Sessions.failure=LIVE_UNAVAILABLE
+            if(mountFailed && finishedSession.exitStatus==125) Sessions.failure=LIVE_UNAVAILABLE
             if(home.pending!=null && mode==Mode.CHROOT && task==Task.SHELL &&
                 (requested || finishedSession.exitStatus!=0)) {
                 Homes.interrupted(app,item)

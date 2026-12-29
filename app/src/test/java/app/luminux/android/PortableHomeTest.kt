@@ -45,6 +45,7 @@ class PortableHomeTest {
         assertEquals(listOf("Documents","Downloads","Music","Movies","Videos","Pictures"),
             binds.chunked(2).map { it[1].substringAfter(":/home/luminux/") })
         val live=documents().resolve("test/data.bin")
+        val unrelated=Files.createFile(documents().parent.resolve("extra"))
         assertArrayEquals(original,Files.readAllBytes(live))
         Files.write(live,"new".toByteArray())
         store().move(usb) { fail("Same-volume selection copied data") }
@@ -52,6 +53,7 @@ class PortableHomeTest {
         assertTrue(Files.notExists(local))
         store().move(card) {}
         assertTrue(Files.notExists(live))
+        assertTrue(Files.exists(unrelated))
         val moved=documents().resolve("test/data.bin")
         assertEquals("new",moved.toFile().readText())
         store().move("") {}
@@ -116,6 +118,12 @@ class PortableHomeTest {
         assertEquals(usb,selected)
         assertTrue(Files.exists(local))
         drives[usb]=mount
+        val generation=mount.resolve("Luminux-a").toFile().listFiles()!!.single().toPath()
+        val copy=generation.resolve("Documents/resume")
+        Files.write(copy,byteArrayOf(4))
+        assertThrows(IllegalStateException::class.java) { store().binds() }
+        assertArrayEquals(byteArrayOf(3),Files.readAllBytes(local))
+        Files.write(copy,byteArrayOf(3))
         assertArrayEquals(byteArrayOf(3),Files.readAllBytes(documents().resolve("resume")))
         assertTrue(Files.notExists(local))
     }

@@ -21,7 +21,7 @@ jobs:
           CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/libluminux-homefs.so" .
       - name: Exercise a mounted Home with Android-style file descriptor handoff
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y busybox-static
+          sudo apt-get update -qq && sudo apt-get install -y busybox-static sqlite3
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           sudo timeout 150 python3 -u tools/check-home-mount.py "$RUNNER_TEMP/chroot-helper"
       - name: Cross-compile ARM64 Home server and verify source packaging
