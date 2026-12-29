@@ -2,7 +2,8 @@ name: Verify Reef metadata
 on:
   push:
     paths: ['.github/workflows/reefprobe.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
   inspect:
     runs-on: ubuntu-24.04-arm
@@ -12,11 +13,15 @@ jobs:
         shell: bash
     timeout-minutes: 6
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - run: |
           set -euo pipefail
+          cp app/src/main/assets/cutefish-reef.py /tmp/launcher.py
           cd /tmp
           apt-get -qq update
-          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim wtype python3-pyqt6 qt6-wayland mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
           curl -fsSL https://download.cutefish.org/debian/cutefish.asc > fish.asc
           gpg --show-keys --with-colons fish.asc|grep 'fpr:::::::::5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7:'
           cat > reef.asc <<'KEY'
@@ -61,7 +66,7 @@ jobs:
           "${link[@]}" -dylib -install_name /System/Library/Frameworks/Metal.framework/Versions/A/Metal -o metal.dylib metal.o
           echo 'extern void _exit(int); int main(void){_exit(37);return 1;}' | compile main
           "${link[@]}" -e _main -o plain main.o system.dylib
-          echo 'extern void _exit(int); extern void *MTLCreateSystemDefaultDevice(void); int main(void){_exit(MTLCreateSystemDefaultDevice()?37:23);return 1;}' | compile gpu
+          echo 'extern void _exit(int); extern void *MTLCreateSystemDefaultDevice(void); int main(void){_exit(MTLCreateSystemDefaultDevice()?0:23);return 1;}' | compile gpu
           "${link[@]}" -e _main -o gpu gpu.o system.dylib metal.dylib
           echo '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Hello</string><key>CFBundleIdentifier</key><string>app.luminux.hello</string><key>CFBundleName</key><string>Hello</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > Hello.app/Contents/Info.plist
           chown -R nobody /tmp/user
@@ -71,17 +76,22 @@ jobs:
           sleep 2; tail -9 /tmp/w.log
           set +e
           cp gpu Hello.app/Contents/MacOS/Hello
-          runuser -u nobody -- env HOME=/tmp/user timeout 12 /usr/bin/reef /tmp/user/Hello.app &
+          export QT_QPA_PLATFORM=wayland
+          runuser -u nobody -- env HOME=/tmp/user timeout 16 python3 /tmp/launcher.py /tmp/user/Hello.app &
           pid=$!
           sleep 4
-          runuser -u nobody -- env HOME=/tmp/user grim -o HEADLESS-1 "$GITHUB_WORKSPACE/reef.png" || runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/reef.png
+          runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/prompt.png
+          runuser -u nobody -- env HOME=/tmp/user wtype -k Return
+          sleep 3
+          runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/after.png
           wait "$pid"
-          echo Bundle result $?
-          if [ -f reef.png ]; then cp reef.png "$GITHUB_WORKSPACE/reef.png"; fi
-          runuser -u nobody -- env HOME=/tmp/user timeout 5 /usr/bin/reef /tmp/user/Hello.app/Contents/MacOS/Hello
-          echo Program result $?
-          exit 0
+          result=$?
+          echo "App exit $result"
+          cat /tmp/reef.status
+          cp *.png "$GITHUB_WORKSPACE/"
+          exit "$result"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: Reef-shell
-          path: reef.png
+          path: '*.png'
