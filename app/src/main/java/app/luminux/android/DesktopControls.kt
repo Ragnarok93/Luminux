@@ -111,6 +111,6 @@ internal class DesktopControls(private val dir:File,private val scope:CoroutineS
         Text("Capture mouse on click",Modifier.weight(1f))
         Switch(controls.captureOnClick,null)
     }
-    Text("Click inside the desktop to capture the mouse when enabled. Press Esc or tap the screen to release. Tap with two fingers for right-click, slide to scroll, or pinch to zoom in supported apps.",
+    Text("The Linux pointer replaces the Android arrow inside the desktop. Enable capture to keep the mouse inside until you press Esc or tap the screen. Tap with two fingers for right-click, slide to scroll, or pinch to zoom in supported apps.",
         style=MaterialTheme.typography.bodySmall)
 }

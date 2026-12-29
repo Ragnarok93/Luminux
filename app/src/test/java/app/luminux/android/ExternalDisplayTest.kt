@@ -4,8 +4,10 @@ package app.luminux.android
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.View
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -126,6 +128,14 @@ class ExternalDisplayTest {
             assertEquals(Color.BLUE,rendered.getPixel(root.width/2,1))
             assertEquals(Color.BLUE,rendered.getPixel(root.width/2,root.height-2))
             rendered.recycle()
+            // Ask the real Compose / AndroidView hierarchy which icon
+            // Android should show, including before it accepts capture.
+            val hover=MotionEvent.obtain(0,0,MotionEvent.ACTION_HOVER_MOVE,root.width/2f,root.height/2f,0)
+            hover.source=InputDevice.SOURCE_MOUSE
+            try {
+                assertEquals(PointerIcon.getSystemIcon(activity,PointerIcon.TYPE_NULL),
+                    root.onResolvePointerIcon(hover,0))
+            } finally { hover.recycle() }
         }
         shortcut()
         ui.onNodeWithText("Stop").assertIsDisplayed()

@@ -265,8 +265,12 @@ internal fun monitorPresentation(console:Console):GuestScreen? {
     if(!dock.active) return null
     panel.window?.let { DesktopRefresh(it,view,link,true) }
     LaunchedEffect(view) { snapshotFlow { link.revision }.collect { view.refresh() } }
-    LaunchedEffect(view) { snapshotFlow { link.cursor }.collect { view.invalidate() } }
+    LaunchedEffect(view) { snapshotFlow { link.cursor }.collect { view.refreshCursor() } }
     LaunchedEffect(view) { snapshotFlow { link.motion }.collect { view.invalidate() } }
+    // A dialog on the phone need not take focus from the presentation.
+    LaunchedEffect(view) {
+        snapshotFlow { link.controls.captureOnClick }.collect { if(!it) view.releaseMouse() }
+    }
     return view
 }
 
