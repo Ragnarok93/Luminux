@@ -260,6 +260,8 @@ STORE
     )
     if [ "${include_reef:-on}" = on ]; then
       echo "Installing Reef and its ARM64 dependencies from Cutefish."
+      # The nested setup subshell used cache rounds 2 and 3.
+      if [ "$luminux_cache_round" -lt 3 ]; then luminux_cache_round=3; fi
       reef_sync install
     fi
   fi

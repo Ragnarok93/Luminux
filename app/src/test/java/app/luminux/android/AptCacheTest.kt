@@ -108,7 +108,7 @@ class AptCacheTest {
                 dest.writeText("abc")
             }
             exchange.remember()
-            assertTrue(runCatching { exchange.stage(4) }.isFailure)
+            assertTrue(runCatching { exchange.stage(8) }.isFailure)
         }
         assertEquals(1L,cache.snapshot().hits)
     }

@@ -296,6 +296,13 @@ else:
     raise AssertionError("Requested install without catalog access")
 assert not marker.exists()
 os.environ["LUMINUX_CATALOG_INSTALL"] = "1"
+reef = api["catalog"]()["cutefish-reef"]
+assert reef.architecture == "arm64" and reef.repo
+if reef.installed:
+    assert api["read_file"](api["REEF_INFO"], 4096, allow_empty=True) == b""
+else:
+    api["perform"](reef, "install")
+    assert Path("/tmp/luminux-install-cutefish-reef.request").read_bytes() == b""
 api["perform"](app, "install")
 assert marker.read_bytes() == b""
 for op in ("check", "update", "auto-on", "auto-off"):
@@ -391,6 +398,28 @@ print("Verified package lock refusal, held item, signed upgrade and empty update
 """)
 
 
+def stage_arm64_app(directory):
+    # Self-contained Mach-O executable. No Apple SDK or third-party software.
+    # The temporary link stub only supplies an install name. Reef supplies libSystem.
+    bundle = directory / "ReefFixture.app/Contents"
+    (bundle / "MacOS").mkdir(parents=True)
+    import plistlib
+    (bundle / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleExecutable": "ReefFixture", "CFBundleName": "ReefFixture",
+        "CFBundleIdentifier": "app.luminux.fixture", "CFBundlePackageType": "APPL",
+    }))
+    binary = bundle / "MacOS/ReefFixture"
+    linker = shutil.which("ld64.lld") or str(next(Path("/usr/lib").glob("llvm-*/bin/ld64.lld")))
+    link = [linker, "-arch", "arm64", "-platform_version", "macos", "11.0", "11.0"]
+    with tempfile.TemporaryDirectory() as scratch:
+        for name, source in [("app", "int main(void){return 37;}"), ("stub", "void dummy(void){}")]:
+            subprocess.run(["clang", "-x", "c", "-target", "arm64-apple-macos11", "-c", "-ffreestanding",
+                            "-O2", "-o", name+".o", "-"], input=source, text=True, check=True, cwd=scratch)
+        subprocess.run([*link, "-dylib", "-install_name", "/usr/lib/libSystem.B.dylib", "-o", "system.dylib",
+                        "stub.o"], cwd=scratch, check=True)
+        subprocess.run([*link, "-e", "_main", "-o", binary, "app.o", "system.dylib"], cwd=scratch, check=True)
+
+
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
     shared = environment == "cutefish-chromium-shared"
@@ -416,11 +445,17 @@ def check_profile(profile, environment):
         desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
         if not native or browser:
             provision = "include_reef=off\n" + provision
-        elif native:
+        else:
             original_start = "  start_cutefish_services\n  cutefish-terminal &"
             assert original_start in desktop
             desktop = desktop.replace(original_start,
-                "  start_cutefish_services\n  QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1\n  cutefish-terminal &")
+                """  start_cutefish_services
+  QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
+  result=0
+  env -u LD_LIBRARY_PATH timeout 15 /usr/bin/reef /tmp/ReefFixture.app || result=$?
+  echo "Reef ARM64 bundle exit $result"
+  [ "$result" = 37 ] || exit 1
+  cutefish-terminal &""")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -437,6 +472,8 @@ def check_profile(profile, environment):
         if wayland:
             shutil.copy("bridge/luminux-wl", directory)
         if native:
+            if not browser:
+                stage_arm64_app(directory)
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)

@@ -26,7 +26,7 @@ refresh_apt() {
 # download cache. Each new transaction resolves versions from APT again.
 luminux_cache_round=0
 stage_apt_archives() {
-    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 3 ] || return 1
+    [ "${LUMINUX_APT_CACHE:-}" = 1 ] && [ "$luminux_cache_round" -lt 7 ] || return 1
     luminux_cache_round=$((luminux_cache_round+1))
     request=/tmp/luminux-cache-$luminux_cache_round
     plan_command=$1
@@ -39,7 +39,7 @@ stage_apt_archives() {
     retries=0
     while [ ! -f "$request.ready" ]; do
         if [ "$retries" -ge 300 ] || { [ "$retries" -ge 20 ] && [ ! -f "$request.working" ]; }; then
-            luminux_cache_round=3
+            luminux_cache_round=7
             return 1
         fi
         retries=$((retries+1))
@@ -176,6 +176,7 @@ REEF_KEY
             -o Acquire::Check-Valid-Until=true -o Acquire::AllowInsecureRepositories=false \
             -o APT::Get::AllowUnauthenticated=false "$@"
     }
+    reef_fetch() { index apt-get "$@"; }
     for feed in reef debian; do
         if [ "$feed" = reef ]; then pin=2C1130F70FA55D9313D5B1FC2079923F227AD01E
         else pin=5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7; fi
@@ -207,8 +208,11 @@ REEF_KEY
         esac
         printf '%s %s %s\n' "$pkg" "$old" "$version" >> candidates
         if [ "$mode" != check ]; then
-            index apt-get download "$pkg:arm64=$version"
-            file=$(echo "$work/${pkg}_"*.deb)
+            download_archives reef_fetch "$pkg"
+            file=$(echo "$archive_dir/${pkg}_"*.deb)
+            hash=$(awk '/^SHA256: / {print $2; exit}' metadata)
+            actual=$(sha256sum -- "$file")
+            [ "${actual%% *}" = "$hash" ] || exit 100
             [ -f "$file" ] && [ ! -L "$file" ] && [ "$(dpkg-deb -f "$file" Package)" = "$pkg" ] &&
               [ "$(dpkg-deb -f "$file" Architecture)" = arm64 ] && [ "$(dpkg-deb -f "$file" Version)" = "$version" ] || exit 100
             set -- "$@" "$file"
@@ -217,9 +221,9 @@ REEF_KEY
     if [ "$mode" != check ]; then
         if [ "$#" -gt 0 ] || [ ! -x /usr/bin/7z ]; then
             apt-get -q check
-            apt-get -y --no-remove --no-install-recommends -o Dpkg::Use-Pty=0 \
+            install_apt --no-install-recommends \
                 -o Dpkg::Options::=--force-confold -o APT::Get::allow-downgrades=false \
-                -o APT::Get::allow-change-held-packages=false install "$@" 7zip
+                -o APT::Get::allow-change-held-packages=false "$@" 7zip
             apt-get -q check
         fi
         [ -x /usr/bin/reef ] || exit 100
@@ -241,7 +245,7 @@ REEF_KEY
 # a root socket, an APT lock override or access to the Android archive cache.
 live_store() (
     [ "$#" = 1 ] || exit 64
-    case "$1" in check|update|reef-update|install-*) ;; *) exit 64 ;; esac
+    case "$1" in check|update|reef-update|debian-update|install-*) ;; *) exit 64 ;; esac
     grep -Eq '^ID=(debian|"debian")$' /etc/os-release &&
         grep -Eq '^VERSION_ID=(13|"13")$' /etc/os-release || exit 64
     [ -f /tmp/cutefish-store.py ] && [ -d /opt/luminux-cutefish/current/store ] || exit 64
@@ -275,7 +279,8 @@ PY
             reef_sync update
             ;;
         install-*) install_store_package "${1#install-}" ;;
-        update)
+        update|debian-update)
+            requested=$1
             store_refresh
             echo LUMINUX_STORE_UPGRADE
             apt-get -q check
@@ -287,7 +292,7 @@ PY
             fi
             apt-get -o Dpkg::Use-Pty=0 "$@"
             apt-get -q check
-            reef_sync update
+            if [ "$requested" = update ]; then reef_sync update; fi
             ;;
     esac
     # The Store writes a complete SQLite database and atomically replaces

@@ -364,7 +364,7 @@ def send_request(operation):
     # No content, commands, intents, or URLs cross the session boundary.
     if os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
         raise StoreError("Use the terminal to manage packages on this imported system.")
-    if operation in OPERATIONS:
+    if operation in OPERATIONS - {"reef-update"}:
         operation = "store-" + operation
     elif not is_install(operation):
         raise StoreError("Unknown package operation.")
@@ -444,7 +444,7 @@ def update_plan():
         else:
             items.append((name, previous, version))
     if REEF in installed_packages() and REEF_INFO.is_file():
-        for line in read_file(REEF_INFO, 4096).decode("ascii").splitlines():
+        for line in read_file(REEF_INFO, 4096, allow_empty=True).decode("ascii").splitlines():
             package, old, new = line.split()
             if package in (REEF, "cutefish-webkit", "cutefish-toolkit") and not any(p[0] == package for p in items):
                 items.append((package, "" if old == "-" else old, new))
@@ -552,7 +552,7 @@ def catalog():
             raise ValueError("Invalid app catalog")
         apps[key] = App(key, name, item.get("description", ""), icon, item.get("category", "Utilities"), False)
     apps.update((app.id, app) for app in BUILTINS if app.binary.is_file())
-    if os.environ.get("LUMINUX_CATALOG_INSTALL") == "1":
+    if os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" or REEF in installed_packages():
         apps[REEF] = App(REEF, "Reef", "Run compatible Apple silicon and Universal Mac apps.",
                          "applications-other", bundled=False, repo=True, architecture="arm64",
                          details="Open a trusted .app, ZIP or DMG from your Mac software developer. "
@@ -576,10 +576,10 @@ def directory(path, create=False):
             raise StoreError("The store needs a regular data directory.")
 
 
-def read_file(path, limit):
+def read_file(path, limit, *, allow_empty=False):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
         info = os.fstat(src.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+        if not stat.S_ISREG(info.st_mode) or not (0 if allow_empty else 1) <= info.st_size <= limit:
             raise StoreError("Unexpected file in the app folder.")
         data = src.read(limit + 1)
         if len(data) != info.st_size:
@@ -852,7 +852,7 @@ def window(apps):
         def run(self):
             try:
                 self.result = update_plan()
-            except (OSError, StoreError, subprocess.SubprocessError):
+            except (OSError, StoreError, ValueError, subprocess.SubprocessError):
                 pass
 
     class Store(QWidget):
@@ -1058,8 +1058,8 @@ def window(apps):
             rows.addWidget(automatic)
             auto = layout(automatic, QHBoxLayout, (16, 14, 16, 14), 10)
             copy = QVBoxLayout()
-            copy.addWidget(label("Automatic updates", "name"))
-            subtitle = label("Update daily while this desktop is running.", "sub")
+            copy.addWidget(label("Automatic Debian updates", "name"))
+            subtitle = label("Daily while running. Change Reef updates in session settings.", "sub")
             subtitle.setWordWrap(True)
             copy.addWidget(subtitle)
             auto.addLayout(copy, 1)
@@ -1121,7 +1121,7 @@ def window(apps):
                 if self.current == "Offline" and not self.search.text():
                     message = "Available without a connection. Installs apply only to your Linux account."
                 elif self.current == "Cutefish" and not self.search.text():
-                    message = "These apps are included with the Cutefish desktop."
+                    message = "Apps and optional components for your Cutefish desktop."
                 elif not index_ready:
                     message = INDEX_HINT
                 elif not allow_install:
