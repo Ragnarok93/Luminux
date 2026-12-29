@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y busybox-static
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
-          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/android-helper"
+          sudo timeout 150 python3 -u tools/check-home-mount.py "$RUNNER_TEMP/chroot-helper"
       - name: Cross-compile ARM64 Home server and verify source packaging
         run: bash ci/home.sh
       - name: Race detector

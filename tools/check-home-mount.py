@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the real daemon, descriptor hand-off and native guest on a disposable Actions host."""
+import array
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import traceback
+import uuid
+
+uid = 11001
+key = os.urandom(32)
+
+
+def client(ready, name, backing, phase):
+    # The app can open its selected document. Only a mounted directory may
+    # return over SCM_RIGHTS. Never inspect the mounted Home with UID 0.
+    os.setgroups([])
+    os.setresgid(uid, uid, uid)
+    os.setresuid(uid, uid, uid)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.settimeout(20)
+        listener.bind("\0luminux-" + name)
+        listener.listen(1)
+        os.write(ready, b"R")
+        os.close(ready)
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(40)
+            pid, user, group = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            assert pid > 0 and user == 0
+            with backing.open("x+b" if phase == "create" else "r+b") as document:
+                credentials = b"\x01" + key if phase == "create" else b"\x00" + key
+                rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [document.fileno()]))]
+                try:
+                    assert conn.sendmsg([credentials], rights) == len(credentials)
+                    data, ancillary, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4))
+                except (ConnectionResetError, BrokenPipeError):
+                    assert phase == "blocked"
+                    return
+            if phase == "blocked":
+                assert not data and not ancillary
+                return
+            assert data == b"H" and not flags and len(ancillary) == 1, (phase, data, flags)
+            level, kind, payload = ancillary[0]
+            assert level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS
+            directory, = struct.unpack("i", payload)
+            try:
+                assert os.fstat(directory).st_uid == uid
+                if phase == "create":
+                    descriptor = os.open("profile", os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                                         0o600, dir_fd=directory)
+                    with os.fdopen(descriptor, "wb") as out:
+                        out.write(b"from-android\n")
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.symlink("/", "z:", dir_fd=directory)
+                else:
+                    assert os.readlink("z:", dir_fd=directory) == "/"
+                    if phase == "verify":
+                        for entry, expected in [("profile", "from-android"), ("shell-result", str(uid)),
+                                                ("desktop-result", "from-desktop")]:
+                            with os.fdopen(os.open(entry, os.O_RDONLY, dir_fd=directory)) as f:
+                                assert f.read().strip() == expected
+            finally:
+                os.close(directory)
+            if phase in ("create", "verify"):
+                conn.sendall(b"Q")
+                assert conn.recv(1) == b"D"
+
+
+def run(binary, root, backing, phase, *arguments):
+    name = "home-" + str(uuid.uuid4())
+    read_fd, write_fd = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(read_fd)
+        try:
+            client(write_fd, name, backing, phase)
+        except BaseException:
+            traceback.print_exc()
+            os._exit(1)
+        os._exit(0)
+    os.close(write_fd)
+    assert os.read(read_fd, 1) == b"R"
+    os.close(read_fd)
+    command = "home" if phase in ("create", "verify") else "desktop" if phase == "desktop" else "shell"
+    commands = '[ "$(/bin/busybox cat profile)" = from-android ] || exit 35\n/bin/busybox id -u > shell-result\nexit 0\n'
+    guest = subprocess.run([binary, command, root, *arguments, name], text=True, input=commands, timeout=60)
+    assert os.waitpid(child, 0)[1] == 0, phase
+    assert guest.returncode == (125 if phase == "blocked" else 0), (phase, guest.returncode)
+    print("Live Home verified:", phase, flush=True)
+
+
+def check(base, helper):
+    assert Path("/dev/fuse").is_char_device()
+    with tempfile.TemporaryDirectory() as path:
+        work = Path(path)
+        work.chmod(0o755)
+        binary = work / "helper"
+        shutil.copy2(helper, binary)
+        shutil.copy2(helper.with_name("libluminux-homefs.so"), work)
+        card = work / "card"
+        card.mkdir()
+        os.chown(card, uid, uid)
+        backing = card / "document"
+        instance = str(uuid.uuid4())
+        systems = base / "no_backup/systems"
+        stage = systems / (".stage-" + instance)
+        root = stage / "rootfs"
+        (root / "home/luminux").mkdir(parents=True)
+        for folder in ("bin", "etc", "tmp", "dev", "proc"):
+            (root / folder).mkdir()
+        shutil.copy2(shutil.which("busybox"), root / "bin/busybox")
+        (root / "bin/sh").symlink_to("busybox")
+        (root / "etc/passwd").write_text("luminux:x:1000:1000::/home/luminux:/bin/sh\n")
+        session = str(uuid.uuid4())
+        display = base / "files" / ("display-" + session)
+        display.mkdir(mode=0o700, parents=True)
+        (display / "passwd").write_text(f"luminux:x:{uid}:{uid}::/home/luminux:/bin/sh\n")
+        (display / "desktop.sh").write_text("""set -eu
+cd /home/luminux
+[ "$(/bin/busybox cat shell-result)" = 11001 ]
+echo from-desktop > desktop-result
+""")
+        subprocess.run(["chown", "-hR", f"{uid}:{uid}", base], check=True)
+        run(binary, root, backing, "create")
+        installed = systems / ("linux-" + instance)
+        stage.rename(installed)
+        root = installed / "rootfs"
+        mountpoint = root / "home/luminux"
+        run(binary, root, backing, "shell")
+        assert not list(mountpoint.iterdir())
+        with (display / "lease").open("wb") as lease:
+            fcntl.lockf(lease, fcntl.LOCK_EX, 1)
+            run(binary, root, backing, "desktop", session)
+        assert not list(mountpoint.iterdir())
+        run(binary, root, backing, "verify")
+        assert list(card.iterdir()) == [backing]
+        assert b"from-android" not in backing.read_bytes()
+        (mountpoint / "pending").write_text("local")
+        run(binary, root, backing, "blocked")
+        assert (mountpoint / "pending").read_text() == "local"
+        print("Verified migration, shell, desktop, reopened Home, and refusal to hide local data", flush=True)
+
+
+if __name__ == "__main__":
+    assert os.getuid() == 0
+    base = Path("/data/user/0/app.luminux.android")
+    base.mkdir(mode=0o700, parents=True, exist_ok=False)
+    try:
+        check(base, Path(sys.argv[1]).resolve())
+    finally:
+        shutil.rmtree(base)
