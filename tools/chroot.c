@@ -25,6 +25,8 @@ static void drop(const struct stat *st) {
         setresuid(st->st_uid,st->st_uid,st->st_uid) || geteuid()!=st->st_uid) fail("drop privileges");
 }
 
+#include "home-mount.h"
+
 // Ctrl-C, Ctrl-\ and Ctrl-Z can reach the supervisor along with the
 // foreground job. A caught handler resets on exec, unlike SIG_IGN.
 static void shell_tty_signal(int sig) { (void)sig; }
@@ -69,7 +71,7 @@ static int interactive_shell(char **env) {
 // commitment therefore permits exactly one ordinary, read-only proc launch
 // using the original pinned descriptors. Never retry a started desktop.
 static int try_browser_root(const char *path, const char *id, int *root, int *temp,
-                            const struct stat *st) {
+                            const struct stat *st, struct home_port *port) {
     int notify[2];
     if (access("/proc/self/ns/user",F_OK) || access("/proc/self/ns/pid",F_OK) ||
         access("/proc/self/ns/net",F_OK) || pipe2(notify,O_CLOEXEC)) return -1;
@@ -90,20 +92,48 @@ static int try_browser_root(const char *path, const char *id, int *root, int *te
     do { n=read(notify[0],&ready,1); } while (n<0 && errno==EINTR);
     close(notify[0]);
     if (n<0) fail("read browser namespace probe");
-    if (n>0) drop(st);
+    if (n>0) { home_close(port); drop(st); }
     int status;
     while (waitpid(candidate,&status,0)<0) if (errno!=EINTR) fail("browser namespace wait");
     if (n>0) _exit(result(status));
     return -1;
 }
 
+// A browser probe may fall back to the regular desktop namespace. Test
+// pivot and credentials in a throwaway copy first, before committing the
+// single-use Home descriptor. Only the chosen branch can mount Home.
+static void home_browser_probe(int root, int notify, const struct stat *st) {
+    pid_t probe=fork();
+    if (probe<0) fail("Home browser probe");
+    if (!probe) {
+        if (unshare(CLONE_NEWNS) || mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))
+            fail("private browser probe namespace");
+        int copy=directory(AT_FDCWD,"/mnt");
+        if (!same_directory(root,copy)) _exit(125);
+        enter_browser_root(copy);
+        close_browser_fds(-1);
+        drop(st);
+        _exit(browser_namespace_probe() ? 0 : 125);
+    }
+    if (home_wait(probe,10000)!=0 || write(notify,"Y",1)!=1) _exit(125);
+    close(notify);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3 || geteuid()!=0) return 125;
     int requested = !strcmp(argv[1],"desktop-browser");
     int desktop = requested || !strcmp(argv[1],"desktop");
+    int migration=!strcmp(argv[1],"home");
+    int shell=!strcmp(argv[1],"shell");
+    struct home_port port={0};
+    if ((desktop || shell || migration) && argc>3 && !strncmp(argv[argc-1],"home-",5)) {
+        port.name=argv[--argc];
+        if (!valid_id(port.name+5)) return 125;
+    }
+    if (migration && !port.name) return 125;
     // Never permit a host directory or mount descriptor to become guest
     // standard input/output, including when the caller closed a stream.
-    if (requested) for (int i=0;i<3;++i) {
+    if (requested || port.name) for (int i=0;i<3;++i) {
         struct stat stream;
         if (fstat(i,&stream) || S_ISDIR(stream.st_mode)) return 125;
     }
@@ -115,20 +145,31 @@ int main(int argc, char **argv) {
         else return 125;
     } else if (argc != (desktop ? 4 : 3)) return 125;
     int probe = !strcmp(argv[1], "probe");
-    int shell = !strcmp(argv[1], "shell");
-    if (!desktop && !probe && !shell && strcmp(argv[1], "check")) return 125;
+    if (!desktop && !probe && !shell && !migration && strcmp(argv[1], "check")) return 125;
     const char *path = argv[2];
     if (strncmp(path, "/data/user/", 11) != 0 && strncmp(path, "/data/data/", 11) != 0) return 125;
     if (!strstr(path, "/app.luminux.android/no_backup/systems/") || strstr(path, "/../")) return 125;
-    int temp = -1;
-    int fd = desktop ? desktop_root(path,argv[3],&temp) : open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_DIRECTORY);
-    if (fd < 0) fail("open rootfs");
+    int temp=-1, pinned=-1;
     struct stat st;
+    if (port.name) {
+        pinned=home_root(path,migration,&st);
+        home_server(&port,&st,migration);
+        if (migration) return home_migrate(&port,&st);
+        if (shell && (unshare(CLONE_NEWNS) || mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)))
+            fail("private terminal namespace");
+    }
+    int fd=desktop ? desktop_root(path,argv[3],&temp) :
+        port.name ? home_root(path,0,&st) : open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_DIRECTORY);
+    if (fd<0) fail("open rootfs");
+    if (port.name) {
+        if (!same_directory(pinned,fd)) return 125;
+        close(pinned);
+    }
     if (fstat(fd, &st) || st.st_uid % 100000 < 10000 || st.st_gid != st.st_uid) return 125;
     int shared = 0, notify = -1;
     if (desktop) {
         if (requested) {
-            notify=try_browser_root(path,argv[3],&fd,&temp,&st);
+            notify=try_browser_root(path,argv[3],&fd,&temp,&st,&port);
             if (notify<0) fputs("Browser namespaces unavailable. Keeping standard chroot.\n",stderr);
         }
         if (unshare(CLONE_NEWPID)) {
@@ -141,6 +182,7 @@ int main(int argc, char **argv) {
         if (child<0) fail("namespace fork");
         if (child) {
             if (notify>=0) close(notify);
+            home_close(&port);
             drop(&st);
             int status;
             while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
@@ -148,17 +190,25 @@ int main(int argc, char **argv) {
         }
         private_mounts(fd,temp,render,shared,notify>=0);
     }
-    if (notify>=0) enter_browser_root(fd);
+    int browser=notify>=0;
+    if (port.name) {
+        if (browser) {
+            home_browser_probe(fd,notify,&st);
+            notify=-1;
+        }
+        home_mount(&port,&st,fd,0);
+    }
+    if (browser) enter_browser_root(fd);
     else if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
-    if (notify>=0) close_browser_fds(notify);
+    if (browser) close_browser_fds(notify);
     drop(&st);
     if (probe) {
         puts("LUMINUX_READY");
         return 0;
     }
     // No inherited root-manager descriptors or environment in the guest.
-    if (notify<0) {
+    if (!browser) {
         long max = sysconf(_SC_OPEN_MAX);
         if (max < 0) return 125;
         for (long i=3; i<max; ++i) close((int)i);
@@ -167,9 +217,11 @@ int main(int argc, char **argv) {
                    "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL,NULL};
     if (desktop) {
         env[6] = shared ? "LUMINUX_PIDS=shared" : "LUMINUX_PIDS=private";
-        if (notify>=0) {
-            if (!browser_namespace_probe() || write(notify,"Y",1)!=1) return 125;
-            close(notify);
+        if (browser) {
+            if (notify>=0) {
+                if (!browser_namespace_probe() || write(notify,"Y",1)!=1) return 125;
+                close(notify);
+            }
             env[7]="LUMINUX_BROWSER_NS=ready";
             fputs("Native chroot: browser namespace probe passed, process-only procfs\n",stderr);
         } else if (requested) {
