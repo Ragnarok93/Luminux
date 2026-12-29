@@ -33,7 +33,8 @@ built for ARM64 with a private Wayland output inside labwc.
    systems. The CutefishOS preview preset creates its own Debian 13 installation.
 3. Select **PRoot** to run under the app identity without root. Choose **chroot**
    only if a root manager is already available. Choose a **Graphics driver**
-   or keep **Android default**. Confirm the installation and
+   or keep **Android default**. Choose the bulk folder and persistent cache
+   limit for this system. Confirm the installation and
    keep the app open. chroot requests root for the preflight and filesystem
    entry, then drops privileges before running the guest shell.
 4. Luminux checks the SHA-256 digest before extraction and tests the guest shell
@@ -43,9 +44,9 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.99 or 0.7.100?** Save your work, end the session, install the APK
+**Upgrading from 0.7.99 through 0.7.101?** Save your work, end the session, install the APK
 over Luminux and restart the native Cutefish shell. The session loads its
-compositor, Store and browser launcher from the APK. Your installed Debian
+compositor, Store, browser launcher and Reef launcher from the APK. Your installed Debian
 packages and browser profile stay in place.
 
 **Upgrading from 0.7.98 or earlier?** Save your work, end the session and
@@ -72,6 +73,42 @@ Chromium package.
    Luminux remembers the choice for this system at launch. Use the toolbar
    for touch typing and the Android session controls to end the session.
    To recover from a failed shell launch, turn off the switch and start again.
+
+#### Reef for Mac applications
+
+New Cutefish setups select **Include Reef for Mac apps** by default. Setup
+downloads the closed-source ARM64 runtime directly from Cutefish, together
+with WebKit, Toolkit and Debian dependencies. Clear that option to skip it.
+Existing Debian catalog installations can open **App Store → Cutefish →
+Reef → Install** or search for Reef. Confirm once in Luminux. The desktop
+stays open. If the ARM64 Store is missing, rerun **Install Cutefish preview**.
+Imported images can install Reef during setup. The live package worker and
+automatic updates are restricted to catalog Debian systems.
+
+Choose **Open** in the Store. Select a trusted Apple silicon or Universal
+`.app` folder, or import a single app from a ZIP or a disk image readable
+by 7-Zip. Imports go in `~/Applications`. Review before launching.
+If Reef asks whether to open an unverified developer's app, choose
+**Open** only if you trust its source. Mac apps can access your Linux
+files. Intel-only apps cannot run in this
+ARM64 guest. Consult [Cutefish compatibility](https://cutefish.org/reef/apps/)
+for individual apps. Compatibility with specific frameworks can vary.
+
+Cutefish [translates Metal to OpenGL](https://cutefish.org/blog/mac-apps-first-milestone/).
+With **Try GPU acceleration** and **Use Zink for Cutefish and OpenGL**
+enabled, Reef requests Zink over the verified Adreno or Xclipse Vulkan driver.
+The chooser also offers software rendering, which is the fallback when
+hardware Zink is unavailable. If a GPU launch fails you can retry in software.
+**Session details** shows the requested route. An individual app still
+needs testing, particularly for Metal or WebKit rendering.
+
+On catalog installations, **Update Reef automatically** is on by default.
+The active desktop checks managed Reef, WebKit and Toolkit at most daily,
+including after a relaunch. This may use mobile data. Change the switch
+in the system settings or Session details. **App Store → Updates → Check
+for updates** looks for Debian and managed Reef updates. **Update all**
+also updates Reef when automatic updates are off. Restart an updated
+application to pick up the change.
 
 #### Desktop and device settings
 
@@ -130,12 +167,12 @@ additional services. Use APT for removal or for imported systems.
 
 **App Store → Updates** shows available updates from the last package lists.
 Choose **Check for updates** to refresh them online, then **Update all** to
-review and confirm a Debian upgrade. Held packages and local configuration
+review and confirm the available upgrades. Held packages and local configuration
 files are preserved. Upgrades that need package removals are skipped. Reopen
 an updated app to use its new version. The private Cutefish preview bundle
 and offline apps are separate from Debian updates.
 
-**Automatic updates** is off by default for each installation. Turn it on and
+**Automatic Debian updates** is off by default for each installation. Turn it on and
 confirm once to update immediately and then daily while Cutefish runs.
 If the desktop is closed when a check is due, Luminux checks on the next
 launch. Updates can use mobile data. You can turn them off in **Updates**.
@@ -151,6 +188,15 @@ Offline apps stay in `~/.local/share/luminux-store` with launchers in
 by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
+
+#### Windows application research
+
+For Windows compatibility research, a separate [ARM64 Debian 13 test](https://github.com/Ragnarok93/Luminux/actions/runs/52468876850)
+used [Hangover 12.0-rc3](https://github.com/AndreRH/hangover/releases/tag/hangover-12.0-rc3).
+Three small PE executables returned the expected code 37. ARM64 ran through
+Wine directly. The x86 and x64 tests used FEX. A Wine initialization warning
+concerned ARM32. This test did not cover desktop apps, games or Android.
+Windows application support is outside this release.
 
 #### Chromium, Brave and Vivaldi
 
@@ -943,20 +989,39 @@ removed when the manager next starts. Files belong to the Android app UID,
 with no attempt to reproduce original guest owners. The installer skips device
 nodes. Native desktops use a private device directory for the session.
 
-Systems live in app-private internal storage. Uninstalling the app or clearing
-its data removes all installations. External storage, backup and migration
-remain future work. See
-[third-party sources](THIRD_PARTY.md) for download and build provenance.
+### Bulk files and storage settings
 
-### Internal download cache
+Every catalog install and custom import has its own storage choices.
+The Linux filesystem and its download cache live in private internal
+storage. Uninstalling Luminux or clearing its data removes them.
 
-Choose **Settings → Storage cache** for usage, free space, cache hits and
-bytes restored since the last clear. Restoring the same file twice counts
+Choose **Internal** to save bulk files in `~/Bulk`. To use a removable
+drive or another writable location, choose a folder in Android's file
+picker. Each installation uses its own `Luminux-<id>` subfolder. Android
+folder access supports explicit file copies. It does not give Linux a
+mount or redirect ordinary application writes.
+
+Open **Luminux Bulk Files** from the Linux menu or choose **Session
+details → Clipboard and files → Bulk files**. Save a file from
+`~/Android`, choose a file on Android, or copy a saved file back to
+`~/Android`. Keep the drive connected. Reconnect a missing drive or
+choose a different folder to continue. Changing folders leaves existing
+files in place. To change either storage setting, open **Storage settings**
+in the system or in Session details.
+
+### Persistent download cache
+
+Choose **Storage settings** for usage, free space, cache hits and bytes
+restored since the last clear. **Settings → Storage cache** controls the
+default for future installations and lets you clear the old shared cache.
+Existing systems keep their old limit on upgrade. A matching verified base
+image can seed a new cache. Older shared package archives stay separate.
+Restoring the same file twice counts
 twice. Clearing the cache resets both activity counters. The limit
 defaults to 8 GB. Choose 2, 4, 6, 8, 10, 12 or 16 GB. Space is used on demand,
 with oldest downloads evicted first. **Clear cache** removes reusable
 downloads. Installed systems, driver packages and home directories stay
-in place. Android can also reclaim these files. The limit excludes active
+in place. The limit excludes active
 installation staging, installed files, RAM and swap.
 
 Luminux checks the pinned SHA-256 on every catalog image reuse. Standard
@@ -965,7 +1030,7 @@ specific index. Debian and Ubuntu reuse only matching SHA-256 archives
 from a current APT plan. Ineligible, missing or damaged entries fall back
 to the normal download path. Package setup still needs network access.
 Cutefish setup uses separate APT plans for 16 nightly archives and four
-Debian catalog packages in the same cache. Setup refreshes the key and
+Debian catalog packages. Reef downloads use additional signed plans. Setup refreshes the key and
 repository metadata online before reusing matching archives. The installed
 offline catalog stays in the guest when you clear the cache. Imported rootfs
 archives stay outside this cache. New cache writes leave at least 512 MiB free.

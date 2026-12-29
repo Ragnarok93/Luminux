@@ -2,6 +2,7 @@
 package app.luminux.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.text.format.Formatter
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -29,8 +30,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Let a pending limit change or clear finish across rotation and tab changes.
-internal class CacheSettingsModel(app: Context) : ViewModel() {
-    private val cache by lazy { StorageCache(app) }
+internal class CacheSettingsModel(private val app:Context, private val item:Installed?=null) : ViewModel() {
+    private val cache by lazy {
+        if (item == null) {
+            legacyCacheLimit(app)
+            StorageCache(app)
+        } else StorageCache(app,item)
+    }
     var usage by mutableStateOf<CacheSnapshot?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -38,7 +44,35 @@ internal class CacheSettingsModel(app: Context) : ViewModel() {
     var error by mutableStateOf<String?>(null)
         private set
 
-    fun refresh() = update("Couldn’t check cache usage.") { snapshot() }
+    var defaultGB by mutableIntStateOf(if(item==null) defaultCacheLimit(app) else DEFAULT_CACHE_GB)
+        private set
+    var savingDefault by mutableStateOf(false)
+        private set
+    var defaultError by mutableStateOf(false)
+        private set
+
+    fun resizeDefault(gb:Int) {
+        if(item!=null || savingDefault) return
+        savingDefault=true
+        defaultError=false
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { setDefaultCacheLimit(app,gb) }
+                defaultGB=gb
+            } catch(cancelled:CancellationException) {
+                throw cancelled
+            } catch(_:Exception) {
+                defaultError=true
+            } finally {
+                savingDefault=false
+            }
+        }
+    }
+
+    fun refresh() {
+        if(item==null && !savingDefault) defaultGB=defaultCacheLimit(app)
+        update("Couldn’t check cache usage.") { snapshot() }
+    }
     fun resize(gb: Int) = update("Couldn’t update the cache limit.") { setLimit(gb) }
     fun clearDownloads() = update("Couldn’t clear all cached downloads.") { clear() }
 
@@ -63,13 +97,24 @@ internal class CacheSettingsModel(app: Context) : ViewModel() {
 }
 
 @Composable
-internal fun CacheSettings() {
+internal fun CacheSettings(item:Installed?=null) {
     val app = LocalContext.current.applicationContext
-    val model = viewModel { CacheSettingsModel(app) }
+    val model = viewModel(key = "cache-" + (item?.folder?.name ?: "defaults")) { CacheSettingsModel(app,item) }
     val resumed = (LocalActivity.current as? MainActivity)?.resumed ?: true
     LaunchedEffect(model, resumed) { if (resumed) model.refresh() }
     Column(Modifier.fillMaxWidth().background(colors.surface).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if(item==null) {
+            Text("Default for new systems", style=MaterialTheme.typography.labelLarge, color=colors.onSurfaceVariant)
+            Text("${model.defaultGB} GB", color=colors.primary,
+                style=MaterialTheme.typography.headlineMedium, fontWeight=FontWeight.Bold)
+            Text("Each system has its own cache. Change an installed system’s limit in Storage settings.",
+                style=MaterialTheme.typography.bodyMedium, color=colors.onSurfaceVariant)
+            CacheSizes(model.defaultGB,model.savingDefault,model::resizeDefault)
+            if(model.defaultError) Text("Couldn’t save the default. Check free space and try again.",color=colors.error)
+            HorizontalDivider()
+            Text("Shared downloads from earlier versions", style=MaterialTheme.typography.labelLarge)
+        }
         val usage = model.usage
         val error = model.error
         when {
@@ -80,13 +125,13 @@ internal fun CacheSettings() {
                 OutlinedButton(onClick = model::refresh) { Text("Reload storage details") }
             }
             usage == null -> Text("Checking storage…", color = colors.onSurfaceVariant)
-            else -> CacheControls(usage, model.busy, model::resize, model::clearDownloads)
+            else -> CacheControls(usage, model.busy, model::resize, model::clearDownloads, legacy = item == null)
         }
     }
 }
 
 @Composable
-internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) -> Unit, clear: () -> Unit) {
+internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) -> Unit, clear: () -> Unit, legacy:Boolean=false) {
     val context = LocalContext.current
     val limit = usage.limitGB * 1_000_000_000L
     val used = Formatter.formatShortFileSize(context, usage.usedBytes)
@@ -97,42 +142,25 @@ internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) ->
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var smallerLimit by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    Text("Cache limit", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-    Text("${usage.limitGB} GB", color = colors.primary,
-        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-    Text("Luminux reuses verified Linux downloads for future installs. The limit doesn’t reserve space.",
-        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val chipWidth = 60.dp + 22.dp * LocalDensity.current.fontScale
-        val columns = (maxWidth / chipWidth).toInt().coerceIn(1, 4)
-        Column(Modifier.selectableGroup()) {
-            cacheLimitsGB.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { size ->
-                        val selected = usage.limitGB == size
-                        FilterChip(selected = selected, enabled = !busy, onClick = {
-                            if (!selected) {
-                                if (usage.usedBytes > size * 1_000_000_000L) smallerLimit = size
-                                else resize(size)
-                            }
-                        }, leadingIcon = if (selected) {
-                            { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }
-                        } else null, label = { Text("$size") },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                .semantics { contentDescription = "$size gigabytes" })
-                    }
-                }
-            }
+    if (!legacy) {
+        Text("Cache limit",style=MaterialTheme.typography.labelLarge,color=colors.onSurfaceVariant)
+        Text("${usage.limitGB} GB",color=colors.primary,
+            style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
+        Text("This system keeps verified downloads on internal storage. Space is used only as needed.",
+            style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+        CacheSizes(usage.limitGB,busy) { size ->
+            if(usage.usedBytes > size * 1_000_000_000L) smallerLimit=size
+            else resize(size)
         }
+        LinearProgressIndicator(progress = { (usage.usedBytes.toFloat() / limit).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth())
     }
-    LinearProgressIndicator(progress = { (usage.usedBytes.toFloat() / limit).coerceIn(0f, 1f) },
-        modifier = Modifier.fillMaxWidth())
     Text(if (busy) "Updating storage…" else "$files cached ($used) · $free free on device",
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         color = colors.onSurface, style = MaterialTheme.typography.bodyMedium)
     Text("$hits · $reused reused", style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurfaceVariant)
-    if (usage.freeBytes - CACHE_RESERVE_BYTES < limit - usage.usedBytes) {
+    if (!legacy && usage.freeBytes - CACHE_RESERVE_BYTES < limit - usage.usedBytes) {
         Text("Available storage may limit how many downloads Luminux keeps.",
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
@@ -163,5 +191,76 @@ internal fun CacheControls(usage: CacheSnapshot, busy: Boolean, resize: (Int) ->
                     if (target == null) clear() else resize(target)
                 }, enabled = !busy) { Text(if (target == null) "Clear" else "Reduce") }
             })
+    }
+}
+
+@Composable
+internal fun CacheSizes(limitGB:Int, busy:Boolean=false, change:(Int)->Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val chipWidth = 60.dp + 22.dp * LocalDensity.current.fontScale
+        val columns = (maxWidth / chipWidth).toInt().coerceIn(1, 4)
+        Column(Modifier.selectableGroup()) {
+            cacheLimitsGB.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { size ->
+                        val selected = limitGB == size
+                        FilterChip(selected = selected, enabled = !busy, onClick = {
+                            if (!selected) change(size)
+                        }, leadingIcon = if (selected) {
+                            { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }
+                        } else null, label = { Text("$size") },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                .semantics { contentDescription = "$size gigabytes" })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberBulkSelection(item:Installed):String {
+    val app=LocalContext.current.applicationContext
+    val prefs=remember(app,item.folder) { storagePreferences(app,item) }
+    var selection by remember(prefs) { mutableStateOf(selectedBulk(app,item)) }
+    DisposableEffect(prefs) {
+        val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
+            selection=selectedBulk(app,item)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        selection=selectedBulk(app,item)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return selection
+}
+
+@Composable
+internal fun InstanceStorage(item:Installed) {
+    var open by rememberSaveable(item.folder.name) { mutableStateOf(false) }
+    OutlinedButton(onClick={ open=true },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+        Text("Storage settings")
+    }
+    if (open) {
+        val app=LocalContext.current.applicationContext
+        val selection=rememberBulkSelection(item)
+        var choosingBulk by remember(item.folder) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest={ if(!choosingBulk) open=false },
+            title={ Text("Storage settings") },
+            text={
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text(item.name+" · "+item.folder.name.takeLast(6),style=MaterialTheme.typography.titleMedium)
+                    Text("Changes apply only to this system. Existing files stay where you saved them.",
+                        style=MaterialTheme.typography.bodyMedium)
+                    BulkPicker(selection,choosingBulk,{ choosingBulk=it }) { token ->
+                        withContext(Dispatchers.IO) { setBulk(app,item,token) }
+                    }
+                    HorizontalDivider()
+                    CacheSettings(item)
+                }
+            },
+            confirmButton={ TextButton(onClick={open=false},enabled=!choosingBulk) { Text("Done") } }
+        )
     }
 }

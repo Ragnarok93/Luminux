@@ -83,7 +83,7 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val vulkanCompositor:Boolean=false,
                          val environment:DesktopEnvironment=DesktopEnvironment.LXQT,
                          val importProfile:DesktopProfile?=null,
-                         val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true)
+                         val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true,val includeReef:Boolean=true)
 
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
@@ -294,11 +294,13 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         Task.SETUP -> {
             val target=checkNotNull(profile)
             val needed=target.freeGiB(environment)*1024*MIB
-            if(root.usableSpace<=needed) StorageCache(context).prepare(needed)
+            if(root.usableSpace<=needed) StorageCache(context,item).prepare(needed)
             check(root.usableSpace>needed) {
                 "Free at least ${target.freeGiB(environment)} GiB before installing ${environment.label}."
             }
-            target.scriptHeader(environment)+script("provision")
+            target.scriptHeader(environment)+
+                (if(cutefish) "include_reef=${if(options?.includeReef==false) "off" else "on"}\n" else "")+
+                script("provision")
         }
         Task.DESKTOP -> {
             val target=checkNotNull(profile)
@@ -365,6 +367,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             if(cutefish && item.hasCutefishStore()) {
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
+                stageExecutable("cutefish-reef.py","luminux-reef")
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
@@ -452,7 +455,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=Files.createTempDirectory(context.cacheDir.toPath(),"alpine-").toFile()
         try {
             argv.addAll(listOf("-b","${dir.path}:/tmp"))
-            AlpineMirror(dir,StorageCache(context))
+            AlpineMirror(dir,StorageCache(context,item))
         } catch(e:Exception) {
             removeTree(dir)
             throw e

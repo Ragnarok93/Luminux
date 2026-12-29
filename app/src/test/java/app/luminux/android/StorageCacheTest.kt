@@ -2,6 +2,7 @@
 package app.luminux.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -33,6 +34,113 @@ class StorageCacheTest {
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.getAttribute(path,"unix:nlink",NOFOLLOW_LINKS) != 1)
             false
         else Files.newInputStream(path, NOFOLLOW_LINKS).use { consume(it, file.length()) }
+    }
+
+    @Test fun storageFollowsTheInstallationAcrossRestartsAndRuntimeChanges() {
+        val app = RuntimeEnvironment.getApplication()
+        val base = temp.newFolder()
+        val tree = "content://example.documents/tree/usb%3Amovies"
+        val registry = Registry(base)
+        fun install(mode:Mode, size:Int, location:String) =
+            registry.install(cutefishBase,mode,cacheGB=size,bulk=location) {
+                assertTrue(File(it,"rootfs").mkdir())
+                1L to cutefishBase.sha
+            }
+        assertThrows(IllegalArgumentException::class.java) { install(Mode.PROOT,3,tree) }
+        install(Mode.PROOT,2,tree)
+        install(Mode.CHROOT,16,"")
+        val a = registry.list().single { it.mode==Mode.PROOT }
+        val b = registry.list().single { it.mode==Mode.CHROOT }
+        assertEquals(tree,selectedBulk(app,a))
+        assertEquals("",selectedBulk(app,b))
+        assertEquals(2,StorageCache(app,a).snapshot().limitGB)
+        assertEquals(16,StorageCache(app,b).snapshot().limitGB)
+        fun marker(item:Installed) = File(item.folder,"downloads/" + "a".repeat(64) + ".cache")
+        marker(a).writeText("first")
+        marker(b).writeText("second")
+        setBulk(app,a,"")
+        setBulk(app,b,tree)
+        StorageCache(app,a).setLimit(12)
+        StorageCache(app,a).clear()
+        assertFalse(marker(a).exists())
+        assertEquals("second",marker(b).readText())
+        val reopened = Registry(base).list()
+        val first = reopened.single { it.folder==a.folder }.copy(mode=Mode.CHROOT)
+        val second = reopened.single { it.folder==b.folder }
+        assertEquals("",selectedBulk(app,first))
+        assertEquals(tree,selectedBulk(app,second))
+        assertEquals(12,StorageCache(app,first).snapshot().limitGB)
+        assertEquals(16,StorageCache(app,second).snapshot().limitGB)
+    }
+
+    @Test fun olderInstallationsKeepThePreviousLimitAfterNewDefaultsAreChosen() {
+        val app = RuntimeEnvironment.getApplication()
+        val base = temp.newFolder()
+        val registry = Registry(base)
+        registry.install(cutefishBase,Mode.PROOT) {
+            assertTrue(File(it,"rootfs").mkdir())
+            1L to cutefishBase.sha
+        }
+        val image = File(registry.list().single().folder,"image.properties")
+        image.writeText(image.readLines().filterNot {
+            it.startsWith("cacheGB=") || it.startsWith("bulkTree=")
+        }.joinToString("\n"))
+        StorageCache(app).setLimit(6)
+        assertEquals(6,defaultCacheLimit(app))
+        setDefaultCacheLimit(app,16)
+        assertEquals(6,legacyCacheLimit(app))
+        assertEquals(6,StorageCache(app).snapshot().limitGB)
+        val upgraded = Registry(base,legacyCacheLimit(app)).list().single()
+        assertEquals(6,StorageCache(app,upgraded).snapshot().limitGB)
+        assertEquals("",selectedBulk(app,upgraded))
+        assertEquals(16,defaultCacheLimit(app))
+    }
+
+    @Test fun changingTheDefaultDoesNotTrimLegacyDownloadsAtStartup() {
+        val app=RuntimeEnvironment.getApplication()
+        val shared=StorageCache(app)
+        shared.setLimit(8)
+        val archive=File(app.cacheDir,"luminux-downloads-v1/"+"c".repeat(64)+".cache")
+        RandomAccessFile(archive,"rw").use { it.setLength(2_000_000_001L) }
+        setDefaultCacheLimit(app,2)
+        StorageCache(app).prepare()
+        assertTrue(archive.exists())
+        assertEquals(2,defaultCacheLimit(app))
+        assertEquals(8,legacyCacheLimit(app))
+        shared.clear()
+        assertEquals(2,defaultCacheLimit(app))
+    }
+
+    @Test fun failedCommitsRollBackThePublishedStorageSelection() {
+        val prefs=RuntimeEnvironment.getApplication().getSharedPreferences(temp.root.name,Context.MODE_PRIVATE)
+        prefs.edit().putString("bulkTree","original").apply()
+        val edit=prefs.edit().putString("bulkTree","new")
+        val failed=object:SharedPreferences.Editor by edit {
+            override fun commit():Boolean {
+                edit.apply()
+                return false
+            }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            checkedSave(failed,prefs.edit().putString("bulkTree","original"))
+        }
+        assertEquals("original",prefs.getString("bulkTree",""))
+    }
+
+    @Test fun seedingAPinnedImageNeverEvictsTheOtherSystemsDownloads() {
+        val cache = create()
+        assertTrue(cache.store("image", input, 3, pin))
+        assertTrue(cache.store("package", input, 3, pin))
+        val output = File(temp.root, "staged")
+        free = 128*MIB
+        assertFalse(cache.restore("image",output,3,pin,seed=true))
+        assertEquals(2,cache.snapshot().entries)
+        free += MIB
+        assertFalse(cache.restore("image",output,3,"0".repeat(64),seed=true))
+        assertTrue(cache.restore("image",output,3,pin,seed=true))
+        assertEquals("abc",output.readText())
+        assertEquals(2,cache.snapshot().entries)
+        assertEquals(0L,cache.snapshot().hits)
     }
 
     @Test fun verifiedHitsAreIndependentAndCorruptionFallsBack() {

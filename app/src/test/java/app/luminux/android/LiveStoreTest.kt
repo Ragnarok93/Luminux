@@ -98,6 +98,40 @@ class LiveStoreTest {
         assertFalse(store.busy)
     }
 
+    @Test fun reefHasItsOwnScheduleAndNeverOptsInOtherPackages() {
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val marker=File(dir,"rootfs/var/lib/luminux-reef/managed")
+        marker.parentFile!!.mkdirs()
+        marker.writeText("")
+        var now=marker.lastModified()+86_400_000
+        val calls=mutableListOf<String>()
+        val app=RuntimeEnvironment.getApplication()
+        fun open()=LiveStore(app,item,dir,{now}) { op,_ ->
+            calls.add(op)
+            0
+        }.also {
+            it.start { true }
+            main.idleFor(Duration.ofSeconds(16))
+        }
+        val first=open()
+        await { !first.busy && calls.isNotEmpty() }
+        finish(first)
+        finish(open())
+        assertEquals(listOf("reef-update"),calls)
+        app.getSharedPreferences("cutefish-updates",0).edit()
+            .putBoolean("reef-enabled-${dir.name}",false).apply()
+        now+=86_400_000
+        val later=open()
+        later.prompt("auto-on")
+        later.submit(Maintenance.ENABLE)
+        finish(later)
+        assertEquals(listOf("reef-update","debian-update"),calls)
+        assertTrue(reefSummary("launching xclipse\n")!!.contains("Vulkan requested"))
+        assertNull(reefSummary("launching /home/path"))
+        assertNull(reefSummary("closed software\nsensitive"))
+    }
+
     @Test fun autoUpdatesAreOptInAndRememberTheLastRunAcrossRestarts() {
         val dir=temp.newFolder()
         val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)

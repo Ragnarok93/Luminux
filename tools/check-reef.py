@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Actions checks of the guest Reef handler. Never execute imported programs."""
+import importlib.util
+import io
+import os
+from pathlib import Path
+import plistlib
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("reef", ROOT / "app/src/main/assets/cutefish-reef.py")
+reef = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reef)
+ARM = 0x0100000C
+INTEL = 0x01000007
+INFO = plistlib.dumps({"CFBundleExecutable": "Test App"}, fmt=plistlib.FMT_BINARY)
+APP = "Test App.app/Contents/"
+
+
+def executable(cpu):
+    return struct.pack("<IIIIIIII", 0xFEEDFACF, cpu, 0, 2, 0, 0, 0, 0)
+
+
+class Reef(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        reef.APPS = self.root / "Applications"
+        reef.ICD = self.root / "guest-vk.json"
+
+    def test_architecture(self):
+        for magic, layout in [(0xCAFEBABE, ">IIIII"), (0xCAFEBABF, ">IIQQII")]:
+            header = struct.pack(">II", magic, 1) + struct.pack(layout, ARM, 0, 64, 32, 0, *([0] if magic & 1 else []))
+            fat = header.ljust(64, b"\x00")
+            self.assertTrue(reef.mac_arm64(io.BytesIO(fat + executable(ARM))))
+            for invalid in [fat, fat + executable(INTEL), executable(INTEL), b"\x7fELF", b""]:
+                self.assertFalse(reef.mac_arm64(io.BytesIO(invalid)))
+
+    def archive(self, cpu=ARM, extra=None, link_target="Versions/A"):
+        path = self.root / "test.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(APP + "Info.plist", INFO)
+            archive.writestr(APP + "MacOS/Test App", executable(cpu))
+            archive.writestr(APP + "Frameworks/Versions/A/Test", b"file")
+            link = zipfile.ZipInfo(APP + "Frameworks/Current")
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            archive.writestr(link, link_target)
+            if extra:
+                archive.writestr(extra, b"other")
+        return path
+
+    def test_zip_import(self):
+        archive = self.archive()
+        with patch.object(reef.subprocess, "Popen", side_effect=AssertionError("archive was executed")):
+            path = reef.import_bundle(archive)
+        self.assertEqual(path, reef.APPS / "Test App.app")
+        self.assertEqual((path / "Contents/Frameworks/Current/Test").read_bytes(), b"file")
+        self.assertTrue(os.access(path / "Contents/MacOS/Test App", os.X_OK))
+        with self.assertRaises(reef.BundleError):
+            reef.import_bundle(archive)
+        self.assertEqual((path / "Contents/Info.plist").read_bytes(), INFO)
+        self.assertEqual(list(reef.APPS.iterdir()), [path])
+
+    def test_bad_archive_is_rolled_back(self):
+        for options in [dict(cpu=INTEL), dict(extra="../escape"), dict(extra=APP + "../../../escape"),
+                        dict(extra="Other.app/Contents/file"), dict(link_target="/etc"),
+                        dict(link_target="../../../../outside")]:
+            with self.subTest(options=options), self.assertRaises(reef.BundleError):
+                reef.import_bundle(self.archive(**options))
+            self.assertEqual(list(reef.APPS.iterdir()), [])
+            self.assertFalse((self.root / "escape").exists())
+
+    def test_disk_image_stream(self):
+        path = self.root / "Download.dmg"
+        path.touch()
+        listing = (f"Path = Disk/{APP}Info.plist\nSize = {len(INFO)}\n\n"
+                   f"Path = Disk/{APP}MacOS/Test App\nSize = 32\n")
+        with patch.object(reef, "seven_zip", side_effect=[
+                io.BytesIO(listing.encode()), io.BytesIO(INFO + executable(ARM))]) as seven:
+            self.assertEqual(reef.import_bundle(path), reef.APPS / "Test App.app")
+            seven.assert_called_with("x", path, "-so", "-i!Disk/Test App.app")
+
+    def test_launch_identity(self):
+        app = reef.import_bundle(self.archive()).rename(self.root / "Other Name.app")
+        document = self.root / "Example.txt"
+        document.touch()
+        with patch.dict(os.environ, {}, clear=True):
+            cmd = reef.reef_command(app, ["--launch-items", str(document), "https://example.invalid/"])
+            self.assertEqual(cmd, [str(Path.home() / ".local/share/cutefish-reef/bin/Test App"),
+                                   str(app), str(document)])
+            for mode in ("private", "shared"):
+                os.environ["LUMINUX_PIDS"] = mode
+                self.assertEqual(reef.reef_command(app, []), ["/usr/bin/reef", str(app)])
+        # Reject paths which are not individual executable names.
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "../x"}))
+        with self.assertRaises(reef.BundleError):
+            reef.reef_command(app, [])
+
+    def test_driver_policy(self):
+        with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/opt/private", "LIBGL_ALWAYS_SOFTWARE": "1",
+                                      "LUMINUX_REEF_GL": "zink", "LUMINUX_REEF_GPU": "adreno"}, clear=True):
+            self.assertEqual(reef.graphics()[0], "software")
+            reef.ICD.touch()
+            reef.ICD.with_suffix(".so").touch()
+            for vendor in ["adreno", "xclipse"]:
+                os.environ["LUMINUX_REEF_GPU"] = vendor
+                route, env = reef.graphics()
+                self.assertEqual(route, vendor)
+                self.assertNotIn("LD_LIBRARY_PATH", env)
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+                self.assertEqual(env["VK_DRIVER_FILES"], str(reef.ICD))
+                self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                self.assertEqual(reef.graphics(force_cpu=True)[0], "software")
+            del os.environ["LUMINUX_REEF_GL"]
+            self.assertEqual(reef.graphics()[0], "software")
+            self.assertEqual(reef.graphics()[1]["LIBGL_ALWAYS_SOFTWARE"], "1")
+            del os.environ["LUMINUX_REEF_GPU"]
+            self.assertEqual(reef.graphics()[0], "software")
+
+    def test_desktop_entry(self):
+        desktop = (ROOT / "tools/desktop.sh").read_text()
+        self.assertIn("Exec=/tmp/luminux-reef %f", desktop)
+        self.assertIn("MimeType=application/x-apple-app;", desktop)
+
+
+if __name__ == "__main__":
+    unittest.main()

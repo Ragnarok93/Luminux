@@ -108,9 +108,31 @@ class AptCacheTest {
                 dest.writeText("abc")
             }
             exchange.remember()
-            assertTrue(runCatching { exchange.stage(4) }.isFailure)
+            assertTrue(runCatching { exchange.stage(8) }.isFailure)
         }
         assertEquals(1L,cache.snapshot().hits)
+    }
+
+    @Test fun reefAndDependencyPlansRestoreOnlyTheirVerifiedPackages() = runBlocking {
+        val cache=cache()
+        val packages=listOf("cutefish-reef","cutefish-webkit","cutefish-toolkit","7zip")
+        for(warm in listOf(false,true)) {
+            val stage=temp.newFolder()
+            val exchange=AptExchange(stage,cache,::read)
+            for((index,pkg) in packages.withIndex()) {
+                val round=index+4
+                val archive=pkg+"_0.1~git20261228+ci20261229_arm64.deb"
+                File(stage,"luminux-cache-$round.plan").writeText(line.replace(name,archive))
+                exchange.stage(round)
+                val dest=File(stage,archive)
+                if(warm) assertEquals("abc",dest.readText()) else {
+                    assertFalse(dest.exists())
+                    dest.writeText("abc")
+                }
+            }
+            exchange.remember()
+        }
+        assertEquals(4L,cache.snapshot().hits)
     }
 
     @Test fun wrongPayloadAndLinkedInputsCannotPopulateOrOverwriteCache() = runBlocking {

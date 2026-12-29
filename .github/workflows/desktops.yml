@@ -5,6 +5,8 @@ on:
     paths:
       - 'tools/provision.sh'
       - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/cutefish-reef.py'
+      - 'tools/check-reef.py'
       - 'app/src/main/assets/cutefish-chromium.py'
       - 'tools/apt-links.c'
       - 'tools/apt.sh'
@@ -77,6 +79,9 @@ jobs:
         if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
         working-directory: bridge
         run: sha256sum -c checksums && chmod 700 cutefish-compositor
+      - name: Check Reef bundle handling
+        if: matrix.desktop == 'cutefish-native'
+        run: python3 tools/check-reef.py
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail

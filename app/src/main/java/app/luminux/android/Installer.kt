@@ -14,10 +14,11 @@ import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
 
 data class Installed(val folder: File, val name: String, val mode: Mode, val bytes: Long, val digest: String, val driver:String=CANVAS,
-    val initialEnvironment:DesktopEnvironment=DesktopEnvironment.LXQT)
+    val initialEnvironment:DesktopEnvironment=DesktopEnvironment.LXQT,
+    val initialCacheGB:Int=DEFAULT_CACHE_GB, val initialBulk:String="")
 data class Status(val title: String, val detail: String, val running: Boolean = true, val fraction: Float? = null)
 
-internal class Registry(val base: File) {
+internal class Registry(val base: File, private val legacyGB:Int=DEFAULT_CACHE_GB) {
     fun recover() {
         check(base.isDirectory || base.mkdirs())
         base.listFiles().orEmpty().filter { it.name.startsWith(".stage-") }.forEach { removeTree(it) }
@@ -28,9 +29,13 @@ internal class Registry(val base: File) {
         val p = Properties()
         File(dir,"image.properties").inputStream().use { p.load(it) }
         Installed(dir,p.getProperty("name"),Mode.valueOf(p.getProperty("mode")),p.getProperty("bytes").toLong(),p.getProperty("digest"),p.getProperty("driver",CANVAS),
-            DesktopEnvironment.entries.firstOrNull { it.token==p.getProperty("initialEnvironment") } ?: DesktopEnvironment.LXQT)
+            DesktopEnvironment.entries.firstOrNull { it.token==p.getProperty("initialEnvironment") } ?: DesktopEnvironment.LXQT,
+            p.getProperty("cacheGB")?.toIntOrNull()?.takeIf { it in cacheLimitsGB } ?: legacyGB,
+            p.getProperty("bulkTree", ""))
     }
-    fun install(spec: ImageSpec, mode: Mode, driver:String=CANVAS, work: (File)->Pair<Long,String>) {
+    fun install(spec: ImageSpec, mode: Mode, driver:String=CANVAS, cacheGB:Int=DEFAULT_CACHE_GB,
+                bulk:String="", work: (File)->Pair<Long,String>) {
+        require(cacheGB in cacheLimitsGB)
         val id = UUID.randomUUID().toString()
         val dir = File(base,".stage-$id")
         check(dir.mkdir()) { "Cannot create installation folder." }
@@ -43,6 +48,8 @@ internal class Registry(val base: File) {
                 setProperty("bytes",size.toString())
                 setProperty("digest",digest)
                 setProperty("driver",driver)
+                setProperty("cacheGB",cacheGB.toString())
+                setProperty("bulkTree",bulk)
             }
             File(dir,"image.properties").outputStream().use { meta.store(it,null); it.fd.sync() }
             Files.move(dir.toPath(),File(base,"linux-$id").toPath(),StandardCopyOption.ATOMIC_MOVE)
@@ -51,8 +58,8 @@ internal class Registry(val base: File) {
 }
 
 class Installer(private val app: Application) : AndroidViewModel(app) {
-    private val cache by lazy { StorageCache(app) }
-    private val registry = Registry(File(app.noBackupFilesDir,"systems"))
+    private val legacyDownloads by lazy { StorageCache(app) }
+    private val registry by lazy { Registry(File(app.noBackupFilesDir,"systems"),legacyCacheLimit(app)) }
     private val runtime by lazy { GuestRuntime(File(app.applicationInfo.nativeLibraryDir),app.cacheDir) }
     var installed by mutableStateOf(emptyList<Installed>())
         private set
@@ -65,8 +72,8 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
             runCatching { withContext(Dispatchers.IO) { synchronized(lock) {
                 registry.recover()
                 PackageStaging.recover(app.cacheDir)
-                cache.prepare()
-                registry.list()
+                legacyDownloads.prepare()
+                registry.list().also { systems -> runCatching { recoverBulk(app,systems) } }
             } } }.onSuccess { installed = it }.onFailure {
                 status = Status("Storage unavailable","Check internal storage and reopen Luminux.",false)
             }
@@ -114,9 +121,11 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
         runtime.verify(item.mode,File(item.folder,"rootfs"),false) { task.ensureActive() }
     }
 
-    fun install(spec: ImageSpec, mode: Mode, uri: Uri?, driver:String=CANVAS) = perform(mode,"Base system installed",
+    fun install(spec: ImageSpec, mode: Mode, uri: Uri?, driver:String=CANVAS,
+                cacheGB:Int=defaultCacheLimit(app), bulk:String="") = perform(mode,"Base system installed",
         if(spec==cutefishBase) "Open the new system and choose Install Cutefish preview." else "Select the system to open its terminal.") { task ->
-        registry.install(spec,mode,driver) { stage ->
+        registry.install(spec,mode,driver,cacheGB,bulk) { stage ->
+            val cache = StorageCache(app,Installed(stage,spec.name,mode,0,spec.sha,initialCacheGB=cacheGB))
             runtime.verify(mode,stage,true) { task.ensureActive() }
             task.ensureActive()
             val file = File(stage,"source.tar")
@@ -134,18 +143,24 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
             report("Preparing archive",0,spec.bytes)
             cache.prepare(spec.bytes + spec.installed)
             val key = "rootfs:" + spec.sha
-            var downloaded = false
             val digest = if (uri == null) {
                 require(spec in images || spec==cutefishBase)
-                val restored = cache.restore(key, file, spec.bytes, spec.sha) { n ->
-                    report("Checking cached archive", n, spec.bytes)
+                // Only an immutable catalog archive can seed another instance.
+                // Always copy and verify the pinned digest. Never share guest
+                // files, package plans, mutable cache paths or user imports.
+                val sources = registry.list().asSequence().filter { it.digest==spec.sha }
+                    .map { StorageCache(app,it) } + sequenceOf(legacyDownloads)
+                val restored = sources.any { source ->
+                    task.ensureActive()
+                    source.restore(key,file,spec.bytes,spec.sha,seed=true) { n ->
+                        report("Checking cached archive", n, spec.bytes)
+                    }
                 }
                 if (restored) {
                     require(file.length() == spec.bytes) { "Incomplete cached archive." }
                     spec.sha
                 } else {
                     task.ensureActive()
-                    downloaded = true
                     val con = URL(spec.url).openConnection() as HttpsURLConnection
                     try {
                         con.connectTimeout=15000
@@ -163,7 +178,7 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
             report("Extracting",0,spec.installed)
             val root = File(stage,"rootfs")
             val bytes = unpack(file,root) { n -> report("Extracting",n,spec.installed) }
-            if (downloaded) cache.store(key, file, spec.bytes, spec.sha) { n ->
+            if (uri==null) cache.store(key, file, spec.bytes, spec.sha) { n ->
                 report("Saving verified archive", n, spec.bytes)
             }
             Files.delete(file.toPath())

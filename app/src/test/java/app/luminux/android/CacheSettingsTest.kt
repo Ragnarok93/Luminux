@@ -67,6 +67,24 @@ class CacheSettingsTest {
         ui.runOnIdle { assertEquals(1, clears) }
     }
 
+    @Test fun instanceSettingsChangeOnlyTheOpenInstallation() {
+        val dir = ui.activity.filesDir.resolve("linux-choice").apply { mkdirs() }
+        val item = Installed(dir,"Alpine",Mode.PROOT,0L,images.first().sha,initialCacheGB=4)
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme { InstanceStorage(item) }
+            }
+        }
+        ui.onNodeWithText("Storage settings").performClick()
+        ui.onNodeWithText("Bulk storage").assertExists()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("4 GB").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("12 gigabytes").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("12 GB").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Done").performClick()
+        assertEquals(12,StorageCache(ui.activity,item).snapshot().limitGB)
+        assertEquals(DEFAULT_CACHE_GB,defaultCacheLimit(ui.activity))
+    }
+
     @Test fun activityCanBeResetEvenAfterAndroidEvictsTheFiles() {
         var cleared = false
         ui.runOnIdle {
@@ -97,14 +115,15 @@ class CacheSettingsTest {
         for (gb in listOf(2, 4, 6, 8, 10, 12, 16)) {
             ui.onNodeWithContentDescription("$gb gigabytes").assertIsEnabled()
         }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Clear cache").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Clear cache").assertIsNotEnabled()
         ui.onNodeWithText("12").performScrollTo().performClick()
         waitForLimit(12)
-        val cache = StorageCache(ui.activity)
-        assertEquals("Limit visible to a new cache client before leaving",12,cache.snapshot().limitGB)
+        assertEquals("Default visible to setup before leaving",12,defaultCacheLimit(ui.activity))
+        assertEquals("Legacy downloads keep their own limit",8,StorageCache(ui.activity).snapshot().limitGB)
         ui.onNodeWithText("Desktops").performClick()
-        assertEquals("Limit after switching tabs",12,StorageCache(ui.activity).snapshot().limitGB)
-        cache.setLimit(4)
+        assertEquals("Limit after switching tabs",12,defaultCacheLimit(ui.activity))
+        setDefaultCacheLimit(ui.activity,4)
         ui.onNodeWithText("Settings").performClick()
         waitForLimit(4)
     }

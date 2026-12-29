@@ -299,6 +299,27 @@ internal class BrowserReport private constructor(val name:String,val detail:Stri
     }
 }
 
+internal fun reefSummary(raw:String):String? {
+    val parts=raw.trimEnd('\n').split(' ')
+    if(parts.size!=2) return null
+    val state=when(parts[0]) {
+        "launching" -> "Launch requested"
+        "closed" -> "Closed"
+        "failed" -> "Launch failed"
+        "missing" -> "Runtime missing"
+        "unsupported" -> "Unsupported app"
+        else -> return null
+    }
+    val route=when(parts[1]) {
+        "adreno" -> " · Zink over Adreno Vulkan requested"
+        "xclipse" -> " · Zink over Xclipse Vulkan requested"
+        "software" -> " · Software rendering requested"
+        "none" -> ""
+        else -> return null
+    }
+    return "Reef · $state$route"
+}
+
 private fun readGuestReport(file:File):String {
     val fd=Os.open(file.path,O_RDONLY or O_NONBLOCK or O_NOFOLLOW or closeOnExecFlag,0)
     try {
@@ -380,6 +401,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         if(!nativeCutefish) return null
         return withContext(Dispatchers.IO) {
             runCatching { cutefishStats(readGuestReport(File(dir,"cutefish.stats"))) }.getOrNull()
+        }
+    }
+
+    suspend fun readReefReport():String? {
+        if(!browserReports) return null
+        return withContext(Dispatchers.IO) {
+            runCatching { reefSummary(readGuestReport(File(dir,"reef.status"))) }.getOrNull()
         }
     }
 

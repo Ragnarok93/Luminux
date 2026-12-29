@@ -230,6 +230,19 @@ preference service, its resources and notices. The shell adapter adds a
 store shortcut and routes confirmed
 logout to the nested compositor.
 
+The APK includes the [Luminux Reef launcher](app/src/main/assets/cutefish-reef.py)
+under GPL-3.0-or-later. The device downloads the proprietary [Reef runtime](https://cutefish.org/reef/)
+from the separate [signed archive](https://download.cutefish.org/reef/)
+with its [public key](https://github.com/cutefishos/packaging/blob/4cbd29415a72fbdfaabe0d8644bee122be845544/debian/cutefish-desktop/debian/cutefish-reef.asc)
+pinned to `2C1130F70FA55D9313D5B1FC2079923F227AD01E`. The signed Cutefish
+Debian archive supplies `cutefish-toolkit` and `cutefish-webkit`. Debian
+supplies 7-Zip for disk images. Luminux only requests ARM64 builds of
+the three Cutefish packages. Temporary signed sources stay separate from
+Debian updates. Versions track the signed nightly release. Inspect them with
+`dpkg-query -W cutefish-reef cutefish-webkit cutefish-toolkit 7zip`.
+The APK contains no vendor Reef runtime, Apple software or Mac applications.
+The Actions test builds a tiny ARM64 Mach-O fixture using clang and lld.
+
 The APK includes the [Luminux App Store](app/src/main/assets/cutefish-store.py)
 source under GPL-3.0-or-later. Debian 13 supplies Python, PyQt6, labwc,
 swaybg, LXQt panel, BusyBox and shared libraries in the guest. Setup
@@ -239,8 +252,8 @@ and package documentation for offline use.
 
 The Store indexes ARM64 packages from Debian's signed APT metadata in
 SQLite. Debian's DEP-11 archives supply available icons. The device downloads
-these icons and packages separately from the APK. After confirmation and
-desktop shutdown, the [installer](tools/apt.sh) uses PRoot to install a
+these icons and packages separately from the APK. After confirmation, the
+[installer](tools/apt.sh) uses PRoot to install a
 version-pinned ARM64 target in the same guest without Android root. APT can
 include architecture-independent dependencies. Use `dpkg-query -W` and
 `/usr/share/doc/<package>/copyright` in Debian to check versions and licenses.

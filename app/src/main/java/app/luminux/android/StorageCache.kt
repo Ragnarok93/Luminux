@@ -42,6 +42,62 @@ internal data class CacheSnapshot(
     val hits:Long = 0L, val reusedBytes:Long = 0L
 )
 
+private const val BULK_TREE = "bulkTree"
+private const val LIMIT = "limitGB"
+private const val NEW_SYSTEM_LIMIT = "newSystemLimitGB"
+
+private fun downloadDefaults(context:Context) =
+    context.applicationContext.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE)
+
+internal fun defaultCacheLimit(context:Context):Int = downloadDefaults(context).let {
+    it.getInt(NEW_SYSTEM_LIMIT,it.getInt(LIMIT,DEFAULT_CACHE_GB)).takeIf { gb -> gb in cacheLimitsGB } ?: DEFAULT_CACHE_GB
+}
+
+// SharedPreferences publishes to memory before reporting disk errors. Restore
+// the old in-memory selection on failure so retrying the same choice works.
+internal fun checkedSave(change:SharedPreferences.Editor,rollback:SharedPreferences.Editor) {
+    try {
+        check(change.commit()) { "Could not save storage settings." }
+    } catch(failure:Exception) {
+        rollback.apply()
+        throw failure
+    }
+}
+
+// Defaults never resize the legacy cache, even on the next startup.
+@Synchronized internal fun setDefaultCacheLimit(context:Context,gb:Int) {
+    require(gb in cacheLimitsGB)
+    val prefs=downloadDefaults(context)
+    val rollback=prefs.edit()
+    if(prefs.contains(NEW_SYSTEM_LIMIT)) rollback.putInt(NEW_SYSTEM_LIMIT,defaultCacheLimit(context))
+    else rollback.remove(NEW_SYSTEM_LIMIT)
+    checkedSave(prefs.edit().putInt(NEW_SYSTEM_LIMIT,gb),rollback)
+}
+
+// Snapshot the old shared limit exactly once, independently of later defaults.
+// Older image.properties files lack an initial limit.
+@Synchronized internal fun legacyCacheLimit(context:Context):Int {
+    val prefs = downloadDefaults(context)
+    val key = "legacyLimitGB"
+    if (!prefs.contains(key)) {
+        val old=prefs.getInt(LIMIT,DEFAULT_CACHE_GB).takeIf { it in cacheLimitsGB } ?: DEFAULT_CACHE_GB
+        prefs.edit().putInt(key,old).apply()
+    }
+    return prefs.getInt(key,DEFAULT_CACHE_GB)
+}
+
+internal fun storagePreferences(context:Context, item:Installed):SharedPreferences =
+    context.applicationContext.getSharedPreferences("storage-" + item.folder.name,Context.MODE_PRIVATE)
+
+internal fun selectedBulk(context:Context, item:Installed):String =
+    storagePreferences(context,item).getString(BULK_TREE,item.initialBulk).orEmpty()
+
+@Synchronized internal fun setBulk(context:Context, item:Installed, token:String) {
+    // Persist the empty token too. It overrides an external setup choice.
+    val prefs=storagePreferences(context,item)
+    checkedSave(prefs.edit().putString(BULK_TREE,token),prefs.edit().putString(BULK_TREE,prefs.getString(BULK_TREE,null)))
+}
+
 private const val HASH_BYTES = 32L
 private val entryName = Regex("[0-9a-f]{64}\\.cache")
 private fun ByteArray.hexDigest() = joinToString("") { "%02x".format(it) }
@@ -72,10 +128,16 @@ internal class StorageCache(
     private val prefs:SharedPreferences,
     private val gb:Long = 1_000_000_000L,
     private val free:()->Long = { dir.usableSpace },
+    private val fallbackGB:Int = DEFAULT_CACHE_GB,
     private val readFile:(File,(InputStream,Long)->Boolean)->Boolean = ::readCacheInput
 ) : AlpineMirror.Cache {
     constructor(context:Context) : this(File(context.applicationContext.cacheDir, "luminux-downloads-v1"),
-        context.applicationContext.getSharedPreferences("luminux-downloads", Context.MODE_PRIVATE))
+        downloadDefaults(context))
+
+    // Sibling of rootfs, outside the guest's mounts and Android's reclaimable
+    // cacheDir. Staging, commit and removal move the whole installation together.
+    constructor(context:Context, item:Installed) : this(File(item.folder,"downloads"),
+        storagePreferences(context,item), fallbackGB=item.initialCacheGB)
 
     private companion object {
         val lock = Any()
@@ -86,7 +148,7 @@ internal class StorageCache(
     }
     private class Reuse(var hits:Long = 0L, var bytes:Long = 0L)
 
-    // All cache clients share a preference file and lock. Save totals in
+    // Clients of one installation share a preference file. Save totals in
     // batches so restoring hundreds of packages needs only a few writes.
     // A cleared or already-flushed batch must never overwrite newer counts.
     private fun recordHit(bytes:Long) {
@@ -119,7 +181,7 @@ internal class StorageCache(
     private var observed = -1L
     private var used = 0L
 
-    private fun limit() = prefs.getInt("limitGB", DEFAULT_CACHE_GB)
+    private fun limit() = prefs.getInt(LIMIT, fallbackGB)
         .takeIf { it in cacheLimitsGB } ?: DEFAULT_CACHE_GB
 
     private fun ensureDir() {
@@ -172,7 +234,7 @@ internal class StorageCache(
         require(gb in cacheLimitsGB)
         val capacity = gb*this.gb
         check(room(0, 0, capacity)) { "Could not reduce the download cache." }
-        check(prefs.edit().putInt("limitGB", gb).commit()) { "Could not save the cache limit." }
+        checkedSave(prefs.edit().putInt(LIMIT,gb),prefs.edit().putInt(LIMIT,limit()))
         snapshot()
     }
 
@@ -185,9 +247,10 @@ internal class StorageCache(
     }
 
     // Cache unavailability is a miss. Cancellation must still stop installation.
-    private inline fun optional(block:()->Boolean):Boolean = synchronized(lock) {
+    private inline fun optional(create:Boolean=true, block:()->Boolean):Boolean = synchronized(lock) {
         try {
-            ensureDir()
+            if (create) ensureDir()
+            else if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return@synchronized false
             block()
         } catch (cancel:CancellationException) {
             throw cancel
@@ -240,8 +303,8 @@ internal class StorageCache(
         }
     }
 
-    fun restore(key:String, target:File, maxBytes:Long, sha256:String? = null,
-                progress:(Long)->Unit = {}):Boolean = optional {
+    fun restore(key:String, target:File, maxBytes:Long, sha256:String? = null, seed:Boolean = false,
+                progress:(Long)->Unit = {}):Boolean = optional(create = !seed) {
         val source = entry(key)
         val parent = target.parentFile!!.toPath()
         if (!Files.isRegularFile(source.toPath(), NOFOLLOW_LINKS) ||
@@ -249,7 +312,13 @@ internal class StorageCache(
             return@optional false
         readFile(source) reading@{ input, size ->
             val bytes = size - HASH_BYTES
-            if (bytes !in 1..maxBytes || !room(0, 128*MIB + bytes, keep = source)) return@reading false
+            if (bytes !in 1..maxBytes) return@reading false
+            // A new installation can reuse a pinned catalog image. Never
+            // evict files from another system to make room for the new one.
+            val reserve = 128*MIB + bytes
+            if (seed) {
+                if (sha256 == null || free() < reserve) return@reading false
+            } else if (!room(0, reserve, keep = source)) return@reading false
             val temp = Files.createTempFile(parent, "restore-", ".part")
             try {
                 val hash = Files.newOutputStream(temp, WRITE, NOFOLLOW_LINKS).use { copy(input, it, bytes, progress) }
@@ -257,15 +326,19 @@ internal class StorageCache(
                 DataInputStream(input).readFully(saved)
                 if (input.read() != -1 || !MessageDigest.isEqual(saved, hash) ||
                     (sha256 != null && !hash.hexDigest().equals(sha256, true))) {
-                    ++generation
-                    Files.deleteIfExists(source.toPath())
+                    if (!seed) {
+                        ++generation
+                        Files.deleteIfExists(source.toPath())
+                    }
                     return@reading false
                 }
                 Files.move(temp, target.toPath())
                 // Never count checksum trailers, failed lookups, or partial
                 // restores. Bookkeeping cannot invalidate a committed file.
-                runCatching { recordHit(bytes) }
-                runCatching { source.setLastModified(System.currentTimeMillis()) }
+                if (!seed) {
+                    runCatching { recordHit(bytes) }
+                    runCatching { source.setLastModified(System.currentTimeMillis()) }
+                }
                 true
             } finally { Files.deleteIfExists(temp) }
         }

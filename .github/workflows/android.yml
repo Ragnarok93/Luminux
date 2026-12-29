@@ -143,6 +143,7 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/cutefish-chromium.py | cmp - app/src/main/assets/cutefish-chromium.py
+          unzip -p "$apk" assets/cutefish-reef.py | cmp - app/src/main/assets/cutefish-reef.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
           unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl
@@ -155,7 +156,7 @@ jobs:
           for icd in adreno xclipse glibc/adreno glibc/xclipse luminux-stack luminux-apt; do
             unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
           done
-          for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do
+          for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-bulk.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do
             unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
           done
       - name: Stop Gradle before signing

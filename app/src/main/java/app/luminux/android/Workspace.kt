@@ -35,6 +35,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
+private fun ReefUpdates(item:Installed) {
+    val prefs=LocalContext.current.getSharedPreferences("cutefish-updates",Context.MODE_PRIVATE)
+    val key="reef-enabled-${item.folder.name}"
+    var enabled by remember(key) { mutableStateOf(prefs.getBoolean(key,true)) }
+    SettingSwitch("Update Reef automatically",enabled) {
+        prefs.edit().putBoolean(key,it).apply()
+        enabled=it
+    }
+    Text("Checks installed Reef components daily while Cutefish is running. May use mobile data.",
+        style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+}
+
+@Composable
 private fun SettingSwitch(title:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
         .toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=onChange),
@@ -105,7 +118,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var compositor by rememberSaveable(keyName) {
         mutableStateOf(prefs.getBoolean("vkCompositor-"+item.folder.name,false))
     }
-    var gpu by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,false)) }
+    var gpu by rememberSaveable(keyName,cutefish){ mutableStateOf(prefs.getBoolean("gpu-"+item.folder.name,cutefish)) }
+    var includeReef by rememberSaveable(id){ mutableStateOf(prefs.getBoolean("include-reef-$id",true)) }
     var zink by rememberSaveable(keyName){ mutableStateOf(prefs.getBoolean("zink-"+item.folder.name,true)) }
     var mode by rememberSaveable(keyName){ mutableStateOf(item.mode) }
     var dock by rememberSaveable(keyName) { mutableStateOf(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) }
@@ -124,6 +138,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     fun open(task:Task) {
         dismiss()
         if(task==Task.SETUP || task==Task.DESKTOP) {
+            if(task==Task.SETUP && cutefish) prefs.edit().putBoolean("include-reef-$id",includeReef).apply()
             prefs.edit().putString("environment-$id",environment.name)
                 .putString("profile-$id",if(known) null else profile?.name).apply()
         }
@@ -150,7 +165,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
         val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
-            environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect))
+            environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect,includeReef=includeReef))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -285,7 +300,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     Text("Installs or updates ${environment.label}, TigerVNC, PulseAudio and Mesa. Allow at least ${profile.freeGiB(environment)} GiB free.")
                     if(cutefish) {
                         Text("Luminux verifies the signing key and nightly packages from download.cutefish.org. Choose the native shell at launch or keep the default LXQt panel.")
-                        Text(if(known) "The App Store includes offline apps and a searchable catalog of ARM64 Debian packages. Repository installs need internet access and close the desktop after confirmation."
+                        SettingSwitch("Include Reef for Mac apps",includeReef) { includeReef=it }
+                        if(includeReef) {
+                            Text("Downloads the closed-source Reef runtime, WebKit and Toolkit directly from Cutefish. Supports some Apple silicon apps. Only open apps you trust.")
+                            if(known) ReefUpdates(item)
+                        }
+                        Text(if(known) "The App Store includes offline apps and a searchable catalog of ARM64 Debian packages. Online installs keep the desktop open."
                             else "The App Store includes offline apps. Use the terminal for repository packages on a custom image.")
                         Text("Wi-Fi and Bluetooth open Android settings after confirmation. Other system services may be unavailable.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
@@ -295,7 +315,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     if(!known) Text("Only continue if this imported image matches the selected release. Setup checks its release before installing packages.")
                 }
             } else {
-                Text(item.mode.label+"  ·  Internal storage  ·  "+item.folder.name.takeLast(6))
+                Text(item.mode.label+"  ·  Internal Linux system  ·  "+item.folder.name.takeLast(6))
+                InstanceStorage(item)
+                if(cutefish && known) ReefUpdates(item)
                 DriverPicker(driver,profile!=null){
                     prefs.edit().putString(driverKey(item),it).apply()
                     driver=it
@@ -404,9 +426,11 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             kotlinx.coroutines.delay(1000)
         }
     }
+    var reefReport by remember(media) { mutableStateOf<String?>(null) }
     val browserReport by produceState<BrowserReport?>(null,media) {
         if(media.browserReports) while(true) {
             value=media.readBrowserReport()
+            reefReport=media.readReefReport()
             kotlinx.coroutines.delay(1000)
         }
     }
@@ -438,9 +462,10 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 copyScope.launch {
                     val stats=media.readCutefishStats()
                     val browser=media.readBrowserReport()
+                    val reef=media.readReefReport()
                     val copied=runCatching {
                         val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                        val report=media.testSummary(link.size,version,requestedHz,stats,link.capturePath,browser)+"\n"+link.rateSummary(includeSelection=true)
+                        val report=media.testSummary(link.size,version,requestedHz,stats,link.capturePath,browser)+(reef?.let{"\n$it"} ?: "")+"\n"+link.rateSummary(includeSelection=true)
                         val clip=android.content.ClipData.newPlainText("Luminux tests",report)
                         context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
                     }.isSuccess
@@ -467,7 +492,11 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 Text(it.detail,style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
-            if(console.cutefishInbox!=null) CutefishDeviceControls()
+            reefReport?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
+            if(console.cutefishInbox!=null) {
+                if(console.item.catalogProfile==DesktopProfile.DEBIAN) ReefUpdates(console.item)
+                CutefishDeviceControls()
+            }
             if(link?.wayland==true) {
                 Text(if(media.nativeCutefish) "Outer Wayland compositor" else "Wayland compositor",style=MaterialTheme.typography.titleMedium)
                 val wl=media.wayland
@@ -540,6 +569,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             if(link!=null) {
                 DesktopControlsPanel(link)
                 DockControls(console)
+                InstanceStorage(console.item)
                 DesktopSharing(console)
                 NotificationControl()
             }
@@ -617,7 +647,10 @@ fun Workspace(console:Console) {
     }
     var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
-    if(!details && console.showDesktop) CutefishPrompt(console)
+    if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
+    if(console.bulkOpen && !console.confirmEnd && console.exit==null) {
+        BulkDialog(console.item) { console.bulkOpen=false }
+    }
     val nativeCutefish=console.media?.nativeCutefish==true
     val ended=console.exit!=null
     val external=monitorPresentation(console)
@@ -753,7 +786,7 @@ fun Workspace(console:Console) {
             }
         }
     }
-    if(details && !ended && !console.confirmEnd) console.media?.let {
+    if(details && !console.bulkOpen && !ended && !console.confirmEnd) console.media?.let {
         MediaStatus(console,it,link,showDesktop={console.showDesktop=true},dismiss={details=false})
     }
 }

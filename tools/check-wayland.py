@@ -604,6 +604,41 @@ def native_preview():
     last=snapshot("featherpad",launched)
     print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
 
+    # Only this isolated test guest runs the local fixture. Reef asks
+    # before starting an unsigned app. Leave that prompt intact in production.
+    # Give FeatherPad time to map its surface and take keyboard focus
+    # before opening a second window in the middle of the desktop.
+    time.sleep(1.6)
+    for offset in range(5):
+        point(132+offset,155)
+        cutefish_frame()
+    (tmp/"reef-test").touch()
+    accepted=False
+    for i in range(100):
+        if (tmp/"reef-result").is_file():
+            break
+        time.sleep(.16)
+        point(72+i,156)
+        current,_=cutefish_frame()
+        if i in (9,28,50):
+            current.save(tmp/f"wayland-reef-fixture-{i}.png")
+        if not accepted:
+            region=current.crop((718,314,895,468))
+            pts=[(x,y) for y in range(0,region.height,2) for x in range(0,region.width,2)
+                 if (lambda r,g,b: r<66 and 65<g<160 and b>205)(*region.getpixel((x,y))[:3])]
+            if len(pts)>260 and i>=4:
+                current.save(tmp/"wayland-reef-open.png")
+                click(718+sum(x for x,y in pts)//len(pts),314+sum(y for x,y in pts)//len(pts))
+                accepted=True
+    result=(tmp/"reef-result").read_text().strip()
+    assert result=="37", ("Reef ARM64 app failed",runtime,result,accepted)
+    print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
+    time.sleep(.5)
+    for offset in range(5):
+        point(180+offset,145)
+        last,_=cutefish_frame()
+    assert launched(last)
+
     # Change geometry with both 720p slots still owned by the viewer.
     # The first parent capture must refresh every tile of the new mode.
     change_output("mode-900",52)

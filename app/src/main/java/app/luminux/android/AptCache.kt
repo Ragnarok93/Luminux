@@ -47,7 +47,7 @@ internal class AptExchange(
     private val missing = mutableListOf<AptArchive>()
 
     suspend fun stage(round:Int) {
-        require(round in 1..3)
+        require(round in 1..7)
         if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return
         var archives = emptyList<AptArchive>()
         readFile(File(dir,"luminux-cache-$round.plan")) { input,size ->
@@ -78,17 +78,15 @@ internal class AptExchange(
 // Wake only on completed requests. Support separate bootstrap and desktop
 // resolutions without keeping a polling thread alive during package installs.
 @Suppress("DEPRECATION") // FileObserver(File, ...) requires API 29.
-internal class AptCache(app:Context, private val dir:File) : FileObserver(dir.path,FileObserver.CLOSE_WRITE) {
-    private val exchange by lazy { AptExchange(dir,StorageCache(app)) }
-    private val requests = Channel<Int>(3)
+internal class AptCache(app:Context, private val dir:File, item:Installed) : FileObserver(dir.path,FileObserver.CLOSE_WRITE) {
+    private val exchange by lazy { AptExchange(dir,StorageCache(app,item)) }
+    private val requests = Channel<Int>(7)
     private var worker:Job? = null
 
     override fun onEvent(event:Int,path:String?) {
-        when (path) {
-            "luminux-cache-1.go" -> requests.trySend(1)
-            "luminux-cache-2.go" -> requests.trySend(2)
-            "luminux-cache-3.go" -> requests.trySend(3)
-        }
+        // Base, desktop, offline apps, three signed Reef components and dependencies.
+        val round=path?.removePrefix("luminux-cache-")?.removeSuffix(".go")?.toIntOrNull() ?: return
+        if(round in 1..7 && path=="luminux-cache-$round.go") requests.trySend(round)
     }
 
     fun start() {

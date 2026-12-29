@@ -27,7 +27,6 @@ import java.util.UUID
 
 private const val CLIP_LIMIT=262144
 private const val DOCUMENT_LIMIT=268435456
-private class TransferError(val explanation:String):IOException(explanation)
 private val shareName=Regex("[A-Za-z0-9_.,+@() -]{1,160}")
 internal fun validShareName(name:String)=shareName.matches(name) && name[0]!='.' && name[0]!='-'
 internal fun transferName(name:String):String {
@@ -177,7 +176,8 @@ internal fun DesktopSharing(console:Console) {
                 "Copied text to Android."
             } },enabled=!busy) { Text("Copy Linux text to Android") }
             HorizontalDivider()
-            Text("Choose individual files up to 256 MiB. Place Linux files in ~/Android to share them.")
+            FilledTonalButton({ opened=false; console.bulkOpen=true },enabled=!busy) { Text("Bulk files") }
+            Text("Use Bulk files for large transfers to your saved location. Individual shares below support up to 256 MiB from ~/Android.")
             OutlinedButton({ pick.launch(arrayOf("*/*")) },enabled=!busy) { Text("Send a file to Linux") }
             OutlinedButton({ runTransfer {
                 val names=withContext(Dispatchers.IO) { exchange.text("list").lines().filter(::validShareName).take(256) }

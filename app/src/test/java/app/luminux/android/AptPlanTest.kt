@@ -56,6 +56,9 @@ class AptPlanTest {
             check(File(folder,"rootfs/etc").mkdirs())
             val item=Installed(folder,"Debian",mode,0,cutefishBase.sha)
             val options=LaunchOptions(mode,environment=DesktopEnvironment.CUTEFISH)
+            val skipReef=plan(context,item,Task.SETUP,"",options.copy(includeReef=false))
+            try { assertTrue("include_reef=off" in skipReef.args.last().lines()) }
+            finally { removeTree(checkNotNull(skipReef.aptStage)) }
             for(task in listOf(Task.SETUP,Task.REFRESH,Task.INSTALL)) {
                 val command=plan(context,item,task,"nano",options)
                 val stage=checkNotNull(command.aptStage)
@@ -79,6 +82,7 @@ class AptPlanTest {
                     }
                     val settings=File(stage,"cutefish-settings")
                     if(task==Task.SETUP) {
+                        assertTrue("include_reef=on" in script.lines())
                         assertTrue(settings.length()>0)
                         assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(settings.toPath()))
                     } else assertFalse(settings.exists())
@@ -113,7 +117,8 @@ class AptPlanTest {
                 val dir=checkNotNull(command.screen)
                 assertFalse(File(dir,"cutefish-store.py").exists())
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
-                for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py")) {
+                for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",
+                    "luminux-reef" to "cutefish-reef.py")) {
                     val staged=File(dir,name)
                     if(item.hasCutefishStore()) {
                         assertTrue(staged.canExecute())
