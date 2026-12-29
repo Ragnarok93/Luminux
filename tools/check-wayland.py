@@ -689,6 +689,31 @@ def native_preview():
         return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",pattern],
                               stdout=subprocess.DEVNULL).returncode==0
 
+    # A real Files desktop accepts a right click even without a browser
+    # window. A normal application window cannot substitute for this role.
+    assert running(r"cutefish-filemanager --daemon --desktop-socket [0-9]+")
+    point(72,120)
+    point(72,120,4)
+    point(72,120)
+    snapshot("desktop-menu",lambda im: sharp_edges(im.crop((75,125,280,380)))>
+             sharp_edges(calculator.crop((75,125,280,380)))+500)
+    for pressed in (1,0):
+        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff1b))
+        time.sleep(.14)
+    print("Verified native Files desktop and context menu",runtime,flush=True)
+    def show_desktop():
+        for pressed,codes in ((1,(0xffe3,0xffe9,ord("d"))),(0,(ord("d"),0xffe9,0xffe3))):
+            for code in codes:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,code))
+                time.sleep(.08)
+    def bright_pad(im):
+        return sum(im.crop((510,245,770,574)).convert("L").histogram()[180:])
+    show_desktop()
+    snapshot("show-desktop",lambda im: bright_pad(im)<30000)
+    show_desktop()
+    snapshot("restore-windows",lambda im: bright_pad(im)>45000)
+    print("Verified Show Desktop and Restore",runtime,flush=True)
+
     def menu(y):
         click(26,16)
         click(85,y)
@@ -958,6 +983,34 @@ for x in (120,165,245,330,285,210,140,95):
 print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
 assert partial>0
 if cutefish:
+    # labwc has no Cutefish wallpaper renderer. Drive its background via the
+    # real Settings service and observe both changes behind the terminal.
+    (tmp/"background").write_text("""set -eu
+        send() {
+            dbus-send --session --print-reply --reply-timeout=4000 --dest=org.cutefish.Services \\
+              /org/cutefish/Services/Appearance org.cutefish.Services.Appearance."$1" "$2"
+        }
+        send setBackgroundColor 'string:#19b758'
+        send setBackgroundType int32:1
+        while [ ! -f /tmp/restore-wall ]; do sleep .1; done
+        send setBackgroundType int32:0
+        touch /tmp/background-done
+    """)
+    type_command("sh /tmp/background")
+    for solid in (True,False):
+        if not solid:
+            (tmp/"restore-wall").touch()
+        for i in range(60):
+            s.sendall(struct.pack(">BBHH",5,0,98+i,90))
+            time.sleep(.18)
+            picture=frame()
+            rgb=picture.getpixel((45,410))[:3]
+            green=max(abs(a-b) for a,b in zip(rgb,(25,183,88)))<8
+            if green==solid and (solid or (tmp/"background-done").is_file()):
+                break
+        picture.save(tmp/("wayland-panel-color.png" if solid else "wayland-panel-image.png"))
+        assert green==solid and (solid or (tmp/"background-done").is_file()),("panel wallpaper",solid,rgb)
+    print("Verified live wallpaper and color on the compatibility panel",flush=True)
     # Use the real desktop user and bus. Check the entry point used by the
     # Bundled tab, including the dynamically loaded libraries after startup.
     (tmp/"checkapps").write_text("""set -eu
