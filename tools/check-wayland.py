@@ -282,13 +282,15 @@ def native_preview():
             prompt.unlink()
             live_store_test(tmp,runtime,"install-hangover-wine")
             snapshot_windows("installed")
-        # Start our own synthetic Windows applications with the launcher's
-        # real prefix initialization, driver selection and PE parser.
+        # Exercise the launcher's actual prefix, driver selection and PE parser
+        # with the test programs and pinned third-party binaries.
         (tmp/"windows-test").touch()
         end=time.monotonic()+435
         iteration=0
         gui_start=None
         saved=0
+        # Reproduce a real app workflow. Closing the editor with Alt+F4 must
+        # leave the outer Wayland client and desktop connection alive.
         npp_time=None
         typed=False
         closed=False
@@ -313,8 +315,18 @@ def native_preview():
                     image.save(tmp/"wayland-npp-typed.png")
                     chord(0xffe9,0xffc1)
                     closed=True
-                elif 20<age<21:
+                elif age>22 and closed==True:
+                    for file in ["parent.log","npp.log"]:
+                        print("TEST SESSION", file, flush=True)
+                        for line in (tmp/file).read_text(errors="replace").splitlines()[-5000:]:
+                            if (".close(" in line or "wl_keyboard" in line and ".key(" in line and any(f", {k}," in line for k in (56,62,29,31))):
+                                print(line[:185],flush=True)
                     image.save(tmp/"wayland-npp-end.png")
+                    click(1136,49)
+                    closed=2
+                elif age>45:
+                    image.save(tmp/"wayland-npp-end.png")
+                    raise AssertionError("The editor did not close after Alt+F4")
             if (tmp/"windows-gui").exists():
                 if gui_start is None: gui_start=time.monotonic()
                 if saved<10 and time.monotonic()-gui_start >= .45*(saved+1):
@@ -323,6 +335,7 @@ def native_preview():
             if iteration in (3,15,55,100,200,400):
                 image.save(tmp/f"wayland-windows-{iteration}.png")
             iteration+=1
+        assert typed and closed, "Missing Notepad++ keyboard test"
         assert (tmp/"windows-result").read_text().strip()=="0", "Windows test failed"
         check_retained()
         s.sendall(bytes(10+slot for slot,_ in retained))

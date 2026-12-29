@@ -583,7 +583,7 @@ with tempfile.TemporaryDirectory(dir=drive) as folder:
     assert api["execute"]([str(seven), "x", "notes.7z"], work, env, None) == 0
     assert document.read_bytes() == payload.upper()
 print("Verified document archive and extraction with upstream x86 7-Zip")
-import zipfile, time
+import zipfile
 with tempfile.TemporaryDirectory(dir=drive) as npp:
     with zipfile.ZipFile("/tmp/notepad.zip") as z:
         z.extractall(npp)
@@ -594,9 +594,17 @@ with tempfile.TemporaryDirectory(dir=drive) as npp:
     def ready():
         print("Started Notepad++ x64 on Wayland")
         Path("/tmp/test-npp").touch()
-    code = api["run_exe"](exe, env, started=ready, approved=exe.stat(), document=(note, note.stat()))
-    print("Notepad++ returned", code, "document:", repr(note.read_bytes()[:140]))
-    assert code == 0 and b"hello luminux" in note.read_bytes()
+    with open("/tmp/npp.log","w") as log:
+        env["WAYLAND_DEBUG"]="client"
+        def trace(argv, cwd, env, started):
+            with subprocess.Popen([api["WINE"], *argv], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log) as child:
+                started()
+                return child.wait()
+        api["run_exe"].__globals__["execute"]=trace
+        code = api["run_exe"](exe, env, started=ready, approved=exe.stat(), document=(note, note.stat()))
+    print("Notepad++ returned", code, repr(note.read_bytes()[:90]))
+    assert code == 0, ("Notepad++ exit", code)
+    assert note.read_text() == "hello luminux\\nWindows Apps document test"
     print("Verified Notepad++ x64, document open, keyboard input, save and close")
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
 assert (prefix / "user.reg").is_file()
@@ -718,7 +726,7 @@ TEST_REEF
     while [ ! -f /tmp/windows-test ]; do sleep .25; done
     unset LD_LIBRARY_PATH
     result=0
-    timeout 145 python3 -u /tmp/check-windows-guest.py || result=$?
+    timeout 420 python3 -u /tmp/check-windows-guest.py || result=$?
     echo "Windows apps test exit $result"
     echo "$result" > /tmp/windows-result.tmp
     mv /tmp/windows-result.tmp /tmp/windows-result

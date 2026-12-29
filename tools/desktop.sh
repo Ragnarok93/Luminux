@@ -886,7 +886,7 @@ if [ "${native_cutefish:-off}" = on ]; then
         unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2 LUMINUX_REQUIRE_ZINK
         export LIBGL_ALWAYS_SOFTWARE=1
       fi
-      exec /tmp/cutefish-compositor --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY"
+      WAYLAND_DEBUG=client exec /tmp/cutefish-compositor --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY" 2>/tmp/parent.log
     ) &
     nested=$!
     for tick in $(seq 1 120); do
