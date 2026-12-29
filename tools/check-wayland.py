@@ -289,10 +289,32 @@ def native_preview():
         iteration=0
         gui_start=None
         saved=0
+        npp_time=None
+        typed=False
+        closed=False
+        def chord(mod,code):
+            for keycode,pressed in [(mod,1),(code,1),(code,0),(mod,0)]:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,keycode))
+                time.sleep(.13)
         while not (tmp/"windows-result").is_file():
             assert time.monotonic()<end,"Windows apps timed out"
             point(58+(iteration%20),180)
             image,_=cutefish_frame()
+            if (tmp/"test-npp").exists():
+                if npp_time is None: npp_time=time.monotonic()
+                age=time.monotonic()-npp_time
+                if age>10 and not typed:
+                    image.save(tmp/"wayland-npp-open.png")
+                    type_command("hello luminux")
+                    time.sleep(.4)
+                    chord(0xffe3,ord("s"))
+                    typed=True
+                elif age>15 and not closed:
+                    image.save(tmp/"wayland-npp-typed.png")
+                    chord(0xffe9,0xffc1)
+                    closed=True
+                elif 20<age<21:
+                    image.save(tmp/"wayland-npp-end.png")
             if (tmp/"windows-gui").exists():
                 if gui_start is None: gui_start=time.monotonic()
                 if saved<10 and time.monotonic()-gui_start >= .45*(saved+1):

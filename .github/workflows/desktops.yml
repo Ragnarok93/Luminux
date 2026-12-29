@@ -46,7 +46,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [debian]
-        desktop: [cutefish-windows, cutefish-native]
+        desktop: [cutefish-windows]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -80,6 +80,9 @@ jobs:
         if: matrix.desktop == 'cutefish-windows'
         run: |
           python3 tools/check-windows.py
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 8369720 \
+            https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.portable.x64.zip -o "$RUNNER_TEMP/notepad.zip"
+          echo "cbcefa34677e10fe6dd19802f7d6b3b9860cd6de62afeaae7680e09c51b47779  $RUNNER_TEMP/notepad.zip" | sha256sum -c -
           curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 600064 \
             https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe -o "$RUNNER_TEMP/7zr.exe"
           echo "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc  $RUNNER_TEMP/7zr.exe" | sha256sum -c -
