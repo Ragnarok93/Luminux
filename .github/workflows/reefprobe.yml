@@ -80,8 +80,10 @@ jobs:
           xdotool search --name . getwindowgeometry
           xdotool mousemove 500 400
           cp gpu Hello.app/Contents/MacOS/Hello
+          chown nobody Hello.app/Contents/MacOS/Hello
+          sed -i 's/stderr=subprocess.DEVNULL/stderr=None/' /tmp/launcher.py
           export QT_QPA_PLATFORM=wayland
-          runuser -u nobody -- env HOME=/tmp/user timeout 16 python3 /tmp/launcher.py /tmp/user/Hello.app &
+          runuser -u nobody -- env HOME=/tmp/user WAYLAND_DEBUG=client timeout 17 python3 /tmp/launcher.py /tmp/user/Hello.app 2>/tmp/test.log &
           pid=$!
           sleep 4
           runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/prompt.png
@@ -97,12 +99,17 @@ jobs:
           xdotool mousedown 1 sleep .17 mouseup 1
           sleep 1
           runuser -u nobody -- env HOME=/tmp/user wlrctl pointer click
-          sleep 3
+          sleep 1
+          xdotool key Return
+          sleep 1
+          xdotool key Tab Return
+          sleep 1
           runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/after.png
           wait "$pid"
           result=$?
           echo "App exit $result"
           cat /tmp/reef.status
+          grep -E "wl_pointer.+(enter|button|motion)|wl_keyboard.+(enter|key\()|^reef|^error|^warn|[Ff]ailed|xdg_toplevel.*title" /tmp/test.log |tail -50
           cp *.png "$GITHUB_WORKSPACE/"
           exit "$result"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
