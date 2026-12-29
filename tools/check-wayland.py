@@ -848,7 +848,9 @@ def native_preview():
     print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
-        snapshot("controls",lambda im:min(im.getpixel((1134,175))[:3])>175)
+        # Translucent panel gaps change colour with the wallpaper. Look
+        # for the Wi-Fi tile's icon and label above the Settings card.
+        snapshot("controls",lambda im: sharp_edges(im.crop((964,55,1068,95)))>100)
         click(x,y)
         confirm(panel)
         click(104,188)
