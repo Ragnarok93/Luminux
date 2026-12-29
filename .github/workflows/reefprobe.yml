@@ -6,11 +6,19 @@ permissions: {}
 jobs:
   inspect:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
+    container: debian:trixie-slim
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 6
     steps:
       - run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
+          cd /tmp
+          apt-get -qq update
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils
+          curl -fsSL https://download.cutefish.org/debian/cutefish.asc > fish.asc
+          gpg --show-keys --with-colons fish.asc|grep 'fpr:::::::::5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7:'
           cat > reef.asc <<'KEY'
           -----BEGIN PGP PUBLIC KEY BLOCK-----
           
@@ -29,18 +37,16 @@ jobs:
           a=(-o Dir::Etc::SourceList="$PWD/source.list" -o Dir::Etc::SourceParts=- -o Dir::State::Lists="$PWD/lists" -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" -o Acquire::Retries=2)
           apt-get "${a[@]}" -o APT::Update::Error-Mode=any update
           head -12 lists/*InRelease
-          apt-cache "${a[@]}" pkgnames
-          apt-cache "${a[@]}" show cutefish-reef
           apt-get "${a[@]}" download cutefish-reef
-          dpkg-deb -x cutefish-reef_*.deb out
-          dpkg-deb -e cutefish-reef_*.deb control
-          ls control
-          du -ah out | sort -hr | head -40 || :
-          find out -iname '*.desktop' -print -exec cat {} \;
-          find out/usr/bin -type f -exec file {} \;
-          find out -type l -ls | head -20 || :
-          find out -type f -executable -exec file {} \; | grep ELF | head -36 || :
-          find out -iname 'reef*' | head -40 || :
-          find out -name reef -type f -exec readelf -d {} \; | head -90 || :
-          find out -name reef -type f -exec strings {} \; | grep -E '^(/usr|/opt|REEF_|--help|Usage:|VK_|LIBGL|.*vulkan.*so)' | head -70 || :
-          find out -iname 'copyright' -o -iname '*license*' | head -25 || :
+          echo "deb [arch=arm64 signed-by=$PWD/fish.asc,5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7] https://download.cutefish.org/debian trixie-nightly main" > source.list
+          apt-get "${a[@]}" -o APT::Update::Error-Mode=any update
+          apt-get "${a[@]}" download cutefish-webkit cutefish-toolkit
+          for a in cutefish-*.deb; do
+            dpkg-deb -f "$a" Package Architecture Version Depends
+          done
+          apt-get -s --no-remove --no-install-recommends install ./cutefish-*.deb 7zip > plan || { tail -45 plan ; exit 1; }
+          tail -14 plan
+          apt-get install -y --no-remove --no-install-recommends ./cutefish-*.deb 7zip >/dev/null
+          /usr/bin/reef --help || :
+          /usr/bin/reef 2>&1 || :
+          dpkg-query -L cutefish-reef|grep -E '^/usr/(bin|libexec|share/applications|share/dbus|lib/systemd)'
