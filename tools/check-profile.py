@@ -439,8 +439,14 @@ def stage_windows_apps(directory):
         definition.write_text("LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\nPeekMessageA\nTranslateMessage\nDispatchMessageA\nSetTimer\nGetMessageA\n")
         subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "user.def", "-l", "user.lib"],
                        cwd=tmp, check=True)
+        # A freestanding entry point has no CRT exit handler. Returning
+        # only ends the main thread and leaves Wine's Wayland thread running.
+        (Path(tmp)/"kernel.def").write_text("LIBRARY KERNEL32.dll\nEXPORTS\nExitProcess\n")
+        subprocess.run(["llvm-dlltool", "-m", "i386:x86-64", "-d", "kernel.def", "-l", "kernel.lib"],
+                       cwd=tmp, check=True)
         window = """
 typedef void *H;
+__declspec(dllimport) void ExitProcess(unsigned);
 __declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
 __declspec(dllimport) int ShowWindow(H,int),UpdateWindow(H),DestroyWindow(H);
 __declspec(dllimport) int PeekMessageA(H,H,unsigned,unsigned,unsigned),TranslateMessage(H);
@@ -459,12 +465,13 @@ int entry(void) {
         DispatchMessageA(&msg);
     }
     DestroyWindow(w);
+    ExitProcess(37);
     return 37;
 }"""
         subprocess.run(["clang","-target","x86_64-pc-windows-msvc","-ffreestanding","-x","c",
                         "-O2","-c","-","-o","gui.obj"], cwd=tmp, input=window, text=True, check=True)
         subprocess.run(["lld-link","/entry:entry","/nodefaultlib","/subsystem:windows",
-                        "/out:"+str(directory/"window.exe"),"gui.obj","user.lib"], cwd=tmp, check=True)
+                        "/out:"+str(directory/"window.exe"),"gui.obj","user.lib","kernel.lib"], cwd=tmp, check=True)
     (directory / "check-windows-guest.py").write_text("""
 from pathlib import Path
 import runpy, subprocess, os
@@ -481,6 +488,7 @@ for filename,arch in [("aarch64", "arm64"), ("i686","x86"), ("x86_64","x64"), ("
     path = Path("/tmp")/(filename+".exe")
     assert api["pe_arch"](path) == arch
     print("Starting",path.name,arch)
+    if filename == "window": Path("/tmp/windows-gui").touch()
     code = api["run_exe"](path,env)
     print("Windows",path.name,arch,"returned",code)
     assert code == 37

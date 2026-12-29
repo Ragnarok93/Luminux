@@ -287,10 +287,17 @@ def native_preview():
         (tmp/"windows-test").touch()
         end=time.monotonic()+315
         iteration=0
+        gui_start=None
+        saved=0
         while not (tmp/"windows-result").is_file():
             assert time.monotonic()<end,"Windows apps timed out"
             point(58+(iteration%20),180)
             image,_=cutefish_frame()
+            if (tmp/"windows-gui").exists():
+                if gui_start is None: gui_start=time.monotonic()
+                if saved<10 and time.monotonic()-gui_start >= .45*(saved+1):
+                    image.save(tmp/f"wayland-windows-app-{saved}.png")
+                    saved+=1
             if iteration in (3,15,55,100,200,400):
                 image.save(tmp/f"wayland-windows-{iteration}.png")
             iteration+=1
