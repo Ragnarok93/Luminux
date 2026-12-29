@@ -1,0 +1,30 @@
+name: Windows setup tests
+on:
+  push:
+    paths: ['.github/workflows/and108.yml', 'app/src/main/java/**','app/src/test/java/**']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+      - run: |
+          mkdir -p app/src/main/assets/licenses app/src/main/jniLibs/arm64-v8a build/sources
+          bash tools/terminal.sh
+          gradle --console=plain -PbuildNumber="$GITHUB_RUN_NUMBER" :app:testDebugUnitTest --tests '*LiveStoreTest' --tests '*AptCacheTest' --tests '*SessionsTest'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Focused-tests
+          path: app/build/reports/tests/testDebugUnitTest

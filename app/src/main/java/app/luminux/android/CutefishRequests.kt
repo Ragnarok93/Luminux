@@ -213,14 +213,14 @@ internal fun CutefishPrompt(console:Console) {
             is CutefishRequest.Install -> if(request.name=="cutefish-reef")
                 "Download the closed-source ARM64 Reef runtime, WebKit and Toolkit from Cutefish and dependencies from Debian in ${console.item.name}. Your desktop stays open. Scripts run in PRoot without Android root. Reef updates daily by default while Cutefish runs. Change this in session settings. Only open trusted Mac apps."
                 else if(request.name=="hangover-wine")
-                "Download Hangover (292 MB from GitHub) and Debian dependencies into ${console.item.name}. Keep at least 3 GiB free. Your desktop stays open. Setup runs in PRoot without Android root. Only open trusted Windows programs. They can read and change Linux files and shared data."
+                "Install Hangover and Wine Mono (335 MB from GitHub) plus Debian dependencies in ${console.item.name}. Keep 3 GiB free. Setup runs in PRoot without Android root while you work. Windows Apps updates daily by default. Change this in session settings. Only open trusted Windows programs. They can change your files."
                 else "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."
             CutefishRequest.Maintenance.UPDATE ->
                 "Luminux will refresh the package lists and upgrade installed Debian packages and managed Reef and Hangover components in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
             CutefishRequest.Maintenance.ENABLE ->
-                "Luminux will update installed Debian packages and managed Hangover components in ${console.item.name} now and daily while Cutefish is running. This can use mobile data. Package scripts run in PRoot without Android root. You can turn this off in App Store → Updates."
+                "Luminux will update installed Debian packages in ${console.item.name} now and daily while Cutefish runs. This can use mobile data. Package scripts run in PRoot without Android root. Manage Reef and Windows Apps updates separately in session settings."
             CutefishRequest.Maintenance.DISABLE ->
-                "Luminux will stop scheduling Debian and Hangover updates for ${console.item.name}. You can still check for updates in the App Store."
+                "Luminux will stop scheduling Debian updates for ${console.item.name}. Reef and Windows Apps keep their own schedules in session settings. You can still check for updates in the App Store."
             CutefishRequest.Maintenance.CHECK -> ""
         },Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={Button({

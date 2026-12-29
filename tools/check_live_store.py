@@ -45,7 +45,7 @@ def live_store_test(session, runtime, operation):
         phases = [line for line in result.stdout.splitlines() if line.startswith("LUMINUX_STORE_")]
         expected = ["LUMINUX_STORE_REFRESH", "LUMINUX_STORE_INDEX"]
         if windows:
-            expected.insert(1, "LUMINUX_STORE_INSTALL")
+            expected.insert(1, "LUMINUX_STORE_WINDOWS")
             assert "Verified Hangover " in result.stdout
             assert (root / "var/lib/luminux-windows/managed").is_file()
         elif operation == "install-galculator":
@@ -53,6 +53,8 @@ def live_store_test(session, runtime, operation):
             assert "Verified galculator " in result.stdout
         else:
             expected.insert(1, "LUMINUX_STORE_REEF")
+            if (root / "var/lib/luminux-windows/managed").exists():
+                expected.insert(2, "LUMINUX_STORE_WINDOWS")
         assert phases == expected, phases
 
     assert app.is_file() and original.st_ino != index.stat().st_ino

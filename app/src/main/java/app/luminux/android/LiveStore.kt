@@ -17,7 +17,29 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
-internal fun validStoreOperation(op:String) = op=="check" || op=="update" || op=="reef-update" || op=="debian-update" ||
+internal enum class ManagedRuntime(val token:String,val label:String,val pkg:String) {
+    REEF("reef","Reef","cutefish-reef"),
+    WINDOWS("windows","Windows Apps","hangover-wine");
+
+    fun enabledKey(id:String)="$token-enabled-$id"
+    fun lastKey(id:String)="$token-last-$id"
+}
+
+// Only the Android scheduler may request partial updates. The Store's
+// explicit Update all action always covers both managed runtimes.
+private enum class UpdatePlan(val operation:String,val debian:Boolean,vararg targets:ManagedRuntime) {
+    DEBIAN("debian-update",true),
+    REEF("reef-update",false,ManagedRuntime.REEF),
+    WINDOWS("windows-update",false,ManagedRuntime.WINDOWS),
+    RUNTIMES("runtimes-update",false,ManagedRuntime.REEF,ManagedRuntime.WINDOWS),
+    DEBIAN_REEF("debian-reef-update",true,ManagedRuntime.REEF),
+    DEBIAN_WINDOWS("debian-windows-update",true,ManagedRuntime.WINDOWS),
+    ALL("update",true,ManagedRuntime.REEF,ManagedRuntime.WINDOWS);
+
+    val runtimes=targets.toSet()
+}
+
+internal fun validStoreOperation(op:String) = op=="check" || UpdatePlan.entries.any { it.operation==op } ||
     (op.startsWith("install-") && CutefishRequest.valid(op.removePrefix("install-")))
 
 // Do not forward arbitrary terminal lines, paths, URLs or package script output
@@ -36,6 +58,7 @@ internal fun readStoreProgress(input:InputStream,emit:(String)->Unit) {
                     "LUMINUX_STORE_INSTALL" -> emit("install")
                     "LUMINUX_STORE_UPGRADE" -> emit("upgrade")
                     "LUMINUX_STORE_REEF" -> emit("reef")
+                    "LUMINUX_STORE_WINDOWS" -> emit("windows")
                     "LUMINUX_STORE_INDEX" -> emit("index")
                 }
                 line.clear()
@@ -102,9 +125,11 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     private val prefs=app.getSharedPreferences("cutefish-updates",Context.MODE_PRIVATE)
     private val key=item.folder.name
     private val last="last-$key"
-    private val reefLast="reef-last-$key"
-    private val reefMarker=File(item.folder,"rootfs/var/lib/luminux-reef/managed")
-    private fun reefEnabled()=prefs.getBoolean("reef-enabled-$key",true)
+    private val markers=ManagedRuntime.entries.associateWith {
+        File(item.folder,"rootfs/var/lib/luminux-${it.token}/managed")
+    }
+    private fun isDue(runtime:ManagedRuntime)=prefs.getBoolean(runtime.enabledKey(key),true) &&
+        due(clock(),prefs.getLong(runtime.lastKey(key),0))
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val out=Channel<String>(Channel.CONFLATED)
     private val writer=scope.launch(Dispatchers.IO,start=CoroutineStart.LAZY) {
@@ -131,14 +156,21 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
             delay(15_000)
             while(isActive) {
                 if(ready() && prompt==null && !busy) {
-                    if(enabled && due(clock(),prefs.getLong(last,0))) run("update",automatic=true)
-                    else if(reefEnabled() && due(clock(),prefs.getLong(reefLast,0))) {
-                        val installed=withContext(Dispatchers.IO) {
-                            Files.isRegularFile(reefMarker.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
-                                due(clock(),reefMarker.lastModified())
+                    val candidates=ManagedRuntime.entries.filter(::isDue)
+                    val installed=withContext(Dispatchers.IO) {
+                        candidates.filter { runtime ->
+                            val marker=markers.getValue(runtime)
+                            Files.isRegularFile(marker.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                                due(clock(),marker.lastModified())
                         }
-                        if(installed && !stopped && ready() && prompt==null && !busy && reefEnabled() &&
-                            due(clock(),prefs.getLong(reefLast,0))) run("reef-update")
+                    }
+                    // A prompt, a manual update or a change in preferences can
+                    // happen while accessing the filesystem off the UI thread.
+                    if(!stopped && ready() && prompt==null && !busy) {
+                        val debian=enabled && due(clock(),prefs.getLong(last,0))
+                        val targets=installed.filter(::isDue).toSet()
+                        UpdatePlan.entries.firstOrNull { it.debian==debian && it.runtimes==targets }
+                            ?.let { run(it.operation) }
                     }
                 }
                 delay(15*60_000L)
@@ -168,19 +200,24 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 enabled=action==CutefishRequest.Maintenance.ENABLE
                 prefs.edit { putBoolean(key,enabled) }
                 report(op,"done")
-                if(enabled) run("update",automatic=true)
+                if(enabled) run(UpdatePlan.DEBIAN.operation)
             }
             else -> run(op)
         }
     }
 
-    private fun run(op:String,automatic:Boolean=false) {
-        check(validStoreOperation(op))
+    private fun run(operation:String) {
+        check(validStoreOperation(operation))
         busy=true
-        val operation=if(op=="update" && automatic && !reefEnabled()) "debian-update" else op
-        if(op=="update") prefs.edit { putLong(last,clock()) }
-        if(operation=="update" || operation=="reef-update" || operation=="install-cutefish-reef")
-            prefs.edit { putLong(reefLast,clock()) }
+        val plan=UpdatePlan.entries.firstOrNull { it.operation==operation }
+        val op=if(plan?.debian==true) "update" else operation
+        val now=clock()
+        prefs.edit {
+            if(plan?.debian==true) putLong(last,now)
+            for(runtime in ManagedRuntime.entries)
+                if(plan?.runtimes?.contains(runtime)==true || operation=="install-${runtime.pkg}")
+                    putLong(runtime.lastKey(key),now)
+        }
         report(op,"refresh")
         work=scope.launch {
             var phase="refresh"

@@ -264,6 +264,11 @@ STORE
       if [ "$luminux_cache_round" -lt 3 ]; then luminux_cache_round=3; fi
       reef_sync install
     fi
+    if [ "${include_windows:-on}" = on ]; then
+      echo "Installing Windows Apps with Hangover, FEX and Wine Mono."
+      # Rounds 1–3 belong to desktop setup and 4–7 to Reef, if selected.
+      windows_sync install 7
+    fi
   fi
   # A preexisting account (e.g. ubuntu) owns UID 1000 on some images.
   # PRoot uses this UID and HOME explicitly. Do not renumber or delete it.

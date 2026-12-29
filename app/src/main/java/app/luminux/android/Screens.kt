@@ -205,7 +205,7 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
             Item(spec.name,if (known==null) "Local archive  ·  ARM64" else spec.release+"  ·  ARM64",
                 distros.find { it.name==spec.name }?.icon ?: Icons.Rounded.FolderOpen)
         }
-        if(known==cutefishBase) Note("This installs a separate Debian 13 base. Then choose Install Cutefish preview for signed nightly apps from download.cutefish.org. Choose the LXQt panel or try the native Cutefish shell and dock at launch. Both use labwc.")
+        if(known==cutefishBase) Note("This installs a separate Debian 13 base. Then choose Install Cutefish preview for signed nightly apps. Setup includes Reef for Mac apps and Windows Apps by default. You can turn either off before downloading.")
         Options("Runtime",listOf(
             Triple("PRoot","No root required",Icons.Rounded.Shield),
             Triple("chroot","Requires root access",Icons.Rounded.Key)

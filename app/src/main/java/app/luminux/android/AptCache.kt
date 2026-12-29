@@ -19,8 +19,12 @@ internal data class AptArchive(val name:String, val bytes:Long, val sha:String) 
     val key get() = "apt:$bytes:$sha"
 }
 
+// Initial setup reserves 1–3 for Debian and Cutefish, 4–7 for Reef,
+// 8–9 for Hangover and its dependencies, and 10 for Wine Mono.
+private const val APT_ROUNDS=10
+
 private val aptLine = Regex(
-    """'https?://[^\s']{1,4096}' ([a-z0-9][a-z0-9.+-]{0,140}_[a-zA-Z0-9.+%~-]{1,160}_(?:all|arm64)\.deb|hangover_[a-zA-Z0-9.+%~-]{1,100}_arm64\.tar) ([0-9]{1,10}) SHA256:([a-fA-F0-9]{64})"""
+    """'https?://[^\s']{1,4096}' ([a-z0-9][a-z0-9.+-]{0,140}_[a-zA-Z0-9.+%~-]{1,160}_(?:all|arm64)\.deb|hangover_[a-zA-Z0-9.+%~-]{1,100}_arm64\.tar|wine-mono_[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}_arm64\.tar\.xz) ([0-9]{1,10}) SHA256:([a-fA-F0-9]{64})"""
 )
 
 internal fun aptArchives(plan:String):List<AptArchive> {
@@ -47,7 +51,7 @@ internal class AptExchange(
     private val missing = mutableListOf<AptArchive>()
 
     suspend fun stage(round:Int) {
-        require(round in 1..7)
+        require(round in 1..APT_ROUNDS)
         if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return
         var archives = emptyList<AptArchive>()
         readFile(File(dir,"luminux-cache-$round.plan")) { input,size ->
@@ -80,13 +84,12 @@ internal class AptExchange(
 @Suppress("DEPRECATION") // FileObserver(File, ...) requires API 29.
 internal class AptCache(app:Context, private val dir:File, item:Installed) : FileObserver(dir.path,FileObserver.CLOSE_WRITE) {
     private val exchange by lazy { AptExchange(dir,StorageCache(app,item)) }
-    private val requests = Channel<Int>(7)
+    private val requests = Channel<Int>(APT_ROUNDS)
     private var worker:Job? = null
 
     override fun onEvent(event:Int,path:String?) {
-        // Setup uses up to seven rounds. Live upgrades reserve 6 and 7 for Hangover.
         val round=path?.removePrefix("luminux-cache-")?.removeSuffix(".go")?.toIntOrNull() ?: return
-        if(round in 1..7 && path=="luminux-cache-$round.go") requests.trySend(round)
+        if(round in 1..APT_ROUNDS && path=="luminux-cache-$round.go") requests.trySend(round)
     }
 
     fun start() {

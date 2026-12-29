@@ -285,7 +285,7 @@ def native_preview():
         # Start our own synthetic Windows applications with the launcher's
         # real prefix initialization, driver selection and PE parser.
         (tmp/"windows-test").touch()
-        end=time.monotonic()+315
+        end=time.monotonic()+435
         iteration=0
         gui_start=None
         saved=0

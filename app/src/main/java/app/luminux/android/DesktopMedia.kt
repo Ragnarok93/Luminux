@@ -309,6 +309,8 @@ private fun applicationSummary(raw:String,windows:Boolean):String? {
         "x64" -> "Windows · x64 via FEX"
         "x86" -> "Windows · x86 via FEX"
         "arm64" -> "Windows · ARM64"
+        "msi" -> "Windows · MSI installer"
+        "tools" -> "Windows · Wine tools"
         "none" -> "Windows"
         else -> return null
     }

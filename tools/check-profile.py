@@ -214,7 +214,7 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     Path(files).chmod(0o755)
                     pos = reader.index("/usr/bin/python3")
                     reader[pos:pos] = ["/usr/bin/env", f"PYTHONPATH={files}", f"TEST_ROOT={root}"]
-                subprocess.run(reader, stdin=source, check=True, timeout=780 if live else 300 if native else 240)
+                subprocess.run(reader, stdin=source, check=True, timeout=950 if live else 300 if native else 240)
         else:
             with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
                 subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
@@ -310,7 +310,7 @@ assert marker.read_bytes() == b""
 for op in ("check", "update", "auto-on", "auto-off"):
     api["send_request"](op)
     assert Path("/tmp/luminux-store-" + op + ".request").read_bytes() == b""
-for op in ("install-galculator:amd64", "update --force-yes", "auto-on/", "install-../x"):
+for op in ("install-galculator:amd64", "update --force-yes", "auto-on/", "install-../x", "windows-update", "runtimes-update", "reef-update"):
     try:
         api["send_request"](op)
     except api["StoreError"]:
@@ -610,7 +610,7 @@ def check_profile(profile, environment):
     if environment == "cutefish":
         desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
         if not native or browser or windows:
-            provision = "include_reef=off\n" + provision
+            provision = "include_reef=off\ninclude_windows=off\n" + provision
         else:
             original_start = "  start_cutefish_services\n  cutefish-terminal &"
             assert original_start in desktop
@@ -675,7 +675,7 @@ TEST_REEF
     while [ ! -f /tmp/windows-test ]; do sleep .25; done
     unset LD_LIBRARY_PATH
     result=0
-    timeout 300 python3 -u /tmp/check-windows-guest.py || result=$?
+    timeout 420 python3 -u /tmp/check-windows-guest.py || result=$?
     echo "Windows apps test exit $result"
     echo "$result" > /tmp/windows-result.tmp
     mv /tmp/windows-result.tmp /tmp/windows-result
@@ -741,6 +741,12 @@ TEST_REEF
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
+        if environment == "cutefish":
+            included = native and not browser and not windows
+            for member in ("usr/bin/wine", "var/lib/luminux-windows/managed",
+                           "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
+                assert (guest / member).is_file() == included, member
+            print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
         if environment == "cutefish" and not browser and not windows:
             if not native:
                 assert not (guest / "usr/bin/reef").exists()

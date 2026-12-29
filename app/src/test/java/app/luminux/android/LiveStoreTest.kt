@@ -52,8 +52,8 @@ class LiveStoreTest {
         for(op in listOf("update","check","install-vim","install-libc++1")) assertTrue(validStoreOperation(op))
         val output=mutableListOf<String>()
         readStoreProgress(("secret\n"+ "A".repeat(65536)+"LUMINUX_STORE_INSTALL\n"+
-            "LUMINUX_STORE_REFRESH\nLUMINUX_STORE_UPGRADE\nLUMINUX_STORE_INDEX\n").byteInputStream(),output::add)
-        assertEquals(listOf("refresh","upgrade","index"),output)
+            "LUMINUX_STORE_REFRESH\nLUMINUX_STORE_UPGRADE\nLUMINUX_STORE_WINDOWS\nLUMINUX_STORE_INDEX\n").byteInputStream(),output::add)
+        assertEquals(listOf("refresh","upgrade","windows","index"),output)
         val dir=temp.newFolder()
         val target=temp.newFile().apply { writeText("safe") }
         val path=File(dir,"luminux-store.status")
@@ -103,6 +103,8 @@ class LiveStoreTest {
             windowsSummary("running xclipse x64\n"))
         assertTrue(windowsSummary("closed software x86\n")!!.contains("x86 via FEX"))
         assertTrue(windowsSummary("launching adreno arm64")!!.contains("ARM64"))
+        assertEquals("Windows · MSI installer · Wine started",windowsSummary("running none msi"))
+        assertEquals("Windows · Wine tools · Closed",windowsSummary("closed none tools"))
         assertNull(windowsSummary("closed software /home/user/private.exe"))
         assertNull(windowsSummary("running none x64\nsecret"))
         assertNull(windowsSummary("running none"))
@@ -147,6 +149,60 @@ class LiveStoreTest {
         assertNull(reefSummary("closed software\nsensitive"))
     }
 
+    @Test fun dailyUpdatesCombineOnlyEnabledManagedTargets() {
+        val app=RuntimeEnvironment.getApplication()
+        val prefs=app.getSharedPreferences("cutefish-updates",0)
+        val cases=listOf("debian-update","reef-update","debian-reef-update","windows-update",
+            "debian-windows-update","runtimes-update","update")
+        for((index,expected) in cases.withIndex()) {
+            val dir=temp.newFolder()
+            val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)
+            val bits=index+1
+            val now=System.currentTimeMillis()+90_000_000L
+            val jobs=mutableListOf<String>()
+            for(runtime in ManagedRuntime.entries) {
+                val marker=File(dir,"rootfs/var/lib/luminux-${runtime.token}/managed")
+                marker.parentFile!!.mkdirs()
+                marker.writeText("")
+            }
+            prefs.edit().putBoolean(dir.name,bits and 1!=0)
+                .putBoolean("reef-enabled-${dir.name}",bits and 2!=0)
+                .putBoolean("windows-enabled-${dir.name}",bits and 4!=0).apply()
+            val store=LiveStore(app,item,dir,{now}) { op,_ -> jobs.add(op); 0 }
+            store.start { true }
+            main.idleFor(Duration.ofSeconds(16))
+            await { jobs.isNotEmpty() && !store.busy }
+            finish(store)
+            assertEquals(listOf(expected),jobs)
+            assertEquals(bits and 1!=0,prefs.contains("last-${dir.name}"))
+            assertEquals(bits and 2!=0,prefs.contains("reef-last-${dir.name}"))
+            assertEquals(bits and 4!=0,prefs.contains("windows-last-${dir.name}"))
+            if(expected!="update") assertNull(CutefishRequest.parse("luminux-store-$expected.request",true))
+        }
+    }
+
+    @Test fun windowsIsManagedByDefaultAndManualUpdateAllStillWorksWhenDisabled() {
+        val app=RuntimeEnvironment.getApplication()
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val marker=File(dir,"rootfs/var/lib/luminux-windows/managed")
+        marker.parentFile!!.mkdirs()
+        marker.writeText("")
+        val jobs=mutableListOf<String>()
+        val now=marker.lastModified()+86_400_000L
+        val store=LiveStore(app,item,dir,{now}) { op,_ -> jobs.add(op); 0 }
+        store.start { true }
+        main.idleFor(Duration.ofSeconds(16))
+        await { jobs.isNotEmpty() && !store.busy }
+        assertEquals(listOf("windows-update"),jobs)
+        app.getSharedPreferences("cutefish-updates",0).edit()
+            .putBoolean("windows-enabled-${dir.name}",false).apply()
+        store.prompt("update")
+        store.submit(Maintenance.UPDATE)
+        finish(store)
+        assertEquals(listOf("windows-update","update"),jobs)
+    }
+
     @Test fun autoUpdatesAreOptInAndRememberTheLastRunAcrossRestarts() {
         val dir=temp.newFolder()
         val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)
@@ -164,13 +220,13 @@ class LiveStoreTest {
         first.prompt("auto-on")
         first.submit(Maintenance.ENABLE)
         finish(first)
-        assertEquals(listOf("update"),calls)
+        assertEquals(listOf("debian-update"),calls)
         finish(open())
         now+=86400000L
         finish(open(item.copy(folder=temp.newFolder())))
         assertEquals(1,calls.size)
         val next=open()
-        await { !next.busy }
+        await { calls.size==2 && !next.busy }
         assertEquals(2,calls.size)
         next.prompt("auto-off")
         next.submit(Maintenance.DISABLE)

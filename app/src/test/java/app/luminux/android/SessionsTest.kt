@@ -11,6 +11,8 @@ class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
     @Test fun nativeDriversAndDesktopPackagesMatchTheGuestAbi() {
+        assertEquals(6,DesktopProfile.DEBIAN.freeGiB(DesktopEnvironment.CUTEFISH))
+        assertEquals(3,DesktopProfile.DEBIAN.freeGiB(DesktopEnvironment.CUTEFISH,includeWindows=false))
         assertEquals("guest/luminux-wl",DesktopProfile.ALPINE.waylandClient)
         assertEquals("guest/glibc/luminux-wl",DesktopProfile.DEBIAN.waylandClient)
         assertNull(DesktopProfile.UBUNTU.waylandClient)

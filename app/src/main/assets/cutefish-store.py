@@ -358,8 +358,9 @@ def request_install(app):
     send_request("install-" + app.id)
 
 
-OPERATIONS = {"reef-update", "check", "update", "auto-on", "auto-off"}
-ACTIVE_PHASES = {"reef", "confirm", "refresh", "install", "upgrade", "index"}
+SCHEDULED = {"reef-update", "windows-update", "runtimes-update"}
+OPERATIONS = SCHEDULED | {"check", "update", "auto-on", "auto-off"}
+ACTIVE_PHASES = {"reef", "windows", "confirm", "refresh", "install", "upgrade", "index"}
 RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space"}
 
 
@@ -371,7 +372,7 @@ def send_request(operation):
     # No content, commands, intents, or URLs cross the session boundary.
     if os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
         raise StoreError("Use the terminal to manage packages on this imported system.")
-    if operation in OPERATIONS - {"reef-update"}:
+    if operation in OPERATIONS - SCHEDULED:
         operation = "store-" + operation
     elif not is_install(operation):
         raise StoreError("Unknown package operation.")
@@ -410,13 +411,15 @@ def operation_message(status):
     name = status.action[8:] if is_install(status.action) else ""
     if name == HANGOVER:
         name = "Windows Apps"
-    done = {"reef-update": "Reef is up to date.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
+    done = {"reef-update": "Reef update finished.", "windows-update": "Windows Apps update finished.",
+            "runtimes-update": "Reef and Windows Apps updates finished.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
             "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
     return {
         "confirm": "Confirm the request in Luminux. Cutefish will stay open.",
         "refresh": f"Checking repositories for {name}…" if name else "Refreshing Debian package lists…",
         "install": f"Installing {name or 'packages'} and dependencies…",
         "reef": "Checking signed Reef packages…" if status.action == "check" else "Verifying and installing Reef components…",
+        "windows": "Checking Windows Apps…" if status.action == "check" else "Verifying Windows Apps, Wine Mono and desktop libraries…",
         "upgrade": "Updating installed Debian packages…",
         "index": "Refreshing the App Store catalog…",
         "done": done.get(status.action, f"Installed {name}."),
@@ -454,7 +457,7 @@ def update_plan():
             items.append((name, previous, version))
     for runtime, info, allowed in (
         (REEF, REEF_INFO, {REEF, "cutefish-webkit", "cutefish-toolkit"}),
-        (HANGOVER, HANGOVER_INFO, HANGOVER_PACKAGES),
+        (HANGOVER, HANGOVER_INFO, HANGOVER_PACKAGES | {"wine-mono"}),
     ):
         if runtime not in installed_packages() or not info.is_file():
             continue
@@ -578,14 +581,14 @@ def catalog():
                          "Reef is closed source and downloads directly from Cutefish with WebKit and Toolkit. "
                          "It uses the session GPU when available. Intel-only apps and Apple services are unsupported.")
     if os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" or HANGOVER in installed_packages():
-        apps[HANGOVER] = App(HANGOVER, "Windows Apps", "Open ARM64, x86 and x64 .exe files with Hangover and FEX.",
+        apps[HANGOVER] = App(HANGOVER, "Windows Apps", "Run Windows desktop apps and install .exe or .msi packages.",
                              "application-x-ms-dos-executable", bundled=False, repo=True, architecture="arm64",
-                             version="12.0-rc3", size=292311040,
-                             details="Choose a trusted Windows program or installer. Hangover uses Wine for ARM64 "
-                             "programs and FEX for x86 and x64. Compatibility varies by app. Windows programs can "
-                             "access your Linux files. Keep at least 3 GiB free for installation. "
-                             "Luminux verifies the download from Hangover on GitHub. "
-                             "Check Updates after upgrading Luminux to get new Hangover releases.")
+                             version="12.0-rc3", size=335120144,
+                             details="Install and manage Windows desktop software, or open a document with a Windows app. "
+                             "Hangover runs ARM64 programs with Wine and translates x86 and x64 with FEX. "
+                             "Wine Mono supports some .NET Framework apps. Compatibility varies. Only run "
+                             "trusted programs, as they can change Linux files. Allow 3 GiB plus space for apps. "
+                             "Luminux verifies both downloads from GitHub. Manage automatic Windows Apps updates in session settings.")
     return apps
 
 
@@ -1113,9 +1116,9 @@ def window(apps, updates=False):
             auto = layout(automatic, QHBoxLayout, (16, 14, 16, 14), 10)
             copy = QVBoxLayout()
             windows = HANGOVER in apps and apps[HANGOVER].installed and HANGOVER_INFO.with_name("managed").is_file()
-            update_title = "Automatic Debian and Hangover updates" if windows else "Automatic Debian updates"
+            update_title = "Automatic Debian updates"
             copy.addWidget(label(update_title, "name", True))
-            subtitle = label("Daily while running. Change Reef updates in session settings.", "sub")
+            subtitle = label("Daily while running. Manage Reef and Windows Apps updates in session settings.", "sub")
             subtitle.setWordWrap(True)
             copy.addWidget(subtitle)
             auto.addLayout(copy, 1)
