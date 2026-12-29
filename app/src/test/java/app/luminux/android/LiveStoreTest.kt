@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.luminux.android
+
+import android.os.Looper
+import java.io.File
+import java.nio.file.Files
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import app.luminux.android.CutefishRequest.Maintenance
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35])
+@LooperMode(LooperMode.Mode.PAUSED)
+class LiveStoreTest {
+    @get:Rule val temp=TemporaryFolder()
+    private val main get()=shadowOf(Looper.getMainLooper())
+    private fun await(condition:()->Boolean) {
+        repeat(500) {
+            main.idle()
+            if(condition()) return
+            Thread.sleep(10)
+        }
+        fail("Store did not reach the expected state")
+    }
+    private fun finish(store:LiveStore) {
+        val done=CoroutineScope(Dispatchers.Main.immediate).launch { store.finish() }
+        await { done.isCompleted }
+    }
+
+    @Test fun commandBoundaryIsSeparateFromPreferencesAndSettings() {
+        for(action in Maintenance.entries) {
+            val file="luminux-store-${action.operation}.request"
+            assertEquals(action,CutefishRequest.parse(file,true))
+            assertNull(CutefishRequest.parse(file,false))
+            assertNull(CutefishRequest.parse("../$file",true))
+            assertNull(CutefishRequest.parse("$file.extra",true))
+        }
+        for(bad in listOf("auto-on","auto-off","update --force","install-","install-a*","install-nano:amd64","install-vim-","check;id"))
+            assertFalse(validStoreOperation(bad))
+        for(op in listOf("update","check","install-vim","install-libc++1")) assertTrue(validStoreOperation(op))
+        val output=mutableListOf<String>()
+        readStoreProgress(("secret\n"+ "A".repeat(65536)+"LUMINUX_STORE_INSTALL\n"+
+            "LUMINUX_STORE_REFRESH\nLUMINUX_STORE_UPGRADE\nLUMINUX_STORE_INDEX\n").byteInputStream(),output::add)
+        assertEquals(listOf("refresh","upgrade","index"),output)
+        val dir=temp.newFolder()
+        val target=temp.newFile().apply { writeText("safe") }
+        val path=File(dir,"luminux-store.status")
+        Files.createSymbolicLink(path.toPath(),target.toPath())
+        publishStoreStatus(dir,"2 update index off\n")
+        assertEquals("safe",target.readText())
+        assertEquals("2 update index off\n",path.readText())
+        assertFalse(Files.isSymbolicLink(path.toPath()))
+    }
+
+    @Test fun approvedJobSurvivesClosingAndConcurrentRequestsCannotStartAnother() {
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val entered=CountDownLatch(1)
+        val release=CountDownLatch(1)
+        val jobs=mutableListOf<String>()
+        val store=LiveStore(RuntimeEnvironment.getApplication(),item,dir) { op,emit ->
+            jobs.add(op)
+            emit("install")
+            entered.countDown()
+            release.await(10,TimeUnit.SECONDS)
+            101
+        }
+        val action=CutefishRequest.Install("kate")
+        store.start { true }
+        store.submit(action)
+        assertFalse(store.busy)
+        store.prompt(action.operation)
+        store.cancelPrompt(action.operation)
+        store.submit(action)
+        assertFalse(store.busy)
+        store.prompt(action.operation)
+        store.submit(action)
+        assertTrue(entered.await(5,TimeUnit.SECONDS))
+        store.submit(Maintenance.CHECK)
+        assertTrue(store.busy)
+        store.stopScheduling()
+        release.countDown()
+        finish(store)
+        assertEquals(listOf("install-kate"),jobs)
+        assertTrue(File(dir,"luminux-store.status").readText().endsWith(" install-kate offline off\n"))
+        assertFalse(store.busy)
+    }
+
+    @Test fun autoUpdatesAreOptInAndRememberTheLastRunAcrossRestarts() {
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)
+        var now=100000000L
+        val calls=mutableListOf<String>()
+        fun open(target:Installed=item)=LiveStore(RuntimeEnvironment.getApplication(),target,dir,{now}) { op,_ ->
+            calls.add(op)
+            0
+        }.also {
+            it.start { true }
+            main.idleFor(Duration.ofSeconds(16))
+        }
+        val first=open()
+        assertFalse(first.busy)
+        first.prompt("auto-on")
+        first.submit(Maintenance.ENABLE)
+        finish(first)
+        assertEquals(listOf("update"),calls)
+        finish(open())
+        now+=86400000L
+        finish(open(item.copy(folder=temp.newFolder())))
+        assertEquals(1,calls.size)
+        val next=open()
+        await { !next.busy }
+        assertEquals(2,calls.size)
+        next.prompt("auto-off")
+        next.submit(Maintenance.DISABLE)
+        finish(next)
+        now+=86400000L
+        finish(open())
+        assertEquals(2,calls.size)
+    }
+}

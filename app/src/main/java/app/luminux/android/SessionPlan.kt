@@ -211,10 +211,10 @@ internal fun updateResolver(root:File, servers:List<String>) {
 }
 
 // The name is a separate argument to sh, never part of the script.
-internal const val storePackageScript="install_store_package \"\$1\""
+internal const val storePackageScript="live_store \"\$1\""
 
 internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null,
-                  storeInstall:Boolean=false):Command {
+                  storeOp:String?=null):Command {
     val mode=runtimeFor(item,task,options?.mode)
     val resolution=options?.resolution ?: Resolution.HD.standard
     val root=File(item.folder,"rootfs")
@@ -232,8 +232,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val audio=desktop && options?.audio!=false
     val refresh=options?.refresh?.takeIf { it in 1..500 } ?: 60
     val cutefish=environment==DesktopEnvironment.CUTEFISH
-    if(storeInstall) require(task==Task.INSTALL && cutefish && item.catalogProfile==DesktopProfile.DEBIAN &&
-        CutefishRequest.valid(names)) { "Choose one Debian app in the Cutefish App Store." }
+    if(storeOp!=null) require(task==Task.INSTALL && cutefish && names.isEmpty() &&
+        item.catalogProfile==DesktopProfile.DEBIAN && validStoreOperation(storeOp)) {
+        "Choose a valid operation in the Cutefish App Store."
+    }
     if(cutefish && (desktop || task==Task.SETUP)) {
         require(android.os.Build.VERSION.SDK_INT>=30) { "Cutefish requires Android 11 or later for Wayland." }
     }
@@ -288,7 +290,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             """.trimIndent()
             else -> "refresh_apt"
         }
-        Task.INSTALL -> if(storeInstall) storePackageScript else packages(alpine,names)
+        Task.INSTALL -> if(storeOp!=null) storePackageScript else packages(alpine,names)
         Task.SETUP -> {
             val target=checkNotNull(profile)
             val needed=target.freeGiB(environment)*1024*MIB
@@ -358,11 +360,11 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
-                // Deliver launcher fixes with the APK without changing the installed bundle.
-                if(item.hasCutefishStore()) {
-                    stageExecutable("cutefish-chromium.py","luminux-browser")
-                    stageExecutable("cutefish-store.py","luminux-store")
-                }
+            }
+            // Both Cutefish shells use this APK's Store, including on upgrades.
+            if(cutefish && item.hasCutefishStore()) {
+                stageExecutable("cutefish-chromium.py","luminux-browser")
+                stageExecutable("cutefish-store.py","luminux-store")
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
@@ -430,6 +432,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 val bytes=context.assets.open(path).use { Files.copy(it,target.toPath()) }
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
+            if(storeOp!=null) stageAsset("cutefish-store.py")
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
                 stageAsset("cutefish-chromium.py")
@@ -456,7 +459,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         }
     } else null
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
-    if(storeInstall) argv.addAll(listOf("luminux-install",names))
+    if(storeOp!=null) argv.addAll(listOf("luminux-store",storeOp))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
         "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,

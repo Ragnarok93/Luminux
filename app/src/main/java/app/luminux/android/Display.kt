@@ -530,12 +530,20 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
 
 // Canvas, the Vulkan surface and pointer events share exactly the same bounds.
 internal data class Viewport(val left:Int,val top:Int,val width:Int,val height:Int) {
-    fun guestX(x:Float,guest:DesktopSize)=((x-left)*guest.width/width.coerceAtLeast(1)).toInt().coerceIn(0,guest.width-1)
-    fun guestY(y:Float,guest:DesktopSize)=((y-top)*guest.height/height.coerceAtLeast(1)).toInt().coerceIn(0,guest.height-1)
+    // A downscaled output must still be able to reach the final guest pixel
+    // so edge activation and corner controls work on sub-1080p displays.
+    private fun coordinate(value:Float,span:Int,pixels:Int)=when {
+        span<=1 || value<=0 -> 0
+        value>=span-1 -> pixels-1
+        else -> (value*pixels/span).toInt().coerceIn(0,pixels-1)
+    }
+    fun guestX(x:Float,guest:DesktopSize)=coordinate(x-left,width,guest.width)
+    fun guestY(y:Float,guest:DesktopSize)=coordinate(y-top,height,guest.height)
 }
 
-internal fun desktopViewport(w:Int,h:Int,size:DesktopSize):Viewport {
+internal fun desktopViewport(w:Int,h:Int,size:DesktopSize,fill:Boolean=false):Viewport {
     if(w<=0 || h<=0) return Viewport(0,0,0,0)
+    if(fill) return Viewport(0,0,w,h)
     val delta=w.toLong()*size.height-h.toLong()*size.width
     val width=if(delta>0) ((h.toLong()*size.width+size.height/2)/size.height).toInt() else w
     val height=if(delta<0) ((w.toLong()*size.height+size.width/2)/size.width).toInt() else h
@@ -543,6 +551,13 @@ internal fun desktopViewport(w:Int,h:Int,size:DesktopSize):Viewport {
 }
 
 class GuestScreen(context:Context,private val link:DesktopLink,private val mirror:Boolean=false):android.widget.FrameLayout(context) {
+    internal var fillOutput=mirror
+        set(value) {
+            if(field==value) return
+            field=value
+            requestLayout()
+            invalidate()
+        }
     private var presenting=false
     private var driverFailed=false
     private var submit:(()->Unit)?=null
@@ -591,7 +606,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     }
     override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {
         super.onLayout(changed,left,top,right,bottom)
-        val area=desktopViewport(width,height,link.size)
+        val area=desktopViewport(width,height,link.size,fillOutput)
         boundsInView=area
         dest.set(area.left.toFloat(),area.top.toFloat(),(area.left+area.width).toFloat(),(area.top+area.height).toFloat())
         for(i in 0 until childCount) getChildAt(i).layout(area.left,area.top,area.left+area.width,area.top+area.height)
@@ -642,6 +657,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
         removeCallbacks(checkCursor)
     }
     override fun onDetachedFromWindow() {
+        cancelEdge()
         input.release()
         cancelTextTap()
         editor?.closeConnection()
@@ -659,6 +675,7 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     override fun onWindowFocusChanged(hasWindowFocus:Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if(!hasWindowFocus) {
+            cancelEdge()
             cancelTextTap()
             input.release()
         }
@@ -670,13 +687,31 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     override fun onCapturedPointerEvent(event:MotionEvent)=input.captured(event)
     override fun onTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {
+            cancelEdge()
             cancelTextTap()
             if(!dest.contains(e.x,e.y)) return false
             editor?.finishComposingText()
         }
         return input.touch(e)
     }
-    override fun onHoverEvent(event:MotionEvent)=input.generic(event)||super.onHoverEvent(event)
+    // Leave the entire DeX workspace clickable. A deliberate hover gives
+    // mouse-only users a way to recover the hidden toolbar without Back.
+    internal var onTopEdge:(()->Unit)?=null
+    private var waitingAtEdge=false
+    private val reveal=Runnable {
+        waitingAtEdge=false
+        if(hasWindowFocus() && !hasPointerCapture()) onTopEdge?.invoke()
+    }
+    private fun cancelEdge() {
+        if(waitingAtEdge) removeCallbacks(reveal)
+        waitingAtEdge=false
+    }
+    override fun onHoverEvent(event:MotionEvent):Boolean {
+        if(onTopEdge==null || event.actionMasked==MotionEvent.ACTION_HOVER_EXIT ||
+            event.buttonState!=0 || event.y>2*resources.displayMetrics.density) cancelEdge()
+        else if(!waitingAtEdge) waitingAtEdge=postDelayed(reveal,650)
+        return input.generic(event)||super.onHoverEvent(event)
+    }
     override fun onGenericMotionEvent(event:MotionEvent)=input.generic(event)||super.onGenericMotionEvent(event)
     override fun onKeyDown(keyCode:Int,event:KeyEvent)=input.key(event,true)||super.onKeyDown(keyCode,event)
     override fun onKeyUp(keyCode:Int,event:KeyEvent)=input.key(event,false)||super.onKeyUp(keyCode,event)
