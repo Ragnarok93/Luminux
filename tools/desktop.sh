@@ -764,7 +764,11 @@ Exec=/bin/sh -c ": > /tmp/bulk-files.request"
 Terminal=false
 BULK
 prepare_cutefish() {
-  mkdir -p Desktop "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
+  mkdir -p Desktop /tmp/luminux-bin "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
+  # Older installations still have the nightly client in the bundle.
+  # Route shell commands through a private directory containing only
+  # session launchers. Never put the entire temporary directory on PATH.
+  ln -sT /tmp/cutefish-filemanager /tmp/luminux-bin/cutefish-filemanager
   # The toolkit's own registry and theme loader ignore XDG_DATA_DIRS.
   # Only fill absent paths. Never replace user entries or preferences.
   link_default() {
@@ -810,7 +814,18 @@ WINDOWS
     link_default /tmp/luminux-windows.desktop "$XDG_DATA_HOME/applications/luminux-windows.desktop"
   fi
   for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
-    link_default "$source" "$XDG_DATA_HOME/applications/${source##*/}"
+    entry="$XDG_DATA_HOME/applications/${source##*/}"
+    if [ "${source##*/}" = cutefish-filemanager.desktop ]; then
+      # Keep URI field codes and translations. Replace only the exact
+      # symlink older sessions created, leaving custom entries untouched.
+      client=/tmp/luminux-share/applications/cutefish-filemanager.desktop
+      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?cutefish-filemanager([[:space:]]|$)@\1=/tmp/cutefish-filemanager\3@' "$source" > "$client"
+      if [ -L "$entry" ] && [ "$(readlink "$entry")" = "$source" ]; then
+        ln -sfT "$client" "$entry"
+      fi
+      source=$client
+    fi
+    link_default "$source" "$entry"
   done
   prefs="$XDG_CONFIG_HOME/cutefish/services.conf"
   background="$cf/share/backgrounds/cutefishos/default.jpg"
@@ -848,7 +863,7 @@ if [ "${native_cutefish:-off}" = on ]; then
   [ -x /tmp/cutefish-compositor ] && [ -f "$cf/share/cutefish-compositor/shell/application-missing.svg" ] ||
     { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
   prepare_cutefish
-  export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
+  export PATH="/tmp/luminux-bin:$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
   export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Cutefish QT_QPA_PLATFORM=wayland
   export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland SHELL=/bin/sh
@@ -1101,7 +1116,7 @@ if [ "$wayland" = on ]; then
   unset QT_X11_NO_MITSHM
   if [ "$environment" = cutefish ]; then
     cf=/opt/luminux-cutefish/current/usr
-    export PATH="$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:$XDG_DATA_DIRS"
+    export PATH="/tmp/luminux-bin:$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:$XDG_DATA_DIRS"
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
     if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
@@ -1140,6 +1155,8 @@ if [ "$wayland" = on ]; then
       [ -f "$source" ] || continue
       if [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; then
         sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/luminux-store|' "$source" > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
+      elif [ "${source##*/}" = cutefish-filemanager.desktop ]; then
+        sed '/^OnlyShowIn=/d' /tmp/luminux-share/applications/cutefish-filemanager.desktop > /tmp/luminux-share/applications/luminux-panel-cutefish-filemanager.desktop
       elif [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; then
         sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/cutefish-settings -m appearance|' "$source" > /tmp/luminux-share/applications/luminux-panel-cutefish-settings.desktop
       else

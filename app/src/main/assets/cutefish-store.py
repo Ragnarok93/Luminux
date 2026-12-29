@@ -543,7 +543,7 @@ class App:
 
 BUILTINS = (
     App("settings", "Settings", "Personalize your desktop.", "preferences-system"),
-    App("filemanager", "Files", "Browse folders and manage files.", "system-file-manager"),
+    App("filemanager", "Files", "Browse files and add folders to Favorites.", "system-file-manager"),
     App("clock", "Clock", "Check world times and set a timer.", "cutefish-clock"),
     App("calendar", "Calendar", "Plan your week and manage events.", "office-calendar"),
     App("calculator", "Calculator", "Make quick calculations.", "accessories-calculator"),
@@ -697,6 +697,8 @@ def launch_args(app):
         verify(app)
     if app.id == "settings" and __file__ == "/tmp/luminux-store" and os.access("/tmp/cutefish-settings", os.X_OK):
         return "/tmp/cutefish-settings", ["-m", "appearance"]
+    if app.id == "filemanager" and __file__ == "/tmp/luminux-store" and os.access("/tmp/cutefish-filemanager", os.X_OK):
+        return "/tmp/cutefish-filemanager", []
     return str(app.binary), ["-m", "appearance"] if app.id == "settings" else []
 
 

@@ -372,6 +372,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
             }
+            // Older Cutefish installations also need the current Files client,
+            // including the original preview which predates the App Store.
+            if(cutefish) stageExecutable("guest/glibc/cutefish-filemanager","cutefish-filemanager")
             // Keep Settings and the Store paired with the current APK's
             // session services on both shells, including upgraded installs.
             if(cutefish && item.hasCutefishStore()) {
@@ -462,6 +465,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageAsset("cutefish-store.py")
                 stageAsset("cutefish-chromium.py")
                 stageAsset("guest/glibc/cutefish-settings")
+                stageAsset("guest/glibc/cutefish-filemanager")
             }
             // Test on app storage, before calling any package scripts. Use
             // ordinary dpkg whenever the filesystem permits hard links.

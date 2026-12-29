@@ -493,6 +493,75 @@ def native_preview():
         point(150+rate,115)
         frame()  # Clock changes alone must stay on the direct path.
         print("Applied nested refresh",runtime,values,flush=True)
+
+    # Open a folder with a space in its name using the running terminal.
+    # The chroot session starts from the home saved by the PRoot session.
+    from configparser import ConfigParser
+    home=Path(os.environ["TEST_ROOT"])/"home/luminux"
+    config=home/".config/cutefish/filemanager.conf"
+    def favorites():
+        prefs=ConfigParser(interpolation=None,strict=False)
+        prefs.read(config)
+        return [entry.strip() for entry in prefs.get("Sidebar","favorites",fallback="").split(",")]
+
+    folders=("Desktop","Pictures","Videos","Documents","Projects")
+    defaults=["file:///home/luminux"]+[f"file:///home/luminux/{folder}" for folder in folders]
+    studio=defaults[0]+"/Studio%20Files"
+    if runtime=="chroot":
+        assert favorites()==defaults+[studio], ("Missing saved favorites",favorites())
+    (tmp/"openfiles").write_text(
+        'cutefish-filemanager "$HOME/Studio Files"\n'
+        'echo $? >/tmp/files-exit\n')
+    type_command("sh /tmp/openfiles")
+
+    def capture_files(label):
+        time.sleep(.6)
+        for step in range(6):
+            point(70+step,235)
+            shot=frame()
+        shot.save(tmp/f"wayland-files-{label}.png")
+        return shot
+
+    def control(letter,shift=False):
+        keys=[0xffe3]+([0xffe1] if shift else [])+[ord(letter)]
+        for pressed,codes in ((1,keys),(0,reversed(keys))):
+            for key in codes:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,key))
+                time.sleep(.1)
+
+    def pin(remove=False):
+        control("d",shift=remove)
+        expected=defaults if remove else defaults+[studio]
+        for _ in range(50):
+            if favorites()==expected: break
+            time.sleep(.1)
+        image=capture_files("removed" if remove else "pinned")
+        assert favorites()==expected, ("Files favorites",runtime,expected,favorites())
+        assert (home/"Studio Files/Notes.txt").read_text()=="Keep my notes.\n"
+        return image
+
+    time.sleep(1.3)
+    capture_files("restored" if runtime=="chroot" else "defaults")
+    assert not (tmp/"files-exit").exists(), "Files exited before the keyboard test"
+    for folder in folders:
+        assert (home/folder).is_dir(), ("Missing sidebar directory",folder)
+    if runtime=="proot":
+        pin()
+        control("d")  # Re-adding the current folder must not duplicate it.
+        time.sleep(.4)
+        assert favorites()==defaults+[studio]
+    removed=pin(remove=True)
+    added=pin()
+    sidebar=(180,130,460,580)
+    changed=ImageChops.difference(removed,added).crop(sidebar).convert("L")
+    assert sum(changed.histogram()[25:])>200, "Favorites changed on disk but not in the sidebar"
+    control("w")
+    for _ in range(60):
+        if (tmp/"files-exit").is_file(): break
+        time.sleep(.1)
+    assert (tmp/"files-exit").read_text().strip()=="0" and favorites()==defaults+[studio]
+    print("Verified Files defaults, legacy pin, add, remove, persistence and saved document",runtime,flush=True)
+
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
@@ -634,7 +703,6 @@ def native_preview():
 
     # Check the dock itself and its stored preferences. A change to the
     # Settings page's own selection alone must not satisfy either check.
-    from configparser import ConfigParser
     shell_conf=Path(os.environ["TEST_ROOT"])/"home/luminux/.config/cutefish/shell.conf"
     def dock_values():
         config=ConfigParser(interpolation=None,strict=False)

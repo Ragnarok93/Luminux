@@ -46,7 +46,7 @@ class AptPlanTest {
         }
     }
 
-    @Test fun cutefishOnlyStagesTheStoreAndBrowserForSetupInThePrivateAptDirectory() {
+    @Test fun cutefishStagesItsPrivateClientsOnlyForSetupInTheAptDirectory() {
         val context=packageContext()
         val scripts=listOf("cutefish-store.py","cutefish-chromium.py").associateWith { asset ->
             context.assets.open(asset).use { it.readBytes() }.also { assertTrue(it.isNotEmpty()) }
@@ -86,13 +86,17 @@ class AptPlanTest {
                         } else assertFalse(file.exists())
                         assertFalse(File(folder,"rootfs/tmp/$asset").exists())
                     }
-                    val settings=File(stage,"cutefish-settings")
                     if(task==Task.SETUP) {
                         assertTrue("include_reef=on" in script.lines())
                         assertTrue("include_windows=on" in script.lines())
-                        assertTrue(settings.length()>0)
-                        assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(settings.toPath()))
-                    } else assertFalse(settings.exists())
+                    }
+                    for(name in listOf("cutefish-settings","cutefish-filemanager")) {
+                        val client=File(stage,name)
+                        if(task==Task.SETUP) {
+                            assertTrue(client.length()>0)
+                            assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(client.toPath()))
+                        } else assertFalse(client.exists())
+                    }
                 } finally { removeTree(stage) }
             }
         }
@@ -122,6 +126,9 @@ class AptPlanTest {
                 assertEquals(options.zink,command.zink)
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
+                val files=File(dir,"cutefish-filemanager")
+                assertTrue(files.canExecute())
+                assertArrayEquals(context.assets.open("guest/glibc/cutefish-filemanager").use { it.readBytes() },files.readBytes())
                 assertFalse(File(dir,"cutefish-store.py").exists())
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",
@@ -187,6 +194,7 @@ class AptPlanTest {
                 try {
                     val action=if(env==DesktopEnvironment.CUTEFISH) "desktop-browser" else "desktop"
                     assertTrue(" $action " in command.args.last())
+                    assertEquals(env==DesktopEnvironment.CUTEFISH,File(checkNotNull(command.screen),"cutefish-filemanager").canExecute())
                 } finally { command.lease?.close() }
             }
         } finally { removeTree(short) }
