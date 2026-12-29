@@ -748,8 +748,9 @@ TEST_REEF
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
         if environment == "cutefish":
-            shutil.copyfile("bridge/cutefish-settings", directory / "cutefish-settings")
-            (directory / "cutefish-settings").chmod(0o700)
+            for tool in ("cutefish-settings", "cutefish-filemanager"):
+                shutil.copyfile(Path("bridge") / tool, directory / tool)
+                (directory / tool).chmod(0o700)
             for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
@@ -780,7 +781,8 @@ TEST_REEF
         if environment == "cutefish":
             shutil.copyfile("app/src/main/assets/cutefish-chromium.py", Path(stage) / "cutefish-chromium.py")
             shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
-            shutil.copyfile("bridge/cutefish-settings", Path(stage) / "cutefish-settings")
+            for tool in ("cutefish-settings", "cutefish-filemanager"):
+                shutil.copyfile(Path("bridge") / tool, Path(stage) / tool)
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
@@ -935,7 +937,17 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         for exe in ("luminux-browser", "luminux-chromium", "luminux-store"):
             (guest / "opt/luminux-cutefish/current/usr/bin" / exe).write_text("#!/bin/sh\nexit 42\n")
     if native and not browser and not windows:
-        (guest / "opt/luminux-cutefish/current/usr/bin/cutefish-settings").write_text("#!/bin/sh\nexit 42\n")
+        # A stale Files executable in an existing install must not shadow
+        # the APK's current one. Keep a real file behind the test favorite.
+        for tool in ("cutefish-settings", "cutefish-filemanager"):
+            (guest / "opt/luminux-cutefish/current/usr/bin" / tool).write_text("#!/bin/sh\nexit 42\n")
+        (home / "Studio Files").mkdir()
+        (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
+        (home / "Projects").mkdir()
+        config = home / ".config/cutefish/filemanager.conf"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("[Sidebar]\nfavorites=file:///home/luminux, file:///home/luminux/Desktop, "
+                          "file:///home/luminux/Projects\n")
     original = (guest / "etc/passwd").read_bytes()
     # Exercise PRoot's AF_UNIX path translation with an Android-length
     # private directory, particularly Chromium's profile singleton socket.

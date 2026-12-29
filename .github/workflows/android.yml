@@ -83,9 +83,9 @@ jobs:
       - name: Stage the nested ARM64 compositor and notices
         run: |
           (cd build/cutefish && sha256sum -c checksums)
-          cp build/cutefish/{cutefish-compositor,cutefish-settings} app/src/main/assets/guest/glibc/
+          cp build/cutefish/{cutefish-compositor,cutefish-settings,cutefish-filemanager} app/src/main/assets/guest/glibc/
           mkdir -p app/src/main/assets/licenses/cutefish
-          cp build/cutefish/{LICENSE*,SETTINGS-LICENSE} app/src/main/assets/licenses/cutefish/
+          cp build/cutefish/{LICENSE*,SETTINGS-LICENSE,FILEMANAGER-LICENSE} app/src/main/assets/licenses/cutefish/
       - name: Include Mesa license texts and contributor notices
         run: |
           mkdir -p app/src/main/assets/licenses
@@ -151,7 +151,8 @@ jobs:
           unzip -p "$apk" assets/guest/glibc/luminux-wl | cmp - app/src/main/assets/guest/glibc/luminux-wl
           unzip -p "$apk" assets/guest/glibc/cutefish-compositor | cmp - build/cutefish/cutefish-compositor
           unzip -p "$apk" assets/guest/glibc/cutefish-settings | cmp - build/cutefish/cutefish-settings
-          for license in build/cutefish/{LICENSE*,SETTINGS-LICENSE}; do
+          unzip -p "$apk" assets/guest/glibc/cutefish-filemanager | cmp - build/cutefish/cutefish-filemanager
+          for license in build/cutefish/{LICENSE*,SETTINGS-LICENSE,FILEMANAGER-LICENSE}; do
             unzip -p "$apk" "assets/licenses/cutefish/$(basename "$license")" | cmp - "$license"
           done
           for icd in adreno xclipse glibc/adreno glibc/xclipse luminux-stack luminux-apt; do

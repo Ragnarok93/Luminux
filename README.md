@@ -44,6 +44,15 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
+**Files and Favorites** are included in the APK. End your desktop session,
+update Luminux in place and start Cutefish again. Files shows Home, Desktop,
+Photos, Videos and Documents above Trash. Photos opens your existing Pictures
+folder. To pin another folder, open it and click **+** beside **Favorites**
+or press **Ctrl+D**. You can also right-click a folder and choose **Add to
+Favorites**. Right-click a shortcut and choose **Remove from Favorites**,
+or press **Ctrl+Shift+D** in that folder. Removing a shortcut keeps the
+folder and its files. Each installation saves its own list in Home.
+
 **Upgrading from 0.7.107?** End the desktop session, install the APK over
 Luminux, then start Cutefish. For an existing Windows Apps installation,
 open **App Store → Updates → Check for updates → Update all** to add the

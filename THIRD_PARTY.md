@@ -202,15 +202,22 @@ as a substitute for the digest pinned in the signed APK.
 ### CutefishOS compatibility preview
 
 The APK includes adapted Debian ARM64 builds of the
-[Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66)
-and [Cutefish Settings](https://github.com/cutefishos/settings/tree/af7816e4c4ed0f44afbb34aed36d8de6eacf1cf3)
+[Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66),
+[Cutefish Settings](https://github.com/cutefishos/settings/tree/af7816e4c4ed0f44afbb34aed36d8de6eacf1cf3)
+and [Cutefish Files](https://github.com/cutefishos/filemanager/tree/66cca9387b6fb4054b6923ac68abddfddfd0552a)
 (Copyright 2026 Reion Wong). The APK packages upstream notices under
 `assets/licenses/cutefish/`. See `LICENSE`, `LICENSE.chromium`,
-`LICENSE.sommelier` and `LICENSE.apsl` for the compositor and
-`SETTINGS-LICENSE` for Settings (BSD-3-Clause). The [ARM64 workflow](.github/workflows/cutefish-native.yml)
-archives both pinned sources, toolkit and framework package hashes,
+`LICENSE.sommelier` and `LICENSE.apsl` for the compositor,
+`SETTINGS-LICENSE` for Settings and `FILEMANAGER-LICENSE` for Files
+(both BSD-3-Clause). The [ARM64 workflow](.github/workflows/cutefish-native.yml)
+archives all three pinned sources, toolkit and framework package hashes,
 adapters and build scripts under `Cutefish/` in the Android build's native
 sources artifact.
+
+The [Files adapter](ci/cutefish-files.py) customizes the Favorites sidebar.
+The [build script](ci/cutefish-build.sh) compiles the file browser client.
+The guest keeps the file operations service and resources from its signed
+Cutefish package.
 
 The [Settings adapter](ci/cutefish-settings.py) and [shell adapter](ci/cutefish-adapter.py)
 use a [shared Luminux helper](ci/cutefish-request.h) to request Android
@@ -237,8 +244,8 @@ and [file manager desktop option](https://github.com/cutefishos/filemanager/blob
 The [installer](tools/provision.sh) stages the toolkit, framework, icons,
 wallpapers, shell data, Files, Terminal, Calculator, Text Editor, Clock,
 Calendar, System Monitor, Preview and Video Player. It keeps the nightly
-Settings resources and translations and installs the APK's adapted Settings
-executable in the bundle. From `cutefish-core` it takes only the user
+Settings and Files resources and translations and installs both adapted
+clients from the APK. From `cutefish-core` it takes only the user
 preference service, its resources and notices. The shell adapter adds a
 store shortcut and routes confirmed
 logout to the nested compositor.

@@ -6,6 +6,8 @@ trap 'ccache -s || true; chmod -R a+rX /cc' EXIT
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essential cmake python3 ccache ninja-build pkg-config curl gpg ca-certificates \
  gettext libcrypt-dev libxcursor-dev libexpat1-dev \
+ libarchive-dev libbz2-dev libcurl4-openssl-dev libfuse3-dev liblzfse-dev liblzma-dev libmtp-dev libsmbclient-dev libssh-dev libzip-dev zlib1g-dev \
+ libabsl20240722 libhwy1t64 liblcms2-2 libopenjp2-7 libharfbuzz-subset0 \
  libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
  libxkbcommon-dev libinput-dev libudev-dev libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
  libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
@@ -37,6 +39,19 @@ ldconfig
   strip -o /out/guest/cutefish-settings build/cutefish-settings
   cp LICENSE /out/guest/SETTINGS-LICENSE
 )
+# Only adapt the Files client. Keep the matching services and translations
+# in the signed guest bundle, with no new mount or device privileges.
+(
+  mkdir filemanager
+  cd filemanager
+  tar -xzf /out/sources/filemanager.tar.gz
+  python3 /out/sources/cutefish-files.py
+  cmake -S . -B build -G Ninja -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
+    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
+  cmake --build build -j4 --target cutefish-filemanager -- -k 3
+  strip -o /out/guest/cutefish-filemanager build/cutefish-filemanager
+  cp LICENSE /out/guest/FILEMANAGER-LICENSE
+)
 tar -xzf /out/sources/compositor.tar.gz
 cp /out/sources/cutefish-request.h src/shell/controlcenter/luminux_request.h
 cp /out/sources/cutefish-host.cpp src/core/luminux_host.cpp
@@ -55,4 +70,4 @@ cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 cd /out/guest
-sha256sum cutefish-compositor cutefish-settings SETTINGS-LICENSE LICENSE* > checksums
+sha256sum cutefish-compositor cutefish-settings cutefish-filemanager SETTINGS-LICENSE FILEMANAGER-LICENSE LICENSE* > checksums

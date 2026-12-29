@@ -145,8 +145,9 @@ exit 101'
       # launchers hardcode /usr/bin. Keep relocated entries in the bundle.
       mkdir "$bundle/launchers"
       # Keep the nightly translations and artwork, with the APK's pinned
-      # Settings client for the host-managed connection and device pages.
+      # Settings and Files clients for host integration and sidebar actions.
       install -m 755 /tmp/cutefish-settings "$bundle/usr/bin/cutefish-settings"
+      install -m 755 /tmp/cutefish-filemanager "$bundle/usr/bin/cutefish-filemanager"
       for app in filemanager terminal text-editor calculator clock calendar preview settings system-monitor video-player services; do
         entry="cutefish-$app.desktop"
         source="$bundle/usr/share/applications/$entry"
