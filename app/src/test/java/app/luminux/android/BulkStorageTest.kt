@@ -36,7 +36,7 @@ class BulkStorageTest {
         val uri=DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents","ABCD-EF01:Documents/Linux")
         setBulk(app,item,uri.toString())
         assertEquals("ABCD-EF01 · Documents/Linux",bulkLabel(selectedBulk(app,item)))
-        assertEquals("Internal · ~/Bulk",bulkLabel(selectedBulk(app,second)))
+        assertEquals("Internal storage",bulkLabel(selectedBulk(app,second)))
         assertNotEquals(bulkChild(item),bulkChild(second))
         val files=BulkFiles(item,app.contentResolver,selectedBulk(app,item))
         val failure=assertThrows(TransferError::class.java) {

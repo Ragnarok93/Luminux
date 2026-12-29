@@ -32,8 +32,16 @@ class CutefishRequestsTest {
             "hotspot" to AndroidSettings.ACTION_WIRELESS_SETTINGS,
             "privacy" to AndroidSettings.ACTION_PRIVACY_SETTINGS,
             "sound" to AndroidSettings.Panel.ACTION_VOLUME,
-            "display" to AndroidSettings.ACTION_DISPLAY_SETTINGS
+            "display" to AndroidSettings.ACTION_DISPLAY_SETTINGS,
+            "device" to AndroidSettings.ACTION_DEVICE_INFO_SETTINGS,
+            "power" to AndroidSettings.ACTION_BATTERY_SAVER_SETTINGS,
+            "security" to AndroidSettings.ACTION_SECURITY_SETTINGS,
+            "clock" to AndroidSettings.ACTION_DATE_SETTINGS,
+            "keyboard" to AndroidSettings.ACTION_HARD_KEYBOARD_SETTINGS,
+            "ime" to AndroidSettings.ACTION_INPUT_METHOD_SETTINGS,
+            "pointer" to AndroidSettings.ACTION_SETTINGS
         )
+        assertEquals(CutefishRequest.Panel.entries.map { it.token }.toSet(),targets.keys)
         for((key,action) in targets) {
             val request=CutefishRequest.parse("luminux-$key.request",false) as CutefishRequest.Panel
             assertEquals(action,request.actions().first())

@@ -315,6 +315,10 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
         private set
     internal var cursorImage:Bitmap?=null
         private set
+    internal fun updateCursor(shape:GuestCursor?) {
+        cursorImage=shape?.let { Bitmap.createBitmap(it.pixels,it.width,it.height,Bitmap.Config.ARGB_8888) }
+        cursor=shape
+    }
     internal var pointerX=0
         private set
     internal var pointerY=0
@@ -437,8 +441,7 @@ class DesktopLink(private val file:File,size:DesktopSize,val driver:String=CANVA
                     // Cursor shape updates may arrive alone or alongside X11
                     // pixels. Keep the overlay separate from buffer generations.
                     if(cursor!==reader.cursor) withContext(Dispatchers.Main) {
-                        cursorImage=reader.cursor?.let { Bitmap.createBitmap(it.pixels,it.width,it.height,Bitmap.Config.ARGB_8888) }
-                        cursor=reader.cursor
+                        updateCursor(reader.cursor)
                     }
                     val active=presenter
                     if(android.os.Build.VERSION.SDK_INT>=33 && active!=null && reader.pixelUpdate) {
@@ -601,7 +604,15 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
             }
         }
         submit?.invoke()
-        if((directView==null && !presenting) || lastCursor!==link.cursor) invalidate()
+        if(directView==null && !presenting) invalidate()
+        refreshCursor()
+    }
+    internal fun refreshCursor() {
+        if(lastCursor===link.cursor) return
+        invalidate()
+        // Refresh the resolved pointer for a stationary mouse as an X11
+        // cursor arrives or disappears, including cursor-only updates.
+        if(!link.wayland && (lastCursor==null)!=(link.cursor==null)) pointerIcon=null
         lastCursor=link.cursor
     }
     override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {
@@ -614,6 +625,22 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     private val paint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest=RectF()
     private var boundsInView=Viewport(0,0,0,0)
+    private val hiddenMouse by lazy(LazyThreadSafetyMode.NONE) {
+        PointerIcon.getSystemIcon(context,PointerIcon.TYPE_NULL)
+    }
+    // Capture confines the mouse, whereas this icon controls visibility.
+    // Wayland paints the guest pointer into each frame. On X11 draw the
+    // negotiated cursor below, keeping Android's until a sprite is available.
+    // Resolve on the parent so TextureView/SurfaceView cannot replace it.
+    override fun onResolvePointerIcon(event:MotionEvent,pointerIndex:Int):PointerIcon? {
+        val tool=event.getToolType(pointerIndex)
+        if(tool!=MotionEvent.TOOL_TYPE_STYLUS && tool!=MotionEvent.TOOL_TYPE_ERASER &&
+            (tool==MotionEvent.TOOL_TYPE_MOUSE || event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+             event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) &&
+            link.ready && (link.wayland || link.cursorImage!=null) &&
+            dest.contains(event.getX(pointerIndex),event.getY(pointerIndex))) return hiddenMouse
+        return super.onResolvePointerIcon(event,pointerIndex)
+    }
     init {
         // Render layers are display-only. The parent owns the IME connection.
         descendantFocusability=FOCUS_BLOCK_DESCENDANTS
@@ -674,14 +701,20 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     }
     override fun onWindowFocusChanged(hasWindowFocus:Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if(!hasWindowFocus) {
+        if(hasWindowFocus) input.windowFocused() else {
             cancelEdge()
             cancelTextTap()
             input.release()
         }
     }
+    override fun onFocusChanged(gainFocus:Boolean,direction:Int,previouslyFocusedRect:Rect?) {
+        super.onFocusChanged(gainFocus,direction,previouslyFocusedRect)
+        if(!gainFocus) input.release()
+    }
+    internal fun releaseMouse()=input.releaseMouse()
     override fun onPointerCaptureChange(hasCapture:Boolean) {
         super.onPointerCaptureChange(hasCapture)
+        cancelEdge()
         input.captureChanged(hasCapture)
     }
     override fun onCapturedPointerEvent(event:MotionEvent)=input.captured(event)
@@ -697,6 +730,14 @@ class GuestScreen(context:Context,private val link:DesktopLink,private val mirro
     // Leave the entire DeX workspace clickable. A deliberate hover gives
     // mouse-only users a way to recover the hidden toolbar without Back.
     internal var onTopEdge:(()->Unit)?=null
+        set(value) {
+            // Ctrl+M or Back revealed DeX controls in the same window.
+            if(field!=null && value==null) {
+                cancelEdge()
+                releaseMouse()
+            }
+            field=value
+        }
     private var waitingAtEdge=false
     private val reveal=Runnable {
         waitingAtEdge=false

@@ -25,6 +25,45 @@ static void drop(const struct stat *st) {
         setresuid(st->st_uid,st->st_uid,st->st_uid) || geteuid()!=st->st_uid) fail("drop privileges");
 }
 
+// Ctrl-C, Ctrl-\ and Ctrl-Z can reach the supervisor along with the
+// foreground job. A caught handler resets on exec, unlike SIG_IGN.
+static void shell_tty_signal(int sig) { (void)sig; }
+
+// Called only after chroot, privilege drop and descriptor cleanup. A shell
+// can leave background jobs writing to Home, even in a different process
+// group. Adopt those jobs and wait for them without opening host /proc.
+static int interactive_shell(char **env) {
+    if (chdir("/home/luminux") != 0) fail("open guest home");
+    if (prctl(PR_SET_CHILD_SUBREAPER,1,0,0,0)) fail("shell child supervisor");
+    if (signal(SIGCHLD,SIG_DFL)==SIG_ERR || signal(SIGINT,shell_tty_signal)==SIG_ERR ||
+        signal(SIGQUIT,shell_tty_signal)==SIG_ERR || signal(SIGTSTP,shell_tty_signal)==SIG_ERR)
+        fail("shell signal handling");
+    pid_t shell=fork();
+    if (shell<0) fail("shell fork");
+    if (!shell) {
+        char *tty[] = {"/bin/sh","-i",NULL};
+        execve(tty[0],tty,env);
+        fail("start interactive shell");
+    }
+    int code=125, flags=0;
+    for (;;) {
+        int status;
+        pid_t pid=waitpid(-1,&status,flags);
+        if (pid<0) {
+            if (errno==EINTR) continue;
+            if (errno==ECHILD) return code;
+            fail("shell wait");
+        }
+        if (pid==shell) {
+            code=result(status);
+            flags=WNOHANG;
+        } else if (pid==0) {
+            fputs("Waiting for background jobs to finish before closing Home.\n",stderr);
+            flags=0;
+        }
+    }
+}
+
 // An opt-in launch prepares a disposable mount/PID tree. Until the
 // unprivileged probe succeeds no Linux executable has run. EOF before
 // commitment therefore permits exactly one ordinary, read-only proc launch
@@ -138,12 +177,7 @@ int main(int argc, char **argv) {
         }
         return supervise(env,shared);
     }
-    if (shell) {
-        if (chdir("/home/luminux") != 0) fail("open guest home");
-        char *tty[] = {"/bin/sh","-i",NULL};
-        execve(tty[0],tty,env);
-        fail("start interactive shell");
-    }
+    if (shell) return interactive_shell(env);
     char *args[] = {"/bin/sh","-c","[ -r /etc/os-release ] && printf 'LUMINUX_READY\\n'",NULL};
     execve(args[0],args,env);
     fail("start guest shell");

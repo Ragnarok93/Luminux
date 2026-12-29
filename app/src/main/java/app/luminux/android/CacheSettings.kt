@@ -235,6 +235,20 @@ internal fun rememberBulkSelection(item:Installed):String {
 }
 
 @Composable
+internal fun rememberHomeChoice(item:Installed):HomeSelection {
+    val app=LocalContext.current.applicationContext
+    var result by remember(item.folder) { mutableStateOf(homeSelection(app,item)) }
+    DisposableEffect(item.folder) {
+        val prefs=storagePreferences(app,item)
+        val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ -> result=homeSelection(app,item) }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        result=homeSelection(app,item)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return result
+}
+
+@Composable
 internal fun InstanceStorage(item:Installed) {
     var open by rememberSaveable(item.folder.name) { mutableStateOf(false) }
     OutlinedButton(onClick={ open=true },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
@@ -242,8 +256,25 @@ internal fun InstanceStorage(item:Installed) {
     }
     if (open) {
         val app=LocalContext.current.applicationContext
-        val selection=rememberBulkSelection(item)
-        var choosingBulk by remember(item.folder) { mutableStateOf(false) }
+        val choice=rememberHomeChoice(item)
+        val selection=choice.destination
+        val progress=Homes.working[item.folder]
+        val session=Sessions.live[item.folder]
+        var selecting by remember(item.folder) { mutableStateOf(false) }
+        val choosingBulk=selecting || progress!=null
+        var target by remember(item.folder) { mutableStateOf<String?>(null) }
+        val scope=rememberCoroutineScope()
+        var error by remember(item.folder) { mutableStateOf<String?>(null) }
+        fun change(next:String) {
+            selecting=true
+            error=null
+            scope.launch {
+                try { Homes.change(app,item,next) }
+                catch(e:CancellationException) { throw e }
+                catch(e:Exception) { error=if(e.message==HOME_LOST) HOME_LOST else HOME_SAVE_FAILED }
+                finally { selecting=false }
+            }
+        }
         AlertDialog(
             onDismissRequest={ if(!choosingBulk) open=false },
             title={ Text("Storage settings") },
@@ -251,16 +282,45 @@ internal fun InstanceStorage(item:Installed) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(item.name+" · "+item.folder.name.takeLast(6),style=MaterialTheme.typography.titleMedium)
-                    Text("Changes apply only to this system. Existing files stay where you saved them.",
-                        style=MaterialTheme.typography.bodyMedium)
-                    BulkPicker(selection,choosingBulk,{ choosingBulk=it }) { token ->
-                        withContext(Dispatchers.IO) { setBulk(app,item,token) }
+                    BulkPicker(selection,choosingBulk,{ selecting=it }) { token -> target=token }
+                    if(choice.pending!=null) {
+                        val running=session!=null && session.exit==null
+                        Text((if(running) "Home will move when this session ends." else "Home move pending.")+
+                            " Current location · "+bulkLabel(choice.token))
+                        if(!running && choice.error==null)
+                            TextButton({ change(choice.destination) },enabled=!choosingBulk) { Text("Finish move") }
+                        TextButton({
+                            if(running) change(choice.token)
+                            else Homes.cancelPending(app,item)
+                        },enabled=!choosingBulk && session?.ending!=true) { Text("Cancel move") }
                     }
+                    progress?.let { Text(it) }
+                    (error ?: choice.error)?.let {
+                        Text(it,color=colors.error)
+                        if(session==null || session.exit!=null)
+                            TextButton({ change(selection) },enabled=!choosingBulk) { Text("Retry saving Home") }
+                    }
+                    val previous=rememberBulkSelection(item)
+                    if(previous.isNotEmpty() && choice.token.isEmpty() && choice.pending==null)
+                        TextButton({target=previous},enabled=!choosingBulk) { Text("Use previous file transfer folder for Home") }
                     HorizontalDivider()
                     CacheSettings(item)
                 }
             },
             confirmButton={ TextButton(onClick={open=false},enabled=!choosingBulk) { Text("Done") } }
         )
+        target?.let { next ->
+            val active=session!=null && session.exit==null
+            AlertDialog(onDismissRequest={target=null},title={Text("Move Home?")},
+                text={Text("Move files, hidden settings, browser profiles, Reef apps and Windows drive C to "+bulkLabel(next)+
+                    ". "+(if(active) "Your session will stay open. The move starts when it ends. " else "")+
+                    (if(next.isNotEmpty()) "Keep the drive connected. Allow room for a second copy during updates. Clearing Luminux data or uninstalling it removes the encryption key. " else "")+
+                    "Back up important files first. Linux system packages stay internal.",
+                    Modifier.verticalScroll(rememberScrollState()))},
+                confirmButton={TextButton({target=null;change(next)},enabled=!choosingBulk) {
+                    Text(if(active) "Move when session ends" else "Move Home")
+                }},
+                dismissButton={TextButton({target=null}) { Text("Cancel") }})
+        }
     }
 }

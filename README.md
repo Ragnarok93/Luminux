@@ -33,7 +33,7 @@ built for ARM64 with a private Wayland output inside labwc.
    systems. The CutefishOS preview preset creates its own Debian 13 installation.
 3. Select **PRoot** to run under the app identity without root. Choose **chroot**
    only if a root manager is already available. Choose a **Graphics driver**
-   or keep **Android default**. Choose the bulk folder and persistent cache
+   or keep **Android default**. Choose **Home** and the persistent cache
    limit for this system. Confirm the installation and
    keep the app open. chroot requests root for the preflight and filesystem
    entry, then drops privileges before running the guest shell.
@@ -44,9 +44,9 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.99 through 0.7.102?** Save your work, end the session, install the APK
+**Upgrading from 0.7.99 through 0.7.105?** Save your work, end the session, install the APK
 over Luminux and restart the native Cutefish shell. The session loads its
-compositor, Store and the browser, Reef and Windows launchers from the APK. Your installed Debian
+compositor, Settings, Store and the browser, Reef and Windows launchers from the APK. Your installed Debian
 packages and browser profile stay in place.
 
 **Upgrading from 0.7.98 or earlier?** Save your work, end the session and
@@ -116,6 +116,23 @@ In the native shell, open the top-left menu for **About**, **Settings** or
 **App Store**. About describes the Linux guest. Settings opens to
 **Appearance**. With the LXQt panel, search for **App Store** or **Settings**
 under **Applications**.
+
+Open **Settings → Dock & Desktop** in the native shell. Its position, size, visibility,
+magnification and appearance controls talk to the running compositor over the
+private session bus. The LXQt panel has its own controls. The native shell
+also exposes the menu bar, Launchpad, notifications, keyboard and on-screen
+indicators. Use the Android shortcuts for phone settings such as device
+information, clock, battery saver, input methods and security. Use the
+Store's Updates page for installed Linux software.
+
+**Lock desktop** in Session details or the native Cutefish menu asks for
+confirmation. It hides the desktop on the phone and the connected display.
+Choose **Unlock desktop** and enter your Android PIN, pattern or password in
+the system prompt. Canceling keeps the desktop locked. Set up a secure Android
+screen lock first. The passwordless guest cannot authenticate a Linux lock
+screen, so the nested shell no longer starts one on idle. Android's own
+screen lock and timeout still apply. The desktop lock protects only the
+Luminux view. It does not encrypt the running guest or lock other apps.
 
 Android manages the phone's radios. In Cutefish **Settings**, select **Wi-Fi**
 or **Bluetooth** and choose the button to open that setting. In the native
@@ -327,6 +344,10 @@ Tap an installed system on **Desktops**. Select **Open terminal** for an
 interactive shell in its original runtime. Tap the terminal to show the
 on-screen keyboard when no physical keyboard is connected. Back minimizes the session. Select it again to resume, or type
 `exit` and tap **Done** to finish. Each system can run one session at a time.
+When a native chroot terminal exits, Luminux waits for background jobs
+before closing Home. Stop long-running jobs first. If you force-stop the
+terminal, the working files stay internal until a safe save. Once the jobs
+have stopped, use **Storage settings → Retry saving Home**.
 Android may end the process in the background. Save your work regularly.
 
 Use **Refresh packages** before **Install packages** and enter names separated
@@ -637,8 +658,12 @@ the installation and home directory in place.
 
 Two-finger tap or long-press for right-click, slide two fingers to scroll,
 and pinch to send Ctrl+wheel. Enable **Capture mouse on click** to use a
-relative pointer. Esc or a screen tap releases it. Losing focus releases
-held keys. A physical typing keyboard suppresses the software keyboard.
+relative pointer. On DeX a click can arrive just before the desktop gets
+focus. Luminux waits briefly for focus and discards stale capture grants.
+Esc, touch, opening controls and focus loss release capture. Android's
+cursor is hidden over Linux when the desktop supplies its own pointer.
+It remains available over the surrounding Android controls. Losing focus
+also releases held keys. A physical typing keyboard suppresses the software keyboard.
 
 Luminux hides the on-screen keyboard and its toolbar button when Android detects
 an active physical typing keyboard, including USB and Bluetooth keyboards.
@@ -1017,25 +1042,41 @@ removed when the manager next starts. Files belong to the Android app UID,
 with no attempt to reproduce original guest owners. The installer skips device
 nodes. Native desktops use a private device directory for the session.
 
-### Bulk files and storage settings
+### Home and storage settings
 
-Every catalog install and custom import has its own storage choices.
-The Linux filesystem and its download cache live in private internal
-storage. Uninstalling Luminux or clearing its data removes them.
+Choose **Home** and a persistent download cache limit during each catalog
+install or custom import. Change them in **Storage settings** for that system
+or in **Session details**. A folder selected for manual transfers by an older
+version stays a transfer folder until you select **Use previous file transfer
+folder for Home** and confirm. Back up important files first.
 
-Choose **Internal** to save bulk files in `~/Bulk`. To use a removable
-drive or another writable location, choose a folder in Android's file
-picker. Each installation uses its own `Luminux-<id>` subfolder. Android
-folder access supports explicit file copies. It does not give Linux a
-mount or redirect ordinary application writes.
+**Internal storage** keeps the working Home in the private installation.
+To move it, choose a writable folder on the device, SD card or USB drive.
+Confirm **Move Home**. An active session can keep running until you end it.
+The move includes the contents of `/home/luminux`, including hidden settings,
+documents, browser profiles, user-installed apps, Reef apps and Windows
+drive C. Apps still use the same Linux paths. System packages in directories
+such as `/usr`, the base system and the download cache stay internal.
 
-Open **Luminux Bulk Files** from the Linux menu or choose **Session
-details → Clipboard and files → Bulk files**. Save a file from
-`~/Android`, choose a file on Android, or copy a saved file back to
-`~/Android`. Keep the drive connected. Reconnect a missing drive or
-choose a different folder to continue. Changing folders leaves existing
-files in place. To change either storage setting, open **Storage settings**
-in the system or in Session details.
+External Home uses encrypted files under `Luminux-<id>/Home`. Android folder
+access cannot provide all the Linux filesystem operations that apps need.
+Luminux restores a private working copy when the session opens, then saves,
+flushes and reads back a new generation after the guest closes. The old
+generation is retired only after the new one is verified and recorded.
+Use a provider that supports file synchronization. Allow internal space
+for the whole working copy plus 512 MiB, and room
+on the drive for two generations. Larger Homes take longer to open and save.
+Keep the drive connected and Luminux open until saving finishes. If saving
+fails, your working copy stays on the device. Reconnect the drive and choose
+**Retry saving Home**. A missing saved volume never starts an empty profile.
+To move Home back, reconnect the drive and select **Use internal storage**.
+
+**Uninstalling Luminux or clearing its data destroys the private key needed
+to read external Home.** Keep separate backups of important files. To share
+individual files outside the encrypted folder, open **Luminux File Transfer**
+or **Session details → Clipboard and files → File transfer**. Save files from
+`~/Android` or Android's file picker, and copy them back to `~/Android`.
+Existing manual exports remain in their original folder.
 
 ### Persistent download cache
 

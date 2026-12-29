@@ -569,6 +569,10 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             }
             if(link!=null) {
                 DesktopControlsPanel(link)
+                OutlinedButton({
+                    dismiss()
+                    console.desktopLock.request()
+                },enabled=link.ready) { Text("Lock desktop") }
                 DockControls(console)
                 InstanceStorage(console.item)
                 DesktopSharing(console)
@@ -640,15 +644,34 @@ fun Workspace(console:Console) {
         Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
-                Text(if(console.store?.busy==true) "Finishing App Store changes…" else "Ending session…",color=colors.onBackground)
+                Text(Homes.working[console.item.folder] ?: if(console.store?.busy==true) "Finishing App Store changes…" else "Ending session…",color=colors.onBackground)
                 TextButton({Sessions.visible=null}) { Text("Return to desktops") }
             }
         }
         return
     }
+    // Remove both AndroidView and the monitor Presentation while locked.
+    // Recreating the Activity, redocking or resuming must use the same gate.
+    if(console.desktopLock.locked) {
+        LockedWorkspace(console)
+        return
+    }
     var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
-    if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
+    val activity=LocalActivity.current as? MainActivity
+    val gate=console.desktopLock
+    val request=gate.prompt
+    val interactive=activity?.resumed==true && Sessions.visible===console && !details &&
+        !console.confirmEnd && !console.bulkOpen && console.exit==null
+    if(interactive && request==null && console.showDesktop && link?.ready==true && console.cutefishInbox?.pending==null)
+        DisposableEffect(gate,activity?.resumeEpoch) {
+            gate.arm()
+            onDispose { gate.disarm() }
+        }
+    if(request!=null && interactive) LockDesktopPrompt(console,request)
+    else if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
+    if(request!=null && !interactive) SideEffect { gate.dismiss(request) }
+    DisposableEffect(gate) { onDispose { gate.pause() } }
     if(console.bulkOpen && !console.confirmEnd && console.exit==null) {
         BulkDialog(console.item) { console.bulkOpen=false }
     }
@@ -671,7 +694,6 @@ fun Workspace(console:Console) {
     val canExpand=phone && (externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand,externalHost) { mutableStateOf(false) }
     val immersive=canExpand && !controls
-    val activity=LocalActivity.current as? MainActivity
     if(externalHost && canExpand && activity!=null) DisposableEffect(activity,console) {
         val host=activity.window
         val previous=checkNotNull(host.callback)

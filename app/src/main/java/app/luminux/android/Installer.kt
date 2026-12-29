@@ -34,7 +34,7 @@ internal class Registry(val base: File, private val legacyGB:Int=DEFAULT_CACHE_G
             p.getProperty("bulkTree", ""))
     }
     fun install(spec: ImageSpec, mode: Mode, driver:String=CANVAS, cacheGB:Int=DEFAULT_CACHE_GB,
-                bulk:String="", work: (File)->Pair<Long,String>) {
+                bulk:String="", initialize:((File,Installed)->Unit)?=null, work: (File)->Pair<Long,String>) {
         require(cacheGB in cacheLimitsGB)
         val id = UUID.randomUUID().toString()
         val dir = File(base,".stage-$id")
@@ -52,7 +52,9 @@ internal class Registry(val base: File, private val legacyGB:Int=DEFAULT_CACHE_G
                 setProperty("bulkTree",bulk)
             }
             File(dir,"image.properties").outputStream().use { meta.store(it,null); it.fd.sync() }
-            Files.move(dir.toPath(),File(base,"linux-$id").toPath(),StandardCopyOption.ATOMIC_MOVE)
+            val dest=File(base,"linux-$id")
+            if(bulk.isNotEmpty()) initialize?.invoke(dir,Installed(dest,spec.name,mode,size,digest,initialBulk=bulk))
+            Files.move(dir.toPath(),dest.toPath(),StandardCopyOption.ATOMIC_MOVE)
         } finally { removeTree(dir) }
     }
 }
@@ -124,7 +126,10 @@ class Installer(private val app: Application) : AndroidViewModel(app) {
     fun install(spec: ImageSpec, mode: Mode, uri: Uri?, driver:String=CANVAS,
                 cacheGB:Int=defaultCacheLimit(app), bulk:String="") = perform(mode,"Base system installed",
         if(spec==cutefishBase) "Open the new system and choose Install Cutefish preview." else "Select the system to open its terminal.") { task ->
-        registry.install(spec,mode,driver,cacheGB,bulk) { stage ->
+        registry.install(spec,mode,driver,cacheGB,bulk,initialize={ stage,item ->
+            status=Status("Preparing Home","Checking and verifying your selected folder.")
+            HomeStorage(app,item,stage).move(bulk) { task.ensureActive() }
+        }) { stage ->
             val cache = StorageCache(app,Installed(stage,spec.name,mode,0,spec.sha,initialCacheGB=cacheGB))
             runtime.verify(mode,stage,true) { task.ensureActive() }
             task.ensureActive()

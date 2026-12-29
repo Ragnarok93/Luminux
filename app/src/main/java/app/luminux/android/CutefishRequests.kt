@@ -31,7 +31,14 @@ internal sealed interface CutefishRequest {
         HOTSPOT("hotspot","network settings for Hotspot",AndroidSettings.ACTION_WIRELESS_SETTINGS),
         PRIVACY("privacy","Privacy",AndroidSettings.ACTION_PRIVACY_SETTINGS),
         SOUND("sound","Sound",AndroidSettings.ACTION_SOUND_SETTINGS),
-        DISPLAY("display","Display",AndroidSettings.ACTION_DISPLAY_SETTINGS);
+        DISPLAY("display","Display",AndroidSettings.ACTION_DISPLAY_SETTINGS),
+        DEVICE("device","Device information",AndroidSettings.ACTION_DEVICE_INFO_SETTINGS),
+        POWER("power","Battery Saver",AndroidSettings.ACTION_BATTERY_SAVER_SETTINGS),
+        SECURITY("security","Security",AndroidSettings.ACTION_SECURITY_SETTINGS),
+        CLOCK("clock","Date and time",AndroidSettings.ACTION_DATE_SETTINGS),
+        KEYBOARD("keyboard","Physical keyboard",AndroidSettings.ACTION_HARD_KEYBOARD_SETTINGS),
+        IME("ime","On-screen keyboard",AndroidSettings.ACTION_INPUT_METHOD_SETTINGS),
+        POINTER("pointer","Settings for the mouse or touchpad",AndroidSettings.ACTION_SETTINGS);
 
         fun actions()=buildList {
             if(Build.VERSION.SDK_INT>=29) when(this@Panel) {
@@ -41,7 +48,7 @@ internal sealed interface CutefishRequest {
                 else -> Unit
             }
             add(settings)
-            add(AndroidSettings.ACTION_SETTINGS)
+            if(settings!=AndroidSettings.ACTION_SETTINGS) add(AndroidSettings.ACTION_SETTINGS)
         }
 
         fun open(activity:MainActivity) {

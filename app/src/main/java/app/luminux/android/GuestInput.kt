@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package app.luminux.android
 
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -14,6 +15,44 @@ internal fun pointerButtons(state:Int):Int =
     (if(state and MotionEvent.BUTTON_PRIMARY!=0) 1 else 0) or
     (if(state and MotionEvent.BUTTON_TERTIARY!=0) 2 else 0) or
     (if(state and MotionEvent.BUTTON_SECONDARY!=0) 4 else 0)
+
+// A DeX click can focus the window *after* the button event. Keep only
+// that click eligible for capture. Focus changes alone must never trap the
+// pointer, and a late grant must not undo Esc, touch or a switch to another app.
+internal class MouseCapture(private val view:View,private val enabled:()->Boolean,
+                            private val now:()->Long=SystemClock::uptimeMillis) {
+    private var deadline=0L
+    private var requested=false
+    val activeOrPending get()=view.hasPointerCapture() || deadline>now()
+
+    fun click() {
+        if(!enabled() || view.hasPointerCapture()) return
+        deadline=now()+750L
+        requested=false
+        windowFocused()
+    }
+
+    fun windowFocused() {
+        if(requested || !enabled() || deadline<=now() || !view.hasWindowFocus()) return
+        if(!view.isFocused && !view.requestFocus()) return
+        requested=true
+        view.requestPointerCapture()
+    }
+
+    fun changed(captured:Boolean) {
+        if(captured && (!requested || !enabled() || !view.hasWindowFocus() || !view.isFocused ||
+            deadline<=now())) view.releasePointerCapture()
+        deadline=0L
+        requested=false
+    }
+
+    fun release() {
+        val pending=requested
+        deadline=0L
+        requested=false
+        if(pending || view.hasPointerCapture()) view.releasePointerCapture()
+    }
+}
 
 internal fun hardwareSymbol(key:Int,unicode:Int):Int=when(key) {
     KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> 0xff0d
@@ -94,6 +133,7 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
     private var y=0f
     private var escape=false
     private var scroll=0f
+    private val capture=MouseCapture(view,{ link.controls.captureOnClick })
 
     private fun send(mask:Int) {
         mouseMask=mask
@@ -127,10 +167,16 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
         if(mouseMask!=0) send(0)
         for(code in held.values.toSet()) link.key(code,false)
         held.clear()
-        if(view.hasPointerCapture()) view.releasePointerCapture()
+        capture.release()
+    }
+
+    fun windowFocused()=capture.windowFocused()
+    fun releaseMouse() {
+        if(capture.activeOrPending) release()
     }
 
     fun captureChanged(active:Boolean) {
+        capture.changed(active)
         if(active) {
             x=link.pointerX.toFloat()
             y=link.pointerY.toFloat()
@@ -169,7 +215,8 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
         }
         if(action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_BUTTON_PRESS) {
             view.requestFocus()
-            if(!captured && link.controls.captureOnClick && view.hasWindowFocus()) view.requestPointerCapture()
+            // Android commonly sends DOWN and BUTTON_PRESS for one click.
+            if(!captured && mouseMask==0) capture.click()
         }
         if(action==MotionEvent.ACTION_SCROLL) {
             primaryClick=false
@@ -212,7 +259,7 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
         val action=e.actionMasked
         if(action==MotionEvent.ACTION_DOWN) {
             view.requestFocus()
-            if(view.hasPointerCapture()) {
+            if(capture.activeOrPending) {
                 release()
                 return true
             }
@@ -268,7 +315,7 @@ internal class GuestInput(private val view:View,private val link:DesktopLink,
     }
 
     fun key(e:KeyEvent,down:Boolean):Boolean {
-        if(e.keyCode==KeyEvent.KEYCODE_ESCAPE && (escape || view.hasPointerCapture())) {
+        if(e.keyCode==KeyEvent.KEYCODE_ESCAPE && (escape || capture.activeOrPending)) {
             escape=down
             if(down) release()
             return true

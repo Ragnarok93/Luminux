@@ -692,6 +692,8 @@ def launch_args(app):
         return "/usr/bin/gio", ["launch", desktop]
     if not app.bundled:
         verify(app)
+    if app.id == "settings" and __file__ == "/tmp/luminux-store" and os.access("/tmp/cutefish-settings", os.X_OK):
+        return "/tmp/cutefish-settings", ["-m", "appearance"]
     return str(app.binary), ["-m", "appearance"] if app.id == "settings" else []
 
 
@@ -711,7 +713,7 @@ def perform(app, action):
         remove(app)
 
 
-def window(apps):
+def window(apps, updates=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -892,6 +894,7 @@ def window(apps):
                 self.error = str(error) if isinstance(error, StoreError) else "App operation failed."
 
     allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
+    initial = "Updates" if updates and allow_install else "Discover"
     with package_db() as db:
         index_ready = db is not None
 
@@ -950,7 +953,7 @@ def window(apps):
                 button.setObjectName("nav")
                 button.setIconSize(QSize(24, 24))
                 button.setCheckable(True)
-                button.setChecked(name == "Discover")
+                button.setChecked(name == initial)
                 button.setFixedHeight(35)
                 button.clicked.connect(lambda checked, title=name: self.select(title))
                 self.group.addButton(button)
@@ -964,7 +967,7 @@ def window(apps):
             header = QWidget()
             header.setFixedHeight(56)
             top = layout(header, QHBoxLayout, (22, 0, 22, 0))
-            self.heading = label("Discover", "heading")
+            self.heading = label(initial, "heading")
             top.addWidget(self.heading)
             top.addStretch()
             self.count = label("", "sub")
@@ -986,7 +989,7 @@ def window(apps):
             self.expire = QTimer(self)
             self.expire.setSingleShot(True)
             self.expire.timeout.connect(self.hint)
-            self.current = "Discover"
+            self.current = initial
             self.refresh()
             if allow_install:
                 self.poll = QTimer(self)
@@ -1513,6 +1516,7 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--index", metavar="DIRECTORY")
     actions.add_argument("--refresh-index", action="store_true")
+    actions.add_argument("--updates", action="store_true")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
@@ -1525,13 +1529,14 @@ def main():
             build_index(index)
             return 0
         apps = catalog()
+        updates = vars(args).pop("updates")
         for action, key in vars(args).items():
             if key is not None:
                 if key not in apps:
                     raise StoreError("Unknown app.")
                 perform(apps[key], action)
                 return 0
-        return window(apps)
+        return window(apps, updates)
     except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1

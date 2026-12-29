@@ -37,6 +37,7 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    implementation("com.google.crypto.tink:tink-android:1.24.0")
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")

@@ -363,8 +363,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
             }
-            // Both Cutefish shells use this APK's Store, including on upgrades.
+            // Keep Settings and the Store paired with the current APK's
+            // session services on both shells, including upgraded installs.
             if(cutefish && item.hasCutefishStore()) {
+                stageExecutable("guest/glibc/cutefish-settings","cutefish-settings")
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")

@@ -176,8 +176,8 @@ internal fun DesktopSharing(console:Console) {
                 "Copied text to Android."
             } },enabled=!busy) { Text("Copy Linux text to Android") }
             HorizontalDivider()
-            FilledTonalButton({ opened=false; console.bulkOpen=true },enabled=!busy) { Text("Bulk files") }
-            Text("Use Bulk files for large transfers to your saved location. Individual shares below support up to 256 MiB from ~/Android.")
+            FilledTonalButton({ opened=false; console.bulkOpen=true },enabled=!busy) { Text("File transfer") }
+            Text("Use File transfer for large files. Individual shares below support up to 256 MiB from ~/Android.")
             OutlinedButton({ pick.launch(arrayOf("*/*")) },enabled=!busy) { Text("Send a file to Linux") }
             OutlinedButton({ runTransfer {
                 val names=withContext(Dispatchers.IO) { exchange.text("list").lines().filter(::validShareName).take(256) }

@@ -229,7 +229,7 @@ start_server() {
   # Keep the explicit display number to match the local authorization record.
   : > /tmp/display-ready || return 1
   "$xserver" "$DISPLAY" -displayfd 3 -auth "$XAUTHORITY" -geometry "$geometry" -depth 24 -extension MIT-SHM -nolisten tcp \
-    -FrameRate "$refresh" -AllowOverride FrameRate \
+    -s 0 -FrameRate "$refresh" -AllowOverride FrameRate \
     -rfbport -1 -rfbunixpath /tmp/screen -rfbunixmode 0600 -SecurityTypes None \
     -AcceptCutText=0 -SendCutText=0 "$@" 3>/tmp/display-ready &
   server=$!
@@ -733,10 +733,19 @@ mkdir -p /tmp/.ICE-unix
 cd "$HOME"
 # Session launcher only. No Linux filename or URI crosses this request.
 mkdir -p /tmp/luminux-share/applications
+cat > /tmp/luminux-share/applications/luminux-lock.desktop <<'LOCK'
+[Desktop Entry]
+Type=Application
+Name=Lock desktop in Luminux
+Icon=system-lock-screen
+Categories=System;
+Exec=/bin/sh -c ": > /tmp/lock-desktop.request"
+Terminal=false
+LOCK
 cat > /tmp/luminux-share/applications/luminux-bulk.desktop <<'BULK'
 [Desktop Entry]
 Type=Application
-Name=Luminux Bulk Files
+Name=Luminux File Transfer
 Icon=folder
 Categories=Utility;
 Exec=/bin/sh -c ": > /tmp/bulk-files.request"
@@ -975,6 +984,12 @@ if [ "$environment" = plasma ]; then
 fi
 if [ "$environment" = xfce ]; then
   export XDG_CURRENT_DESKTOP=XFCE XDG_MENU_PREFIX=xfce-
+  # The guest doesn't start a display manager or PAM session. Hand
+  # desktop lock actions to Android without touching installed files.
+  mkdir -p /tmp/luminux-bin
+  printf '%s\n' '#!/bin/sh' ': > /tmp/lock-desktop.request' > /tmp/luminux-bin/xflock4
+  chmod 700 /tmp/luminux-bin/xflock4
+  export PATH="/tmp/luminux-bin:$PATH"
   dbus-run-session -- /bin/sh -ec '
     openbox &
     xfsettingsd --no-daemon &
@@ -1051,6 +1066,7 @@ cat > /tmp/luminux-bin/lxqt-leave <<'LEAVE'
 #!/bin/sh
 case "${1:-}" in
   ""|--shutdown|--logout) : > /tmp/end-session.request ;;
+  --lockscreen|--lock) : > /tmp/lock-desktop.request ;;
   *) exit 1 ;;
 esac
 LEAVE
@@ -1059,7 +1075,7 @@ export PATH="/tmp/luminux-bin:$PATH"
 export XDG_DATA_DIRS="/tmp/luminux-share:$XDG_DATA_DIRS"
 # Keep translated labels and icons. Use the shell explicitly for menu
 # launchers on filesystems that restrict direct execution of scripts.
-for action in shutdown logout leave; do
+for action in shutdown logout leave lockscreen; do
   entry="lxqt-$action.desktop"
   if [ -f "/usr/share/applications/$entry" ]; then
     sed 's|^Exec=.*lxqt-leave|Exec=/bin/sh /tmp/luminux-bin/lxqt-leave|' \
@@ -1112,6 +1128,8 @@ if [ "$wayland" = on ]; then
       [ -f "$source" ] || continue
       if [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; then
         sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/luminux-store|' "$source" > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
+      elif [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; then
+        sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/cutefish-settings -m appearance|' "$source" > /tmp/luminux-share/applications/luminux-panel-cutefish-settings.desktop
       else
         sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"
       fi

@@ -570,18 +570,6 @@ def native_preview():
         click(26,16)
         click(85,y)
 
-    menu(56)
-    about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
-                   sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
-    menu(82)
-    settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
-                      im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
-    assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
-    click(640,150)
-    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
-    click(510,150)
-    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
-    print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
     def marker(name):
         return tmp/("luminux-"+name+".request")
 
@@ -594,12 +582,82 @@ def native_preview():
             time.sleep(.1)
         raise AssertionError(("Missing Android request",name,runtime))
 
-    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),("privacy",581)):
+    menu(141)
+    lock=tmp/"lock-desktop.request"
+    for _ in range(40):
+        if lock.is_file():
+            break
+        time.sleep(.1)
+    assert lock.is_file() and not lock.is_symlink() and lock.read_bytes()==b"", ("Missing desktop lock request",runtime)
+    lock.unlink()
+    print("Verified Android desktop lock request",runtime,flush=True)
+    menu(56)
+    about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
+                   sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
+    click(630,310)
+    confirm("device")
+    menu(82)
+    settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
+                      im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
+    assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
+    click(640,150)
+    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
+    click(510,150)
+    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
+    print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+
+    # Check the dock itself and its stored preferences. A change to the
+    # Settings page's own selection alone must not satisfy either check.
+    from configparser import ConfigParser
+    shell_conf=Path(os.environ["TEST_ROOT"])/"home/luminux/.config/cutefish/shell.conf"
+    def dock_values():
+        config=ConfigParser(interpolation=None,strict=False)
+        config.read(shell_conf)
+        return config["Dock"]
+    dock=dock_values()
+    assert dock.getint("IconSize")==50 and dock.getint("MagnifiedIconSize")==72,dict(dock)
+    assert dock.getfloat("GlassTint")==.75 and not dock.getboolean("MinimizedArea"),dict(dock)
+    assert dock.getint("MinimizeEffect")==1 and dock.getint("Direction")==1,dict(dock)
+    click(282,333)
+    initial=snapshot("dock-settings",lambda im: True)
+    side=(0,80,72,h-80)
+    def new_edges(im):
+        return sharp_edges(im.crop(side))-sharp_edges(initial.crop(side))
+    # 80 px previews with 24 px spacing, starting at the card inset.
+    click(495,155)
+    snapshot("dock-left",lambda im: dock_values().getint("Direction")==0 and new_edges(im)>100)
+    click(599,155)
+    snapshot("dock-bottom",lambda im: dock_values().getint("Direction")==1 and new_edges(im)<100)
+    print("Verified Cutefish settings services, live dock movement and saved preferences",runtime,flush=True)
+
+    # Find the native colour grid independently of the number of bundled
+    # wallpaper thumbnails, then verify the actual desktop on both sides.
+    click(282,441)
+    def near(im,x,y,color):
+        return max(abs(a-b) for a,b in zip(im.getpixel((x,y)),color))<15
+    pink=(238,114,235)
+    def swatches(im):
+        return [y for y in range(335,595)
+                if near(im,477,y,(43,138,218)) and near(im,677,y,pink)]
+    choices=snapshot("wallpaper",swatches)
+    rows=swatches(choices)
+    click(677,rows[len(rows)//2])
+    def pink_wall(im):
+        return near(im,135,220,pink) and near(im,1190,440,pink)
+    snapshot("wallpaper-color",pink_wall)
+    # Select the first system image below the user's Add wallpaper tile.
+    click(510,312)
+    snapshot("wallpaper-image",lambda im: not pink_wall(im) and
+             sharp_edges(im.crop((0,45,175,600)))>50)
+    print("Verified live Cutefish wallpaper colour and image selection",runtime,flush=True)
+
+    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
+                    ("privacy",581),("power",612)):
         click(282,y)
         snapshot(panel,lambda im: True)
         click(630,128)
         confirm(panel)
-    print("Verified Wi-Fi, Bluetooth, Internet, display, sound and privacy requests",runtime,flush=True)
+    print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
         snapshot("controls",lambda im:min(im.getpixel((1134,175))[:3])>175)

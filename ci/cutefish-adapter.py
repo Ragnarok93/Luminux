@@ -11,6 +11,61 @@ def change(path, old, new):
     target.write_text(text.replace(old, new))
 
 shell = "src/core/compositor_shell.cpp"
+# Upstream's headless mode is a test backend. It creates the dock but skips
+# exporting /Dock. Settings then updates only its local controls. Publish the
+# regular shell services on our private session bus. Keep the privileged
+# capture, secret agent and clipboard history services out of this change.
+change(shell, '''    if (!m_options.noDrm) {
+        osd->registerService();
+        dockService->registerService();
+        clipboard->history().registerService();
+        screenshot->registerService();
+        secrets->start();
+        notifications->registerServices();
+        launchpadService->registerService();
+        menuBarService->registerServices();
+    }''', '''    if (environment.bus) {
+        if (!dockService->registerService())
+            CF_WARNING(cfWayland) << "Dock preferences are unavailable";
+        menuBarService->registerServices();
+        notifications->registerServices();
+        launchpadService->registerService();
+        osd->registerService();
+    }
+    if (!m_options.noDrm) {
+        clipboard->history().registerService();
+        screenshot->registerService();
+        secrets->start();
+    }''')
+for action in ("Reboot", "Shutdown"):
+    change("src/shell/menubar/menu_bar.cpp",
+           f'        object->addMethod("request{action}", [this] {{ m_powerActions.request(PowerActions::{action}); }});',
+           '')
+
+# The virtual seat accepts keyboard layouts, shortcut conventions and repeat
+# rates. Never share a guest layout with the host login manager.
+change(shell, '''    } else if (!m_options.noDrm) {
+        m_seat.setNumLock(m_keyboardSettings.numLock());''',
+       '''    } else if (m_options.noDrm) {
+        m_seat.setNumLock(m_keyboardSettings.numLock());
+        m_keyboardSettings.registerService();
+    } else {
+        m_seat.setNumLock(m_keyboardSettings.numLock());''')
+change(shell, '    if (!m_options.login && !m_options.noDrm)\n        m_keyboardSettings.setNumLock(',
+       '    if (!m_options.login)\n        m_keyboardSettings.setNumLock(')
+change(shell, '    if (!m_options.noDrm && !m_options.login)\n        m_deskPreferences =',
+       '    if (!m_options.login)\n        m_deskPreferences =')
+
+# Do not allow a malformed session-bus value to resize the dock beyond the
+# native controls or select a nonexistent edge.
+dock = "src/shell/dock/dock.cpp"
+change(dock, '#include "shell/dock/dock.h"', '#include "shell/dock/dock.h"\n#include <algorithm>')
+change(dock, 'm_settings.setDirection(DockSettings::Direction(direction));',
+       'if (direction >= 0 && direction <= 2) m_settings.setDirection(DockSettings::Direction(direction));')
+change(dock, 'm_settings.setVisibility(DockSettings::Visibility(visibility));',
+       'if (visibility >= 0 && visibility <= 2) m_settings.setVisibility(DockSettings::Visibility(visibility));')
+change(dock, 'm_settings.setIconSize(iconSize);', 'm_settings.setIconSize(std::clamp<int>(iconSize, 32, 128));')
+
 change(shell, '#include "backend/headless/headless_backend.h"',
        '#include "backend/headless/headless_backend.h"\n#include "core/luminux_host.h"')
 change(shell, '    m_headless =\n', '''    const auto size = backend::HeadlessBackend::outputSize();
@@ -59,7 +114,11 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
                                             : "/opt/luminux-cutefish/current/usr/bin/luminux-browser";
     if (::access("/tmp/luminux-browser", X_OK) == 0)
         browser = "/tmp/luminux-browser";
-    if ((name == "luminux-store" || exe == "/opt/luminux-cutefish/current/usr/bin/luminux-store")
+    if ((name == "cutefish-settings" || exe == "/opt/luminux-cutefish/current/usr/bin/cutefish-settings")
+        && ::access("/tmp/cutefish-settings", X_OK) == 0) {
+        arguments.emplace_back("/tmp/cutefish-settings");
+        arguments.insert(arguments.end(), command.begin() + 1, command.end());
+    } else if ((name == "luminux-store" || exe == "/opt/luminux-cutefish/current/usr/bin/luminux-store")
         && ::access("/tmp/luminux-store", X_OK) == 0) {
         arguments.emplace_back("/tmp/luminux-store");
         arguments.insert(arguments.end(), command.begin() + 1, command.end());

@@ -1,5 +1,11 @@
 # Installer and session sources
 
+[Google Tink for Android 1.24.0](https://github.com/tink-crypto/tink-java/tree/v1.24.0)
+provides the streaming AES-GCM-HKDF implementation for removable Home
+volumes. Gradle resolves `com.google.crypto.tink:tink-android:1.24.0` from
+Maven Central. Tink is distributed under the
+[Apache License 2.0](https://github.com/tink-crypto/tink-java/blob/v1.24.0/LICENSE).
+
 The APK contains independent native ARM64 executables. The [native build](tools/native.sh)
 checks each upstream archive against a pinned SHA-256 digest. Each Android run
 publishes a matching native source artifact with both upstream archives and the
