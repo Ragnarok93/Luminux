@@ -57,14 +57,30 @@ jobs:
             lld-link /entry:entry /nodefaultlib /subsystem:console /out:"$arch.exe" "$arch.obj"
             file "$arch.exe"
           done
-          printf 'LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\n' > app.def
+          printf 'LIBRARY USER32.dll\nEXPORTS\nCreateWindowExA\nShowWindow\nUpdateWindow\nDestroyWindow\nPeekMessageA\nTranslateMessage\nDispatchMessageA\nSetTimer\nGetMessageA\n' > app.def
           llvm-dlltool -m i386:x86-64 -d app.def -l app.lib
           cat > gui.c <<'C'
-          typedef void * H;
+          typedef void *H;
           __declspec(dllimport) H CreateWindowExA(unsigned,const char*,const char*,unsigned,int,int,int,int,H,H,H,H);
-          __declspec(dllimport) int ShowWindow(H,int), UpdateWindow(H), DestroyWindow(H);
-          int entry(void){ H w=CreateWindowExA(0,"STATIC","Hello from Luminux",0x10cf0000,80,100,440,260,0,0,0,0);
-          if(!w) return 49; ShowWindow(w,1); UpdateWindow(w); DestroyWindow(w);return 37; }
+          __declspec(dllimport) int ShowWindow(H,int),UpdateWindow(H),DestroyWindow(H);
+          __declspec(dllimport) int PeekMessageA(H,H,unsigned,unsigned,unsigned),TranslateMessage(H);
+          __declspec(dllimport) long long DispatchMessageA(H);
+          __declspec(dllimport) unsigned long long SetTimer(H,unsigned long long,unsigned,H);
+          __declspec(dllimport) int GetMessageA(H,H,unsigned,unsigned);
+          int entry(void) {
+              H w=CreateWindowExA(0,"STATIC","Hello from Luminux",0x00cf0000,80,100,440,260,0,0,0,0);
+              if(!w) return 49;
+              ShowWindow(w,1);
+              UpdateWindow(w);
+              struct { H hwnd; unsigned id; unsigned pad[16]; } msg;
+              if(!SetTimer(w,1,1800,0)) return 48;
+              while (GetMessageA(&msg,0,0,0)>0 && msg.id!=0x113) {
+                  TranslateMessage(&msg);
+                  DispatchMessageA(&msg);
+              }
+              DestroyWindow(w);
+              return 37;
+          }
           C
           clang -target x86_64-pc-windows-msvc -O2 -ffreestanding -c gui.c -o gui.obj
           lld-link /entry:entry /nodefaultlib /subsystem:windows /out:gui.exe gui.obj app.lib
@@ -79,20 +95,18 @@ jobs:
           if [ "$1" != x11 ]; then timeout 30 wine reg.exe add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland,x11 /f >>$1.log 2>&1; echo "$1 reg $?"; fi
           timeout 15 wineserver -w || :
           wine reg.exe query 'HKLM\Hardware\Description\System\CentralProcessor\0' >> $1.log 2>&1; echo "$1 query $?"
-          for a in aarch64 x86_64 i686 arm gui; do
+          for a in gui arm; do
             WINEDLLOVERRIDES="mscoree,mshtml,winedbg.exe=" WAYLAND_DEBUG=client WINEDEBUG=-all,err+all,+waylanddrv,+seh timeout 24 wine "$a.exe" >$1.$a.log 2>&1
             echo "$1 $a exit $?"
             if [ "$a" = gui ] || [ "$a" = arm ]; then grep -E "toplevel|set_title|ack_configure|err:|exception" $1.$a.log |tail -16 |sed "s/^/$1 $a /"; fi
           done
-          tail -13 $1.x86_64.log
-          if [ "$1" = proot ]; then
-            HODLL=wowbox64.dll timeout 20 wine i686.exe; echo "box $?"
-          fi
+          tail -8 $1.gui.log
+          if [ "$1" != x11 ]; then timeout 7 wine notepad.exe; echo "$1 notepad $?"; fi
           SH
           chown -R testuser /home/test
           mkdir /tmp/user-testing
           chown testuser /tmp/user-testing
-          ( for i in $(seq 1 20); do sleep 6; runuser -u testuser -- env HOME=/home/test wlrctl toplevel list || :; done ) &
+          ( for i in $(seq 1 20); do sleep 2; runuser -u testuser -- env HOME=/home/test wlrctl toplevel list || :; done ) &
           runuser -u testuser -- env HOME=/home/test bash control x11 &
           xpid=$!
           runuser -u testuser -- env HOME=/home/test bash control native &
