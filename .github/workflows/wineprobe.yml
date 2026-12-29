@@ -41,10 +41,16 @@ jobs:
           cd /home/test
           ls -la /usr/bin/wine*
           find /usr -name 'winewayland*' -o -name '*fex*' |head -27
-          export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0
+          mkdir -p /tmp/guest
+          ln -s usr/bin /tmp/guest/bin
+          ln -s usr/lib /tmp/guest/lib
+          Xvfb :97 -screen 0 1280x720x24 -nolisten tcp &
+          sleep 1
+          export DISPLAY=:97 WLR_BACKENDS=x11 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0
           chmod 700 /home/test
           runuser -u testuser -- env HOME=/home/test labwc >/tmp/w.log 2>&1 &
           sleep 1;tail /tmp/w.log
+          unset DISPLAY
           for arch in aarch64 x86_64 i686; do
             echo 'int entry(void){return 37;}' | clang -target "$arch-pc-windows-msvc" -O2 -ffreestanding -x c -c - -o "$arch.obj"
             lld-link /entry:entry /nodefaultlib /subsystem:console /out:"$arch.exe" "$arch.obj"
@@ -68,14 +74,15 @@ jobs:
           timeout 30 wine reg.exe add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland,x11 /f >>$1.log 2>&1; echo "$1 reg $?"
           timeout 15 wineserver -w || :
           for a in aarch64 x86_64 i686 gui; do
-            timeout 30 wine "$a.exe" >>$1.log 2>&1; echo "$1 $a exit $?"
+            timeout 78 wine "$a.exe" >>$1.log 2>&1; echo "$1 $a exit $?"
           done
-          tail -15 $1.log
+          tail -19 $1.log
           SH
           chown -R testuser /home/test
-          mkdir /tmp/guest /tmp/user-testing
+          mkdir /tmp/user-testing
           chown testuser /tmp/user-testing
+          ( for i in $(seq 1 20); do sleep 6; runuser -u testuser -- env HOME=/home/test wlrctl toplevel list || :; done ) &
           runuser -u testuser -- env HOME=/home/test bash control native &
           pid=$!
-          runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot --kill-on-exit -r /tmp/guest -b /usr -b /lib -b /bin -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 PATH=/usr/bin:/bin /bin/bash control proot
+          runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot --kill-on-exit -r /tmp/guest -b /usr -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 PATH=/usr/bin:/bin /bin/bash control proot
           wait "$pid"
