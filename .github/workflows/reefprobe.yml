@@ -87,12 +87,12 @@ jobs:
           runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/prompt.png
           runuser -u nobody -- env HOME=/tmp/user wlrctl -- pointer move -2000 -2000
           sleep .2
-          runuser -u nobody -- env HOME=/tmp/user wlrctl pointer move 802 392
+          runuser -u nobody -- env HOME=/tmp/user wlrctl pointer move 674 416
           sleep .2
           runuser -u nobody -- env HOME=/tmp/user grim -c /tmp/user/cursor.png
-          xdotool mousemove 780 380
+          xdotool mousemove 660 412
           sleep .2
-          xdotool mousemove 802 392
+          xdotool mousemove 674 416
           sleep .1
           xdotool mousedown 1 sleep .17 mouseup 1
           sleep 1
