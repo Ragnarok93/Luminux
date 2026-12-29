@@ -88,14 +88,17 @@ jobs:
           attempt() {
             local path="$1"
             echo "Trying $path"
-            runuser -u testuser -- env HOME=/home/test QT_QPA_PLATFORM=wayland timeout 9 strace -f -s 160 -o /home/test/events -e trace=%file /usr/bin/reef "$path" 2>&1 | tail -5 &
+            runuser -u testuser -- env HOME=/home/test QT_QPA_PLATFORM=wayland timeout 7 strace -f -s 160 -o /home/test/events -e trace=%file /usr/bin/reef "$path" 2>&1 | tail -5 &
             pid=$!
             sleep 2
-            xdotool mousemove 674 416 sleep .2 mousedown 1 sleep .17 mouseup 1
+            xdotool mousemove 514 399 sleep .1 mousemove 674 416 sleep .2 mousedown 1 sleep .17 mouseup 1
             wait "$pid"
+            grep -E 'xattr|/reef.conf|EACCES|EPERM|execve\(|exited with 37|/Hello.app.*O_CREAT' events | tail -25
             grep -E '(/home/test/|/tmp/.*[Rr]eef|EACCES|EROFS|EPERM|xattr|execve)' events | grep -vE 'fonts|mesa_shader_cache|libwayland|icons/|locale/|dri/|libstdc|\.so|fontconfig|\.cache/|\.Xauthority' | tail -24
             grep -E 'exited with (37|[1-9])' events | tail -3
           }
-          attempt /home/test/Applications/Hello.app
           attempt /tmp/Hello.app
+          mkdir -p /home/test/.config/cutefish
+          chown testuser /home/test/.config/cutefish
+          attempt /home/test/Applications/Hello.app
           ls -lAR /home/test/.local | head -32
