@@ -21,7 +21,7 @@ jobs:
           cp app/src/main/assets/cutefish-reef.py /tmp/launcher.py
           cd /tmp
           apt-get -qq update
-          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim wtype python3-pyqt6 qt6-wayland mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim wlrctl python3-pyqt6 qt6-wayland mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
           curl -fsSL https://download.cutefish.org/debian/cutefish.asc > fish.asc
           gpg --show-keys --with-colons fish.asc|grep 'fpr:::::::::5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7:'
           cat > reef.asc <<'KEY'
@@ -81,7 +81,12 @@ jobs:
           pid=$!
           sleep 4
           runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/prompt.png
-          runuser -u nobody -- env HOME=/tmp/user wtype -k Return
+          runuser -u nobody -- env HOME=/tmp/user wlrctl -- pointer move -2000 -2000
+          sleep .2
+          runuser -u nobody -- env HOME=/tmp/user wlrctl pointer move 802 392
+          sleep .2
+          runuser -u nobody -- env HOME=/tmp/user grim -c /tmp/user/cursor.png
+          runuser -u nobody -- env HOME=/tmp/user wlrctl pointer click
           sleep 3
           runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/after.png
           wait "$pid"
