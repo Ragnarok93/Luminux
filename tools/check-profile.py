@@ -424,6 +424,20 @@ assert any(row[:2] == ("cutefish-reef", "0~luminux") for row in items), items
 test ! -s /var/lib/luminux-reef/versions
 dpkg --compare-versions "$(dpkg-query -W -f='${Version}' cutefish-reef)" gt '0~luminux'
 echo "Verified signed automatic Reef upgrade from an older ARM64 package." """)
+        # Simulate a managed pre-Mono installation in this disposable fixture.
+        guest("0:0", """test -f /var/lib/luminux-windows/managed
+mv /usr/share/wine/mono/wine-mono-11.3.0 /tmp/old-mono
+rm /var/lib/luminux-windows/desktop-v1""")
+        guest("0:0", live, "check")
+        check("""
+items, unused = api["update_plan"]()
+assert ("wine-mono", "", "11.3.0") in items, items
+""")
+        guest("0:0", live, "windows-update")
+        guest("0:0", """test -s /usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi
+test -f /var/lib/luminux-windows/desktop-v1
+test ! -s /var/lib/luminux-windows/versions
+echo "Verified independent Windows Apps upgrade from an EXE-only installation." """)
 
 
 def stage_windows_apps(directory):
@@ -499,6 +513,7 @@ class Review {
         subprocess.run(["mcs", "-platform:x86", "-target:exe",
                         "-out:"+str((directory/"Review Notes.exe").resolve()), "Review.cs"],
                        cwd=tmp, check=True)
+    shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "7zr.exe", directory / "7zr.exe")
     (directory / "check-windows-guest.py").write_text("""
 from pathlib import Path
 import runpy, subprocess, os
@@ -555,6 +570,18 @@ code = api["run_exe"](managed, env, approved=managed.stat())
 assert code == 0, ("Wine Mono", code)
 assert (drive / "Managed notes.txt").read_bytes() == b"Approved " + payload.upper()
 print("Verified x86 managed application and .NET Framework file I/O via Wine Mono")
+import tempfile
+seven = Path("/tmp/7zr.exe")
+assert api["pe_arch"](seven) == "x86"
+with tempfile.TemporaryDirectory(dir=drive) as folder:
+    work = Path(folder)
+    document = work / "Reviewed notes.txt"
+    document.write_bytes(reviewed.read_bytes())
+    assert api["execute"]([str(seven), "a", "-mx1", "-mmt1", "notes.7z", document.name], work, env, None) == 0
+    document.unlink()
+    assert api["execute"]([str(seven), "x", "notes.7z"], work, env, None) == 0
+    assert document.read_bytes() == payload.upper()
+print("Verified document archive and extraction with upstream x86 7-Zip")
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
 assert (prefix / "user.reg").is_file()
 """)

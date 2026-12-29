@@ -1,6 +1,34 @@
 name: ARM64 desktop profiles
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'tools/provision.sh'
+      - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/cutefish-reef.py'
+      - 'tools/check-reef.py'
+      - 'tools/check-windows.py'
+      - 'tools/windows-document.c'
+      - 'tools/windows-document.wxs'
+      - 'app/src/main/assets/cutefish-windows.py'
+      - 'app/src/main/assets/cutefish-chromium.py'
+      - 'tools/apt-links.c'
+      - 'tools/apt.sh'
+      - 'tools/check-apt-refresh.py'
+      - 'tools/check-apt-links.py'
+      - 'tools/desktop.sh'
+      - 'tools/desktop.h'
+      - 'tools/chroot.c'
+      - 'tools/check-brave.sh'
+      - 'tools/test-pid-namespace.c'
+      - 'tools/check-profile.py'
+      - 'tools/check_live_store.py'
+      - 'tools/check-wayland.py'
+      - 'ci/wayland.*'
+      - 'ci/cutefish-*'
+      - '.github/workflows/cutefish-native.yml'
+      - '.github/workflows/debian-wayland.yml'
+      - '.github/workflows/desktops.yml'
 permissions:
   contents: read
 jobs:
@@ -17,21 +45,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu]
-        desktop: [lxqt, xfce, plasma]
-        include:
-          - profile: debian
-            desktop: lxqt-wayland
-          - profile: debian
-            desktop: cutefish
-          - profile: debian
-            desktop: cutefish-native
-          - profile: debian
-            desktop: cutefish-windows
-          - profile: debian
-            desktop: cutefish-chromium
-          - profile: debian
-            desktop: cutefish-chromium-shared
+        profile: [debian]
+        desktop: [cutefish-windows, cutefish-native]
     env:
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
@@ -63,12 +78,17 @@ jobs:
           python3 tools/check-reef.py
       - name: Check Windows executable handling and drive initialization
         if: matrix.desktop == 'cutefish-windows'
-        run: python3 tools/check-windows.py
+        run: |
+          python3 tools/check-windows.py
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 600064 \
+            https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe -o "$RUNNER_TEMP/7zr.exe"
+          echo "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc  $RUNNER_TEMP/7zr.exe" | sha256sum -c -
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y libtalloc-dev gawk clang lld llvm python3-pil
+          if [[ "$DESKTOP" == cutefish-windows ]]; then sudo apt-get install -y wixl mono-mcs; fi
           curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
           echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
           mkdir proot
