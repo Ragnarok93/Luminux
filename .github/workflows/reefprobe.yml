@@ -80,43 +80,22 @@ jobs:
           set +e
           xdotool search --name . getwindowgeometry
           xdotool mousemove 500 400
-          cp gpu Hello.app/Contents/MacOS/Hello
-          chown testuser Hello.app/Contents/MacOS/Hello
-          sed -i 's/stderr=subprocess.DEVNULL/stderr=None/' /tmp/launcher.py
-          export QT_QPA_PLATFORM=wayland
-          runuser -u testuser -- env HOME=/home/test WAYLAND_DEBUG=client timeout 16 strace -f -s 160 -o /home/test/events -e trace=%file python3 /tmp/launcher.py /home/test/Hello.app 2>/tmp/test.log &
-          pid=$!
-          sleep 4
-          runuser -u testuser -- env HOME=/home/test grim /home/test/prompt.png
-          runuser -u testuser -- env HOME=/home/test wlrctl -- pointer move -2000 -2000
-          sleep .2
-          runuser -u testuser -- env HOME=/home/test wlrctl pointer move 674 416
-          sleep .2
-          runuser -u testuser -- env HOME=/home/test grim -c /home/test/cursor.png
-          xdotool mousemove 660 412
-          sleep .2
-          xdotool mousemove 674 416
-          sleep .1
-          xdotool mousedown 1 sleep .17 mouseup 1
-          sleep 1
-          runuser -u testuser -- env HOME=/home/test wlrctl pointer click
-          sleep 1
-          xdotool key Return
-          sleep 1
-          xdotool key Tab Return
-          sleep 1
-          runuser -u testuser -- env HOME=/home/test grim /home/test/after.png
-          wait "$pid"
-          result=$?
-          echo "App exit $result"
-          cat /tmp/reef.status
-          grep -E '(/home/test/|/tmp/.*[Rr]eef|EACCES|EROFS|"/var/|EPERM)' events |grep -v -E 'mesa_shader_cache|libwayland|icons/|locale/' |tail -45
-          grep -vF ']' /tmp/test.log|tail -15
-          grep -E "wl_pointer.+(enter|button|motion)|wl_keyboard.+(enter|key\()|^reef|^error|^warn|[Ff]ailed|xdg_toplevel.*title" /tmp/test.log |tail -50
-          cp *.png "$GITHUB_WORKSPACE/"
-          exit "$result"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: Reef-shell
-          path: '*.png'
+          cp plain Hello.app/Contents/MacOS/Hello
+          mkdir /home/test/Applications
+          cp -R Hello.app /home/test/Applications/
+          cp -R Hello.app /tmp/
+          chown -R testuser /home/test /tmp/Hello.app
+          attempt() {
+            local path="$1"
+            echo "Trying $path"
+            runuser -u testuser -- env HOME=/home/test QT_QPA_PLATFORM=wayland timeout 9 strace -f -s 160 -o /home/test/events -e trace=%file /usr/bin/reef "$path" 2>&1 | tail -5 &
+            pid=$!
+            sleep 2
+            xdotool mousemove 674 416 sleep .2 mousedown 1 sleep .17 mouseup 1
+            wait "$pid"
+            grep -E '(/home/test/|/tmp/.*[Rr]eef|EACCES|EROFS|EPERM|xattr|execve)' events | grep -vE 'fonts|mesa_shader_cache|libwayland|icons/|locale/|dri/|libstdc|\.so|fontconfig|\.cache/|\.Xauthority' | tail -24
+            grep -E 'exited with (37|[1-9])' events | tail -3
+          }
+          attempt /home/test/Applications/Hello.app
+          attempt /tmp/Hello.app
+          ls -lAR /home/test/.local | head -32
