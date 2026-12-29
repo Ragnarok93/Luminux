@@ -323,6 +323,14 @@ class DesignReviewTest {
             ui.onNodeWithText("Install").assertDoesNotExist()
             ui.onNodeWithText("Cancel").performClick()
             ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
+            val windows=File(folder,"luminux-install-hangover-wine.request").apply { createNewFile() }
+            ui.runOnIdle { inbox.offer(windows.name,main) }
+            ui.onNodeWithText("Install Windows Apps?").assertIsDisplayed()
+            ui.onNodeWithText("3 GiB",substring=true).assertExists()
+            ui.onNodeWithText("trusted Windows programs",substring=true).assertExists()
+            screen("36-windows")
+            ui.onNodeWithText("Cancel").performClick()
+            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
             // A request that has not been approved expires on pause.
             ui.runOnIdle { inbox.offer(marker.name,main) }
             ui.onNodeWithText("Install kate?").assertIsDisplayed()

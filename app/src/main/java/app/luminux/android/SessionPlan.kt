@@ -368,6 +368,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")
+                stageExecutable("cutefish-windows.py","luminux-windows")
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }

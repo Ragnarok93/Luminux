@@ -113,6 +113,26 @@ class AptCacheTest {
         assertEquals(1L,cache.snapshot().hits)
     }
 
+    @Test fun windowsCacheRestoresOnlyVerifiedArm64TarFiles() = runBlocking {
+        val cache=cache()
+        val archive="hangover_12.0-rc3_arm64.tar"
+        for(bad in listOf("../$archive", "hangover_12.0_amd64.tar", "other_12.0_arm64.tar", "$archive.tmp"))
+            assertTrue(aptArchives(line.replace(name,bad)).isEmpty())
+        for(payload in listOf("bad","abc",null)) {
+            val stage=temp.newFolder()
+            val exchange=AptExchange(stage,cache,::read)
+            File(stage,"luminux-cache-6.plan").writeText(line.replace(name,archive))
+            exchange.stage(6)
+            val dest=File(stage,archive)
+            if(payload==null) assertEquals("abc",dest.readText()) else {
+                assertFalse(dest.exists())
+                dest.writeText(payload)
+            }
+            exchange.remember()
+        }
+        assertEquals(1L,cache.snapshot().hits)
+    }
+
     @Test fun reefAndDependencyPlansRestoreOnlyTheirVerifiedPackages() = runBlocking {
         val cache=cache()
         val packages=listOf("cutefish-reef","cutefish-webkit","cutefish-toolkit","7zip")

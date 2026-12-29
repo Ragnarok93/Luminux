@@ -118,7 +118,8 @@ class AptPlanTest {
                 assertFalse(File(dir,"cutefish-store.py").exists())
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",
-                    "luminux-reef" to "cutefish-reef.py")) {
+                    "luminux-reef" to "cutefish-reef.py",
+                    "luminux-windows" to "cutefish-windows.py")) {
                     val staged=File(dir,name)
                     if(item.hasCutefishStore()) {
                         assertTrue(staged.canExecute())

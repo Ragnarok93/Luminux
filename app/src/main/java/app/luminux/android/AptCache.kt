@@ -20,7 +20,7 @@ internal data class AptArchive(val name:String, val bytes:Long, val sha:String) 
 }
 
 private val aptLine = Regex(
-    """'https?://[^\s']{1,4096}' ([a-z0-9][a-z0-9.+-]{0,140}_[a-zA-Z0-9.+%~-]{1,160}_(?:all|arm64)\.deb) ([0-9]{1,10}) SHA256:([a-fA-F0-9]{64})"""
+    """'https?://[^\s']{1,4096}' ([a-z0-9][a-z0-9.+-]{0,140}_[a-zA-Z0-9.+%~-]{1,160}_(?:all|arm64)\.deb|hangover_[a-zA-Z0-9.+%~-]{1,100}_arm64\.tar) ([0-9]{1,10}) SHA256:([a-fA-F0-9]{64})"""
 )
 
 internal fun aptArchives(plan:String):List<AptArchive> {
@@ -84,7 +84,7 @@ internal class AptCache(app:Context, private val dir:File, item:Installed) : Fil
     private var worker:Job? = null
 
     override fun onEvent(event:Int,path:String?) {
-        // Base, desktop, offline apps, three signed Reef components and dependencies.
+        // Setup uses up to seven rounds. Live upgrades reserve 6 and 7 for Hangover.
         val round=path?.removePrefix("luminux-cache-")?.removeSuffix(".go")?.toIntOrNull() ?: return
         if(round in 1..7 && path=="luminux-cache-$round.go") requests.trySend(round)
     }

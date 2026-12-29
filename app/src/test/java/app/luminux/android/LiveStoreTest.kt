@@ -98,6 +98,21 @@ class LiveStoreTest {
         assertFalse(store.busy)
     }
 
+    @Test fun windowsLaunchSummaryUsesKnownTokensWithoutPrivateNames() {
+        assertEquals("Windows · x64 via FEX · Wine started · Zink over Xclipse Vulkan requested",
+            windowsSummary("running xclipse x64\n"))
+        assertTrue(windowsSummary("closed software x86\n")!!.contains("x86 via FEX"))
+        assertTrue(windowsSummary("launching adreno arm64")!!.contains("ARM64"))
+        assertNull(windowsSummary("closed software /home/user/private.exe"))
+        assertNull(windowsSummary("running none x64\nsecret"))
+        assertNull(windowsSummary("running none"))
+        assertNull(reefSummary("running software"))
+        val action=CutefishRequest.Install("hangover-wine")
+        assertTrue(validStoreOperation(action.operation))
+        assertEquals(action,CutefishRequest.parse("luminux-install-hangover-wine.request",true))
+        assertNull(CutefishRequest.parse("luminux-install-hangover-wine.request",false))
+    }
+
     @Test fun reefHasItsOwnScheduleAndNeverOptsInOtherPackages() {
         val dir=temp.newFolder()
         val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
