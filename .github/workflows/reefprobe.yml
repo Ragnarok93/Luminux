@@ -117,8 +117,15 @@ jobs:
           app=/home/test/Applications/Hello.app
           bin="$app/Contents/MacOS/Hello"
           aliaspath=/home/test/.local/share/cutefish-reef/bin/Hello
-          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],"--launch-items",sys.argv[1]])' "$bin" "$aliaspath"
-          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],sys.argv[1]])' "$bin" "$aliaspath"
-          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],sys.argv[3]])' "$bin" "$aliaspath" "$app"
-          attempt /usr/bin/reef "$app"
-          tail -12 events
+          mkdir -p /home/test/Downloads
+          cp -R Hello.app "/home/test/Downloads/Different Name.app"
+          cp gpu "/home/test/Downloads/Different Name.app/Contents/MacOS/Hello"
+          chown -R testuser /home/test/Downloads
+          cp /tmp/launcher.py /home/test/launcher.py
+          sed -i 's/stderr=subprocess.DEVNULL/stderr=None/' /home/test/launcher.py
+          attempt /usr/bin/python3 /home/test/launcher.py "/home/test/Downloads/Different Name.app"
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[2],sys.argv[1]])' "$app" /home/test/.local/share/cutefish-reef/bin/Luminux
+          sed -i 's/<string>Hello<.string><key>CFBundlePackageType/<string>Friendly<\/string><key>CFBundlePackageType/' "$app/Contents/Info.plist"
+          cp gpu "$app/Contents/MacOS/Hello"
+          attempt /usr/bin/python3 /home/test/launcher.py "$app"
+          tail -10 events
