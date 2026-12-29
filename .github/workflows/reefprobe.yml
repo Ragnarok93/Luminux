@@ -16,7 +16,7 @@ jobs:
           set -euo pipefail
           cd /tmp
           apt-get -qq update
-          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
+          apt-get install -qq -y --no-install-recommends ca-certificates curl gpg binutils clang lld file labwc grim mesa-vulkan-drivers libgl1-mesa-dri pipewire-bin
           curl -fsSL https://download.cutefish.org/debian/cutefish.asc > fish.asc
           gpg --show-keys --with-colons fish.asc|grep 'fpr:::::::::5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7:'
           cat > reef.asc <<'KEY'
@@ -70,10 +70,18 @@ jobs:
           runuser -u nobody -- env HOME=/tmp/user labwc >/tmp/w.log 2>&1 &
           sleep 2; tail -9 /tmp/w.log
           set +e
-          for f in plain gpu; do
-            cp "$f" Hello.app/Contents/MacOS/Hello
-            for p in "$f" Hello.app; do
-              runuser -u nobody -- env HOME=/tmp/user timeout 8 /usr/bin/reef "/tmp/user/$p"
-              echo "Reef $f: $p status $?"
-            done
-          done
+          cp gpu Hello.app/Contents/MacOS/Hello
+          runuser -u nobody -- env HOME=/tmp/user timeout 12 /usr/bin/reef /tmp/user/Hello.app &
+          pid=$!
+          sleep 4
+          runuser -u nobody -- env HOME=/tmp/user grim -o HEADLESS-1 "$GITHUB_WORKSPACE/reef.png" || runuser -u nobody -- env HOME=/tmp/user grim /tmp/user/reef.png
+          wait "$pid"
+          echo Bundle result $?
+          if [ -f reef.png ]; then cp reef.png "$GITHUB_WORKSPACE/reef.png"; fi
+          runuser -u nobody -- env HOME=/tmp/user timeout 5 /usr/bin/reef /tmp/user/Hello.app/Contents/MacOS/Hello
+          echo Program result $?
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Reef-shell
+          path: reef.png
