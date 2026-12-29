@@ -98,12 +98,13 @@ jobs:
           attempt() {
             local path="$1"
             echo "Trying $path"
-            runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot -v 1 --kill-on-exit -r /tmp/guest -b /usr -b /lib -b /bin -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_CONFIG_HOME=/home/test/.config XDG_DATA_HOME=/home/test/.local/share QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 WAYLAND_DEBUG=client LIBGL_ALWAYS_SOFTWARE=1 PATH=/usr/bin:/bin /usr/bin/timeout 9 /usr/bin/reef "$path" 2>/home/test/events &
+            runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot -v 2 --kill-on-exit -r /tmp/guest -b /usr -b /lib -b /bin -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_CONFIG_HOME=/home/test/.config XDG_DATA_HOME=/home/test/.local/share QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 WAYLAND_DEBUG=client LIBGL_ALWAYS_SOFTWARE=1 PATH=/usr/bin:/bin /usr/bin/timeout 5 /usr/bin/reef "$@" 2>/home/test/events &
             pid=$!
-            sleep 3
+            sleep 2
             xdotool mousemove 514 399 sleep .1 mousemove 674 416 sleep .2 mousedown 1 sleep .17 mouseup 1
             wait "$pid"
             echo "bundle result $?"
+            grep -E 'execve|execveat|/reef|bin/Hello|/proc/self/exe|/proc/[0-9]+/exe' events |tail -12
             grep -E "set_title|wl_pointer.+button|^reef:|^proot error" events | tail -20
             grep -E 'xattr|/reef.conf|EACCES|EPERM|execve\(|exited with 37|/Hello.app.*O_CREAT' events | tail -25
             grep -E '(/home/test/|/tmp/.*[Rr]eef|EACCES|EROFS|EPERM|xattr|execve)' events | grep -vE 'fonts|mesa_shader_cache|libwayland|icons/|locale/|dri/|libstdc|\.so|fontconfig|\.cache/|\.Xauthority' | tail -24
@@ -113,7 +114,10 @@ jobs:
           chown testuser /tmp/user-testing
           mkdir -p /home/test/.config/cutefish
           chown testuser /home/test/.config/cutefish
-          attempt /home/test/Applications/Hello.app
+          app=/home/test/Applications/Hello.app
+          attempt "$app/Contents/MacOS/Hello"
+          attempt --launch-items "$app/Contents/MacOS/Hello"
+          attempt "$app"
           ls -lAR /home/test/.local | head -20
           ls -lah /home/test/.config/cutefish
           tail -7 events
