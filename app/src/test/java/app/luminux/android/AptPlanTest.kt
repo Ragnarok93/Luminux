@@ -126,9 +126,11 @@ class AptPlanTest {
                 assertEquals(options.zink,command.zink)
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
-                val files=File(dir,"cutefish-filemanager")
-                assertTrue(files.canExecute())
-                assertArrayEquals(context.assets.open("guest/glibc/cutefish-filemanager").use { it.readBytes() },files.readBytes())
+                for(client in listOf("cutefish-filemanager","cutefish-settings")) {
+                    val staged=File(dir,client)
+                    assertTrue(staged.canExecute())
+                    assertArrayEquals(context.assets.open("guest/glibc/$client").use { it.readBytes() },staged.readBytes())
+                }
                 assertFalse(File(dir,"cutefish-store.py").exists())
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",

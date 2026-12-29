@@ -548,7 +548,10 @@ def native_preview():
 
     time.sleep(1.3)
     capture_files("restored" if runtime=="chroot" else "defaults")
-    assert not (tmp/"files-exit").exists(), "Files exited before the keyboard test"
+    # The session daemon owns the window. The command returns once it has
+    # forwarded the open request. An old executable returns 42 instead.
+    if (tmp/"files-exit").exists():
+        assert (tmp/"files-exit").read_text().strip()=="0"
     for folder in folders:
         assert (home/folder).is_dir(), ("Missing sidebar directory",folder)
     if runtime=="proot":
@@ -561,6 +564,25 @@ def native_preview():
     sidebar=(180,130,460,580)
     changed=ImageChops.difference(removed,added).crop(sidebar).convert("L")
     assert sum(changed.histogram()[25:])>200, "Favorites changed on disk but not in the sidebar"
+    # Exercise file operations across the session bus, then restore the test folder.
+    click(484,170)
+    control("c")
+    click(286,352)
+    time.sleep(.7)
+    control("v")
+    copied_note=home/"Projects/Notes.txt"
+    for _ in range(60):
+        if copied_note.exists() and copied_note.read_text()=="Keep my notes.\n": break
+        time.sleep(.1)
+    capture_files("copied")
+    assert copied_note.read_text()=="Keep my notes.\n"
+    control("z")
+    for _ in range(60):
+        if not copied_note.exists(): break
+        time.sleep(.1)
+    capture_files("undo")
+    assert not copied_note.exists() and (home/"Studio Files/Notes.txt").is_file()
+    print("Verified Files copy and undo",runtime,flush=True)
     control("w")
     for _ in range(60):
         if (tmp/"files-exit").is_file(): break
@@ -750,6 +772,25 @@ def native_preview():
     snapshot("wallpaper-image",lambda im: not pink_wall(im) and
              sharp_edges(im.crop((0,45,175,600)))>50)
     print("Verified live Cutefish wallpaper colour and image selection",runtime,flush=True)
+
+    # Use the actual picker to select a personal photo with an escaped
+    # filename. Verify the shell behind Settings separately from the thumbnail.
+    def tap(code):
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,code))
+            time.sleep(.1)
+    click(512,173)
+    snapshot("add-menu",lambda im: True)
+    click(560,191)
+    snapshot("picker",lambda im: True)
+    tap(0xff54)  # First photo
+    tap(0xff0d)
+    personal=(26,183,88)
+    snapshot("personal",lambda im: near(im,135,220,personal) and near(im,1190,440,personal))
+    assert (home/"Pictures/Lake view.png").is_file()
+    print("Verified wallpaper through the Files chooser",runtime,flush=True)
+    click(510,312)
+    snapshot("restored-image",lambda im: not near(im,135,220,personal))
 
     for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
                     ("privacy",581),("power",612)):

@@ -130,6 +130,26 @@ adapt("pages/network/networkpage.cpp", "Card* card = content()->addChild<Card>(C
       """luminux::addPanel(*this, luminux_android::internet);
         Card* card = content()->addChild<Card>(Card::Style::List);""")
 
+# Use the same XDG location that Files calls Photos. If disabled or unavailable
+# the native chooser falls back to Home. Resolve only for de-duplication: the
+# nightly symlink and the relocated data root can point to the same pictures.
+wallpaper = "pages/wallpaper/wallpaperpage.cpp"
+change(wallpaper, '#include "ui/file_chooser.h"', '#include "ui/file_chooser.h"\n#include "base/paths.h"')
+change(wallpaper, '        m_chooser->setTitle(tr("Add wallpaper"));',
+       '''        m_chooser->setTitle(tr("Add wallpaper"));
+        m_chooser->setCurrentFolder(base::paths::userDirectory(base::paths::UserDirectory::Pictures));''')
+change(wallpaper, '        m_chooser->setTitle(tr("Add Wallpaper Folder"));',
+       '''        m_chooser->setTitle(tr("Add Wallpaper Folder"));
+        m_chooser->setCurrentFolder(base::paths::userDirectory(base::paths::UserDirectory::Pictures));''')
+change("pages/wallpaper/wallpapers.cpp",
+       '''        if (std::find(unique.begin(), unique.end(), path) == unique.end())
+            unique.push_back(std::move(path));''',
+       '''        if (std::none_of(unique.begin(), unique.end(), [&path](const auto& other) {
+                std::error_code error;
+                return path == other || fs::equivalent(path, other, error);
+            }))
+            unique.push_back(std::move(path));''')
+
 # Android's tethering settings work independently of NetworkManager.
 network = Path("src/pages/network/networkpage.cpp")
 source = network.read_text()

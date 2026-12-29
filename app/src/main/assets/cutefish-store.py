@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Luminux App Store. Browse Debian packages and manage local applications."""
 import argparse
+import configparser
 import contextlib
 import functools
 import sqlite3
@@ -12,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import time
@@ -281,19 +283,41 @@ def installed_packages():
     return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" arm64 installed")}
 
 
+def desktop_launcher(path):
+    # Only the main group describes the app. A secondary action may use
+    # a terminal or have its own Exec without being a standalone launcher.
+    desktop = configparser.RawConfigParser(delimiters=("=",), strict=False)
+    try:
+        with path.open(encoding="utf-8", errors="replace") as source:
+            desktop.read_file(source)
+        entry = desktop["Desktop Entry"]
+    except (OSError, KeyError, configparser.Error):
+        return False
+    if entry.get("Type") != "Application" or any(
+            entry.get(key, "").lower() == "true" for key in ("Hidden", "NoDisplay", "Terminal")):
+        return False
+    if entry.get("TryExec") and not shutil.which(entry["TryExec"]):
+        return False
+    return bool(entry.get("Exec")) or entry.get("DBusActivatable", "").lower() == "true"
+
+
 def launcher_for(package):
+    fallback = None
     for suffix in ("", ":arm64"):
         entries = Path("/var/lib/dpkg/info") / (package + suffix + ".list")
-        if not entries.is_file():
+        try:
+            filenames = entries.read_text(errors="replace").splitlines()
+        except OSError:
             continue
-        for filename in entries.read_text(errors="replace").splitlines():
+        for filename in filenames:
             path = Path(filename)
             if path.parent != Path("/usr/share/applications") or path.suffix != ".desktop" or not path.is_file():
                 continue
-            if not any(line.lower() in ("hidden=true", "nodisplay=true", "terminal=true")
-                       for line in path.read_text(errors="replace").splitlines()):
-                return str(path)
-    return None
+            if desktop_launcher(path):
+                if path.stem.casefold() == package:
+                    return str(path)
+                fallback = fallback or str(path)
+    return fallback
 
 
 def from_row(row):
