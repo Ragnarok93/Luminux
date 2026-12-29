@@ -475,6 +475,15 @@ def native_preview():
     left=final_pointer(after,92,121)
     right=final_pointer(left,w-94,121)
     right.save(tmp/"wayland-pointer.png")
+    # PRoot exits with a personal image selected. Check its actual pixels in
+    # a new session on the same Home, before launching Files or Settings.
+    personal=(26,183,88)
+    def personal_wall(im):
+        return all(max(abs(a-b) for a,b in zip(im.getpixel(xy),personal))<15
+                   for xy in ((135,220),(1190,440)))
+    if runtime=="chroot":
+        assert personal_wall(right),"Wallpaper lost on restart"
+        print("Verified wallpaper persisted from PRoot to chroot",flush=True)
     movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
     assert movement,"No pointer movement in the native shell capture"
 
@@ -548,7 +557,10 @@ def native_preview():
 
     time.sleep(1.3)
     capture_files("restored" if runtime=="chroot" else "defaults")
-    assert not (tmp/"files-exit").exists(), "Files exited before the keyboard test"
+    # The session daemon owns the window. The command returns once it has
+    # forwarded the open request. An old executable returns 42 instead.
+    if (tmp/"files-exit").exists():
+        assert (tmp/"files-exit").read_text().strip()=="0"
     for folder in folders:
         assert (home/folder).is_dir(), ("Missing sidebar directory",folder)
     if runtime=="proot":
@@ -561,6 +573,25 @@ def native_preview():
     sidebar=(180,130,460,580)
     changed=ImageChops.difference(removed,added).crop(sidebar).convert("L")
     assert sum(changed.histogram()[25:])>200, "Favorites changed on disk but not in the sidebar"
+    # Exercise file operations across the session bus, then restore the test folder.
+    click(484,170)
+    control("c")
+    click(286,352)
+    time.sleep(.7)
+    control("v")
+    copied_note=home/"Projects/Notes.txt"
+    for _ in range(60):
+        if copied_note.exists() and copied_note.read_text()=="Keep my notes.\n": break
+        time.sleep(.1)
+    capture_files("copied")
+    assert copied_note.read_text()=="Keep my notes.\n"
+    control("z")
+    for _ in range(60):
+        if not copied_note.exists(): break
+        time.sleep(.1)
+    capture_files("undo")
+    assert not copied_note.exists() and (home/"Studio Files/Notes.txt").is_file()
+    print("Verified Files copy and undo",runtime,flush=True)
     control("w")
     for _ in range(60):
         if (tmp/"files-exit").is_file(): break
@@ -667,6 +698,31 @@ def native_preview():
         return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",pattern],
                               stdout=subprocess.DEVNULL).returncode==0
 
+    # A real Files desktop accepts a right click even without a browser
+    # window. A normal application window cannot substitute for this role.
+    assert running(r"cutefish-filemanager --daemon --desktop-socket [0-9]+")
+    point(72,120)
+    point(72,120,4)
+    point(72,120)
+    snapshot("desktop-menu",lambda im: sharp_edges(im.crop((75,125,280,380)))>
+             sharp_edges(calculator.crop((75,125,280,380)))+500)
+    for pressed in (1,0):
+        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff1b))
+        time.sleep(.14)
+    print("Verified native Files desktop and context menu",runtime,flush=True)
+    def show_desktop():
+        for pressed,codes in ((1,(0xffe3,0xffe9,ord("d"))),(0,(ord("d"),0xffe9,0xffe3))):
+            for code in codes:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,code))
+                time.sleep(.08)
+    def bright_pad(im):
+        return sum(im.crop((510,245,770,574)).convert("L").histogram()[180:])
+    show_desktop()
+    snapshot("show-desktop",lambda im: bright_pad(im)<30000)
+    show_desktop()
+    snapshot("restore-windows",lambda im: bright_pad(im)>45000)
+    print("Verified Show Desktop and Restore",runtime,flush=True)
+
     def menu(y):
         click(26,16)
         click(85,y)
@@ -751,10 +807,42 @@ def native_preview():
              sharp_edges(im.crop((0,45,175,600)))>50)
     print("Verified live Cutefish wallpaper colour and image selection",runtime,flush=True)
 
+    # Use the actual picker to select a personal photo with an escaped
+    # filename. Verify the shell behind Settings separately from the thumbnail.
+    def tap(code):
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,code))
+            time.sleep(.1)
+    click(512,173)
+    snapshot("add-menu",lambda im: True)
+    click(560,191)
+    snapshot("picker",lambda im: True)
+    tap(0xff54)  # First photo
+    tap(0xff0d)
+    snapshot("personal",personal_wall)
+    assert (home/"Pictures/Lake view.png").is_file()
+    print("Verified wallpaper through the Files chooser",runtime,flush=True)
+    if runtime=="chroot":
+        click(510,312)
+        snapshot("restored-image",lambda im: not personal_wall(im))
+
     for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
                     ("privacy",581),("power",612)):
         click(282,y)
         snapshot(panel,lambda im: True)
+        if panel=="sound":
+            events=tmp/"test-mute"
+            for state in ("yes","no"):
+                click(1022,246)
+                for i in range(50):
+                    latest=events.read_text().splitlines() if events.exists() else []
+                    if latest and latest[-1]=="Mute: "+state:
+                        break
+                    time.sleep(.1)
+                else:
+                    snapshot("mute-failed",lambda im: True)
+                    raise AssertionError(("Desktop sink mute",state,latest[-3:]))
+            print("Verified desktop mute and unmute on the PulseAudio sink",runtime,flush=True)
         click(630,128)
         confirm(panel)
     print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
@@ -917,6 +1005,37 @@ for x in (120,165,245,330,285,210,140,95):
 print("Verified tile reconstruction",frames,"frames,",partial,"partial,",copied,"of",frames*w*h,"pixels",flush=True)
 assert partial>0
 if cutefish:
+    # labwc has no Cutefish wallpaper renderer. Drive its background via the
+    # real Settings service and observe both changes behind the terminal.
+    (tmp/"background").write_text("""set -eu
+        send() {
+            dbus-send --session --print-reply --reply-timeout=4000 --dest=org.cutefish.Services \\
+              /org/cutefish/Services/Appearance org.cutefish.Services.Appearance."$1" "$2"
+        }
+        rm -f /tmp/restore-wall /tmp/background-done
+        send setBackgroundColor 'string:#19b758'
+        send setBackgroundType int32:1
+        while [ ! -f /tmp/restore-wall ]; do sleep .1; done
+        send setBackgroundType int32:0
+        touch /tmp/background-done
+    """)
+    type_command("sh /tmp/background")
+    for solid in (True,False):
+        if not solid:
+            (tmp/"restore-wall").touch()
+        for i in range(60):
+            s.sendall(struct.pack(">BBHH",5,0,98+i,90))
+            time.sleep(.18)
+            picture=frame()
+            rgb=picture.getpixel((45,410))[:3]
+            green=max(abs(a-b) for a,b in zip(rgb,(25,183,88)))<8
+            restored=max(abs(a-b) for a,b in zip(rgb,after.getpixel((45,410))))<8
+            matched=green if solid else restored and (tmp/"background-done").is_file()
+            if matched:
+                break
+        picture.save(tmp/("wayland-panel-color.png" if solid else "wayland-panel-image.png"))
+        assert matched,("panel wallpaper",solid,rgb)
+    print("Verified live wallpaper and color on the compatibility panel",flush=True)
     # Use the real desktop user and bus. Check the entry point used by the
     # Bundled tab, including the dynamically loaded libraries after startup.
     (tmp/"checkapps").write_text("""set -eu

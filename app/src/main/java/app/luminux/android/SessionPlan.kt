@@ -374,11 +374,12 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             }
             // Older Cutefish installations also need the current Files client,
             // including the original preview which predates the App Store.
-            if(cutefish) stageExecutable("guest/glibc/cutefish-filemanager","cutefish-filemanager")
-            // Keep Settings and the Store paired with the current APK's
-            // session services on both shells, including upgraded installs.
-            if(cutefish && item.hasCutefishStore()) {
+            if(cutefish) {
+                stageExecutable("guest/glibc/cutefish-filemanager","cutefish-filemanager")
+                check(File(tmp,"cutefish-filemanager").setReadOnly())
                 stageExecutable("guest/glibc/cutefish-settings","cutefish-settings")
+            }
+            if(cutefish && item.hasCutefishStore()) {
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")

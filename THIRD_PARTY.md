@@ -217,7 +217,14 @@ sources artifact.
 The [Files adapter](ci/cutefish-files.py) customizes the Favorites sidebar.
 The [build script](ci/cutefish-build.sh) compiles the file browser client.
 The guest keeps the file operations service and resources from its signed
-Cutefish package.
+Cutefish package. The [desktop adapter](ci/cutefish-desktop.py) gives
+Files a private desktop surface without exporting a shell control socket.
+The [file dialog adapter](ci/cutefish-portal.py) and [request handler](ci/cutefish-portal.h)
+implement the [file chooser interface](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html)
+on the private session bus using the existing Cutefish chooser. They serve
+unconfined local guest applications. They provide no document sandbox,
+screen sharing or Android file access. Settings links to the guest's
+PulseAudio client library and Files uses the guest's libsystemd D-Bus API.
 
 The [Settings adapter](ci/cutefish-settings.py) and [shell adapter](ci/cutefish-adapter.py)
 use a [shared Luminux helper](ci/cutefish-request.h) to request Android

@@ -135,6 +135,31 @@ application to pick up the change.
 
 #### Desktop and device settings
 
+After updating from 0.7.112, end the old desktop session and launch it
+again. The APK supplies the current Files, Settings and native shell.
+If an older installation reports a missing file operations service, run
+**Install Cutefish preview** once on that installation to refresh the bundle.
+
+In **Settings → Wallpaper**, click **Add wallpaper → Choose file** to open
+the Linux Photos folder, or **Choose folder** to add an album. Pick a
+thumbnail to apply it. Cutefish keeps its own wallpaper library in the
+guest Home. In Files, right-click a supported picture and select **Set as
+Wallpaper** to switch back from a solid color. Both the native shell and
+the LXQt panel use this installation's appearance preferences. To use a
+photo from Android, transfer it to the guest first.
+
+On the native desktop, right-click the background for the Files menu.
+**Ctrl+Alt+D** shows the desktop and restores the windows when pressed
+again. **Ctrl+Alt+E** opens Files and **Ctrl+Alt+T** opens Terminal.
+These shortcuts apply when Android passes the keys through to Linux.
+If the kernel cannot pass the private Wayland connection, Files still
+serves file dialogs and the dock, but the desktop icon layer is unavailable.
+
+**Settings → Sound** controls desktop mute, output volume and balance.
+Android chooses the output device and sets the overall media volume.
+**Settings → Display** reports the Linux workspace and, in the native
+shell, its renderer and refresh target. Change the workspace in Luminux.
+
 In the native shell, open the top-left menu for **About**, **Settings** or
 **App Store**. About describes the Linux guest. Settings opens to
 **Appearance**. With the LXQt panel, search for **App Store** or **Settings**
@@ -1337,6 +1362,12 @@ linear images with padded rows and alternating changes. Actual DMA-BUF import,
 fences, color correctness and performance need a physical GPU.
 The ARM64 pixel test checks orientation, channel
 order and stride at all desktop sizes. The runner has no phone GPU or speakers.
+The native Cutefish checks drive the Files desktop menu, Show Desktop,
+copy and undo, and Settings through the real Wayland session. The wallpaper
+test imports a PNG with a space in its name through the guest picker, then
+checks its pixels in the next session. The panel test changes the same
+appearance service between a solid color and a photo. The sound test reads
+mute state back from PulseAudio. It cannot verify audible playback.
 These tests run on a Linux runner without
 Android's kernel, SELinux policy, root manager or Bionic loader. It is not a
 device test. For phone reports include device, Android version, build number,

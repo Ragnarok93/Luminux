@@ -46,9 +46,63 @@ for action in ("Reboot", "Shutdown"):
 # positionalKey() swaps Alt and Meta, so physical Alt+Tab already arrives
 # as Meta+Tab. Bind F4 with that same modifier. The PC shortcut table
 # already has both bindings. Keep the normal, cancellable close request.
-command_keys = "inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({"
-change("src/accelerators/accelerator_table.h", command_keys, command_keys + """
-        {true, XKB_KEY_F4, MetaDown, AcceleratorAction::CloseWindow},""")
+keys = "src/accelerators/"
+for table, alt in (("kCommandAcceleratorData", "MetaDown"), ("kAcceleratorData", "AltDown")):
+    start = f"inline constexpr auto {table} = std::to_array<AcceleratorData>({{"
+    bindings = start
+    if alt == "MetaDown":
+        bindings += "\n        {true, XKB_KEY_F4, MetaDown, AcceleratorAction::CloseWindow},"
+    # Defaults go through the regular shortcut resolver. User overrides,
+    # application inhibition, and the lock screen rules still take priority.
+    for letter, action in (("d", "ToggleShowDesktop"), ("e", "OpenFiles"), ("t", "OpenTerminal")):
+        bindings += f"\n        {{true, XKB_KEY_{letter}, ControlDown | {alt}, AcceleratorAction::{action}}},"
+    change(keys + "accelerator_table.h", start, bindings)
+
+# Show Desktop already has a controller. Give Files and Terminal their own
+# remappable actions. Use the same launch callback as the dock and pass only
+# fixed executable names, with neither command interpolation nor a shell.
+change(keys + "accelerator_actions.h", "    KeyboardBrightnessUp,",
+       "    KeyboardBrightnessUp,\n    OpenFiles,\n    OpenTerminal,")
+change(keys + "accelerator_actions.cpp", "51> kActionNames", "53> kActionNames")
+change(keys + "accelerator_actions.cpp", '        {AcceleratorAction::ToggleAppList, "toggle-app-list"},',
+       '''        {AcceleratorAction::ToggleAppList, "toggle-app-list"},
+        {AcceleratorAction::OpenFiles, "open-files"},
+        {AcceleratorAction::OpenTerminal, "open-terminal"},''')
+delegate = keys + "accelerator_delegate.h"
+launch_callback = """    // Starts a command the way the shell starts applications; unset, custom
+    // shortcuts run nothing.
+    std::function<void(const std::vector<std::string> &command)> launchCommand;"""
+change(delegate, launch_callback, "    std::function<void()> clipboardToggle;")
+change(delegate, "    virtual ~AcceleratorDelegate() = default;",
+       "    virtual ~AcceleratorDelegate() = default;\n" + launch_callback)
+controller = keys + "accelerator_controller.cpp"
+change(controller, "        return commands::canToggleShowDesktop(m_context);",
+       """        return commands::canToggleShowDesktop(m_context);
+    case AcceleratorAction::OpenFiles:
+    case AcceleratorAction::OpenTerminal:
+        return m_context.delegate && m_context.delegate->launchCommand;""")
+change(controller, "        commands::toggleShowDesktop(m_context);",
+       """        commands::toggleShowDesktop(m_context);
+        break;
+    case AcceleratorAction::OpenFiles:
+        m_context.delegate->launchCommand({"cutefish-filemanager"});
+        break;
+    case AcceleratorAction::OpenTerminal:
+        m_context.delegate->launchCommand({"cutefish-terminal"});""")
+
+# The nested session has no ClipboardHistory D-Bus service. Reach the
+# existing Linux picker in process, like Launchpad. Never read Android's
+# clipboard or publish the guest's history to other clients.
+change(keys + "accelerator_delegate.cpp",
+       '    call("org.cutefish.ClipboardHistory", "/ClipboardHistory", "toggle");',
+       '''    if (clipboardToggle)
+        clipboardToggle();
+    else
+        call("org.cutefish.ClipboardHistory", "/ClipboardHistory", "toggle");''')
+change(shell, "        m_acceleratorDelegate->launchpadToggle = [launchpadService] { launchpadService->toggle(); };",
+       """        m_acceleratorDelegate->launchpadToggle = [launchpadService] { launchpadService->toggle(); };
+        if (m_options.noDrm)
+            m_acceleratorDelegate->clipboardToggle = [clipboard] { clipboard->history().toggle(); };""")
 
 # The virtual seat accepts keyboard layouts, shortcut conventions and repeat
 # rates. Never share a guest layout with the host login manager.

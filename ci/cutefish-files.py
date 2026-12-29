@@ -189,3 +189,31 @@ change(browser, '''    m_menu = createFolderMenu(page->model());''', '''    m_me
 change(browser, '''        go->setItemKeyEquivalent(location, "l", control);''', '''        go->setItemKeyEquivalent(location, "l", control);
         const size_t pin = go->addItem(tr("Add Current Folder to Favorites"), m_sidebar->onAddFavorite);
         go->setItemKeyEquivalent(pin, "d", control);''')
+
+# The appearance service stores color/image mode independently from the
+# selected file. Selecting a picture must also leave solid-color mode.
+folder = "model/foldermodel.cpp"
+change(folder, '    return mimeType == "image/jpeg" || mimeType == "image/png";',
+       '''    return mimeType == "image/jpeg" || mimeType == "image/png"
+            || mimeType == "image/webp" || mimeType == "image/bmp"
+            || mimeType == "image/tiff" || mimeType == "image/avif";''')
+change(folder, '    appearance.send("setWallpaper", file->path);',
+       '''    if (::access(file->path.c_str(), R_OK) != 0
+        || !appearance.send("setWallpaper", file->path)
+        || !appearance.send("setBackgroundType", int32_t(0)))
+        notification.emit(tr("Could not set the wallpaper. Check the image and wallpaper settings."));''')
+
+# A minimal Debian guest may not ship xdg-open. Unknown local files
+# should offer the same native picker as Open With > Other.
+change(folder, '        launcher::startCommand({"xdg-open", file->url});',
+       '''        if (file->isLocalFile() && m_host)
+            m_host->showOpenWith(file->url);
+        else
+            launcher::startCommand({"xdg-open", file->url});''')
+
+# Hidden and D-Bus-only .desktop entries can have no Exec command.
+# Never index an empty argument list in the detached-launch fallback.
+change("core/launcher.cpp", '    const auto reply = runtime().call("launchCommand", appId, command, workingDirectory, token);',
+       '''    if (command.empty() || command.front().empty())
+        return false;
+    const auto reply = runtime().call("launchCommand", appId, command, workingDirectory, token);''')

@@ -768,7 +768,9 @@ prepare_cutefish() {
   # Older installations still have the nightly client in the bundle.
   # Route shell commands through a private directory containing only
   # session launchers. Never put the entire temporary directory on PATH.
-  ln -sT /tmp/cutefish-filemanager /tmp/luminux-bin/cutefish-filemanager
+  for client in cutefish-filemanager cutefish-settings; do
+    if [ -x "/tmp/$client" ]; then ln -sT "/tmp/$client" "/tmp/luminux-bin/$client"; fi
+  done
   # The toolkit's own registry and theme loader ignore XDG_DATA_DIRS.
   # Only fill absent paths. Never replace user entries or preferences.
   link_default() {
@@ -815,11 +817,12 @@ WINDOWS
   fi
   for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
     entry="$XDG_DATA_HOME/applications/${source##*/}"
-    if [ "${source##*/}" = cutefish-filemanager.desktop ]; then
+    if [ "${source##*/}" = cutefish-filemanager.desktop ] ||
+       { [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; }; then
       # Keep URI field codes and translations. Replace only the exact
       # symlink older sessions created, leaving custom entries untouched.
-      client=/tmp/luminux-share/applications/cutefish-filemanager.desktop
-      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?cutefish-filemanager([[:space:]]|$)@\1=/tmp/cutefish-filemanager\3@' "$source" > "$client"
+      client=/tmp/luminux-share/applications/${source##*/}
+      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?(cutefish-filemanager|cutefish-settings)([[:space:]]|$)@\1=/tmp/\3\4@' "$source" > "$client"
       if [ -L "$entry" ] && [ "$(readlink "$entry")" = "$source" ]; then
         ln -sfT "$client" "$entry"
       fi
@@ -829,12 +832,36 @@ WINDOWS
   done
   prefs="$XDG_CONFIG_HOME/cutefish/services.conf"
   background="$cf/share/backgrounds/cutefishos/default.jpg"
+  # The appearance service classifies system images by pathname. Use the
+  # standard alias where it points to our bundle so the stock photo is not
+  # imported into the user's library on first launch.
+  stock=/usr/share/backgrounds/cutefishos/default.jpg
+  if [ "$stock" -ef "$background" ]; then background=$stock; fi
   if [ -f "$background" ] && [ ! -e "$prefs" ] && [ ! -L "$prefs" ]; then
     (set -C; printf '[Appearance]\nWallpaper=%s\n\n[Power]\nBatteryScreenOff=-1\nACScreenOff=-1\n' "$background" > "$prefs")
   fi
 }
 
+# Cutefish's D-Bus activation files refer to /usr/libexec. This guest keeps
+# those executables inside the verified, relocated application bundle.
+wait_cutefish_service() {
+  for tick in $(seq 1 "$2"); do
+    if dbus-send --session --print-reply --reply-timeout=400 --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner "string:$1" | grep -q 'boolean true'; then
+      return 0
+    fi
+    sleep .1
+  done
+  return 1
+}
+
 start_cutefish_services() {
+  if [ -x "$cf/libexec/cutefish-filemanager-daemon" ]; then
+    "$cf/libexec/cutefish-filemanager-daemon" &
+    wait_cutefish_service org.cutefish.FileOperations 30 || echo "Cutefish file operations failed to start."
+  else
+    echo "Repeat Install Cutefish preview to restore the file operations service."
+  fi
   if [ -x "$cf/bin/cutefish-services" ]; then
     LIBGL_ALWAYS_SOFTWARE=1 cutefish-services &
     preferences=$!
@@ -848,6 +875,17 @@ start_cutefish_services() {
       sleep .1
     done
   fi
+  if [ "${native_cutefish:-off}" = on ]; then
+    # The compositor starts Files with the desktop connection. If the kernel
+    # cannot pass that descriptor, keep dialogs and the dock usable.
+    if ! wait_cutefish_service org.cutefish.FileManager 30; then
+      LUMINUX_FILE_DIALOGS=1 cutefish-filemanager --daemon &
+    fi
+  else
+    LUMINUX_FILE_DIALOGS=1 cutefish-filemanager --daemon --desktop-window &
+    manager=$!
+  fi
+  wait_cutefish_service org.freedesktop.portal.Desktop 40 || echo "Cutefish file dialogs unavailable."
   # The nested desktop runs no system login manager or autostart services.
   # Use the same private bus and session lifetime as the foreground apps.
   for helper in cutefish-clock-alarms cutefish-calendar-reminders; do
@@ -1118,9 +1156,75 @@ if [ "$wayland" = on ]; then
     cf=/opt/luminux-cutefish/current/usr
     export PATH="/tmp/luminux-bin:$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:$XDG_DATA_DIRS"
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    wallpaper=$(find "$cf/share" -type f \( -ipath '*/wallpapers/*' -o -ipath '*/backgrounds/*' \) \( -iname '*.jpg' -o -iname '*.webp' -o -iname '*.png' \) -size +100k | head -n 1)
-    if [ -n "$wallpaper" ]; then swaybg -m fill -i "$wallpaper" & else swaybg -c '#37307c' & fi
     prepare_cutefish
+    # Keep labwc's background in step with the same guest preference as
+    # native Cutefish. QSettings reads the service's escaped INI format.
+    python3 - "$prefs" "$background" <<'PANEL_BACKGROUND' &
+import os, re, subprocess, sys, tempfile
+from PyQt6.QtCore import QCoreApplication, QFileSystemWatcher, QSettings, QTimer, QUrl
+from PyQt6.QtGui import QColor, QImage
+
+app = QCoreApplication([])
+config, default = sys.argv[1:]
+watcher = QFileSystemWatcher([os.path.dirname(config)])
+active, child = None, None
+work = tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"])
+tile = os.path.join(work.name, "solid.png")
+
+def update():
+    global active, child
+    prefs = QSettings(config, QSettings.Format.IniFormat)
+    prefs.sync()
+    color = str(prefs.value("Appearance/BackgroundColor", "#37307c"))
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        color = "#37307c"
+    picture = str(prefs.value("Appearance/Wallpaper", default))
+    if picture.startswith("file:"):
+        picture = QUrl(picture).toLocalFile()
+    if not os.path.isabs(picture) or not os.path.isfile(picture):
+        picture = default
+    args = ["-c", color]
+    if str(prefs.value("Appearance/BackgroundType", 0)) == "0" and os.path.isfile(picture):
+        args.extend(["-m", "fill", "-i", picture])
+    if args == active and child and child.poll() is None:
+        return
+    previous = child
+    # Avoid stretching a single-pixel buffer. On the Pixman backend its
+    # edges fade to black instead of staying the chosen solid colour.
+    launch = list(args)
+    if "-i" not in launch:
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(QColor(color))
+        if image.save(tile):
+            launch.extend(["-m", "tile", "-i", tile])
+    candidate = subprocess.Popen(["/usr/bin/swaybg", *launch])
+    try:
+        candidate.wait(timeout=.18)
+        if previous and previous.poll() is None:
+            return
+        candidate = subprocess.Popen(["/usr/bin/swaybg", "-c", color])
+    except subprocess.TimeoutExpired:
+        pass
+    active, child = args, candidate
+    if previous and previous.poll() is None:
+        previous.terminate()
+        try:
+            previous.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            previous.kill()
+            previous.wait()
+
+delay = QTimer()
+delay.setSingleShot(True)
+delay.timeout.connect(update)
+watcher.directoryChanged.connect(lambda _: delay.start(150))
+# Some removable FUSE volumes do not forward inotify events.
+timer = QTimer()
+timer.timeout.connect(update)
+timer.start(4000)
+update()
+app.exec()
+PANEL_BACKGROUND
     # Keep localized labels, icons, links and actions. Override only this
     # session's exact browser desktop IDs, never the package's original.
     for id in chromium brave-browser brave-browser-stable brave-browser-beta brave-browser-nightly \
@@ -1164,8 +1268,6 @@ if [ "$wayland" = on ]; then
       fi
     done
     start_cutefish_services
-    cutefish-filemanager --daemon --desktop-window &
-    manager=$!
     lxqt-panel &
     sleep 2
     kill -0 "$manager" || { echo "Cutefish desktop failed to start." >&2; exit 1; }

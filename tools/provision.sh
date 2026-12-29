@@ -148,6 +148,13 @@ exit 101'
       # Settings and Files clients for host integration and sidebar actions.
       install -m 755 /tmp/cutefish-settings "$bundle/usr/bin/cutefish-settings"
       install -m 755 /tmp/cutefish-filemanager "$bundle/usr/bin/cutefish-filemanager"
+      # Copy, move, undo and Trash are handled by a separate per-user
+      # service. Verify it along with the visible client before switching
+      # bundles. The original D-Bus activation file assumes /usr/libexec.
+      operations="$bundle/usr/libexec/cutefish-filemanager-daemon"
+      test -x "$operations" || { echo "Missing Cutefish file operations service." >&2; exit 1; }
+      LD_LIBRARY_PATH="$bundle/usr/lib/aarch64-linux-gnu" ldd "$operations" > links
+      if grep 'not found' links; then echo "Missing file operations library." >&2; exit 1; fi
       for app in filemanager terminal text-editor calculator clock calendar preview settings system-monitor video-player services; do
         entry="cutefish-$app.desktop"
         source="$bundle/usr/share/applications/$entry"

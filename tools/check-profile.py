@@ -271,6 +271,21 @@ PY""")
 import sqlite3
 from io import StringIO
 
+# A secondary action cannot make an unlaunchable package appear usable,
+# or suppress the main GUI launcher by specifying a terminal.
+entry = Path("/tmp/example.desktop")
+def launcher(body):
+    entry.write_text("[Desktop Entry]\nName=Example\n" + body)
+    return api["desktop_launcher"](entry)
+assert launcher("Type=Application\nExec=/bin/true %F\n[Desktop Action Shell]\nTerminal=true\n")
+assert launcher("Type=Application\nDBusActivatable=true\n")
+assert not launcher("Type=Link\nExec=/bin/true\n")
+assert not launcher("Type=Application\n[Desktop Action Test]\nExec=/bin/true\n")
+for invalid in ("NoDisplay=true", "Terminal=true", "Hidden=true", "TryExec=/nonexistent/example"):
+    assert not launcher("Type=Application\nExec=/bin/true\n" + invalid)
+entry.unlink()
+assert not api["desktop_launcher"](entry)
+
 # A foreign variant must never shadow the native version of the same app.
 records = "".join(f"Package: sample\nVersion: 1\nArchitecture: {arch}\n"
                   f"Filename: pool/sample_1_{arch}.deb\nSize: 64\nSHA256: {'a' * 64}\n\n"
@@ -659,6 +674,19 @@ def check_profile(profile, environment):
             assert original_start in desktop
             desktop = desktop.replace(original_start,
                 """  start_cutefish_services
+  # A stale packaged executable should not handle desktop requests.
+  for service in org.cutefish.FileOperations org.cutefish.FileManager org.freedesktop.portal.Desktop; do
+    wait_cutefish_service "$service" 10 || { echo "Missing $service"; exit 1; }
+  done
+  (
+    LC_ALL=C
+    export LC_ALL
+    pactl subscribe | while read -r event; do
+      case "$event" in
+        *"on sink "*) pactl get-sink-mute luminux >>/tmp/test-mute ;;
+      esac
+    done
+  ) &
   # The nested guest has no PAM account. A service request must fail
   # without opening a guest login prompt or reporting a lock that never
   # happened. The interactive Lock desktop command has a separate test.
@@ -944,6 +972,8 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (home / "Studio Files").mkdir()
         (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
         (home / "Projects").mkdir()
+        (home / "Pictures").mkdir(exist_ok=True)
+        Image.new("RGB", (240, 144), (26, 183, 88)).save(home / "Pictures/Lake view.png")
         config = home / ".config/cutefish/filemanager.conf"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text("[Sidebar]\nfavorites=file:///home/luminux, file:///home/luminux/Desktop, "
