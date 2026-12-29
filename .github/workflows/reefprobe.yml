@@ -1,0 +1,46 @@
+name: Verify Reef metadata
+on:
+  push:
+    paths: ['.github/workflows/reefprobe.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > reef.asc <<'KEY'
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          
+          mDMEavwcfBYJKwYBBAHaRw8BAQdAqiD1vZsBjbLqBb87vGNDQY7lT92XKrC2E6iX
+          kkvRQiu0NkN1dGVmaXNoIFJlZWYgQXJjaGl2ZSBTaWduaW5nIEtleSA8aGVsbG9A
+          Y3V0ZWZpc2gub3JnPoiQBBMWCgA4FiEELBEw9w+lXZMT1bH8IHmSPyJ60B4FAmr8
+          HHwCGwMFCwkIBwIGFQoJCAsCBBYCAwECHgECF4AACgkQIHmSPyJ60B4MigD8DsEj
+          iF0X2eDPY6INPEgFSBKkOB1My+Wq9xBRC1XJsLoA/RxBfg9MrQWsoblrOEeEwI84
+          cqsg4pWqw0RnhI6rOFYP
+          =jutL
+          -----END PGP PUBLIC KEY BLOCK-----
+          KEY
+          gpg --show-keys --with-colons reef.asc
+          mkdir -p lists/partial
+          echo "deb [arch=arm64 signed-by=$PWD/reef.asc] https://download.cutefish.org/reef trixie-nightly main" > source.list
+          a=(-o Dir::Etc::SourceList="$PWD/source.list" -o Dir::Etc::SourceParts=- -o Dir::State::Lists="$PWD/lists" -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" -o Acquire::Retries=2)
+          apt-get "${a[@]}" -o APT::Update::Error-Mode=any update
+          head -12 lists/*InRelease
+          apt-cache "${a[@]}" pkgnames
+          apt-cache "${a[@]}" show cutefish-reef
+          apt-get "${a[@]}" download cutefish-reef
+          dpkg-deb -x cutefish-reef_*.deb out
+          dpkg-deb -e cutefish-reef_*.deb control
+          ls control
+          du -ah out | sort -hr | head -40 || :
+          find out -iname '*.desktop' -print -exec cat {} \;
+          find out/usr/bin -type f -exec file {} \;
+          find out -type l -ls | head -20 || :
+          find out -type f -executable -exec file {} \; | grep ELF | head -36 || :
+          find out -iname 'reef*' | head -40 || :
+          find out -name reef -type f -exec readelf -d {} \; | head -90 || :
+          find out -name reef -type f -exec strings {} \; | grep -E '^(/usr|/opt|REEF_|--help|Usage:|VK_|LIBGL|.*vulkan.*so)' | head -70 || :
+          find out -iname 'copyright' -o -iname '*license*' | head -25 || :
