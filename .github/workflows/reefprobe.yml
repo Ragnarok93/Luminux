@@ -98,7 +98,7 @@ jobs:
           attempt() {
             local path="$1"
             echo "Trying $path"
-            runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot -v 2 --kill-on-exit -r /tmp/guest -b /usr -b /lib -b /bin -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_CONFIG_HOME=/home/test/.config XDG_DATA_HOME=/home/test/.local/share QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 WAYLAND_DEBUG=client LIBGL_ALWAYS_SOFTWARE=1 PATH=/usr/bin:/bin /usr/bin/timeout 5 /usr/bin/reef "$@" 2>/home/test/events &
+            runuser -u testuser -- env HOME=/home/test /tmp/proot/src/proot -v 2 --kill-on-exit -r /tmp/guest -b /usr -b /lib -b /bin -b /etc -b /proc -b /dev -b /home/test -b /tmp/user-testing:/tmp -b /var -i 1000:1000 -w /home/test /usr/bin/env -i HOME=/home/test XDG_CONFIG_HOME=/home/test/.config XDG_DATA_HOME=/home/test/.local/share QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR=/home/test WAYLAND_DISPLAY=wayland-0 WAYLAND_DEBUG=client LIBGL_ALWAYS_SOFTWARE=1 PATH=/usr/bin:/bin /usr/bin/timeout 5 "$@" 2>/home/test/events &
             pid=$!
             sleep 2
             xdotool mousemove 514 399 sleep .1 mousemove 674 416 sleep .2 mousedown 1 sleep .17 mouseup 1
@@ -115,9 +115,12 @@ jobs:
           mkdir -p /home/test/.config/cutefish
           chown testuser /home/test/.config/cutefish
           app=/home/test/Applications/Hello.app
-          attempt "$app/Contents/MacOS/Hello"
-          attempt --launch-items "$app/Contents/MacOS/Hello"
-          attempt "$app"
+          bin="$app/Contents/MacOS/Hello"
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[1],"--launch-items",sys.argv[1]])' "$bin"
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",[sys.argv[1],sys.argv[1]])' "$bin"
+          attempt /usr/bin/python3 -c 'import sys,os; os.execv("/usr/bin/reef",["Hello","--launch-items",sys.argv[1]])' "$bin"
+          cp gpu /home/test/MetalCheck
+          attempt /usr/bin/reef /home/test/MetalCheck
           ls -lAR /home/test/.local | head -20
           ls -lah /home/test/.config/cutefish
           tail -7 events
