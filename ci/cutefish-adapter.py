@@ -42,6 +42,15 @@ for action in ("Reboot", "Shutdown"):
            f'        object->addMethod("request{action}", [this] {{ m_powerActions.request(PowerActions::{action}); }});',
            '')
 
+# The default Command convention omits PC window shortcuts. Support physical
+# PC keyboards without replacing Command shortcuts or changing saved settings.
+# Use Cutefish's normal close request so applications can prompt to save.
+command_keys = "inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({"
+change("src/accelerators/accelerator_table.h", command_keys, command_keys + """
+        {true, XKB_KEY_F4, AltDown, AcceleratorAction::CloseWindow},
+        {true, XKB_KEY_Tab, AltDown, AcceleratorAction::CycleForwardMru},
+        {true, XKB_KEY_Tab, AltDown | ShiftDown, AcceleratorAction::CycleBackwardMru},""")
+
 # The virtual seat accepts keyboard layouts, shortcut conventions and repeat
 # rates. Never share a guest layout with the host login manager.
 change(shell, '''    } else if (!m_options.noDrm) {

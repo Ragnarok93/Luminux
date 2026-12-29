@@ -238,6 +238,8 @@ runtime. The live package worker is limited to catalog systems.
 2. First launch prepares drive C under `~/.local/share/luminux-windows/prefix`.
    Each Linux installation has its own prefix. Applications within it share
    Windows settings. Updating the runtime and clearing downloads preserve it.
+   In native Cutefish, Alt+Tab switches windows and Alt+F4 requests that
+   the active window close, including with Command-style shortcuts.
 3. Use **Installed programs** to find executables in Program Files, Program
    Files (x86) and each user's AppData/Local/Programs. **Browse drive C**
    lets you locate other programs. **Open with a document** passes one
