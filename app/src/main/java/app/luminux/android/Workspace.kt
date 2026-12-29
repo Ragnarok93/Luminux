@@ -426,11 +426,11 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             kotlinx.coroutines.delay(1000)
         }
     }
-    var reefReport by remember(media) { mutableStateOf<String?>(null) }
+    var appReports by remember(media) { mutableStateOf(emptyList<String>()) }
     val browserReport by produceState<BrowserReport?>(null,media) {
         if(media.browserReports) while(true) {
             value=media.readBrowserReport()
-            reefReport=media.readReefReport()
+            appReports=media.readApplicationReports()
             kotlinx.coroutines.delay(1000)
         }
     }
@@ -462,10 +462,11 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 copyScope.launch {
                     val stats=media.readCutefishStats()
                     val browser=media.readBrowserReport()
-                    val reef=media.readReefReport()
+                    val reports=media.readApplicationReports()
                     val copied=runCatching {
                         val version=context.packageManager.getPackageInfo(context.packageName,0).versionName.orEmpty()
-                        val report=media.testSummary(link.size,version,requestedHz,stats,link.capturePath,browser)+(reef?.let{"\n$it"} ?: "")+"\n"+link.rateSummary(includeSelection=true)
+                        val report=(listOf(media.testSummary(link.size,version,requestedHz,stats,link.capturePath,browser))+
+                            reports+link.rateSummary(includeSelection=true)).joinToString("\n")
                         val clip=android.content.ClipData.newPlainText("Luminux tests",report)
                         context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
                     }.isSuccess
@@ -492,7 +493,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 Text(it.detail,style=MaterialTheme.typography.bodyMedium)
                 HorizontalDivider()
             }
-            reefReport?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
+            appReports.forEach { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(console.cutefishInbox!=null) {
                 if(console.item.catalogProfile==DesktopProfile.DEBIAN) ReefUpdates(console.item)
                 CutefishDeviceControls()

@@ -44,9 +44,9 @@ built for ARM64 with a private Wayland output inside labwc.
 
 ### Try the CutefishOS compatibility preview
 
-**Upgrading from 0.7.99 through 0.7.101?** Save your work, end the session, install the APK
+**Upgrading from 0.7.99 through 0.7.102?** Save your work, end the session, install the APK
 over Luminux and restart the native Cutefish shell. The session loads its
-compositor, Store, browser launcher and Reef launcher from the APK. Your installed Debian
+compositor, Store and the browser, Reef and Windows launchers from the APK. Your installed Debian
 packages and browser profile stay in place.
 
 **Upgrading from 0.7.98 or earlier?** Save your work, end the session and
@@ -141,7 +141,8 @@ Alarm audio still needs a device check. Save your work before confirming
 
 The Store lists Debian packages built for ARM64. APT can also install
 architecture-independent dependencies such as fonts and shared data.
-Luminux does not include FEX or offer x86-only packages here.
+The optional Windows Apps runtime downloads FEX for Windows executables only.
+The Debian catalog continues to exclude x86-only Linux packages.
 
 - **Discover** shows popular Debian apps such as Firefox ESR, LibreOffice
   Writer, Krita and VLC when available. Browse by category or type at least
@@ -189,14 +190,41 @@ by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
 
-#### Windows application research
+#### Windows Apps preview
 
-For Windows compatibility research, a separate [ARM64 Debian 13 test](https://github.com/Ragnarok93/Luminux/actions/runs/52468876850)
-used [Hangover 12.0-rc3](https://github.com/AndreRH/hangover/releases/tag/hangover-12.0-rc3).
-Three small PE executables returned the expected code 37. ARM64 ran through
-Wine directly. The x86 and x64 tests used FEX. A Wine initialization warning
-concerned ARM32. This test did not cover desktop apps, games or Android.
-Windows application support is outside this release.
+On a catalog Debian 13 installation with the native Cutefish shell, open
+**App Store → Cutefish → Windows Apps → Install**. Confirm the download
+in Luminux. Allow at least 3 GiB of free internal space for setup, plus
+space for your programs. The desktop can stay open. The Store downloads
+[Hangover 12.0-rc3](https://github.com/AndreRH/hangover/releases/tag/hangover-12.0-rc3)
+and verifies the ARM64 archive against the digest shipped in the signed APK.
+You can skip this optional download on both new and existing installations.
+
+1. Select **Open → Choose .exe…** and pick a local executable or installer.
+   Review the detected architecture and path. Wine runs ARM64 programs
+   directly and uses FEX to translate x86 and x64 programs.
+2. Only open software you trust. Programs run as your Linux desktop user
+   and can access that user's files and shared data. Wine provides no
+   security sandbox. The first launch initializes a private drive C for
+   this installation and can take a few minutes.
+3. To reopen installed programs choose **Browse drive C…**. The prefix
+   persists under `~/.local/share/luminux-windows/prefix`. Clearing the
+   download cache leaves the prefix in place.
+4. When the session verifies Zink and hardware Vulkan, the launcher
+   requests that graphics route. Use **Use software rendering for this
+   launch** to troubleshoot. Session details show the requested route.
+   Individual Windows apps may still use a software renderer.
+
+Use **Updates → Check for updates** and **Update all** after upgrading
+Luminux. The optional **Automatic Debian and Hangover updates** switch
+also applies approved Hangover versions while Cutefish runs. Only versions
+pinned in Luminux can be installed this way. Held or newer packages are
+preserved. Exit running Windows programs before updating the runtime.
+
+The ARM64 desktop workflow exercises simple Windows binaries. It uses
+software rendering. Test your own applications and graphics on the target
+device. This preview includes no DXVK, VKD3D-Proton, .NET or Windows
+kernel drivers. Compatibility with games and complex installers varies.
 
 #### Chromium, Brave and Vivaldi
 
@@ -1031,7 +1059,9 @@ from a current APT plan. Ineligible, missing or damaged entries fall back
 to the normal download path. Package setup still needs network access.
 Cutefish setup uses separate APT plans for 16 nightly archives and four
 Debian catalog packages. Reef downloads use additional signed plans. Setup refreshes the key and
-repository metadata online before reusing matching archives. The installed
+repository metadata online before reusing matching archives. The optional Hangover
+archive uses the APK's pinned size and SHA-256 for cache lookup and verification.
+The installed
 offline catalog stays in the guest when you clear the cache. Imported rootfs
 archives stay outside this cache. New cache writes leave at least 512 MiB free.
 
@@ -1062,6 +1092,12 @@ off or unavailable, refresh and scale changes, clipboard text, visible motion
 in both graphics tests and stereo PCM. The [glibc driver check](.github/workflows/glibc-vulkan.yml)
 loads each driver and checks XCB and Wayland Vulkan instance extensions
 inside both ARM64 images. Hardware rendering requires a separate device check.
+The `cutefish-windows` job also checks an in-session Hangover install,
+the launcher and three PE console programs on Debian ARM64. It creates a
+Wayland window from an x64 program, dispatches its messages and checks
+the exit status. The chroot pass reuses the PRoot test's installed prefix
+in an isolated copy. Store, chooser and desktop captures are in the
+`desktop-debian-cutefish-windows` workflow artifact.
 The [0.7.91 desktop matrix](https://github.com/Ragnarok93/Luminux/actions/runs/52186442478)
 passed all twelve X11 launches and all four Debian Wayland launches on
 ARM64 Linux runners using software Mesa. The Debian and Ubuntu LXQt jobs

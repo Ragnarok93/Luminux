@@ -21,10 +21,11 @@ import java.io.File
 class DesignReviewTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
-    private fun screen(name: String) {
+    private fun screen(name: String, dialog: Boolean = false) {
         ui.waitForIdle()
         ui.runOnIdle {
-            val view = ui.activity.window.decorView
+            val view = if (dialog) requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window).decorView
+                       else ui.activity.window.decorView
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             view.draw(Canvas(bitmap))
             val dir = File("build/review").apply { mkdirs() }
@@ -321,6 +322,15 @@ class DesignReviewTest {
             ui.onNodeWithText("Open Brave on Android?").assertIsDisplayed()
             ui.onNodeWithText("default browser",substring=true).assertExists()
             ui.onNodeWithText("Install").assertDoesNotExist()
+            ui.onNodeWithText("Cancel").performClick()
+            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
+            val windows=File(folder,"luminux-install-hangover-wine.request").apply { createNewFile() }
+            ui.runOnIdle { inbox.offer(windows.name,main) }
+            ui.onNodeWithText("Install Windows Apps?").assertIsDisplayed()
+            ui.onNodeWithText("3 GiB",substring=true).assertExists()
+            ui.onNodeWithText("trusted Windows programs",substring=true).assertExists()
+            ui.mainClock.advanceTimeBy(600)
+            screen("36-windows", dialog = true)
             ui.onNodeWithText("Cancel").performClick()
             ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
             // A request that has not been approved expires on pause.

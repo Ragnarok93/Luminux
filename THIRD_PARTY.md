@@ -243,6 +243,21 @@ Debian updates. Versions track the signed nightly release. Inspect them with
 The APK contains no vendor Reef runtime, Apple software or Mac applications.
 The Actions test builds a tiny ARM64 Mach-O fixture using clang and lld.
 
+The [Windows Apps launcher](app/src/main/assets/cutefish-windows.py)
+is GPL-3.0-or-later. The optional runtime downloads directly from the
+[Hangover 12.0-rc3 release](https://github.com/AndreRH/hangover/releases/tag/hangover-12.0-rc3).
+The APK contains no Wine, emulator DLLs or Windows software. The Debian 13
+ARM64 tarball `hangover_12.0-rc3_debian13_trixie_arm64.tar` is 292311040 bytes.
+Its SHA-256 is `0dd5089160a469ed511f8ba9fa73399126247be03638429df5d4009ffae14940`.
+The installer checks the archive and each package's name, version and architecture.
+Sources and notices are available from [Hangover](https://github.com/AndreRH/hangover/tree/hangover-12.0-rc3)
+(LGPL-2.1), [Wine](https://gitlab.winehq.org/wine/wine) (LGPL-2.1 or later),
+[FEX](https://github.com/FEX-Emu/FEX) (MIT) and [Box64](https://github.com/ptitSeb/box64)
+(MIT). The launcher selects FEX for x86 and x64. Inspect installed components
+with `dpkg-query -W hangover-wine hangover-libarm64ecfex hangover-libwow64fex hangover-wowbox64`.
+The ARM64 Actions workflow builds tiny PE fixtures from source using clang,
+llvm-dlltool and lld. They stay in the disposable guest.
+
 The APK includes the [Luminux App Store](app/src/main/assets/cutefish-store.py)
 source under GPL-3.0-or-later. Debian 13 supplies Python, PyQt6, labwc,
 swaybg, LXQt panel, BusyBox and shared libraries in the guest. Setup

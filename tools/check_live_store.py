@@ -10,15 +10,16 @@ import time
 def live_store_test(session, runtime, operation):
     assets = Path(__file__).parent
     root = Path(os.environ["TEST_ROOT"])
-    app = root / "usr/bin/galculator"
+    windows = operation == "install-hangover-wine"
+    app = root / ("usr/bin/wine" if windows else "usr/bin/galculator")
     index = root / "opt/luminux-cutefish/current/store/debian.sqlite3"
-    assert os.getuid() != 0 and operation in ("install-galculator", "check")
+    assert os.getuid() != 0 and operation in ("install-galculator", "check", "install-hangover-wine")
     assert app.is_file() == (operation == "check")
     original = index.stat()
     process = ["pgrep", "-u", str(os.getuid()), "-f", r"/luminux-store( |$)"]
     before = subprocess.check_output(process).split()
     assert before
-    seq = 20 if operation == "install-galculator" else 30
+    seq = 20 if operation.startswith("install-") else 30
 
     def report(number, phase):
         temporary = session / ".store-status"
@@ -37,13 +38,17 @@ def live_store_test(session, runtime, operation):
         args.extend(["/usr/bin/env", "-i", "HOME=/home/luminux", "SHELL=/bin/sh",
                      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                      "LANG=C.UTF-8", "/bin/sh", "-ec", script, "live-store-test", operation])
-        result = subprocess.run(args, timeout=240, stdout=subprocess.PIPE, text=True,
+        result = subprocess.run(args, timeout=480 if windows else 240, stdout=subprocess.PIPE, text=True,
                                 env=dict(os.environ, PROOT_LOADER=str(assets / "loader")))
         print(result.stdout, flush=True)
         result.check_returncode()
         phases = [line for line in result.stdout.splitlines() if line.startswith("LUMINUX_STORE_")]
         expected = ["LUMINUX_STORE_REFRESH", "LUMINUX_STORE_INDEX"]
-        if operation == "install-galculator":
+        if windows:
+            expected.insert(1, "LUMINUX_STORE_INSTALL")
+            assert "Verified Hangover " in result.stdout
+            assert (root / "var/lib/luminux-windows/managed").is_file()
+        elif operation == "install-galculator":
             expected.insert(1, "LUMINUX_STORE_INSTALL")
             assert "Verified galculator " in result.stdout
         else:

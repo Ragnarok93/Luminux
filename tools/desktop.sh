@@ -771,6 +771,23 @@ REEF
     # Same ID as the packaged handler, so only one entry handles bundles.
     link_default /tmp/luminux-reef.desktop "$XDG_DATA_HOME/applications/cutefish-reef.desktop"
   fi
+  if [ -x /tmp/luminux-windows ]; then
+    # Keep this link active during a live install. The Store also launches
+    # the chooser directly when the runtime becomes available.
+    cat > /tmp/luminux-windows.desktop <<'WINDOWS'
+[Desktop Entry]
+Type=Application
+Name=Windows Apps
+Comment=Open a Windows program with Hangover
+Icon=application-x-ms-dos-executable
+TryExec=/usr/bin/wine
+Exec=/tmp/luminux-windows %f
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;
+Categories=Utility;
+Terminal=false
+WINDOWS
+    link_default /tmp/luminux-windows.desktop "$XDG_DATA_HOME/applications/luminux-windows.desktop"
+  fi
   for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
     link_default "$source" "$XDG_DATA_HOME/applications/${source##*/}"
   done

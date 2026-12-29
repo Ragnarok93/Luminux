@@ -299,11 +299,22 @@ internal class BrowserReport private constructor(val name:String,val detail:Stri
     }
 }
 
-internal fun reefSummary(raw:String):String? {
+internal fun reefSummary(raw:String):String? = applicationSummary(raw,false)
+internal fun windowsSummary(raw:String):String? = applicationSummary(raw,true)
+
+private fun applicationSummary(raw:String,windows:Boolean):String? {
     val parts=raw.trimEnd('\n').split(' ')
-    if(parts.size!=2) return null
+    if(parts.size!=(if(windows) 3 else 2)) return null
+    val name=if(!windows) "Reef" else when(parts[2]) {
+        "x64" -> "Windows · x64 via FEX"
+        "x86" -> "Windows · x86 via FEX"
+        "arm64" -> "Windows · ARM64"
+        "none" -> "Windows"
+        else -> return null
+    }
     val state=when(parts[0]) {
         "launching" -> "Launch requested"
+        "running" -> if(windows) "Wine started" else return null
         "closed" -> "Closed"
         "failed" -> "Launch failed"
         "missing" -> "Runtime missing"
@@ -317,7 +328,7 @@ internal fun reefSummary(raw:String):String? {
         "none" -> ""
         else -> return null
     }
-    return "Reef · $state$route"
+    return "$name · $state$route"
 }
 
 private fun readGuestReport(file:File):String {
@@ -404,10 +415,13 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         }
     }
 
-    suspend fun readReefReport():String? {
-        if(!browserReports) return null
+    suspend fun readApplicationReports():List<String> {
+        if(!browserReports) return emptyList()
         return withContext(Dispatchers.IO) {
-            runCatching { reefSummary(readGuestReport(File(dir,"reef.status"))) }.getOrNull()
+            listOfNotNull(
+                runCatching { reefSummary(readGuestReport(File(dir,"reef.status"))) }.getOrNull(),
+                runCatching { windowsSummary(readGuestReport(File(dir,"windows.status"))) }.getOrNull()
+            )
         }
     }
 
