@@ -1176,7 +1176,9 @@ the exit status. Additional checks build a small editor, package it as
 an x64 MSI, install it, find the program, edit a document and uninstall
 without removing the document. An x86 C# utility exercises managed file I/O.
 The workflow also tests archiving and restoring a document with the
-upstream x86 7-Zip console program.
+upstream x86 7-Zip console program. It passes a file to portable x64
+Notepad++, enters text through the desktop keyboard, saves with Ctrl+S
+and checks that Alt+F4 closes the editor while Cutefish stays running.
 The chroot pass reuses the PRoot test's installed prefix
 in an isolated copy. Store and desktop captures are in the
 `desktop-debian-cutefish-windows` workflow artifact.

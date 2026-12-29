@@ -514,6 +514,7 @@ class Review {
                         "-out:"+str((directory/"Review Notes.exe").resolve()), "Review.cs"],
                        cwd=tmp, check=True)
     shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "7zr.exe", directory / "7zr.exe")
+    shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "notepad.zip", directory / "notepad.zip")
     (directory / "check-windows-guest.py").write_text("""
 from pathlib import Path
 import runpy, subprocess, os
@@ -582,6 +583,21 @@ with tempfile.TemporaryDirectory(dir=drive) as folder:
     assert api["execute"]([str(seven), "x", "notes.7z"], work, env, None) == 0
     assert document.read_bytes() == payload.upper()
 print("Verified document archive and extraction with upstream x86 7-Zip")
+import zipfile
+with tempfile.TemporaryDirectory(dir=drive) as npp:
+    with zipfile.ZipFile("/tmp/notepad.zip") as z:
+        z.extractall(npp)
+    exe = Path(npp)/"notepad++.exe"
+    assert api["pe_arch"](exe) == "x64"
+    note = drive / "Luminux project.txt"
+    note.write_text("Windows Apps document test")
+    def ready():
+        print("Started Notepad++ x64 on Wayland")
+        Path("/tmp/test-npp").touch()
+    code = api["run_exe"](exe, env, started=ready, approved=exe.stat(), document=(note, note.stat()))
+    assert code == 0, ("Notepad++ exit", code)
+    assert note.read_text() == "hello luminux\\nWindows Apps document test"
+    print("Verified Notepad++ x64, document open, keyboard input, save and close")
 subprocess.run(["/usr/bin/wineserver","-w"], env=env,timeout=45, check=True)
 assert (prefix / "user.reg").is_file()
 """)

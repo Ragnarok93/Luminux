@@ -132,7 +132,19 @@ if [ "$wayland" = on ]; then
   export XDG_RUNTIME_DIR=/tmp/w
   if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     mkdir -m700 "$XDG_RUNTIME_DIR" /tmp/labwc
-    if [ "$environment" = cutefish ]; then
+    if [ "$environment" = cutefish ] && [ "${native_cutefish:-off}" = on ]; then
+      # labwc has only one client here, the entire Cutefish desktop.
+      # An empty keyboard section loads labwc's default window shortcuts.
+      # A single explicit None binding with no <default/> suppresses that
+      # list, so Alt+F4, Alt+Tab and friends reach the nested desktop.
+      cat > /tmp/labwc/rc.xml <<'RULES'
+<labwc_config>
+  <keyboard>
+    <keybind key="A-F4"><action name="None" /></keybind>
+  </keyboard>
+</labwc_config>
+RULES
+    elif [ "$environment" = cutefish ]; then
       cat > /tmp/labwc/rc.xml <<'RULES'
 <labwc_config>
   <windowRules>

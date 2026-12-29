@@ -282,17 +282,42 @@ def native_preview():
             prompt.unlink()
             live_store_test(tmp,runtime,"install-hangover-wine")
             snapshot_windows("installed")
-        # Start our own synthetic Windows applications with the launcher's
-        # real prefix initialization, driver selection and PE parser.
+        # Exercise the launcher's actual prefix, driver selection and PE parser
+        # with the test programs and pinned third-party binaries.
         (tmp/"windows-test").touch()
         end=time.monotonic()+435
         iteration=0
         gui_start=None
         saved=0
+        # Reproduce a real app workflow. Closing the editor with Alt+F4 must
+        # leave the outer Wayland client and desktop connection alive.
+        npp_time=None
+        typed=False
+        closed=False
+        def chord(mod,code):
+            for keycode,pressed in [(mod,1),(code,1),(code,0),(mod,0)]:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,keycode))
+                time.sleep(.13)
         while not (tmp/"windows-result").is_file():
             assert time.monotonic()<end,"Windows apps timed out"
             point(58+(iteration%20),180)
             image,_=cutefish_frame()
+            if (tmp/"test-npp").exists():
+                if npp_time is None: npp_time=time.monotonic()
+                age=time.monotonic()-npp_time
+                if age>10 and not typed:
+                    image.save(tmp/"wayland-npp-open.png")
+                    type_command("hello luminux")
+                    time.sleep(.4)
+                    chord(0xffe3,ord("s"))
+                    typed=True
+                elif age>15 and not closed:
+                    image.save(tmp/"wayland-npp-typed.png")
+                    chord(0xffe9,0xffc1)
+                    closed=True
+                elif age>45:
+                    image.save(tmp/"wayland-npp-end.png")
+                    raise AssertionError("The editor did not close after Alt+F4")
             if (tmp/"windows-gui").exists():
                 if gui_start is None: gui_start=time.monotonic()
                 if saved<10 and time.monotonic()-gui_start >= .45*(saved+1):
@@ -301,6 +326,7 @@ def native_preview():
             if iteration in (3,15,55,100,200,400):
                 image.save(tmp/f"wayland-windows-{iteration}.png")
             iteration+=1
+        assert typed and closed, "Missing Notepad++ keyboard test"
         assert (tmp/"windows-result").read_text().strip()=="0", "Windows test failed"
         check_retained()
         s.sendall(bytes(10+slot for slot,_ in retained))

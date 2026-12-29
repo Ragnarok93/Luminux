@@ -281,7 +281,8 @@ notices for Debian packages are in `/usr/share/doc` inside the guest.
 The ARM64 Actions workflow builds PE fixtures from source using clang,
 llvm-dlltool, lld, wixl and Mono's mcs. It downloads and SHA-256 verifies
 [7-Zip 26.06](https://github.com/ip7z/7zip/releases/tag/26.06) (`7zr.exe`)
-for a document round trip. All test binaries stay on the runner.
+for a document round trip and the [Notepad++ 8.9.9.1 portable x64 archive](https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.9.9.1)
+for keyboard and file tests. All test binaries stay on the runner.
 
 The APK includes the [Luminux App Store](app/src/main/assets/cutefish-store.py)
 source under GPL-3.0-or-later. Debian 13 supplies Python, PyQt6, labwc,
