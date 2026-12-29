@@ -41,6 +41,7 @@ object Sessions {
     val live=mutableStateMapOf<File,Console>()
     var visible by mutableStateOf<Console?>(null)
     var opening by mutableStateOf(false)
+    internal var openingHome by mutableStateOf<String?>(null)
     var failure by mutableStateOf<String?>(null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     fun resume() {
@@ -50,12 +51,25 @@ object Sessions {
         visible=running.firstOrNull { it.desktop!=null } ?: running.firstOrNull() ?: visible
     }
     fun open(context:Context,item:Installed,task:Task,names:String="",options:LaunchOptions?=null) {
-        if(opening) return
+        if(opening || item.folder in Homes.working) return
         live[item.folder]?.let { visible=it; return }
         val app=context.applicationContext
         opening=true
         scope.launch {
             try {
+                if(homeSelection(app,item).token.isNotEmpty()) {
+                    openingHome="Opening Home…"
+                    withContext(Dispatchers.IO) {
+                        var last=-1L
+                        HomeStorage(app,item).start { count ->
+                            if(count/MIB!=last) {
+                                last=count/MIB
+                                openingHome="Opening Home · $last MiB"
+                            }
+                        }
+                    }
+                    openingHome=null
+                }
                 val cmd=withContext(Dispatchers.IO) { plan(app,item,task,names,options) }
                 val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
                     cmd.lease?.close()
@@ -80,7 +94,7 @@ object Sessions {
             } catch(e: Exception) {
                 failure=if(e is IllegalArgumentException || e is IllegalStateException) e.message ?: "Invalid setup."
                     else "Could not start this session (${e.javaClass.simpleName}). Check the installation."
-            } finally { opening=false }
+            } finally { openingHome=null; opening=false }
         }
     }
     fun idle(context:Context) {
@@ -108,6 +122,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         DesktopLink(File(it,"screen"),cmd.resolution,driver,cmd.refresh,cmd.wayland,cmd.direct,cmd.nativeCutefish)
     }
     var showDesktop by mutableStateOf(desktop!=null)
+    internal val desktopLock = DesktopLock()
     var confirmEnd by mutableStateOf(false)
     internal var bulkOpen by mutableStateOf(false)
     var ending by mutableStateOf(false)
@@ -127,10 +142,17 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         store?.submit(request)
     }
 
-    internal fun pauseRequests() { cutefishInbox?.clear() }
+    internal fun pauseRequests() {
+        cutefishInbox?.clear()
+        desktopLock.pending=false
+    }
 
     // Existing end-session requests only ask for a confirmation.
     internal fun desktopRequest(name:String?) {
+        if(desktopLock.locked || desktopLock.pending) return
+        if(name=="lock-desktop.request" && Sessions.visible===this && showDesktop &&
+            desktop?.ready==true && exit==null && !ending && !confirmEnd && !bulkOpen &&
+            cutefishInbox?.pending==null) desktopLock.pending=true
         // A Linux request may open the chooser only. The transfer direction
         // and file must always be selected by the user in Android.
         if(name=="bulk-files.request" && Sessions.visible===this && showDesktop &&
@@ -150,11 +172,12 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
                 if(path=="cutefish-ime.request" && cmd.nativeCutefish) {
                     desktop?.textTap?.hint { action ->
                         main.post {
-                            if(Sessions.visible===this@Console && showDesktop && exit==null &&
+                            if(Sessions.visible===this@Console && showDesktop && exit==null && !desktopLock.locked &&
                                 !ending && !confirmEnd && cutefishInbox?.pending==null) action.run()
                         }
                     }
-                } else if(path=="end-session.request" || path=="bulk-files.request") main.post { desktopRequest(path) }
+                } else if(path=="end-session.request" || path=="bulk-files.request" || path=="lock-desktop.request")
+                    main.post { desktopRequest(path) }
                 else if(path!=null && path.startsWith("luminux-") && path.endsWith(".request"))
                     cutefishInbox?.offer(path,main)
             }
@@ -241,10 +264,15 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         // A package job owns a different /tmp and PRoot process. Keep this
         // installation reserved until dpkg and cache cleanup have finished.
         val requested=ending
-        if(store?.busy==true) ending=true
+        ending=true
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
             store?.finish()
+            val home=homeSelection(app,item)
+            if(home.needsSave) {
+                try { Homes.save(app,item,home.destination) }
+                catch(_:Exception) { Sessions.failure=HOME_SAVE_FAILED }
+            }
             exit=finishedSession.exitStatus
             ending=false
             cmd.screen?.let { dir -> launch(Dispatchers.IO) { runCatching { removeTree(dir) } } }

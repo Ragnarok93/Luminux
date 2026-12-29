@@ -568,6 +568,24 @@ def check_profile(profile, environment):
       grep -q 'boolean false' || exit 1
   test ! -e /tmp/lock-desktop.request || exit 1
   echo "Verified idle lock rejection in the nested Cutefish guest"
+  for service in Dock MenuBar Notification Keyboard1 Launchpad; do
+    dbus-send --session --print-reply --reply-timeout=3000 --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner "string:org.cutefish.$service" |
+      grep -q 'boolean true' || { echo "No Cutefish $service service"; exit 1; }
+  done
+  # Write once in PRoot. The chroot fixture inherits this home and must
+  # restore these values without any additional bus calls.
+  if [ ! -f "$HOME/saved-proot" ]; then
+    dock() {
+      dbus-send --session --print-reply --reply-timeout=3000 --dest=org.cutefish.Dock \
+        /Dock "org.cutefish.Dock.$1" "$2" >/dev/null || exit 1
+    }
+    dock setIconSize int32:50
+    dock setMagnifiedIconSize int32:72
+    dock setGlassTint double:0.75
+    dock setMinimizedArea boolean:false
+    dock setMinimizeEffect int32:1
+  fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
     while [ ! -f /tmp/reef-test ]; do sleep .2; done
@@ -627,6 +645,8 @@ TEST_REEF
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
         if environment == "cutefish":
+            shutil.copyfile("bridge/cutefish-settings", directory / "cutefish-settings")
+            (directory / "cutefish-settings").chmod(0o700)
             for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
@@ -805,6 +825,8 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         # copies even if the disposable guest still has an older launcher.
         for exe in ("luminux-browser", "luminux-chromium", "luminux-store"):
             (guest / "opt/luminux-cutefish/current/usr/bin" / exe).write_text("#!/bin/sh\nexit 42\n")
+    if native and not browser and not windows:
+        (guest / "opt/luminux-cutefish/current/usr/bin/cutefish-settings").write_text("#!/bin/sh\nexit 42\n")
     original = (guest / "etc/passwd").read_bytes()
     # Exercise PRoot's AF_UNIX path translation with an Android-length
     # private directory, particularly Chromium's profile singleton socket.

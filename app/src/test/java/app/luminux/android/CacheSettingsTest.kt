@@ -76,7 +76,7 @@ class CacheSettingsTest {
             }
         }
         ui.onNodeWithText("Storage settings").performClick()
-        ui.onNodeWithText("Bulk storage").assertExists()
+        ui.onNodeWithText("Home").assertExists()
         ui.waitUntil(5000) { ui.onAllNodesWithText("4 GB").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("12 gigabytes").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("12 GB").fetchSemanticsNodes().isNotEmpty() }

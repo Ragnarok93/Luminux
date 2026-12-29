@@ -570,6 +570,15 @@ def native_preview():
         click(26,16)
         click(85,y)
 
+    menu(141)
+    lock=tmp/"lock-desktop.request"
+    for _ in range(40):
+        if lock.is_file():
+            break
+        time.sleep(.1)
+    assert lock.is_file() and not lock.is_symlink() and lock.read_bytes()==b"", ("Missing desktop lock request",runtime)
+    lock.unlink()
+    print("Verified Android desktop lock request",runtime,flush=True)
     menu(56)
     about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
                    sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
@@ -582,6 +591,30 @@ def native_preview():
     click(510,150)
     snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
     print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+
+    # Check the dock itself and its stored preferences. A change to the
+    # Settings page's own selection alone must not satisfy either check.
+    from configparser import ConfigParser
+    shell_conf=Path(os.environ["TEST_ROOT"])/"home/luminux/.config/cutefish/shell.conf"
+    def dock_values():
+        config=ConfigParser(interpolation=None,strict=False)
+        config.read(shell_conf)
+        return config["Dock"]
+    dock=dock_values()
+    assert dock.getint("IconSize")==50 and dock.getint("MagnifiedIconSize")==72,dict(dock)
+    assert dock.getfloat("GlassTint")==.75 and not dock.getboolean("MinimizedArea"),dict(dock)
+    assert dock.getint("MinimizeEffect")==1 and dock.getint("Direction")==1,dict(dock)
+    click(282,333)
+    initial=snapshot("dock-settings",lambda im: True)
+    side=(0,80,72,h-80)
+    def new_edges(im):
+        return sharp_edges(im.crop(side))-sharp_edges(initial.crop(side))
+    click(530,155)
+    snapshot("dock-left",lambda im: dock_values().getint("Direction")==0 and new_edges(im)>100)
+    click(744,155)
+    snapshot("dock-bottom",lambda im: dock_values().getint("Direction")==1 and new_edges(im)<100)
+    print("Verified Cutefish settings services, live dock movement and saved preferences",runtime,flush=True)
+
     def marker(name):
         return tmp/("luminux-"+name+".request")
 
@@ -594,12 +627,13 @@ def native_preview():
             time.sleep(.1)
         raise AssertionError(("Missing Android request",name,runtime))
 
-    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),("privacy",581)):
+    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
+                    ("privacy",581),("power",617)):
         click(282,y)
         snapshot(panel,lambda im: True)
         click(630,128)
         confirm(panel)
-    print("Verified Wi-Fi, Bluetooth, Internet, display, sound and privacy requests",runtime,flush=True)
+    print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
         snapshot("controls",lambda im:min(im.getpixel((1134,175))[:3])>175)

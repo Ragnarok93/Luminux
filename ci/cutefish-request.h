@@ -42,6 +42,30 @@ inline constexpr Panel audio{
 inline constexpr Panel screen{
     "display", "/tmp/luminux-display.request", "Open display settings",
     "Adjust your device display in Android. Use the Luminux toolbar to resize the desktop."};
+inline constexpr Panel power{
+    "power", "/tmp/luminux-power.request", "Open battery saver settings",
+    "Android manages power and sleep. Change the screen timeout in Android display settings."};
+inline constexpr Panel security{
+    "accounts", "/tmp/luminux-security.request", "Open device security settings",
+    "This desktop uses a single Linux user. Set up your device PIN, password or biometrics in Android."};
+inline constexpr Panel clock{
+    "datetime", "/tmp/luminux-clock.request", "Open date and time settings",
+    "Android sets the system clock. Choose the Cutefish clock format above."};
+inline constexpr Panel keyboard{
+    "keyboard", "/tmp/luminux-keyboard.request", "Open physical keyboard settings",
+    "Manage connected keyboards on Android. Adjust the desktop layout and key repeat in Cutefish."};
+inline constexpr Panel ime{
+    "keyboard", "/tmp/luminux-ime.request", "Open on-screen keyboard settings",
+    "Choose an Android input method. Luminux hides the on-screen keyboard when a physical keyboard is connected."};
+inline constexpr Panel mouse{
+    "mouse", "/tmp/luminux-pointer.request", "Open Android settings",
+    "Search Android settings for pointer speed or mouse. Use Luminux to change mouse capture."};
+inline constexpr Panel touchpad{
+    "touchpad", "/tmp/luminux-pointer.request", "Open Android settings",
+    "Search Android settings for touchpad or pointer speed. Available gestures depend on the device."};
+inline constexpr Panel touchscreen{
+    "touchscreen", "/tmp/luminux-display.request", "Open display settings",
+    "Android handles touch input and screen orientation."};
 
 // A close on a fixed, session-private file signals the foreground Android
 // UI. It carries no data. Never truncate an existing file.

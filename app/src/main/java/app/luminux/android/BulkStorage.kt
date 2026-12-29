@@ -38,7 +38,7 @@ import java.util.UUID
 internal class TransferError(val explanation:String):IOException(explanation)
 
 internal fun bulkLabel(token:String):String {
-    if(token.isEmpty()) return "Internal · ~/Bulk"
+    if(token.isEmpty()) return "Internal storage"
     return runCatching {
         val id=Docs.getTreeDocumentId(Uri.parse(token))
         val device=id.substringBefore(':',"").let { if(it=="primary") "Device" else it }
@@ -53,7 +53,7 @@ internal fun bulkChild(item:Installed):String {
     return "Luminux-$id"
 }
 
-private const val LOST_FOLDER="Bulk storage is unavailable. Reconnect it and retry, or choose a folder again."
+private const val LOST_FOLDER="Storage unavailable. Reconnect the drive or grant folder access again."
 private const val DUPLICATE="That filename already exists. Rename the source or choose another destination."
 private const val FORMAT="Choose storage that allows new folders, files and renaming."
 private const val MIME="application/octet-stream"
@@ -113,6 +113,7 @@ internal fun recoverBulk(app:Context,items:List<Installed>) = synchronized(bulkL
     bulkRecovered=true
     items.forEach { runCatching { cleanBulkStage(it) } }
     val active=items.mapTo(mutableSetOf()) { selectedBulk(app,it) }
+    items.forEach { active.add(homeSelection(app,it).destination) }
     active.addAll(currentChoices)
     releaseUnusedBulkTrees(app,active,System.currentTimeMillis())
 }
@@ -165,6 +166,10 @@ internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->
                 onChange(tree?.toString().orEmpty())
                 unavailable=false
             } catch(e:CancellationException) { throw e }
+            catch(e:IllegalStateException) {
+                error=e.message?.takeIf { it==HOME_LOST || it==HOME_SAVE_FAILED }
+                    ?: "Wait for the current Home operation to finish and retry."
+            }
             catch(_:Exception) { error="Couldn’t save the storage location. Check free space and try again." }
             finally { onChecking(false) }
         }
@@ -172,9 +177,9 @@ internal fun BulkPicker(selection:String,checking:Boolean,onChecking:(Boolean)->
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if(tree!=null) choose(tree)
     }
-    Text("Bulk storage",style=MaterialTheme.typography.titleMedium)
+    Text("Home",style=MaterialTheme.typography.titleMedium)
     Text(bulkLabel(selection),color=colors.primary,style=MaterialTheme.typography.bodyLarge)
-    Text("Use Clipboard and files to save large files here. Each system gets its own folder. Linux and its cache stay internal. Changing folders leaves existing files in place.",
+    Text("Home holds your files, app settings and user-installed apps. External Home needs internal space for a working copy while running. Luminux saves and verifies an encrypted copy when you stop. System packages and downloads stay internal.",
         color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
     if(checking) LinearProgressIndicator(Modifier.fillMaxWidth())
     (error ?: LOST_FOLDER.takeIf { unavailable })?.let { Text(it,color=colors.error) }
@@ -289,7 +294,7 @@ internal fun bulkPage(entries:Sequence<String>,offset:Int):BulkPage {
 
 private data class Doc(val uri:Uri,val name:String,val type:String,val bytes:Long?)
 
-private class ExternalBulk(private val resolver:ContentResolver,token:String,item:Installed) {
+internal class ExternalBulk(private val resolver:ContentResolver,token:String,item:Installed) {
     private val tree=Uri.parse(token)
     private val child=bulkChild(item)
 
@@ -324,6 +329,39 @@ private class ExternalBulk(private val resolver:ContentResolver,token:String,ite
             return found.uri
         }
         return Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,child) ?: throw TransferError(FORMAT)
+    }
+
+    // Encrypted Home parts are separate from ordinary file transfers.
+    fun homeDisk(create:Boolean):HomeDisk {
+        val parent=directory()
+        val volume=children(parent,"Home").firstOrNull()?.let {
+            require(it.type==Document.MIME_TYPE_DIR)
+            it.uri
+        } ?: if(create) {
+            checkNotNull(Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,"Home"))
+        } else throw TransferError(LOST_FOLDER)
+        return object:HomeDisk {
+            private fun find(name:String):Uri? {
+                val entry=children(volume,name).firstOrNull() ?: return null
+                check(entry.type!=Document.MIME_TYPE_DIR)
+                return entry.uri
+            }
+            override fun create(name:String):OutputStream {
+                check(find(name)==null)
+                val fresh=checkNotNull(Docs.createDocument(resolver,volume,MIME,name))
+                try {
+                    check(find(name)==fresh)
+                    return checkNotNull(resolver.openOutputStream(fresh,"w"))
+                } catch(e:Exception) {
+                    runCatching { Docs.deleteDocument(resolver,fresh) }
+                    throw e
+                }
+            }
+            override fun read(name:String)=checkNotNull(resolver.openInputStream(checkNotNull(find(name))))
+            override fun remove(name:String) {
+                find(name)?.let { Docs.deleteDocument(resolver,it) }
+            }
+        }
     }
 
     fun page(offset:Int)=bulkPage(children(directory(),offset=offset).asSequence().map { it.name },0)
@@ -452,7 +490,7 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
             more=page.more
             when {
                 files.isEmpty() -> if(start==0) "This folder has no supported files." else "No more files."
-                sourceLinux -> "Choose a file to copy to bulk storage."
+                sourceLinux -> "Choose a file to export."
                 else -> "Choose a file to copy to ~/Android."
             }
         }
@@ -473,13 +511,13 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
                     }
                 }
                 checkNotNull(resolver.openInputStream(uri)).use { store.save(name,it,bytes,tick) }
-                "Saved $name to bulk storage."
+                "Saved $name."
             }
         }
     }
     AlertDialog(
         onDismissRequest={ if(!busy) onClose() },
-        title={ Text("Bulk files") },
+        title={ Text("File transfer") },
         text={
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -508,7 +546,7 @@ internal fun BulkDialog(item:Installed,onClose:()->Unit) {
                     TextButton({
                         transfer { tick ->
                             if(linux) store.fromLinux(name,tick) else store.toLinux(name,tick)
-                            if(linux) "Saved $name to bulk storage." else "Saved to ~/Android/$name"
+                            if(linux) "Saved $name." else "Saved to ~/Android/$name"
                         }
                     },enabled=!busy,modifier=button) { Text(name) }
                 }

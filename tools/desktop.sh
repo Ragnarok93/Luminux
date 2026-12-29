@@ -1128,6 +1128,8 @@ if [ "$wayland" = on ]; then
       [ -f "$source" ] || continue
       if [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; then
         sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/luminux-store|' "$source" > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
+      elif [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; then
+        sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/cutefish-settings -m appearance|' "$source" > /tmp/luminux-share/applications/luminux-panel-cutefish-settings.desktop
       else
         sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"
       fi

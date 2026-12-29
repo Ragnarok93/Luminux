@@ -569,6 +569,10 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             }
             if(link!=null) {
                 DesktopControlsPanel(link)
+                OutlinedButton({
+                    dismiss()
+                    console.desktopLock.pending=true
+                },enabled=link.ready) { Text("Lock desktop") }
                 DockControls(console)
                 InstanceStorage(console.item)
                 DesktopSharing(console)
@@ -640,15 +644,23 @@ fun Workspace(console:Console) {
         Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
-                Text(if(console.store?.busy==true) "Finishing App Store changes…" else "Ending session…",color=colors.onBackground)
+                Text(Homes.working[console.item.folder] ?: if(console.store?.busy==true) "Finishing App Store changes…" else "Ending session…",color=colors.onBackground)
                 TextButton({Sessions.visible=null}) { Text("Return to desktops") }
             }
         }
         return
     }
+    // Remove both AndroidView and the monitor Presentation while locked.
+    // Recreating the Activity, redocking or resuming must use the same gate.
+    if(console.desktopLock.locked) {
+        LockedWorkspace(console)
+        return
+    }
     var details by rememberSaveable { mutableStateOf(false) }
     val link=console.desktop
-    if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
+    if(console.desktopLock.pending && !details && !console.confirmEnd && !console.bulkOpen && console.exit==null)
+        LockDesktopPrompt(console)
+    else if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
     if(console.bulkOpen && !console.confirmEnd && console.exit==null) {
         BulkDialog(console.item) { console.bulkOpen=false }
     }

@@ -137,8 +137,12 @@ fun Luminux(installer: Installer = viewModel()) {
             key(console) { Workspace(console) }
             return@MaterialTheme
         }
+        Sessions.openingHome?.let { label ->
+            AlertDialog(onDismissRequest={}, title={Text(label)},text={ LinearProgressIndicator(Modifier.fillMaxWidth()) },
+                confirmButton={})
+        }
         Sessions.failure?.let { reason ->
-            AlertDialog(onDismissRequest={Sessions.failure=null},title={Text("Unable to start")},
+            AlertDialog(onDismissRequest={Sessions.failure=null},title={Text(if(reason==HOME_SAVE_FAILED) "Home saved internally" else "Unable to start")},
                 text={Text(reason)},confirmButton={TextButton({Sessions.failure=null}){Text("Close")}})
         }
         BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {

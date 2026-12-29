@@ -14,26 +14,49 @@ def adapt(path, anchor, replacement):
     target.write_text(source.replace(anchor, replacement))
 
 
-# Neither BlueZ nor NetworkManager owns the phone's radios. Keep the original
-# sidebar positions, search, command-line names and D-Bus page routing. Skip
-# the Linux hardware watchers, which would otherwise hide these two pages.
+# Android owns the radios, physical input devices, clock and power manager.
+# Keep native page routing and search, but skip the guest hardware watchers
+# for these pages. Battery and fingerprint are covered by Power and Users.
 adapt("window/pagelist.cpp", "            const auto it = registrations().find(page.id);",
-      """            if (page.id == "wlan" || page.id == "bluetooth" || page.id == "vpn" || page.id == "hotspot") {
-                const auto panel = page.id == "wlan" ? luminux_android::wifi :
-                                   page.id == "bluetooth" ? luminux_android::bluetooth :
-                                   page.id == "vpn" ? luminux_android::vpn : luminux_android::hotspot;
-                page.initiallyAvailable = true;
-                page.create = [panel, title = page.title](SettingsWindow& window) {
+      """            if (page.id == "softwareupdate") {
+                page.create = [title = page.title](SettingsWindow& window) {
                     auto result = std::make_unique<Page>(window, cutefish::i18n::tr(title.c_str()));
-                    luminux::addPanel(*result, panel);
+                    luminux::addUpdates(*result);
                     return result;
                 };
                 continue;
             }
+            for (auto panel : {luminux_android::wifi, luminux_android::bluetooth, luminux_android::vpn,
+                               luminux_android::hotspot, luminux_android::security, luminux_android::power,
+                               luminux_android::mouse, luminux_android::touchpad, luminux_android::touchscreen}) {
+                if (page.id != panel.page)
+                    continue;
+                page.initiallyAvailable = true;
+                page.create = [panel, title = page.title](SettingsWindow& window) {
+                    auto result = std::make_unique<Page>(window, cutefish::i18n::tr(title.c_str()));
+                    luminux::addPanel(*result, panel);
+                    if (std::string_view(panel.page) == "power")
+                        luminux::addPanel(*result, luminux_android::screen);
+                    return result;
+                };
+                break;
+            }
+            if (page.create)
+                continue;
             const auto it = registrations().find(page.id);""")
 
 adapt("pages/privacy/privacypage.cpp", "content()->addChild<DeviceAccess>(dbus::Connection::system());",
       "luminux::addPanel(*this, luminux_android::privacy);")
+
+adapt("pages/datetime/datetimepage.cpp", "note->setVisible(!m_time.canNtp());",
+      """note->setVisible(false);
+        m_autoSync->setVisible(false);
+        m_timeZone->setVisible(false);
+        luminux::addPanel(*this, luminux_android::clock);""")
+adapt("pages/keyboard/keyboardpage.cpp", 'Section* inputMethods = content()->addChild<Section>(tr("Input method"));',
+      """luminux::addPanel(*this, luminux_android::keyboard);
+        luminux::addPanel(*this, luminux_android::ime);
+        Section* inputMethods = content()->addChild<Section>(tr("Input method"));""")
 
 # Preserve guest-specific settings alongside the corresponding host actions.
 for name, panel, first in [

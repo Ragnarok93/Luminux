@@ -244,9 +244,10 @@ fun Setup(id:Int, mode:Int, chooseMode:(Int)->Unit, uri:android.net.Uri?, instal
     if (confirm) AlertDialog(onDismissRequest={confirm=false},
         title={Text("Install "+spec.name+"?")},
         text={ Text(selected.label+"  ·  Internal Linux system\n"+
-            "Bulk storage · "+bulkLabel(bulk)+"\nCache · $cacheGB GB\n\n"+
+             "Home · "+bulkLabel(bulk)+"\nCache · $cacheGB GB\n\n"+
             (if(selected==Mode.CHROOT) "Luminux will request root to enter the filesystem. " else "No Android root needed. ")+
             (if(known==null && spec.sha.isBlank()) "This archive is unverified. " else "")+
+            (if(bulk.isNotEmpty()) "Clearing Luminux data or uninstalling it permanently removes the Home key. " else "")+
             "A shell check runs before the system is saved.",Modifier.verticalScroll(rememberScrollState())) },
         confirmButton={TextButton({confirm=false;installer.install(spec,selected,if(known==null) uri else null,driver,cacheGB,bulk)},enabled=!choosingBulk){Text("Install")}},
         dismissButton={TextButton({confirm=false}){Text("Cancel")}})
