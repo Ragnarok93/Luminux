@@ -12,6 +12,23 @@ shared = sys.argv[4:] == ["shared"]
 root = Path(path)
 subprocess.run(["sudo","grep","-qx","luminux",root/"home/luminux/inputcheck"],check=True)
 subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/runuid"],check=True)
+
+# The first subshell exits immediately and leaves a writer behind. The
+# manager can detach Home as soon as the helper returns. Do not capture
+# output with pipes whose inherited descriptors could hide an early exit.
+marker = ".shell-job-" + str(uuid.uuid4())
+commands = f"""trap '' HUP
+( ( sleep 1; id -u > {marker} ) < /etc/os-release & )
+exit 23
+"""
+shell = subprocess.run(["sudo", helper, "shell", root], input=commands, text=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+assert shell.returncode == 23, shell.returncode
+written = root/"home/luminux"/marker
+subprocess.run(["sudo", "grep", "-qx", "11001", written], check=True)
+subprocess.run(["sudo", "rm", written], check=True)
+print("Verified interactive shell exit status and unprivileged orphan completion before Home detaches")
+
 token = str(uuid.uuid4())
 tmp = Path(base)/"files"/("display-"+token)
 tmp.mkdir(mode=0o700,parents=True)

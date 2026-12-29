@@ -53,6 +53,7 @@ private fun SharedPreferences.publish(token:String,volume:HomeImage?) {
         .putString("bulkTree",token).remove(HOME_PENDING).remove(HOME_ERROR),rollback)
 }
 
+internal const val HOME_INTERRUPTED="The chroot terminal stopped without confirming that every background job finished. Home is still on this device. Once those jobs stop, retry saving in Storage settings."
 internal const val HOME_LOST="Couldn’t open Home. Reconnect the original drive, grant access to the same folder and check free internal space. No empty Home was created."
 internal const val HOME_SAVE_FAILED="Home wasn’t saved to the selected folder. Your working files are safe on this device. Reconnect the drive and retry in Storage settings, or choose internal storage."
 
@@ -119,6 +120,9 @@ internal class HomeStorage(
                 val storage=disk(target,true)
                 val image=saveHome(home,storage,progress=progress)
                 try {
+                    // Sparse guest images become ordinary files on restore.
+                    // Never retire an image too large to fit back on the device.
+                    check(image.bytes<=folder.totalSpace-CACHE_RESERVE_BYTES)
                     prefs.publish(target,image)
                 } catch(e:Exception) {
                     image.discard(storage)
@@ -155,6 +159,15 @@ internal object Homes {
 
     // Entry points run on the main dispatcher. Reserve the instance before
     // suspension and finish transactions even if Android recreates the dialog.
+    fun interrupted(app:Context,item:Installed) {
+        storagePreferences(app,item).edit().putString(HOME_ERROR,HOME_INTERRUPTED).apply()
+    }
+
+    fun cancelPending(app:Context,item:Installed) {
+        if(item.folder !in working && !Sessions.opening)
+            storagePreferences(app,item).edit().remove(HOME_PENDING).apply()
+    }
+
     suspend fun change(app:Context,item:Installed,target:String) {
         val session=Sessions.live[item.folder]
         check(!Sessions.opening && item.folder !in working && session?.ending!=true) {

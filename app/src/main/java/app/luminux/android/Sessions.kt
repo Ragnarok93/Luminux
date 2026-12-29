@@ -272,7 +272,11 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         CoroutineScope(Dispatchers.Main.immediate).launch {
             store?.finish()
             val home=homeSelection(app,item)
-            if(home.needsSave) {
+            if(home.needsSave && mode==Mode.CHROOT && task==Task.SHELL &&
+                (requested || finishedSession.exitStatus!=0)) {
+                Homes.interrupted(app,item)
+                Sessions.failure=HOME_INTERRUPTED
+            } else if(home.needsSave) {
                 try { Homes.save(app,item,home.destination) }
                 catch(_:Exception) { Sessions.failure=HOME_SAVE_FAILED }
             }

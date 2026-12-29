@@ -218,6 +218,11 @@ class HomeStorageTest {
             override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor =
                 ParcelFileDescriptor.open(file(uri),ParcelFileDescriptor.parseMode(mode))
         }
+        provider.attachInfo(app,android.content.pm.ProviderInfo().apply {
+            this.authority="test.luminux.home"
+            exported=true
+            grantUriPermissions=true
+        })
         ShadowContentResolver.registerProviderInternal(authority,provider)
         acquireBulkTree(app,tree)
         val a=installation(Mode.CHROOT)

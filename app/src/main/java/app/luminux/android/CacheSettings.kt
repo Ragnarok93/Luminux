@@ -284,9 +284,15 @@ internal fun InstanceStorage(item:Installed) {
                     Text(item.name+" · "+item.folder.name.takeLast(6),style=MaterialTheme.typography.titleMedium)
                     BulkPicker(selection,choosingBulk,{ selecting=it }) { token -> target=token }
                     if(choice.pending!=null) {
-                        Text("Home will move when this session ends. Current location · "+bulkLabel(choice.token))
-                        if(session?.exit==null && session!=null)
-                            TextButton({ change(choice.token) },enabled=!choosingBulk) { Text("Cancel move") }
+                        val running=session!=null && session.exit==null
+                        Text((if(running) "Home will move when this session ends." else "Home move pending.")+
+                            " Current location · "+bulkLabel(choice.token))
+                        if(!running && choice.error==null)
+                            TextButton({ change(choice.destination) },enabled=!choosingBulk) { Text("Finish move") }
+                        TextButton({
+                            if(running) change(choice.token)
+                            else Homes.cancelPending(app,item)
+                        },enabled=!choosingBulk && session?.ending!=true) { Text("Cancel move") }
                     }
                     progress?.let { Text(it) }
                     (error ?: choice.error)?.let {
