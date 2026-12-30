@@ -1,0 +1,26 @@
+name: Check ARM64 publisher metadata
+on: push
+permissions: {}
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: |
+          set +e
+          for pair in 'https://downloads.claude.ai/claude-desktop/apt/stable stable' 'https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev antigravity-app-debian'; do
+            set -- $pair
+            file=$(curl -fsSL "$1/dists/$2/main/binary-arm64/Packages" | grep ^Filename: | sort -V | tail -1 | cut -d' ' -f2)
+            echo "$file"
+            curl -fsSL "$1/$file" -o pkg.deb -w '%{url_effective}\n' | cut -d'?' -f1
+            dpkg-deb -c pkg.deb >list
+            head -18 list
+            grep -E '^l|^-rwx|/bin/|.desktop$' list | head -62
+            wc -l list
+          done
+          curl -fsSL 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json' | jq -r .url | xargs curl -fLsS | tar ztvf - | head -15
+          curl -fsSL 'https://opencode.ai/update/api/latest/desktop/opencode' | jq '{version,active,name,channel,distribution,deb:.metadata.targets["linux-arm64-deb"]}'
+          curl -fsSL 'https://opencode.ai/update/api/latest/desktop/opencode/opencode-desktop-linux-arm64.deb' -o open.deb
+          dpkg-deb -c open.deb | grep -vE '^d|icons' | head -22
+          curl -fsSL https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg | gpg --show-keys --with-fingerprint
+          true
