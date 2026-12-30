@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unprivileged macOS bundle handler for Cutefish on Debian ARM64."""
+from collections import deque
 from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
@@ -21,6 +22,12 @@ ICD = Path("/tmp/guest-vk.json")
 
 class BundleError(Exception):
     pass
+
+
+class AlreadyInstalled(BundleError):
+    def __init__(self, app):
+        super().__init__(f"{app.name} is already in Applications. Open the existing copy or move it aside to import this one.")
+        self.app = app
 
 
 def report(state, route="none"):
@@ -114,7 +121,7 @@ def seven_zip(action, path, *args):
     if not Path("/usr/bin/7z").is_file():
         raise BundleError("Install 7zip from the App Store to import disk images.")
     command = ["/usr/bin/timeout", "-k", "3", "240", "/usr/bin/7z", action,
-               "-sccUTF-8", "-spd", *args, "--", str(path)]
+               "-sccUTF-8", "-spd", "-ssc", "-sns-", *args, "--", str(path)]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
         try:
@@ -131,9 +138,14 @@ def image_records(path):
         data = stream.read(limit + 1)
         if len(data) > limit:
             raise BundleError("The disk image contains too many items.")
-    for block in data.decode("utf-8").strip().split("\n\n"):
+    # HFS+ often ends the listing with "Method = ". The space after
+    # '=' is part of the delimiter even when the property has no value.
+    listing = data.decode("utf-8").replace("\r\n", "\n").strip("\n")
+    if not listing:
+        raise BundleError("This image is empty or uses an unsupported disk format.")
+    for block in listing.split("\n\n"):
         fields = {}
-        for row in block.splitlines():
+        for row in block.split("\n"):
             key, separator, value = row.partition(" = ")
             if not separator or key in fields:
                 raise BundleError("Unsupported disk image listing.")
@@ -147,7 +159,39 @@ def image_records(path):
         yield fields["Path"], int(fields["Size"]), mode.startswith("l") or " lrwx" in mode, None
 
 
-def unpack(records, stage, source, stream=None):
+def restore_links(app, pending):
+    # Frameworks commonly link from MacOS to ../Resources or ../Frameworks.
+    # Check the entire graph before creating *any* links. Resolve each linked
+    # component before a later '..' so a chain cannot escape the bundle.
+    links = {target.relative_to(app).parts: link for target, link in pending}
+    for origin in links:
+        stack = list(origin[:-1])
+        todo = deque([origin[-1]])
+        hops = 0
+        while todo:
+            part = todo.popleft()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    raise BundleError("A link points outside the Mac app.")
+                stack.pop()
+                continue
+            stack.append(part)
+            target = links.get(tuple(stack))
+            if target is not None:
+                hops += 1
+                if hops > 40 or target.startswith("/") or not target or "\0" in target:
+                    raise BundleError("Unsafe or circular framework link.")
+                stack.pop()
+                todo.extendleft(reversed(target.split("/")))
+    # Parents were created while extracting regular files. An archive
+    # cannot replace an existing directory with one of these links.
+    for target, link in pending:
+        target.symlink_to(link)
+
+
+def unpack(records, stage, source, stream=None, progress=None):
     candidates = []
     paths = set()
     byte_count = 0
@@ -176,21 +220,26 @@ def unpack(records, stage, source, stream=None):
         candidates.append((target, size, symlink, member))
     if not candidates:
         raise BundleError("No Mac app found. Try a ZIP or an extracted .app.")
+    app = stage / Path(bundle).name
+    destination = stage.parent / app.name
+    if os.path.lexists(destination):
+        raise AlreadyInstalled(destination)
     if shutil.disk_usage(stage).free < byte_count + 512 * 1024**2:
         raise BundleError("Free up storage before importing this Mac app.")
-    app = stage / Path(bundle).name
+    completed = 0
+    previous = -1
     pending = []
-    # Write only new regular files in an empty private directory. Framework
-    # links are created last and may only refer to a relative subpath.
+    # Write only new regular files in an empty private directory.
     with source(bundle) as opened:
         for target, size, symlink, member in candidates:
             target.parent.mkdir(parents=True, exist_ok=True)
             with (stream(member) if stream else nullcontext(opened)) as inp:
                 if symlink:
                     link = inp.read(size)
-                    if len(link) != size or link.startswith(b"/") or b".." in link.split(b"/") or not link:
+                    if len(link) != size or not link:
                         raise BundleError("Unsafe framework link.")
                     pending.append((target, os.fsdecode(link)))
+                    completed += size
                     continue
                 with target.open("xb") as out:
                     remaining = size
@@ -200,17 +249,21 @@ def unpack(records, stage, source, stream=None):
                             raise BundleError("The archive is incomplete.")
                         out.write(chunk)
                         remaining -= len(chunk)
+                        completed += len(chunk)
+                        percent = 100 * completed // max(1, byte_count)
+                        if progress and percent != previous:
+                            progress(percent)
+                            previous = percent
                 if member is None or member.external_attr >> 16 & 0o111 or "MacOS" in target.parts:
                     target.chmod(0o700)
         if stream is None and opened.read(1):
             raise BundleError("Could not confirm the app contents.")
-    for target, link in pending:
-        target.symlink_to(link)
+    restore_links(app, pending)
     validate(app)
     return app
 
 
-def import_bundle(path):
+def import_bundle(path, progress=None):
     APPS.mkdir(exist_ok=True)
     if APPS.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
         raise BundleError("Choose an archive of up to 2 GiB and a local Applications directory.")
@@ -219,15 +272,15 @@ def import_bundle(path):
             with zipfile.ZipFile(path) as archive:
                 records = ((m.filename, m.file_size, stat.S_ISLNK(m.external_attr >> 16), m)
                            for m in archive.infolist() if not m.is_dir())
-                app = unpack(records, Path(tmp), lambda _: nullcontext(), archive.open)
-        elif path.suffix.lower() == ".dmg":
-            app = unpack(image_records(path), Path(tmp),
-                         lambda folder: seven_zip("x", path, "-so", "-i!" + folder))
+                app = unpack(records, Path(tmp), lambda _: nullcontext(), archive.open, progress)
         else:
-            raise BundleError("Choose a ZIP or DMG.")
+            # Files may identify an Apple disk image by MIME without an extension.
+            app = unpack(image_records(path), Path(tmp),
+                         lambda folder: seven_zip("x", path, "-so", "-i!" + folder),
+                         progress=progress)
         dest = APPS / app.name
         if os.path.lexists(dest):
-            raise BundleError("This app already exists. Move it aside in Files to keep both versions.")
+            raise AlreadyInstalled(dest)
         app.rename(dest)
         return dest
 
