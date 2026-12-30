@@ -63,7 +63,7 @@ class HomeStagingTest {
     }
 
     @Test fun sequentialWriteStartsAtZeroAndCountsEncryptedBytesSeparately() {
-        val data=ByteArray(1024*1024+37).also { Random(17).nextBytes(it) }
+        val data=ByteArray(16*1024*1024+37).also { Random(17).nextBytes(it) }
         val control=staged(900_000)
         val destination=temp.newFile()
         withHomeScratch(temp.newFolder()) { scratch ->

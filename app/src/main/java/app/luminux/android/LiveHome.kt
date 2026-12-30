@@ -205,6 +205,7 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
         if(create && move!=null && canStageHome(move.snapshot(),app.cacheDir.usableSpace)) {
             // Keep random database growth and syncs off removable media.
             // Only the final sequential write touches the new document.
+            disk.checkLiveFolder()
             move.stageLocally()
             return withHomeScratch(app.cacheDir) { scratch ->
                 val result=mount(ParcelFileDescriptor.dup(scratch.fd),ref,true,block)
@@ -259,12 +260,12 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
                     // while still waiting for the broker to release its lock.
                     val release=Closeable {
                         draining.countDown()
-                        move?.releasing()
                         channel.drainMigration(socket,process)
                     }
                     val result=release.use {
                         move?.checkpoint()
                         block(File("/proc/self/fd/"+checkNotNull(channel.directory).fd+"/.").toPath())
+                            .also { move?.releasing() }
                     }
                     move?.checkpoint()
                     return result

@@ -227,6 +227,7 @@ class HomeStorageTest {
         val authority="test.luminux.home"
         val tree=Docs.buildTreeDocumentUri(authority,"usb")
         val base=temp.newFolder()
+        var loading=false
         val provider=object:ContentProvider() {
             override fun onCreate()=true
             override fun insert(uri:Uri,values:ContentValues?):Uri?=null
@@ -239,6 +240,7 @@ class HomeStorageTest {
                 val cursor=MatrixCursor(checkNotNull(projection))
                 if(uri.lastPathSegment!="children")
                     cursor.addRow(arrayOf<Any>(Document.MIME_TYPE_DIR,Document.FLAG_DIR_SUPPORTS_CREATE))
+                else if(loading) cursor.setExtras(Bundle().apply { putBoolean(Docs.EXTRA_LOADING,true) })
                 else for(child in file(uri).listFiles().orEmpty())
                     cursor.addRow(arrayOf<Any>("usb/"+child.relativeTo(base).path,child.name,
                         if(child.isDirectory) Document.MIME_TYPE_DIR else "application/octet-stream",child.length()))
@@ -273,6 +275,19 @@ class HomeStorageTest {
         // Preserve the 106 legacy document format for upgrade coverage.
         val a=installation()
         val b=installation()
+        // A cancelled staging pass can leave a journal entry before
+        // either folder exists. Never mistake a partial listing for absence.
+        val disk=ExternalBulk(app.contentResolver,tree.toString(),a)
+        val unused=LiveRef()
+        loading=true
+        assertThrows(TransferError::class.java) { disk.discardLive(unused) }
+        loading=false
+        disk.discardLive(unused)
+        assertTrue(base.list()!!.isEmpty())
+        val folder=File(base,bulkChild(a))
+        check(folder.mkdir())
+        disk.discardLive(unused)
+        assertTrue(folder.list()!!.isEmpty())
         fun config(item:Installed)=File(item.folder,"rootfs/home/luminux/.profile")
         for(item in listOf(a,b)) {
             config(item).writeText(item.folder.name)

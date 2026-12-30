@@ -42,6 +42,7 @@ internal fun writeHomeVolume(input:FileChannel,output:FileChannel,control:HomeMo
     output.position(0)
     val buffer=ByteBuffer.allocateDirect(256*1024)
     var remaining=length
+    var pending=0
     while(remaining>0) {
         control.checkpoint()
         buffer.clear()
@@ -56,6 +57,14 @@ internal fun writeHomeVolume(input:FileChannel,output:FileChannel,control:HomeMo
             control.wrote(written)
         }
         remaining-=count
+        // Avoid leaving an entire multi-GB write for the final sync.
+        pending+=count
+        if(pending>=16*1024*1024 && remaining>0) {
+            control.step(MoveStep.SYNC)
+            output.force(false)
+            control.step(MoveStep.WRITE)
+            pending=0
+        }
     }
     control.step(MoveStep.SYNC)
     output.force(true)

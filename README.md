@@ -1307,8 +1307,9 @@ switching Home.
 
 **Cancel move** keeps the original location until Luminux starts switching
 to the verified copy. Leave the drive connected until cleanup finishes.
-After 90 seconds without progress during a transfer, Luminux reports the
-step that stalled. A timeout alone cannot tell whether a drive disconnected.
+After 90 seconds without progress, Luminux requests cancellation and
+reports the step that stalled. A pending write may take longer to finish.
+A timeout alone cannot tell whether a drive disconnected.
 Waiting for another transfer to release Home does not use this timer.
 
 Return to **Desktops** to check a running move. If Android stops the app,

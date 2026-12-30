@@ -381,7 +381,10 @@ internal fun runHomeMove(prefs:SharedPreferences,target:String,control:HomeMoveC
         val reason=when {
             control.timedOut -> control.timeoutMessage()
             control.cancelRequested -> HOME_CANCELLED
-            else -> storageError(e)
+            else -> when(val detail=storageError(e)) {
+                LIVE_MOVE_ERROR -> "Last step · "+control.snapshot().step.label+"\n"+detail
+                else -> detail
+            }
         }
         val edit=prefs.edit()
         if(reason==HOME_CANCELLED) edit.remove(HOME_PENDING).remove(HOME_ERROR)

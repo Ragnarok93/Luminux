@@ -346,30 +346,42 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
                 result.add(Doc(Docs.buildDocumentUriUsingTree(tree,cursor.getString(0)),name,type,bytes))
                 if(match!=null || result.size>BULK_PAGE_SIZE) break
             }
+            if(match!=null && result.isEmpty() && (cursor.extras.getBoolean(Docs.EXTRA_LOADING) ||
+                cursor.extras.containsKey(Docs.EXTRA_ERROR))) throw TransferError(LOST_FOLDER)
         } ?: throw TransferError(LOST_FOLDER)
         return result
     }
 
-    private fun directory(create:Boolean=true):Uri {
+    private fun directory(create:Boolean):Uri? {
         val parent=resolver.writableTree(tree,signal=control?.signal)
         val found=children(parent,child).firstOrNull()
         if(found!=null) {
             if(found.type!=Document.MIME_TYPE_DIR) throw TransferError(DUPLICATE)
             return found.uri
         }
-        if(!create) throw TransferError(LOST_FOLDER)
+        if(!create) return null
         return Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,child) ?: throw TransferError(FORMAT)
     }
 
-    // Encrypted Home parts are separate from ordinary file transfers.
-    private fun homeDirectory(create:Boolean):Uri {
-        val parent=directory(create)
+    private fun directory()=checkNotNull(directory(true))
+
+    // An absent folder on a reachable tree is distinct from a failed query.
+    private fun findHomeDirectory(create:Boolean):Uri? {
+        val parent=directory(create) ?: return null
         return children(parent,"Home").firstOrNull()?.let {
             require(it.type==Document.MIME_TYPE_DIR)
             it.uri
         } ?: if(create) {
             checkNotNull(Docs.createDocument(resolver,parent,Document.MIME_TYPE_DIR,"Home"))
-        } else throw TransferError(LOST_FOLDER)
+        } else null
+    }
+
+    private fun homeDirectory(create:Boolean)=findHomeDirectory(create) ?: throw TransferError(LOST_FOLDER)
+
+    fun checkLiveFolder() {
+        control?.step(MoveStep.FOLDER)
+        resolver.writableTree(tree,signal=control?.signal)
+        control?.checkpoint()
     }
 
     fun openLive(ref:LiveRef,create:Boolean):ParcelFileDescriptor {
@@ -398,7 +410,10 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
     }
 
     fun discardLive(ref:LiveRef) {
-        val doc=children(homeDirectory(false),ref.name).singleOrNull() ?: return
+        // A cancelled local staging pass may never have created either
+        // folder. A failed provider query still throws and retains the grant.
+        val parent=findHomeDirectory(false) ?: return
+        val doc=children(parent,ref.name).singleOrNull() ?: return
         check(doc.type!=Document.MIME_TYPE_DIR && Docs.deleteDocument(resolver,doc.uri))
     }
 

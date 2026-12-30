@@ -52,10 +52,10 @@ internal fun HomeMoveProgress(item:Installed,control:HomeMoveControl) {
                 style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
         }
         Text(when {
-            p.stage==MoveStage.CANCELLING -> "Keep the drive connected while Luminux closes the temporary files."
+            p.stage==MoveStage.CANCELLING -> "Keep the drive connected. Pending operations must finish before cleanup."
             !p.canCancel -> "Keep the drive connected until cleanup finishes."
             p.step==MoveStep.WAIT -> "The move will start when the current file transfer finishes."
-            p.idleSeconds>=10 -> "No progress for ${p.idleSeconds} s. The move will stop after $HOME_IDLE_SECONDS seconds without progress."
+            p.idleSeconds>=10 -> "No progress for ${p.idleSeconds} s. Luminux will request cancellation at $HOME_IDLE_SECONDS seconds."
             else -> "Keep the drive connected. You can cancel until the new Home is verified."
         },style=MaterialTheme.typography.bodyMedium)
         if(p.canCancel) OutlinedButton(onClick={ control.cancel() },
