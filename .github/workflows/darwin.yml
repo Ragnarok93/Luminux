@@ -45,7 +45,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-pyqt6
           QT_QPA_PLATFORM=offscreen /usr/bin/python3 ci/check_darwin_setup.py
+          timeout 45 /usr/bin/python3 ci/check_darwin_chooser.py
   image:
+    # The upstream nightly has limited retention. Always test the adapter
+    # on source changes and keep the full archive checks manually runnable.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/feature/luminux-darwin'
     strategy:
       fail-fast: false
       matrix:

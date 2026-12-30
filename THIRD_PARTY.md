@@ -272,7 +272,34 @@ The Actions test downloads the [CotEditor 7.2.1 disk image](https://github.com/c
 from its upstream release and checks the SHA-256 in the desktop workflow.
 It imports the APFS image through Files and checks framework links without
 launching CotEditor. The runtime check runs a small ARM64 Mach-O fixture
-built with Clang and LLD. Neither test input ships in the APK.
+built with Clang and LLD. CotEditor stays on the CI runner. The APK
+includes only the independently generated Luminux test bundle from
+[`stage_arm64_app`](tools/check-profile.py), built without the Apple SDK.
+Its temporary link stub is discarded.
+
+### Darling for ARM64 device tests
+
+The optional download uses [Darling](https://github.com/darlinghq/darling/tree/cca9d807b4f5b5ecf860038bd1515d0ad8d799b6)
+at `cca9d807b4f5b5ecf860038bd1515d0ad8d799b6` from the
+[December 29 nightly](https://downloads.darlinghq.org/#/nightly/20261229/).
+The Android [download list](app/src/main/java/app/luminux/android/DarlingDownloads.kt)
+and [guest installer](app/src/main/assets/darwin_install.py) pin sizes and
+SHA-256 hashes for the host ARM64 and shared Mach-O archives. They come
+directly from upstream after Android confirmation. Neither is included in
+the Luminux APK. The guest installer strips privilege bits, validates links
+and installs in the ordinary desktop account. A shared cache is used solely
+for the fixed downloads.
+
+The upstream launcher is GPL-3.0-or-later. Darling’s individual components
+and submodules have their own notices and terms. Review the complete license
+and source obligations before any mirroring or redistribution. The
+[Darwin ARM64 workflow](.github/workflows/darwin.yml) also builds and tests
+the upstream launcher at [48a64eb](https://github.com/darlinghq/darling/tree/48a64ebce53abd17f7eb32f89039c39b20c6a627)
+using the [launcher checks](ci/check-darling-upstream.sh). This CI binary
+is separate from the nightly installation. To refresh the test pair,
+review the release and both upstream digests, update the pins in the
+downloader, installer and [CI download](ci/check-darling-download.sh),
+then rerun the Linux, Debian chroot and PRoot checks before publishing.
 
 The [Windows Apps launcher](app/src/main/assets/cutefish-windows.py)
 is GPL-3.0-or-later. The optional runtime downloads directly from the

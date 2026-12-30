@@ -91,6 +91,18 @@ def exited_server(pid):
         return False
 
 
+def same_namespaces(proc):
+    # Some Android kernels omit user namespaces. Only skip a missing
+    # user namespace when /proc/self has none either. Always check mounts.
+    if not (proc / "ns/mnt").samefile("/proc/self/ns/mnt"):
+        return False
+    try:
+        user = os.stat("/proc/self/ns/user")
+    except FileNotFoundError:
+        return True
+    return os.path.samestat(user, (proc / "ns/user").stat())
+
+
 def our_server(pid):
     # Darling schema 1 reports null for a user-owned server in the initial
     # namespace. Confirm the server identity and both namespaces locally.
@@ -100,8 +112,7 @@ def our_server(pid):
     try:
         return (proc.stat().st_uid == os.getuid()
                 and (proc / "exe").samefile(DARLING.with_name("darlingserver"))
-                and all((proc / ns).samefile(Path("/proc/self") / ns)
-                        for ns in ("ns/user", "ns/mnt")))
+                and same_namespaces(proc))
     except OSError:
         return False
 

@@ -93,7 +93,8 @@ def _executable(path):
             data = stream.read(2**20 + 1)
         if len(data) > 2**20:
             raise BundleError("Missing or invalid Info.plist.")
-        name = plistlib.loads(data)["CFBundleExecutable"]
+        metadata = plistlib.loads(data)
+        name = metadata["CFBundleExecutable"]
         if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
             raise BundleError("Invalid Mac executable name.")
         binary = contents / "MacOS" / name
@@ -103,15 +104,19 @@ def _executable(path):
             image = _arm64_slice(file)
             if image is None:
                 raise BundleError("Choose an Apple silicon or Universal Mac application. Intel-only apps cannot run here.")
-            yield name, file, image
+            yield name, metadata.get("CFBundleIdentifier"), file, image
     except (plistlib.InvalidFileException, ExpatError, KeyError, TypeError, ValueError,
             OSError, RuntimeError, OverflowError, struct.error) as exc:
         raise BundleError("Could not read the Mac app. Check its files and try again.") from exc
 
 
+def identify(path):
+    with _executable(path) as (name, identifier, _, _):
+        return name, identifier
+
+
 def validate(path):
-    with _executable(path) as (name, _, _):
-        return name
+    return identify(path)[0]
 
 
 # mach-o/loader.h: load, weak load, re-export, lazy load and upward load.
@@ -123,7 +128,7 @@ _FRAMEWORK = re.compile(rb"[A-Za-z0-9_+.-]{1,72}\.framework")
 def inspect_bundle(path):
     """Return direct (required, weak) framework names, not a compatibility verdict."""
     invalid = "Could not read the ARM64 executable’s library list."
-    with _executable(path) as (_, file, (offset, length)):
+    with _executable(path) as (_, _, file, (offset, length)):
         file.seek(offset + 16)
         count, size = struct.unpack("<II", file.read(8))
         if count > 8192 or size > min(length - 32, 8 * 1024**2) or count * 8 > size:

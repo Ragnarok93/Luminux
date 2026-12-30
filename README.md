@@ -128,14 +128,14 @@ files. Intel-only apps cannot run in this
 ARM64 guest. Consult [Cutefish compatibility](https://cutefish.org/reef/apps/)
 for individual apps. Compatibility with specific frameworks can vary.
 
-If a required macOS framework cannot load, Reef reports a compatibility
-problem in **Session details**. Changing graphics drivers cannot resolve
-a missing framework. For example, the Apple silicon build of LibreOffice
-26.8.4 imports but requires frameworks missing from the tested Reef build,
-including Kerberos. Select **LibreOffice.app** in Reef and choose **Find
-Linux LibreOffice in the App Store** to see native Debian applications.
-This opens a search. You choose whether to install Writer, Calc or another
-component. Your Mac app and original disk image stay in place.
+**Open** always tries the Mac app in Reef, even if you have a Linux
+version installed. If a required macOS framework prevents LibreOffice
+from starting, the compatibility dialog offers **Find Linux LibreOffice**.
+The Apple silicon build of LibreOffice 26.8.4, for example, needs Kerberos,
+which the tested Reef version could not load. The shortcut lists matching
+Debian ARM64 apps in the App Store. You choose whether to install or open
+one. Reef keeps the Mac app and never forwards your documents to Linux.
+Closing the dialog or updating Reef leaves the next Mac launch unchanged.
 
 The Store installs Debian’s ARM64 GTK 3 integration with LibreOffice so
 it can open windows in the native Wayland shell. For older installations
@@ -160,6 +160,51 @@ in the system settings or Session details. **App Store → Updates → Check
 for updates** checks Debian, Reef and Windows Apps. **Update all**
 also updates Reef when automatic updates are off. Restart an updated
 application to pick up the change.
+
+#### Experimental Darling device test
+
+Start a **Cutefish preview** desktop installed from Luminux’s Debian 13
+catalog. End an older session first so the guest gets the new tools. In
+**Reef**, select an installed app and choose **Frameworks** to read its
+direct ARM64 dependencies without executing it. The report distinguishes
+required and weak imports. Indirect and dynamically loaded dependencies
+can still keep an app from working.
+
+1. Open **Reef → Set up Darling**. Confirm the download in Android.
+   The two [upstream archives](https://downloads.darlinghq.org/#/nightly/)
+   total 355 MB. Keep 6 GiB free on internal storage for staging, setup and
+   first launch. Use internal Home for the first test. If setup is interrupted,
+   reopen the same installation and retry. Imported root filesystems do not
+   receive this download option.
+2. Select **Test Darling** before opening an application. The test runs a
+   small Luminux ARM64 Mach-O program twice. Both launches must return 37
+   and the test session must stop cleanly. A first launch creates a writable
+   copy of the image and can take several minutes. Check **Session details**
+   for the test result. If a session is already running, close your work,
+   end the desktop and restart it before retesting.
+3. After a pass, select **Darling (experimental)** in the runtime menu.
+   Import a trusted ZIP or DMG, select its app and choose **Open**. The
+   existing Reef installation remains the default when both are present.
+   Files uses Reef when installed. With only Darling installed, Files asks for confirmation before opening an app. No automatic retry with another
+   runtime occurs. Reef graphics options only affect Reef.
+4. For a useful comparison, open the same app in both runtimes, edit a throwaway
+   document, save, close and reopen it. Report the Android build, runtime,
+   Home location, Mac app version, failing step and exact message. A successful
+   test program does not establish GUI, Metal or application compatibility.
+
+Each installation has its own runtime at `~/.local/opt/luminux-darling` and
+writable state in `~/.luminux-darwin`. The Android download cache can reuse
+verified archives between installations. Clearing the cache keeps installed
+runtimes intact. No extra root grant, system-wide install or kernel module
+is required. Darling and Mac apps run as the desktop user and can read and
+change that user’s Linux files.
+
+The first test build pins the December 29, 2026 nightly. [Upstream retains
+nightlies for seven days](https://docs.darlinghq.org/build-instructions.html#install-a-nightly-build).
+Once it expires, a fresh install without a verified cached copy requires a
+Luminux update. This is a limited test distribution. It does not switch to
+an unverified nightly. The APK includes the Luminux test program and helper
+scripts. It does not include Darling.
 
 #### Desktop and device settings
 

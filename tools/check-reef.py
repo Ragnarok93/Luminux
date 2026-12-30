@@ -10,7 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,6 +138,54 @@ class Reef(unittest.TestCase):
         self.assertIsNone(reef.missing_framework(line.replace(b"/System", b"/home/user")))
         self.assertIsNone(reef.missing_framework(b"unrelated application log"))
 
+    def test_mac_first_and_one_time_fallback(self):
+        app = reef.import_bundle(self.archive()).rename(self.root / "LibreOffice.app")
+        doc = self.root / "notes.odt"
+        doc.touch()
+        core, widgets = Mock(), Mock()
+        box = widgets.QMessageBox
+        find, close = object(), object()
+        box.return_value.addButton.side_effect = [find, close, find, close]
+        box.return_value.clickedButton.side_effect = [close, find]
+        start = core.QProcess.startDetached
+        start.return_value = (True, 123)
+        qt = {"PyQt6.QtWidgets": widgets, "PyQt6.QtCore": core}
+        failure = (1, True)
+        # Same filename, success with incidental stderr, generic failure,
+        # signal, decline, accept, then a successful Mac retry after updating.
+        outcomes = iter((failure, (0, True), (1, False), (-9, True), failure, failure, (0, False)))
+
+        def run(cmd, env, problems):
+            self.assertEqual(cmd[1:], [str(app), str(doc)])
+            code, framework = next(outcomes)
+            if framework:
+                problems.append("Kerberos.framework")
+            return code
+
+        with patch.dict("sys.modules", qt), patch.object(reef, "report") as report, \
+                patch.object(reef, "graphics", return_value=("software", {})), \
+                patch.object(reef, "run_reef", side_effect=run) as mac, \
+                patch.object(os, "access", return_value=True):
+            self.assertEqual(reef.launch(app, [str(doc)], False), 1)
+            box.assert_not_called()
+            app = app.rename(self.root / "Renamed.app")
+            info = app / "Contents/Info.plist"
+            info.write_bytes(plistlib.dumps({"CFBundleExecutable": "Test App",
+                                              "CFBundleIdentifier": "org.libreoffice.script"}))
+            for code in (0, 1, 1):
+                self.assertEqual(reef.launch(app, [str(doc)], False), code)
+                box.assert_not_called()
+            self.assertEqual(reef.launch(app, [str(doc)], False), 1)
+            report.assert_called_with("framework")
+            box.return_value.setDefaultButton.assert_called_once_with(close)
+            box.return_value.setEscapeButton.assert_called_once_with(close)
+            start.assert_not_called()
+            self.assertEqual(reef.launch(app, [str(doc)], False), 1)
+            self.assertEqual(reef.launch(app, [str(doc)], False), 0)
+            report.assert_called_with("closed", "software")
+            self.assertEqual(mac.call_count, 7)
+            start.assert_called_once_with("/tmp/luminux-store", ["--reef-libreoffice"])
+
     def test_link_chains_cannot_escape(self):
         for first, second in (("Loop", "Current"), ("../..", "Current/../outside"),
                               ("/tmp", "Current"), ("Versions/A", "../../..")):
@@ -166,12 +214,13 @@ class Reef(unittest.TestCase):
         document = self.root / "Example.txt"
         document.touch()
         with patch.dict(os.environ, {}, clear=True):
-            cmd = reef.reef_command(app, ["--launch-items", str(document), "https://example.invalid/"])
+            cmd, identifier = reef.reef_command(app, ["--launch-items", str(document), "https://example.invalid/"])
+            self.assertIsNone(identifier)
             self.assertEqual(cmd, [str(Path.home() / ".local/share/cutefish-reef/bin/Test App"),
                                    str(app), str(document)])
             for mode in ("private", "shared"):
                 os.environ["LUMINUX_PIDS"] = mode
-                self.assertEqual(reef.reef_command(app, []), ["/usr/bin/reef", str(app)])
+                self.assertEqual(reef.reef_command(app, []), (["/usr/bin/reef", str(app)], None))
         # Reject paths which are not individual executable names.
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "../x"}))
         with self.assertRaises(reef.BundleError):

@@ -755,7 +755,13 @@ def perform(app, action):
         remove(app)
 
 
-def window(apps, updates=False, query=None):
+def reef_office_choices(choices):
+    # Protect the handoff from fuzzy search matches, development packages,
+    # unrelated software and any future foreign-architecture catalogs.
+    return [app for app in choices if app.repo and app.architecture == "arm64" and app.id in OFFICE]
+
+
+def window(apps, updates=False, query=None, reef_office=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -1032,7 +1038,11 @@ def window(apps, updates=False, query=None):
             self.expire.setSingleShot(True)
             self.expire.timeout.connect(self.hint)
             self.current = initial
-            if query:
+            self.reef_office = reef_office
+            if reef_office:
+                self.search.setText("LibreOffice")
+                self.search.textChanged.connect(self.end_reef_search)
+            elif query:
                 self.search.setText(query)
             self.refresh()
             if allow_install:
@@ -1051,6 +1061,9 @@ def window(apps, updates=False, query=None):
             area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             parent.addWidget(area, 1)
             return area
+
+        def end_reef_search(self):
+            self.reef_office = False
 
         def select(self, title):
             self.current = title
@@ -1265,7 +1278,10 @@ def window(apps, updates=False, query=None):
                 return self.updates()
             choices = list(apps.values())
             error = ""
-            if query:
+            if self.reef_office:
+                self.heading.setText("LibreOffice for Linux · ARM64")
+                choices = reef_office_choices(choices)
+            elif query:
                 choices = [a for a in choices if query in
                            f"{a.name} {a.id} {a.category} {a.description}".casefold()]
                 if len(query) > 1:
@@ -1574,6 +1590,7 @@ def main():
     actions.add_argument("--refresh-index", action="store_true")
     actions.add_argument("--updates", action="store_true")
     actions.add_argument("--search", metavar="QUERY")
+    actions.add_argument("--reef-libreoffice", action="store_true")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
@@ -1588,13 +1605,14 @@ def main():
         apps = catalog()
         updates = vars(args).pop("updates")
         query = vars(args).pop("search")
+        reef_office = vars(args).pop("reef_libreoffice")
         for action, key in vars(args).items():
             if key is not None:
                 if key not in apps:
                     raise StoreError("Unknown app.")
                 perform(apps[key], action)
                 return 0
-        return window(apps, updates, query)
+        return window(apps, updates, query, reef_office)
     except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1

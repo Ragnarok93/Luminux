@@ -302,6 +302,12 @@ assert {a.category for a in apps} == set(api["FEATURED"])
 assert {"chromium", "firefox-esr", "krita", "vlc", "libreoffice-writer"} <= {a.id for a in apps}
 from unittest.mock import patch
 writer = next(item for item in apps if item.id == "libreoffice-writer")
+from dataclasses import replace
+candidates = [replace(writer, architecture="amd64"), replace(writer, id="libreoffice-dev"),
+              replace(writer, repo=False), replace(writer, id="not-libreoffice"), writer]
+assert api["reef_office_choices"](candidates) == [writer]
+assert all(app.repo and app.architecture == "arm64" and app.id.startswith("libreoffice-")
+           for app in api["reef_office_choices"](apps))
 with patch.dict(os.environ, {"WAYLAND_DISPLAY":"cutefish-0", "DISPLAY":""}):
     with patch.dict(api["needs_office_backend"].__globals__, installed_packages=lambda: {"libreoffice-writer"}):
         assert api["needs_office_backend"](writer)
@@ -762,7 +768,7 @@ from PyQt6.QtWidgets import QApplication
 qt = QApplication(["reef-test"])
 sys.path.insert(0, "/tmp")
 reef = runpy.run_path("/tmp/luminux-reef")
-command = reef["reef_command"](Path(sys.argv[1]), [])
+command, _ = reef["reef_command"](Path(sys.argv[1]), [])
 sys.exit(reef["run_reef"](command, reef["graphics"]()[1]))
 TEST_REEF
     echo "Reef ARM64 bundle exit $result"
