@@ -120,7 +120,9 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
 // All state transitions run on the main thread. I/O has its own private /tmp.
 internal class LiveStore(app:Context,item:Installed,dir:File,
     private val clock:()->Long=System::currentTimeMillis,
-    private val execute:suspend (String,(String)->Unit)->Int={ op,emit -> runStoreJob(app,item,op,emit) }
+    private val execute:suspend (String,(String)->Unit)->Int={ op,emit ->
+        if(op=="darling") prepareDarling(app,item,dir,emit) else runStoreJob(app,item,op,emit)
+    }
 ) {
     private val prefs=app.getSharedPreferences("cutefish-updates",Context.MODE_PRIVATE)
     private val key=item.folder.name
@@ -137,6 +139,7 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     }
     private var schedule:Job?=null
     private var work:Job?=null
+    private var onlyDownloading=false
     private var prompt:String?=null
     private var serial=0L
     private var stopped=false
@@ -207,8 +210,9 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     }
 
     private fun run(operation:String) {
-        check(validStoreOperation(operation))
+        check(operation=="darling" || validStoreOperation(operation))
         busy=true
+        onlyDownloading=operation=="darling"
         val plan=UpdatePlan.entries.firstOrNull { it.operation==operation }
         val op=if(plan?.debian==true) "update" else operation
         val now=clock()
@@ -236,8 +240,11 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 101 -> "offline"
                 102 -> "space"
                 103 -> "busy"
+                104 -> if(op=="darling") "cancelled" else "failed"
+                105 -> if(op=="darling") "expired" else "failed"
                 else -> "failed"
             })
+            onlyDownloading=false
             busy=false
         }
     }
@@ -245,6 +252,8 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     fun stopScheduling() {
         stopped=true
         schedule?.cancel()
+        // Unlike dpkg, the optional download can always be discarded.
+        if(onlyDownloading) work?.cancel()
     }
 
     suspend fun finish() {

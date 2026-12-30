@@ -435,16 +435,35 @@ def package_status():
     try:
         data = read_file("/tmp/luminux-store.status", 160).decode("ascii")
         seq, action, phase, auto = data.split()
-        if (seq.isdigit() and len(seq) <= 20 and auto in ("on", "off")
-                and (action in OPERATIONS or action == "none" or is_install(action))
-                and phase in ACTIVE_PHASES | RESULT_PHASES | {"idle"}):
-            return PackageStatus(int(seq), action, phase, auto == "on")
+        if not seq.isdigit() or len(seq) > 20 or auto not in ("on", "off"):
+            return None
+        # Darling shares the Android queue and update preference. Only the
+        # Mac app chooser can request it or show detailed download progress.
+        if action == "darling":
+            if re.fullmatch(r"download(?:[0-9]|[1-9][0-9]|100)", phase):
+                phase = "refresh"
+            elif phase == "expired":
+                phase = "failed"
+            elif phase not in RESULT_PHASES | {"confirm", "refresh"}:
+                return None
+        elif (not (action in OPERATIONS or action == "none" or is_install(action))
+              or phase not in ACTIVE_PHASES | RESULT_PHASES | {"idle"}):
+            return None
+        return PackageStatus(int(seq), action, phase, auto == "on")
     except (StoreError, OSError, ValueError):
         pass
     return None
 
 
 def operation_message(status):
+    if status.action == "darling":
+        return {
+            "confirm": "Confirm the Darling download in Luminux.",
+            "refresh": "Downloading and verifying Darling…",
+            "done": "Darling download complete.",
+            "cancelled": "Darling download cancelled.",
+            "busy": "Another package operation is running. Try Darling setup again when it finishes.",
+        }.get(status.phase, "Darling download failed. Check setup in Reef.")
     name = status.action[8:] if is_install(status.action) else ""
     if name == HANGOVER:
         name = "Windows Apps"
@@ -1092,8 +1111,13 @@ def window(apps, updates=False, query=None, reef_office=False):
                 return
             old, self.state = self.state, new
             self.awaiting = None
+            # The chooser shows individual percentages. Avoid rebuilding
+            # the Updates page for every step of the same download.
+            if (old and old.action == new.action == "darling" and old.phase == new.phase == "refresh"
+                    and old.automatic == new.automatic):
+                return
             message = operation_message(new)
-            if new.phase in {"done", "failed", "offline", "space"}:
+            if new.action != "darling" and new.phase in {"done", "failed", "offline", "space"}:
                 # A failed operation can still have refreshed indexes or
                 # installed some packages. Read dpkg again in either case.
                 self.revision += 1

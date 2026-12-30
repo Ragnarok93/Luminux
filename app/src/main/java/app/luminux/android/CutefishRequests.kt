@@ -91,7 +91,7 @@ internal sealed interface CutefishRequest {
     sealed interface PackageAction:CutefishRequest { val operation:String }
     data class Install(val name:String):PackageAction { override val operation="install-$name" }
     enum class Maintenance(override val operation:String):PackageAction {
-        CHECK("check"), UPDATE("update"), ENABLE("auto-on"), DISABLE("auto-off")
+        DARLING("darling"), CHECK("check"), UPDATE("update"), ENABLE("auto-on"), DISABLE("auto-off")
     }
 
     companion object {
@@ -198,6 +198,7 @@ internal fun CutefishPrompt(console:Console) {
                 "hangover-wine" -> "Install Windows Apps?"
                 else -> "Install ${request.name}?"
             }
+            CutefishRequest.Maintenance.DARLING -> "Set up experimental Darling?"
             CutefishRequest.Maintenance.UPDATE -> "Update packages?"
             CutefishRequest.Maintenance.ENABLE -> "Enable automatic updates?"
             CutefishRequest.Maintenance.DISABLE -> "Turn off automatic updates?"
@@ -215,6 +216,8 @@ internal fun CutefishPrompt(console:Console) {
                 else if(request.name=="hangover-wine")
                 "Install Hangover and Wine Mono (335 MB from GitHub) plus Debian dependencies in ${console.item.name}. Keep 3 GiB free. Setup runs in PRoot without Android root while you work. Windows Apps updates daily by default. Change this in session settings. Only open trusted Windows programs. They can change your files."
                 else "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."
+            CutefishRequest.Maintenance.DARLING ->
+                "Download 355 MB from Darling’s December 29 ARM64 nightly or reuse verified downloads. Keep 6 GiB free for setup and first launch. The runtime and Mac app data stay in this installation’s Home. No additional root access is requested. Only open apps you trust. They can access your Linux files."
             CutefishRequest.Maintenance.UPDATE ->
                 "Luminux will refresh the package lists and upgrade installed Debian packages and managed Reef and Hangover components in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
             CutefishRequest.Maintenance.ENABLE ->
@@ -246,6 +249,7 @@ internal fun CutefishPrompt(console:Console) {
                 is CutefishRequest.Panel -> "Open settings"
                 is CutefishRequest.Browser -> "Open browser"
                 is CutefishRequest.Install -> "Install"
+                CutefishRequest.Maintenance.DARLING -> "Set up"
                 CutefishRequest.Maintenance.UPDATE -> "Update all"
                 CutefishRequest.Maintenance.ENABLE -> "Enable"
                 CutefishRequest.Maintenance.DISABLE -> "Turn off"

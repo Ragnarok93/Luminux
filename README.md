@@ -161,6 +161,66 @@ for updates** checks Debian, Reef and Windows Apps. **Update all**
 also updates Reef when automatic updates are off. Restart an updated
 application to pick up the change.
 
+#### Experimental Darling device test
+
+Start a **Cutefish preview** desktop installed from Luminux’s Debian 13
+catalog. End an older session first so the guest gets the new tools.
+Use **chroot** first if available. For rootless testing, turn on
+**Experimental PRoot for Darling** in the desktop launch settings. This
+uses a separate PRoot build. Linux browsers may fail to start in this
+mode. Turn the switch off and restart the desktop for ordinary PRoot.
+The default PRoot, terminal and package installer stay on the established
+build.
+
+In **Reef**, select an installed app and choose **Frameworks** to read its
+direct ARM64 dependencies without executing it. The report distinguishes
+required and weak imports. Indirect and dynamically loaded dependencies
+can still keep an app from working.
+
+1. Open **Reef → Set up Darling**. Confirm the download in Android.
+   The two [upstream archives](https://downloads.darlinghq.org/#/nightly/)
+   total 355 MB. Keep 6 GiB free on internal storage for staging, setup and
+   first launch. Use internal Home for the first test. If setup is interrupted,
+   reopen the same installation and retry. Imported root filesystems do not
+   receive this download option.
+2. Select **Test Darling** before opening an application. The test runs a
+   small Luminux ARM64 Mach-O program twice. Both launches must return 37
+   and the test session must stop cleanly. A first launch creates a writable
+   copy of the image and can take several minutes. Check **Session details**
+   for the test result. If a session is already running, close your work,
+   end the desktop and restart it before retesting.
+3. After a pass, select **Darling (experimental)** in the runtime menu.
+   Import a trusted ZIP or DMG, select its app and choose **Open**. The
+   existing Reef installation remains the default when both are present.
+   Files uses Reef when installed. With only Darling installed, Files asks
+   for confirmation before opening an app. No automatic retry with another
+   runtime occurs. Reef graphics options only affect Reef.
+4. For a useful comparison, open the same app in both runtimes, edit a throwaway
+   document, save, close and reopen it. Report the Android build, runtime,
+   Home location, Mac app version, failing step and exact message. A successful
+   test program does not establish GUI, Metal or application compatibility.
+
+The experimental Cutefish PRoot session uses the Android app’s own
+unprivileged UID for local Darling messages. The session overlays a temporary
+account file. The original Linux accounts and package installation identity
+remain unchanged. If the UID is already in use, the desktop keeps its
+usual simulated account and Darling explains the mismatch before download.
+PRoot does not request root. Chroot uses its existing Android root grant.
+
+Each installation has its own runtime at `~/.local/opt/luminux-darling` and
+writable state in `~/.luminux-darwin`. The Android download cache can reuse
+verified archives between installations. Clearing the cache keeps installed
+runtimes intact. No extra root grant, system-wide install or kernel module
+is required. Darling and Mac apps run as the desktop user and can read and
+change that user’s Linux files.
+
+The first test build pins the December 29, 2026 nightly. [Upstream retains
+nightlies for seven days](https://docs.darlinghq.org/build-instructions.html#install-a-nightly-build).
+Once it expires, a fresh install without a verified cached copy requires a
+Luminux update. This is a limited test distribution. It does not switch to
+an unverified nightly. The APK includes the Luminux test program and helper
+scripts. It does not include Darling.
+
 #### Desktop and device settings
 
 After updating from 0.7.112, end the old desktop session and launch it

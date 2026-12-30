@@ -15,6 +15,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class AptPlanTest {
+    private fun verifyProot(command:Command,darling:Boolean=false) {
+        val binary=if(darling) "libproot-darwin" else "libproot"
+        assertEquals(Mode.PROOT,command.mode)
+        assertEquals("$binary.so",File(command.args.first()).name)
+        val loader=command.env.single { it.startsWith("PROOT_LOADER=") }.substringAfter('=')
+        assertEquals("$binary-loader.so",File(loader).name)
+    }
+
     private fun packageContext():ContextWrapper {
         // Robolectric doesn't install the APK's native libraries. Planning
         // needs the directory name but never executes the ARM64 binaries.
@@ -66,10 +74,12 @@ class AptPlanTest {
                 } finally { removeTree(checkNotNull(setup.aptStage)) }
             }
             for(task in listOf(Task.SETUP,Task.REFRESH,Task.INSTALL)) {
-                val command=plan(context,item,task,"nano",options)
+                val command=plan(context,item,task,"nano",options.copy(darlingProot=true))
                 val stage=checkNotNull(command.aptStage)
                 try {
-                    assertEquals(Mode.PROOT,command.mode)
+                    verifyProot(command)
+                    assertTrue("-0" in command.args && "-i" !in command.args)
+                    assertFalse("LUMINUX_DARLING_PROOT" in command.args.last())
                     assertTrue("${stage.path}:/tmp" in command.args)
                     val refresh="/opt/luminux-cutefish/current/usr/bin/luminux-store --refresh-index"
                     val script=command.args.last()
@@ -119,13 +129,36 @@ class AptPlanTest {
             for(app in listOf("filemanager","terminal","calculator","text-editor"))
                 File(bundle,"bin/cutefish-$app").createNewFile()
             val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120)
-            fun verify(options:LaunchOptions,flag:String) {
+            val sessionDirs=mutableSetOf<File>()
+            fun verifyDarwinTools(dir:File) {
+                assertTrue(sessionDirs.add(dir))
+                for(name in listOf("darwin_bundle.py","darwin_runtime.py","darwin_install.py","darwin_setup.py")) {
+                    val file=File(dir,name)
+                    assertArrayEquals(context.assets.open(name).use { it.readBytes() },file.readBytes())
+                    assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(file.toPath()))
+                    assertFalse(File(root,"tmp/$name").exists())
+                }
+                assertFalse(File(dir,".luminux-darwin").exists())
+            }
+            fun verify(options:LaunchOptions,flag:String,mapped:Boolean=false) {
                 val command=plan(context,item,Task.DESKTOP,"",options)
+                verifyProot(command,mapped)
                 assertTrue(command.wayland)
                 assertEquals(options.nativeCutefish,command.nativeCutefish)
                 assertEquals(options.zink,command.zink)
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
+                verifyDarwinTools(dir)
+                assertEquals(item.hasCutefishStore(),File(dir,"ReefFixture.app/Contents/MacOS/ReefFixture").canExecute())
+                val uid=android.os.Process.myUid()
+                assertFalse("-0" in command.args)
+                assertTrue("-i" in command.args)
+                assertEquals(if(mapped) "$uid:$uid" else "1000:1000",command.args[command.args.indexOf("-i")+1])
+                assertEquals(mapped,"${dir.path}/passwd:/etc/passwd" in command.args)
+                if(mapped) {
+                    assertTrue("luminux:x:$uid:$uid:" in File(dir,"passwd").readText())
+                    assertTrue("luminux:x:1000:1000:" in File(root,"etc/passwd").readText())
+                }
                 for(client in listOf("cutefish-filemanager","cutefish-settings")) {
                     val staged=File(dir,client)
                     assertTrue(staged.canExecute())
@@ -145,6 +178,9 @@ class AptPlanTest {
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
                 assertTrue("export LUMINUX_CATALOG_INSTALL=1" in script)
+                val export="export LUMINUX_DARLING_PROOT="+(if(mapped) "1" else "0")
+                assertTrue(export in script)
+                assertTrue(export in command.args.last().lines())
                 val route=if(options.nativeCutefish && options.cutefishDirect) "on" else "off"
                 assertTrue("cutefish_direct=$route" in script)
                 assertTrue("refresh=120" in script)
@@ -184,16 +220,42 @@ class AptPlanTest {
             assertTrue(item.hasCutefishStore())
             Files.delete(launcher.toPath())
             assertFalse(item.hasCutefishStore())
+            val experiment=defaults.copy(darlingProot=true)
+            val passwd=File(root,"etc/passwd")
+            val account="root:x:0:0:root:/root:/bin/sh\nluminux:x:1000:1000::/home/luminux:/bin/sh\n"
+            passwd.writeText(account)
+            verify(experiment,"off") // No Store, even with a valid account and a saved preference.
             check(launcher.createNewFile())
+            passwd.appendText("other:x:${android.os.Process.myUid()}:1000:Other:/:/bin/sh\n")
+            verify(experiment,"off") // UID conflict falls back to the stable pair.
+            passwd.writeText(account)
+            verify(experiment,"off",mapped=true)
+            verify(experiment.copy(nativeCutefish=true),"on",mapped=true)
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
             verify(defaults,"off")
+            for((system,options) in listOf(
+                item.copy(digest="imported") to experiment.copy(importProfile=DesktopProfile.DEBIAN),
+                item to experiment.copy(environment=DesktopEnvironment.LXQT,wayland=true)
+            )) {
+                val command=plan(context,system,Task.DESKTOP,"",options)
+                verifyProot(command)
+                assertEquals("1000:1000",command.args[command.args.indexOf("-i")+1])
+                assertTrue("export LUMINUX_DARLING_PROOT=0" in command.args.last().lines())
+                assertFalse(File(checkNotNull(command.screen),"passwd").exists())
+            }
+            val shell=plan(context,item,Task.SHELL,"",experiment)
+            verifyProot(shell)
+            assertEquals(listOf("/bin/sh","-i"),shell.args.takeLast(2))
+            assertFalse("-i" in shell.args.dropLast(2) || "-0" in shell.args)
             File(root,"etc/passwd").writeText("root:x:0:0:root:/root:/bin/sh\n")
             val rooted=item.copy(mode=Mode.CHROOT)
             for(env in listOf(DesktopEnvironment.CUTEFISH,DesktopEnvironment.LXQT)) {
-                val options=defaults.copy(mode=Mode.CHROOT,environment=env,wayland=true)
+                val options=experiment.copy(mode=Mode.CHROOT,environment=env,wayland=true)
                 val command=plan(context,rooted,Task.DESKTOP,"",options)
                 try {
+                    verifyDarwinTools(checkNotNull(command.screen))
+                    assertFalse("LUMINUX_DARLING_PROOT" in File(command.screen,"desktop.sh").readText())
                     val action=if(env==DesktopEnvironment.CUTEFISH) "desktop-browser" else "desktop"
                     assertTrue(" $action " in command.args.last())
                     assertEquals(env==DesktopEnvironment.CUTEFISH,File(checkNotNull(command.screen),"cutefish-filemanager").canExecute())
@@ -239,9 +301,9 @@ class AptPlanTest {
             val item=Installed(folder,"Debian",mode,0,cutefishBase.sha)
             val options=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH)
             val pkg="libstdc++6"
-            val command=plan(context,item,Task.INSTALL,"",options,storeOp="install-$pkg")
+            val command=plan(context,item,Task.INSTALL,"",options.copy(darlingProot=true),storeOp="install-$pkg")
             try {
-                assertEquals(Mode.PROOT,command.mode)
+                verifyProot(command)
                 assertTrue("-0" in command.args)
                 val rootAt=command.args.indexOf("-r")
                 assertTrue(rootAt>=0)

@@ -1,7 +1,7 @@
 name: Luminux Android
 on:
   push:
-    branches: [main]
+    branches: [main, feature/luminux-darwin]
     paths-ignore: ['**.md', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml']
   pull_request:
   workflow_dispatch:
@@ -117,6 +117,15 @@ jobs:
           bash ci/guest-stack.sh app/src/main/assets/guest
           cp ci/guest-stack.sh tools/apt-links.c build/sources/
           bash tools/fixtures.sh
+      - name: Build the standalone ARM64 Mach-O device test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld python3-pil
+          /usr/bin/python3 - <<'PY'
+          import runpy
+          from pathlib import Path
+          runpy.run_path("tools/check-profile.py")["stage_arm64_app"](Path("app/src/main/assets/guest").resolve())
+          PY
       - name: Save native dependency sources
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -143,6 +152,10 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -p "$apk" assets/cutefish-chromium.py | cmp - app/src/main/assets/cutefish-chromium.py
+          for tool in darwin_bundle.py darwin_runtime.py darwin_install.py darwin_setup.py \
+              guest/ReefFixture.app/Contents/Info.plist guest/ReefFixture.app/Contents/MacOS/ReefFixture; do
+            unzip -p "$apk" "assets/$tool" | cmp - "app/src/main/assets/$tool"
+          done
           unzip -p "$apk" assets/cutefish-reef.py | cmp - app/src/main/assets/cutefish-reef.py
           unzip -p "$apk" assets/cutefish-windows.py | cmp - app/src/main/assets/cutefish-windows.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
@@ -158,7 +171,7 @@ jobs:
           for icd in adreno xclipse glibc/adreno glibc/xclipse luminux-stack luminux-apt; do
             unzip -p "$apk" "assets/guest/$icd.so" | cmp - "app/src/main/assets/guest/$icd.so"
           done
-          for bin in libproot.so libproot-loader.so libtermux.so libluminux-chroot.so libluminux-homefs.so libluminux-bulk.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do
+          for bin in libproot.so libproot-loader.so libproot-darwin.so libproot-darwin-loader.so libtermux.so libluminux-chroot.so libluminux-homefs.so libluminux-bulk.so libluminux-display.so libluminux-wayland.so libhook_impl.so libmain_hook.so; do
             unzip -p "$apk" "lib/arm64-v8a/$bin" | cmp - "app/src/main/jniLibs/arm64-v8a/$bin"
           done
       - name: Stop Gradle before signing

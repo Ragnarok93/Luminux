@@ -136,6 +136,14 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var cutefishDirect by rememberSaveable(cutefishFramesKey,action) {
         mutableStateOf(prefs.getBoolean(cutefishFramesKey,true))
     }
+    val storeReady=if(action==Task.DESKTOP && cutefish) produceState<Boolean?>(null,item.folder) {
+        value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
+    }.value else null
+    val darlingKey=darlingProotKey(id)
+    val showDarlingProot=storeReady==true && item.canSelectDarlingProot(mode,environment)
+    var darlingProot by rememberSaveable(darlingKey,action) {
+        mutableStateOf(prefs.getBoolean(darlingKey,false))
+    }
     fun open(task:Task) {
         dismiss()
         if(task==Task.SETUP || task==Task.DESKTOP) {
@@ -154,6 +162,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                 if(!wayland && launchX11Direct!=x11Direct) putBoolean(x11Key,launchX11Direct)
                 if(cutefish) putBoolean(nativeKey,nativeCutefish)
                 if(nativeCutefish) putBoolean(cutefishFramesKey,cutefishDirect)
+                if(showDarlingProot) putBoolean(darlingKey,darlingProot)
                 if(dock) {
                     putString(DOCK_SYSTEM,item.folder.name)
                     putString(DOCK_MODE,mode.name)
@@ -168,7 +177,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
         Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
             environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect,includeReef=includeReef,
-            includeWindows=includeWindows))
+            includeWindows=includeWindows,darlingProot=showDarlingProot && darlingProot))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -210,9 +219,6 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             label={Text("Wayland")})
                     }
                     if(cutefish) {
-                        val storeReady by produceState<Boolean?>(null,item.folder) {
-                            value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
-                        }
                         if(storeReady==false) {
                             Text("Run Install Cutefish preview again to update the ARM64 catalog and browser launcher for Chromium, Brave and Vivaldi. Your files and desktop settings are kept.",
                                 style=MaterialTheme.typography.bodyMedium)
@@ -230,6 +236,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             SettingSwitch("Direct Cutefish frames",cutefishDirect) { cutefishDirect=it }
                             Text("Send frames from Cutefish to Android without labwc capture. Changing resolution or scale during a session switches to labwc capture until restart.",
                                 style=MaterialTheme.typography.bodySmall)
+                        }
+                        if(showDarlingProot) {
+                            SettingSwitch("Experimental PRoot for Darling",darlingProot) { darlingProot=it }
+                            Text("Use this to test Mac apps. Linux browsers may fail to start. Turn this off before your next launch to restore ordinary PRoot.",
+                                style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                         }
                         Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Confirm device requests in Luminux to open Android settings. Use the toolbar for touch typing."
                             else "Use the toolbar for touch typing.",

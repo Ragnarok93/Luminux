@@ -19,7 +19,13 @@ publishes a matching native source artifact with both upstream archives and the
 build inputs. Preserve this artifact with any APK that is redistributed.
 
 - [Termux PRoot](https://github.com/termux/proot/tree/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f)
-  supplies the rootless executable and loader. See its COPYING file, shipped in
+  supplies the default rootless executable and loader. The optional Darling
+  desktop uses a [separate revision](https://github.com/termux/proot/tree/2977dee280e8f58643c53b3eb3d93fdf98a668e8)
+  of PRoot and its matching loader. Both source archives and their
+  [checksum pins](tools/proot-sources.sh) are included in the native source
+  artifact. Only the experimental revision includes the
+  [Unix socket translation fix](https://github.com/termux/proot/commit/b8c1f5c5c6730dc9d521d5bd5ce1cfeedecde087)
+  needed by Darling’s service messages. See its COPYING file, shipped in
   APK assets as licenses/PRoot.txt, for copyright and GPL terms.
 - [Samba talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz)
   is linked into PRoot. See licenses/talloc.txt and upstream file headers for
@@ -272,7 +278,34 @@ The Actions test downloads the [CotEditor 7.2.1 disk image](https://github.com/c
 from its upstream release and checks the SHA-256 in the desktop workflow.
 It imports the APFS image through Files and checks framework links without
 launching CotEditor. The runtime check runs a small ARM64 Mach-O fixture
-built with Clang and LLD. Neither test input ships in the APK.
+built with Clang and LLD. CotEditor stays on the CI runner. The APK
+includes only the independently generated Luminux test bundle from
+[`stage_arm64_app`](tools/check-profile.py), built without the Apple SDK.
+Its temporary link stub is discarded.
+
+### Darling for ARM64 device tests
+
+The optional download uses [Darling](https://github.com/darlinghq/darling/tree/cca9d807b4f5b5ecf860038bd1515d0ad8d799b6)
+at `cca9d807b4f5b5ecf860038bd1515d0ad8d799b6` from the
+[December 29 nightly](https://downloads.darlinghq.org/#/nightly/20261229/).
+The Android [download list](app/src/main/java/app/luminux/android/DarlingDownloads.kt)
+and [guest installer](app/src/main/assets/darwin_install.py) pin sizes and
+SHA-256 hashes for the host ARM64 and shared Mach-O archives. They come
+directly from upstream after Android confirmation. Neither is included in
+the Luminux APK. The guest installer strips privilege bits, validates links
+and installs in the ordinary desktop account. A shared cache is used solely
+for the fixed downloads.
+
+The upstream launcher is GPL-3.0-or-later. Darling’s individual components
+and submodules have their own notices and terms. Review the complete license
+and source obligations before any mirroring or redistribution. The
+[Darwin ARM64 workflow](.github/workflows/darwin.yml) also builds and tests
+the upstream launcher at [48a64eb](https://github.com/darlinghq/darling/tree/48a64ebce53abd17f7eb32f89039c39b20c6a627)
+using the [launcher checks](ci/check-darling-upstream.sh). This CI binary
+is separate from the nightly installation. To refresh the test pair,
+review the release and both upstream digests, update the pins in the
+downloader, installer and [CI download](ci/check-darling-download.sh),
+then rerun the Linux, Debian chroot and PRoot checks before publishing.
 
 The [Windows Apps launcher](app/src/main/assets/cutefish-windows.py)
 is GPL-3.0-or-later. The optional runtime downloads directly from the

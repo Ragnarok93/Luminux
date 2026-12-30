@@ -22,8 +22,10 @@ fetch() {
   mkdir "$project"
   tar xzf "$sources/$project.tar.gz" -C "$project" --strip-components=1
 }
-fetch proot de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e \
-  https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz
+source "$here/proot-sources.sh"
+fetch_proot proot
+fetch_proot proot-darwin
+cmp proot/COPYING proot-darwin/COPYING
 fetch talloc dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd \
   https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz https://distfiles.macports.org/talloc/talloc-2.4.3.tar.gz
 cp proot/COPYING "$notices/PRoot.txt"
@@ -34,19 +36,21 @@ cp "$here/talloc-config.h" config/config.h
 "$bin/llvm-ar" rcs libtalloc.a talloc.o
 ln -s "$bin/llvm-readelf" bin/readelf
 ln -s "$(command -v gawk)" bin/awk
-PATH="$work/bin:$PATH" make -C proot/src -j2 CC="$cc" STRIP="$bin/llvm-strip" \
-  OBJCOPY="$bin/llvm-objcopy" OBJDUMP="$bin/llvm-objdump" \
-  CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I$work/talloc -DARG_MAX=131072 -Wno-error=implicit-function-declaration" \
-  LDFLAGS="$work/libtalloc.a -Wl,-z,noexecstack,-z,max-page-size=16384" \
-  PROOT_UNBUNDLE_LOADER=/nonexistent proot loader
-install -m755 proot/src/proot "$out/libproot.so"
-install -m755 proot/src/loader/loader "$out/libproot-loader.so"
+for project in proot proot-darwin; do
+  PATH="$work/bin:$PATH" make -C "$project"/src -j2 CC="$cc" STRIP="$bin/llvm-strip" \
+    OBJCOPY="$bin/llvm-objcopy" OBJDUMP="$bin/llvm-objdump" \
+    CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I$work/talloc -DARG_MAX=131072 -Wno-error=implicit-function-declaration" \
+    LDFLAGS="$work/libtalloc.a -Wl,-z,noexecstack,-z,max-page-size=16384" \
+    PROOT_UNBUNDLE_LOADER=/nonexistent proot loader
+  install -m755 "$project"/src/proot "$out/lib${project}.so"
+  install -m755 "$project"/src/loader/loader "$out/lib${project}-loader.so"
+done
 "$bin/llvm-strip" --strip-unneeded "$out"/*.so
 for f in "$out"/*.so; do
   "$bin/llvm-readelf" -h "$f" | grep AArch64
   "$bin/llvm-readelf" -d "$f" | grep NEEDED || true
 done
-cp "$here"/{talloc-config.h,native.sh} "$sources/"
+cp "$here"/{talloc-config.h,native.sh,proot-sources.sh} "$sources/"
 "$cc" -O2 -fPIE -pie -Wl,-z,max-page-size=16384,-z,noexecstack "$here/chroot.c" -o "$out/libluminux-chroot.so"
 cp "$here/chroot.c" "$here/desktop.h" "$here/home-mount.h" "$sources/"
 (cd "$here/.." && bash ci/home.sh)

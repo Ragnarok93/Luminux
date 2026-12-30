@@ -2,7 +2,7 @@ name: ARM64 guest smoke tests
 on:
   workflow_dispatch:
   push:
-    paths: ['tools/**', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh', 'ci/wayland.*', 'ci/graphics/*', '.github/workflows/xvnc.yml']
+    paths: ['tools/**', 'ci/build-proot.sh', '.github/workflows/native.yml', '**/Rootfs.kt', '**/Runtime.kt', '**/AlpineMirror.java','ci/guest-stack.sh', 'ci/wayland.*', 'ci/graphics/*', '.github/workflows/xvnc.yml']
 permissions:
   contents: read
 jobs:
@@ -40,14 +40,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libtalloc-dev gawk clang lld python3-pil libandroid-json-java default-jdk-headless
-          curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
-          echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
-          mkdir proot
-          tar xzf proot.tar.gz --strip-components=1 -C proot
-          mkdir -p proot/src/linux
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
-          sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
-          make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
+          bash ci/build-proot.sh proot
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           for err in EINVAL EPERM; do
             gcc -O2 -Wall -Werror -DFORCE_PID_ERROR="$err" tools/chroot.c tools/test-pid-namespace.c \

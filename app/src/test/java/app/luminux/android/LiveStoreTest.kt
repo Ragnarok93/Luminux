@@ -115,6 +115,31 @@ class LiveStoreTest {
         assertNull(CutefishRequest.parse("luminux-install-hangover-wine.request",false))
     }
 
+    @Test fun darlingOnlyStartsAfterAnExplicitConfirmationAndNeverViaApt() {
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.PROOT,0,cutefishBase.sha)
+        val calls=mutableListOf<String>()
+        val store=LiveStore(RuntimeEnvironment.getApplication(),item,dir) { op,_ -> calls.add(op); 105 }
+        assertFalse(validStoreOperation("darling"))
+        store.submit(Maintenance.DARLING)
+        assertFalse(store.busy)
+        store.prompt("darling")
+        store.submit(Maintenance.DARLING)
+        await { !store.busy }
+        finish(store)
+        assertEquals(listOf("darling"),calls)
+        assertTrue(File(dir,"luminux-store.status").readText().endsWith(" darling expired off\n"))
+    }
+
+    @Test fun darlingReportsUseFixedMessagesWithoutApplicationNamesOrGraphicsClaims() {
+        assertEquals("Darling · Launch requested",reefSummary("darling-launching none\n"))
+        assertEquals("Darling · Closed",reefSummary("darling-closed none"))
+        assertEquals("Darling · Launch failed",reefSummary("darling-failed none"))
+        assertNull(reefSummary("darling-launching xclipse"))
+        assertNull(reefSummary("darling-failed none\n/home/private.app"))
+        assertNull(windowsSummary("darling-closed none arm64"))
+    }
+
     @Test fun reefHasItsOwnScheduleAndNeverOptsInOtherPackages() {
         val dir=temp.newFolder()
         val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)

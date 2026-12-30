@@ -675,6 +675,9 @@ def stage_arm64_app(directory):
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
+    darling = environment == "cutefish-darling"
+    if darling:
+        environment = "cutefish"
     shared = environment == "cutefish-chromium-shared"
     browser = environment == "cutefish-chromium" or shared
     windows = environment == "cutefish-windows"
@@ -757,6 +760,8 @@ def check_profile(profile, environment):
     unset LD_LIBRARY_PATH
     app="$HOME/Applications/ReefFixture.app"
     cp -R /tmp/ReefFixture.app "$HOME/Applications/"
+    python3 /tmp/darwin_runtime.py inspect "$HOME/Applications/CotEditor.app" || exit 1
+    test ! -e "$HOME/.luminux-darwin" || exit 1
     /usr/bin/reef --list-missing "$app" || :
     result=0
     timeout 15 python3 - "$app" <<'TEST_REEF' || result=$?
@@ -764,6 +769,7 @@ from pathlib import Path
 import runpy, sys
 from PyQt6.QtWidgets import QApplication
 qt = QApplication(["reef-test"])
+sys.path.insert(0, "/tmp")
 reef = runpy.run_path("/tmp/luminux-reef")
 command, _ = reef["reef_command"](Path(sys.argv[1]), [])
 sys.exit(reef["run_reef"](command, reef["graphics"]()[1]))
@@ -798,6 +804,8 @@ TEST_REEF
         desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
 
     def stage_bridge(directory):
+        for name in ("darwin_bundle.py", "darwin_runtime.py", "darwin_setup.py", "darwin_install.py"):
+            shutil.copyfile(Path("app/src/main/assets") / name, directory / name)
         if wayland:
             shutil.copy("bridge/luminux-wl", directory)
         if native:
@@ -1034,7 +1042,17 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
             (session / "guest-vk.json").write_text("{}")
             (session / "guest-vk.so").write_bytes(b"invalid")
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
-        command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
+        user = ["-i", "1000:1000"]
+        desktop_proot = proot
+        if darling:
+            desktop_proot = ["proot-darwin/src/proot", *proot[1:]]
+            uid = os.getuid()
+            accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
+            accounts.append(f"luminux:x:{uid}:{uid}:Luminux:/home/luminux:/bin/sh".encode())
+            (session / "passwd").write_bytes(b"\n".join(accounts) + b"\n")
+            (session / "passwd").chmod(0o400)
+            user = ["-i", f"{uid}:{uid}", "-b", stage + "/passwd:/etc/passwd"]
+        command = [*desktop_proot, *user, "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
         if native and not browser and not windows:

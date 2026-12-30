@@ -84,10 +84,15 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val environment:DesktopEnvironment=DesktopEnvironment.LXQT,
                          val importProfile:DesktopProfile?=null,
                          val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true,
-                         val includeReef:Boolean=true,val includeWindows:Boolean=true)
+                         val includeReef:Boolean=true,val includeWindows:Boolean=true,
+                         val darlingProot:Boolean=false)
 
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
+internal fun darlingProotKey(id:String)="darlingProot-$id"
+
+internal fun Installed.canSelectDarlingProot(mode:Mode,environment:DesktopEnvironment) =
+    mode==Mode.PROOT && environment==DesktopEnvironment.CUTEFISH && catalogProfile==DesktopProfile.DEBIAN
 
 // Older bundles can still start. Only the current catalog supports both launchers.
 internal fun Installed.hasCutefishStore():Boolean {
@@ -162,6 +167,15 @@ internal fun mappedAccount(passwd:String,uid:Int):String {
     val entries=passwd.lineSequence().filter { it.isNotBlank() && !it.startsWith("luminux:") }.toList()
     require(entries.none { it.split(':').getOrNull(2)==uid.toString() }) { "Guest UID is already in use. Choose PRoot." }
     return (entries+"luminux:x:$uid:$uid:Luminux:/home/luminux:/bin/sh").joinToString("\n",postfix="\n")
+}
+
+private fun sessionAccount(root:File,uid:Int):String {
+    val passwd=File(root,"etc/passwd").toPath()
+    check(Files.isDirectory(File(root,"etc").toPath(),NOFOLLOW_LINKS) &&
+        Files.isRegularFile(passwd,NOFOLLOW_LINKS) && Files.size(passwd)<1024*1024-128) {
+        "Invalid guest account file. Choose PRoot."
+    }
+    return mappedAccount(passwd.toFile().readText(),uid)
 }
 
 internal fun holdSession(dir:File):FileOutputStream {
@@ -281,6 +295,13 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
         return Command(manager.chroot(root,"shell",home=homeTicket),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)
     }
+    val cutefishStore=desktop && cutefish && item.hasCutefishStore()
+    // Darling checks kernel-supplied sender credentials. Select the alternate
+    // PRoot and matching app UID together, only for an opted-in desktop.
+    // An unavailable account mapping leaves the ordinary launcher intact.
+    val uid=android.os.Process.myUid()
+    val prootAccount=if(cutefishStore && options?.darlingProot==true && item.canSelectDarlingProot(mode,environment))
+        runCatching { sessionAccount(root,uid) }.getOrNull() else null
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
     val command=when(task) {
         Task.SHELL -> null
@@ -329,7 +350,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
             val catalog=if(cutefish) "export LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
-            target.scriptHeader(environment)+catalog+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
+            val darling=if(mode==Mode.PROOT) "export LUMINUX_DARLING_PROOT=${if(prootAccount!=null) 1 else 0}\n" else ""
+            target.scriptHeader(environment)+catalog+darling+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
                 "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
@@ -339,6 +361,27 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
+    if(tmp!=null) {
+        // These APK resources are shared by all desktop profiles. Only the
+        // session-private copies are visible to guest code, never another Home.
+        try {
+            for(name in listOf("darwin_bundle.py","darwin_runtime.py","darwin_install.py","darwin_setup.py")) {
+                val file=File(tmp,name)
+                val bytes=context.assets.open(name).use { Files.copy(it,file.toPath()) }
+                check(bytes>0 && file.setReadOnly()) { "Could not stage Mac application tools." }
+            }
+            if(cutefishStore) {
+                val contents=File(tmp,"ReefFixture.app/Contents")
+                check(File(contents,"MacOS").mkdirs())
+                for(name in listOf("Info.plist","MacOS/ReefFixture")) {
+                    val file=File(contents,name)
+                    val bytes=context.assets.open("guest/ReefFixture.app/Contents/$name").use { Files.copy(it,file.toPath()) }
+                    check(bytes>0 && file.setReadOnly())
+                    if(name.startsWith("MacOS/")) check(file.setExecutable(true,true))
+                }
+            }
+        } catch(e:Exception) { removeTree(tmp); throw e }
+    }
     if(tmp!=null && alpine) {
         val stack=File(tmp,"luminux-stack.so")
         runCatching {
@@ -379,7 +422,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(File(tmp,"cutefish-filemanager").setReadOnly())
                 stageExecutable("guest/glibc/cutefish-settings","cutefish-settings")
             }
-            if(cutefish && item.hasCutefishStore()) {
+            if(cutefishStore) {
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")
@@ -404,10 +447,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=checkNotNull(tmp)
         try {
             val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
-            val passwd=File(root,"etc/passwd").toPath()
-            check(Files.isRegularFile(passwd,NOFOLLOW_LINKS) && Files.size(passwd)<1024*1024-128) { "Invalid guest account file. Choose PRoot." }
-            val account=mappedAccount(passwd.toFile().readText(),android.os.Process.myUid())
-            File(dir,"passwd").writeText(account)
+            File(dir,"passwd").writeText(sessionAccount(root,uid))
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             val action=if(cutefish && profile==DesktopProfile.DEBIAN) "desktop-browser" else "desktop"
             return Command(manager.chroot(root,action,id,node,homeTicket), listOf("PATH=$path","TERM=xterm-256color"),
@@ -418,11 +458,22 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             throw e
         }
     }
-    val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
+    val proot=if(prootAccount==null) "libproot" else "libproot-darwin"
+    val argv=mutableListOf(File(libs,"$proot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     argv.addAll(mediaBinds)
     if(!shell && !desktop) argv.add("-0")
-    if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
     if(desktop) {
+        val dir=checkNotNull(tmp)
+        val identity=if(prootAccount==null) "1000:1000" else "$uid:$uid"
+        argv.addAll(listOf("-i",identity,"-b","${dir.path}:/tmp"))
+        if(prootAccount!=null) {
+            val passwd=File(dir,"passwd")
+            try {
+                passwd.writeText(prootAccount)
+                check(passwd.setReadOnly())
+            } catch(e:Exception) { removeTree(dir); throw e }
+            argv.addAll(listOf("-b","${passwd.path}:/etc/passwd"))
+        }
         // Give both X11 and Wayland applications /dev/shm. Share only
         // this session's private directory, matching chroot's private tmpfs.
         val shm=File(checkNotNull(tmp),"shm")
@@ -492,7 +543,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     } else null
     argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
     if(storeOp!=null) argv.addAll(listOf("luminux-store",storeOp))
-    return Command(argv,listOf("PROOT_LOADER=${libs.path}/libproot-loader.so",
+    return Command(argv,listOf("PROOT_LOADER=${libs.path}/$proot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
         "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
         environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
