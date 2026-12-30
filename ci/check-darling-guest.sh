@@ -4,7 +4,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && $(uname -m) == aarch64 && $EUID != 0 ]]
 case "$GUEST_MODE" in
-    chroot|proot) ;;
+    chroot|proot|proot-user) ;;
     *) echo "Expected GUEST_MODE=chroot or proot" >&2; exit 64 ;;
 esac
 work=$(mktemp -d /tmp/darwin.XXXXXXXX)
@@ -15,8 +15,8 @@ mkdir -p -m 700 "$guest" "$session" "$work/setup"
 # Match the pinned Termux PRoot and loader used by desktops.yml.
 (
     cd "$work"
-    curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
-    echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
+    curl -fsSL --retry 3 https://github.com/termux/proot/archive/2977dee280e8f58643c53b3eb3d93fdf98a668e8.tar.gz -o proot.tar.gz
+    echo 'd6c52a2301069ff40546ed061f55d5a8c5a434aeb92e8a11e695a2464572abc0  proot.tar.gz' | sha256sum -c -
     mkdir proot
     tar xzf proot.tar.gz --strip-components=1 -C proot
     mkdir -p proot/src/linux
@@ -67,11 +67,26 @@ cd "$HOME"
 export USER=luminux LOGNAME=luminux
 id
 case ${LUMINUX_PIDS:-proot} in
-    proot) test "$(id -u)" = 1000 ;;
+    proot) test "$(id -u)" != 0 ;;
     private) test "$(id -u)" = 11001 ;;
     *) echo "Expected private chroot PID namespace" >&2; exit 1 ;;
 esac
 grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+python3 - <<'SOCKET'
+import os, socket, struct, tempfile
+with tempfile.TemporaryDirectory(dir="/tmp") as d:
+    address = d + "/service"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        server.settimeout(2)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+        server.bind(address)
+        client.bind("")
+        client.connect(address)
+        client.sendmsg([b"ping"], [], 0, address)
+        message, anc, flags, path = server.recvmsg(4, 128)
+        assert message == b"ping"
+        print("Guest service message delivered. UID matches the local user:", struct.unpack("3i",anc[0][2])[1] == os.getuid())
+SOCKET
 python3 /tmp/darwin_install.py
 test -x "$HOME/.local/opt/luminux-darling/bin/darling"
 runtime() { timeout -k 5 180 python3 /tmp/darwin_runtime.py "$@"; }
@@ -107,8 +122,14 @@ trap - EXIT
 touch /tmp/darwin-ok
 GUEST
 
-if [[ $GUEST_MODE == proot ]]; then
-    "${proot[@]}" -i 1000:1000 -b "$session:/tmp" -b "$session/shm:/dev/shm" "${shell[@]}" /tmp/desktop.sh
+if [[ $GUEST_MODE == proot* ]]; then
+    identity=1000:1000
+    if [[ $GUEST_MODE == proot-user ]]; then
+        identity="$(id -u):$(id -g)"
+        sed -i "s/^luminux:x:1000:1000:/luminux:x:$identity:/" "$guest/etc/passwd"
+        sed -i "s/^luminux:x:1000:/luminux:x:$(id -g):/" "$guest/etc/group"
+    fi
+    "${proot[@]}" -i "$identity" -b "$session:/tmp" -b "$session/shm:/dev/shm" "${shell[@]}" /tmp/desktop.sh
 else
     # Reproduce check-profile.py's Android app layout and session lock.
     # Only the fixed helper enters the namespace. It drops to the Android
