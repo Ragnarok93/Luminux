@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Live upstream smoke test inside an isolated ARM64 Debian 13 guest."""
-import itertools
 import os
 from pathlib import Path
 import platform
+import signal
 import runpy
 import subprocess
 import sys
-import tarfile
 import traceback
 import tempfile
 import time
@@ -21,17 +20,24 @@ assert not manager.needs_dependencies(), "Live Debian dependency installation in
 mode = "PRoot" if manager.is_proot() else "chroot"
 print("Testing", mode, "under", os.getuid())
 failed = []
-extract = coding_t3.extract
 
 
-def trace_layout(app, archive, dest, info):
-    if app == "t3-web":
-        with tarfile.open(archive, "r|gz") as tar:
-            print("T3 CLI files", [x.name for x in itertools.islice(tar, 15)])
-    return extract(app, archive, dest, info)
+def sandbox(command, env, title):
+    # Keep restricted execution enabled. A missing namespace is a separate
+    # capability from installation or startup and should be reported as such.
+    with subprocess.Popen(command, env=env, cwd=Path.home(), start_new_session=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            print(mode, title, "sandbox timed out")
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=8)
+            return False
+        print(mode, title, "sandbox", proc.returncode, stderr[:220])
+        return proc.returncode == 0 and stdout.strip() == os.fsencode(Path.home())
 
 
-coding_t3.extract = trace_layout
 def wayland():
     # Headless Wayland has no real phone GPU. Require the sandboxed window
     # to attach a buffer. Do not log raw protocol or profile contents.
@@ -79,12 +85,30 @@ for key in manager.TOOLS:
                                 cwd=Path.home(), stdin=subprocess.DEVNULL)
         print(key, mode, result.returncode, result.stdout[:180], result.stderr[:360])
         result.check_returncode()
+        if key == "t3":
+            health = """const os = require("os");
+                for(const k of ["cpus","availableParallelism","uptime","totalmem","networkInterfaces","userInfo"]) {
+                   try { let r=os[k](); console.log(k,Array.isArray(r)?r.length:typeof r); }
+                   catch(e) { console.log(k,e.code||e.name); }
+                }"""
+            subprocess.run([manager.executable(key), "-e", health], timeout=12,
+                           env=dict(os.environ, ELECTRON_RUN_AS_NODE="1"))
         if key in manager.T3:
             runpy.run_path("tools/check-coding-t3.py")["live_pair"](cmd)
         if key == "codex":
-            probe = subprocess.run(["codex", "sandbox", "linux", "--", "/bin/pwd"],
-                                   cwd=Path.home(), capture_output=True, timeout=30)
-            print(mode, "Codex sandbox probe", probe.returncode, probe.stderr[:220])
+            exe = manager.executable(key)
+            helpers = list(exe.parent.parent.rglob("bwrap"))
+            print("Codex helper(s)", [str(path.relative_to(exe.parent.parent)) for path in helpers])
+            command = ["codex", "sandbox", "linux", "--", "/bin/pwd"]
+            ok = sandbox(command, os.environ, "Codex system")
+            for helper in helpers:
+                if not ok:
+                    env = dict(os.environ, PATH=str(helper.parent) + ":" + os.environ["PATH"])
+                    ok = sandbox(command, env, "Codex bundled")
+            print(mode, "sandbox available", ok)
+            if mode == "PRoot":
+                probe = ["bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "/bin/pwd"]
+                sandbox(probe, os.environ, "Debian bubblewrap")
     except Exception:
         traceback.print_exc()
         failed.append((key, mode))

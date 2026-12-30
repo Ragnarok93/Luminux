@@ -343,6 +343,59 @@ by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
 
+#### AI coding tools
+
+Update Luminux in place, end the previous desktop session and start Cutefish
+again. On a Debian 13 system with the ARM64 Store, open **App Store → Coding**.
+Choose **Install** and review the publisher. The first installation may also
+ask for confirmation in Luminux to install Git, ripgrep, Bubblewrap and desktop
+libraries from Debian. Keep the Store open through that step. For an imported
+system, install those dependencies with its package manager.
+
+| Tool | How it opens |
+| --- | --- |
+| T3 Code | Native Wayland in chroot. If startup fails, it tries its bundled local server. PRoot starts that server directly. |
+| T3 Code Web | Standalone ARM64 server with a local browser interface. This also works independently of the desktop package. |
+| OpenAI Codex | Cutefish Terminal. Sign in with ChatGPT when prompted. |
+| Claude Code | Cutefish Terminal. Complete Anthropic sign-in in the tool. |
+| Freebuff | Cutefish Terminal. Follow the provider’s account prompts. |
+| OpenCode | Cutefish Terminal. Choose a provider and sign in. |
+
+For T3, install at least one coding agent from **Coding**, then open T3 and
+select it under **Settings → Providers**. Check that new threads use
+**Supervised** permissions before opening a project. Agents can read and
+change Linux files and use external services. Account requirements, data
+handling and charges depend on the provider. Luminux never asks for an
+API key or stores the provider’s password.
+
+Open an installed tool from the Store or its desktop shortcut. In a Cutefish
+terminal you can also enter a project directory and run `codex`, `claude`,
+`freebuff`, `opencode` or `t3`. If both T3 packages are installed, the
+`t3` command uses the standalone server. The desktop launchers stay separate.
+Close one T3 session before starting another. Keep the local server window
+open while you work. **Stop** or closing the window ends that server.
+Use **Open Chromium** with a sandboxed browser or **Copy pairing link** and
+transfer it through the clipboard controls to a trusted Android browser on
+this phone. Keep pairing links private.
+
+**Compatibility.** Try native chroot first on a rooted phone. PRoot uses the
+same ARM64 executables. Linux namespace support depends on the Android kernel
+and runtime. Opening Codex from the Store tests a restricted command before
+the interactive session. Sign-in alone does not establish that commands can
+run. If a sandbox check fails, keep the protections enabled and try a supported
+runtime. Avoid using temporary unsandboxed browser profiles for sign-in.
+
+**Updates and removal.** The Store checks each installed tool daily while
+Cutefish is running. Turn off **Automatic updates** independently in **Coding**
+or **Updates**. Use **Check coding tools** and **Update** for manual control.
+Downloads use the current network and can be hundreds of MiB. Allow space in
+Home for the download, extracted files and the existing release. The installer
+checks the publisher’s hash and ARM64 binary before switching versions. Cancel
+a transfer in the Store or retry a failed operation. Reopen the tool for a new
+version. Removing the tool keeps projects and provider settings, including
+account sessions. Sign out in the provider before removal if needed. Replaced
+and removed binaries are reclaimed on the next Cutefish session.
+
 #### Windows Apps
 
 **Include Windows Apps** is on by default during **Install Cutefish preview**.
@@ -1310,6 +1363,12 @@ archives stay outside this cache. New cache writes leave at least 512 MiB free.
 All builds and tests run in GitHub Actions. The Android workflow downloads
 pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
+The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
+offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
+13 guests. It checks the native and PRoot commands, T3 loopback pairing and
+the Codex sandbox probe separately. It uses no provider credentials. Sign-in,
+agent responses, actual phone GPU acceleration and Android namespace behavior
+still require device tests.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published
 Android ZIPs as data without executing their libraries or using signing secrets.
 The [Debian refresh check](tools/check-apt-refresh.py) uses a disposable

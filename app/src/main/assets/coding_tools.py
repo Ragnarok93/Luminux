@@ -64,8 +64,8 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, safe_url(newurl))
 
 
-def fetch(url):
-    request = urllib.request.Request(safe_url(url), headers={"User-Agent": "Luminux-Cutefish-Store/1"})
+def fetch(url, method="GET"):
+    request = urllib.request.Request(safe_url(url), method=method, headers={"User-Agent": "Luminux-Cutefish-Store/1"})
     response = urllib.request.build_opener(Redirects).open(request, timeout=25)
     if response.status != 200:
         response.close()
@@ -79,6 +79,21 @@ def get_json(url):
         if len(data) > 4 * MIB:
             raise Problem("Publisher metadata exceeded the size limit.")
         return json.loads(data)
+
+
+def download_size(info):
+    # npm's unpackedSize describes the installed files. Ask for the actual
+    # archive length separately. A publisher may not implement HEAD.
+    if info.get("size"):
+        return info["size"]
+    try:
+        with fetch(info["url"], method="HEAD") as body:
+            length = int(body.headers.get("Content-Length", "0"))
+            if 0 < length <= MAX_DOWNLOAD:
+                return length
+    except (OSError, Problem, ValueError, http.client.HTTPException):
+        pass
+    return 0
 
 
 def manifest(key):
@@ -306,12 +321,16 @@ def install(key, info, doc, report):
         release = "release-" + uuid.uuid4().hex
         atomic(dest / ".luminux-managed", key)
         publish(key)
-        dest.rename(folder / release)
-        # The receipt is the sole active-version pointer. No in-place patching.
-        current = {**doc, "version": info["version"], "digest": info["digest"],
-                   "exe": relative, "release": release, "size": size, "message": ""}
-        save(key, current)
-        doc.update(current)
+        try:
+            dest.rename(folder / release)
+            # The receipt is the sole active-version pointer. No in-place patching.
+            current = {**doc, "version": info["version"], "digest": info["digest"],
+                       "exe": relative, "release": release, "size": size, "message": ""}
+            save(key, current)
+            doc.update(current)
+        finally:
+            if not available_tool(key):
+                unpublish(key)
     wrappers()
 
 
@@ -345,7 +364,7 @@ def version_tuple(v):
     return tuple(map(int, v.split(".")))
 
 
-def operate(action, key, progress):
+def operate(action, key, progress, *, measure=False):
     directory(ROOT)
     folder = directory(ROOT / key)
     with locked(folder):
@@ -383,15 +402,23 @@ def operate(action, key, progress):
             info = manifest(key)
             if installed and version_tuple(info["version"]) < version_tuple(installed):
                 raise Problem("Publisher returned an older version. Kept the installed release.")
-            doc.update(latest=info["version"], message="", size=info.get("size", 0))
-            if action != "check" and (action == "install" or installed != info["version"]):
-                install(key, info, doc, report)
+            size = doc.get("size", 0) if installed == info["version"] else 0
+            if measure and not size:
+                size = download_size(info)
+            doc.update(latest=info["version"], message="", size=info.get("size", size))
             if action != "check":
                 doc["last_auto"] = now
+                if action == "install" or installed != info["version"]:
+                    install(key, info, doc, report)
+                    return
             save(key, doc)
         except Cancelled:
             raise
         except Exception as exc:
+            # Avoid downloading a large invalid release every hour when
+            # the publisher is offline or the available space is insufficient.
+            if action == "daily":
+                doc["last_auto"] = int(time.time())
             doc["message"] = describe(exc)
             with contextlib.suppress(OSError):
                 save(key, doc)
@@ -493,7 +520,7 @@ def desktop(key):
     import coding_t3
     try:
         coding_t3.launch(key, executable(key), environment(key))
-    except Exception as exc:
+    except Exception:
         from PyQt6.QtWidgets import QApplication, QMessageBox
         app = QApplication.instance() or QApplication(["luminux-coding"])
         QMessageBox.warning(None, TOOLS[key], "T3 Code could not start. Check Home and install "
@@ -508,7 +535,7 @@ def batch(action):
         if action != "check" and not (ROOT / key).is_dir():
             continue
         try:
-            operate(action, key, print if action == "check" else lambda _: None)
+            operate(action, key, print if action == "check" else lambda _: None, measure=action == "check")
         except Exception as exc:
             if action == "check":
                 print(f"{TOOLS[key]} · {describe(exc)}")
@@ -550,7 +577,7 @@ def main(args):
         return 0
     if action not in ("check", "install", "update", "auto-on", "auto-off", "remove"):
         return 64
-    operate(action, key, print)
+    operate(action, key, print, measure=action == "check")
     print(TOOLS[key] + " · " + {"check": "Checked", "install": "Installed", "update": "Up to date",
           "auto-on": "Daily updates on", "auto-off": "Daily updates off",
           "remove": "Removed. Storage is reclaimed next session."}[action])

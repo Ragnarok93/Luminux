@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -158,11 +159,20 @@ def _desktop(executable, env):
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE) as proc:
             # Inspect only bounded local evidence of a graphics startup failure.
-            tail = b""
-            while chunk := proc.stderr.read1(8192):
-                tail = (tail + chunk)[-16384:]
-            if proc.wait() == 0:
-                return True
+            try:
+                tail = b""
+                while chunk := proc.stderr.read1(8192):
+                    tail = (tail + chunk)[-16384:]
+                if proc.wait() == 0:
+                    return True
+            finally:
+                # Stop only this launcher's child if the session is cancelled.
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
         if time.monotonic() - started > 45:
             raise RuntimeError("T3 Code closed unexpectedly. Reopen it from the App Store.")
         if not any(key in tail.lower() for key in (b"gpu process", b"egl_not_initialized", b"initialize egl")):
@@ -344,6 +354,11 @@ def _web(cli, env, reason):
         if not link and server.state() == QProcess.ProcessState.Running:
             state.setText("Still waiting for a local pairing link. Check storage or stop and retry.")
 
+    # An idle Qt event loop otherwise defers Python signal delivery until
+    # new output or a click. Never let cancellation escape a Qt callback.
+    pulse = QTimer(window)
+    pulse.timeout.connect(lambda: None)
+    pulse.start(500)
     controls(False)
     browse.clicked.connect(open_browser)
     copy.clicked.connect(fresh)
@@ -356,17 +371,19 @@ def _web(cli, env, reason):
     window.show()
     server.start(cli[0], [*cli[1:], *START])
     QTimer.singleShot(60000, timeout)
+    previous = signal.signal(signal.SIGTERM, lambda *_: qt.quit())
     try:
         qt.exec()
     finally:
-        for page in pages:
-            page.unlink(missing_ok=True)
+        signal.signal(signal.SIGTERM, previous)
         for proc in (pairing, server):
             if proc.state() != QProcess.ProcessState.NotRunning:
                 proc.terminate()
                 if not proc.waitForFinished(6000):
                     proc.kill()
                     proc.waitForFinished(2000)
+        for page in pages:
+            page.unlink(missing_ok=True)
 
 
 def launch(app, executable, env):

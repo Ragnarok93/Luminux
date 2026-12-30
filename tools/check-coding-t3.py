@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import selectors
 import signal
 import stat
@@ -52,6 +53,14 @@ def live_pair(cli):
                 if selector.select(timeout=1):
                     chunk = os.read(proc.stdout.fileno(), 16384)
                     if not chunk:
+                        # Public error classes and procfs dependencies only.
+                        codes = re.findall(rb"(?:[E][A-Z_]{2,40}|[A-Za-z]+Error|[A-Za-z]+Exception|/proc/[a-z_/-]{1,64}|[a-z_]+\.node|uv_[a-z_]+)", pending)
+                        print("T3 exit", proc.poll(), "diagnostic types", sorted(set(codes))[:30])
+                        for line in pending.splitlines():
+                            if b"error" in line.lower() and not any(
+                                    x in line.lower() for x in (b"token", b"key", b"pair", b"auth", b"secret", b"url", b"http")):
+                                print("T3 error", re.sub(rb"[a-zA-Z0-9_-]{20,}", b"[redacted]", line[:175]))
+                                break
                         raise AssertionError(t3._failure(pending))
                     pending.extend(chunk)
                     link = t3._pairing(pending[:pending.rfind(b"\n") + 1])
@@ -179,6 +188,18 @@ class Packages(unittest.TestCase):
 
 
 class Session(unittest.TestCase):
+    @patch("subprocess.Popen")
+    def test_interrupted_desktop_stops_only_owned_child(self, popen):
+        process = popen.return_value.__enter__.return_value
+        process.stderr.read1.side_effect = KeyboardInterrupt
+        process.poll.return_value = None
+        with self.assertRaises(KeyboardInterrupt):
+            t3._desktop(APP, {})
+        process.terminate.assert_called_once_with()
+        process.wait.assert_called_once_with(timeout=5)
+        process.kill.assert_not_called()
+        self.assertNotIn("--no-sandbox", popen.call_args.args[0])
+
     @unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Requires the Cutefish Qt packages")
     def test_web_server_window(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
