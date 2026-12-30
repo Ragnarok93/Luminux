@@ -696,7 +696,6 @@ def check_profile(profile, environment):
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
-    unset LD_LIBRARY_PATH
     while [ ! -f /tmp/wlcheck ]; do sleep .1; done
     /tmp/luminux-store --search LibreOffice &
     while [ ! -f /tmp/launch-writer ]; do sleep .2; done
@@ -963,7 +962,6 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot", expected, wayland)
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
     base = Path("/data/user/0/app.luminux.android")

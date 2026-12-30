@@ -13,13 +13,16 @@ def live_store_test(session, runtime, operation):
     windows = operation == "install-hangover-wine"
     app = root / ("usr/bin/wine" if windows else "usr/lib/libreoffice/program/soffice.bin")
     index = root / "opt/luminux-cutefish/current/store/debian.sqlite3"
-    assert os.getuid() != 0 and operation in ("install-libreoffice-writer", "check", "install-hangover-wine")
+    repair = operation == "install-libreoffice-gtk3"
+    if repair:
+        app = root / "usr/lib/libreoffice/program/libvclplug_gtk3lo.so"
+    assert os.getuid() != 0 and operation in ("install-libreoffice-gtk3","install-libreoffice-writer", "check", "install-hangover-wine")
     assert app.is_file() == (operation == "check")
     original = index.stat()
     process = ["pgrep", "-u", str(os.getuid()), "-f", r"/luminux-store( |$)"]
     before = subprocess.check_output(process).split()
     assert before
-    seq = 20 if operation.startswith("install-") else 30
+    seq = 40 if repair else 20 if operation.startswith("install-") else 30
 
     def report(number, phase):
         temporary = session / ".store-status"
@@ -35,6 +38,8 @@ def live_store_test(session, runtime, operation):
         for mount in ("proc", "dev/null", "dev/zero", "dev/random", "dev/urandom", "dev/ptmx", "dev/pts"):
             args.extend(["-b", "/" + mount])
         script = (assets / "apt.sh").read_text() + '\nlive_store "$1"\n'
+        if not repair:
+            script=script.replace('set -- "$@" libreoffice-gtk3:arm64',':')
         args.extend(["/usr/bin/env", "-i", "HOME=/home/luminux", "SHELL=/bin/sh",
                      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                      "LANG=C.UTF-8", "/bin/sh", "-ec", script, "live-store-test", operation])
@@ -48,9 +53,9 @@ def live_store_test(session, runtime, operation):
             expected.insert(1, "LUMINUX_STORE_WINDOWS")
             assert "Verified Hangover " in result.stdout
             assert (root / "var/lib/luminux-windows/managed").is_file()
-        elif operation == "install-libreoffice-writer":
+        elif operation.startswith("install-libreoffice-"):
             expected.insert(1, "LUMINUX_STORE_INSTALL")
-            assert "Verified libreoffice-writer " in result.stdout
+            assert "Verified "+operation[8:]+" " in result.stdout
         else:
             expected.insert(1, "LUMINUX_STORE_REEF")
             if (root / "var/lib/luminux-windows/managed").exists():

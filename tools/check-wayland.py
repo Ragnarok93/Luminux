@@ -263,8 +263,13 @@ def native_preview():
         im.save(tmp/("wayland-"+label+".png"))
     time.sleep(2.5)
     office_screen("writer-search")
-    if runtime=="proot":
-        live_store_test(tmp, runtime, "install-libreoffice-writer")
+    live_store_test(tmp, runtime, "install-libreoffice-writer")
+    office_screen("add-wayland")
+    click(1041,231)
+    time.sleep(1)
+    assert (tmp/"luminux-install-libreoffice-gtk3.request").read_bytes()==b""
+    print("Confirmed Add Wayland requests only libreoffice-gtk3",flush=True)
+    live_store_test(tmp, runtime, "install-libreoffice-gtk3")
     office_screen("writer-installed")
     (tmp/"launch-writer").touch()
     click(1051,231)
