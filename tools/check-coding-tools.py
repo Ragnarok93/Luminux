@@ -247,7 +247,7 @@ class CodingTools(unittest.TestCase):
         with self.assertRaises(t.Problem):
             self.action("clean")
         self.assertEqual(entry.read_text(), edited)
-        self.assertEqual(len({t.icon_path(k) for k in t.TOOLS}), 7)
+        self.assertEqual(len({t.icon_path(k) for k in t.TOOLS}), 12)
         for key in t.TOOLS:
             self.assertTrue(t.icon_path(key).is_file())
             self.assertNotIn("applications-development", t.launcher_text(key))
@@ -344,6 +344,59 @@ class CodingTools(unittest.TestCase):
             with patch.dict(os.environ, LUMINUX_PIDS=""):
                 self.action("install")
                 self.assertTrue(self.active().exists())
+
+    def test_web_shortcuts_are_managed_separately_from_packages(self):
+        t = self.tools
+        with patch.object(os, "geteuid", return_value=1000), patch.object(t, "open_web") as launch:
+            for key in t.WEB_APPS:
+                entry = t.launcher(key)
+                with self.assertRaises(t.Problem):
+                    t.main(["open", key])
+                self.action("install", key)
+                self.assertFalse(t.status(key)["automatic"])
+                self.assertIn("Exec=/tmp/coding_tools.py open " + key, entry.read_text())
+                self.assertEqual(t.main(["open", key]), 0)
+                launch.assert_called_with(key)
+                for action in ("daily", "clean"):
+                    self.assertEqual(t.batch(action), 0)
+                self.assertEqual(t.status(key)["version"], "web")
+                self.action("remove", key)
+                self.assertFalse(entry.exists())
+                entry.write_text("custom shortcut")
+                self.assertFalse(t.status(key)["version"])
+                with self.assertRaises(t.Problem):
+                    self.action("install", key)
+                self.action("remove", key)
+                self.assertEqual(entry.read_text(), "custom shortcut")
+        t.manifest.assert_not_called()
+        t.fetch.assert_not_called()
+
+    def test_web_targets_are_fixed_and_request_no_guest_payload(self):
+        t = self.tools
+        t.REQUEST_DIR = self.home
+        with patch.object(os, "geteuid", return_value=1000), patch.object(t.subprocess, "Popen") as launch:
+            for args in (["web", "codex"], ["web", "chatgpt", "other"], ["web", "../claude"],
+                         ["web", "https://example.org"], ["console", "gemini"], ["run", "grok"],
+                         ["check", "deepseek"], ["update", "perplexity"]):
+                self.assertEqual(t.main(args), 64)
+            with patch.dict(os.environ, LUMINUX_PIDS="shared", LUMINUX_BROWSER_NS="ready"):
+                for key in t.CHAT_URLS:
+                    self.assertEqual(t.main(["web", key]), 0)
+                    marker = self.home / ("luminux-ai-" + key + ".request")
+                    self.assertEqual(marker.read_bytes(), b"")
+                    marker.write_text("preserve")
+                    with self.assertRaises(t.Problem):
+                        t.request_chat(key)
+                    self.assertEqual(marker.read_text(), "preserve")
+                    marker.unlink()
+                    marker.symlink_to(self.home / "other")
+                    with self.assertRaises(OSError):
+                        t.request_chat(key)
+                launch.assert_not_called()
+            with patch.object(t, "browser_ready", return_value=True):
+                self.assertEqual(t.main(["web", "chatgpt"]), 0)
+                self.assertEqual(launch.call_args.args[0][1:], ["/tmp/luminux-browser", "--ai", "chatgpt"])
+        t.manifest.assert_not_called()
 
     def test_cli_rejects_root_unknown_tools_and_open_arguments(self):
         t = self.tools

@@ -1,6 +1,7 @@
 package app.luminux.android
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.provider.Settings as AndroidSettings
@@ -90,6 +91,26 @@ internal sealed interface CutefishRequest {
         }
     }
 
+    // A desktop shortcut can request only one of these public landing pages.
+    // Android supplies the full URL, including the path, after confirmation.
+    enum class Chat(val token:String,val label:String,val url:String):CutefishRequest {
+        CHATGPT("chatgpt","ChatGPT","https://chatgpt.com/"),
+        CLAUDE("claude-desktop","Claude","https://claude.ai/"),
+        ANTIGRAVITY("antigravity","Antigravity","https://antigravity.google.com/"),
+        DEEPSEEK("deepseek","DeepSeek","https://chat.deepseek.com/"),
+        GEMINI("gemini","Gemini","https://gemini.google.com/app"),
+        GROK("grok","Grok","https://grok.com/"),
+        PERPLEXITY("perplexity","Perplexity","https://www.perplexity.ai/");
+
+        fun intent()=Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+
+        fun open(activity:MainActivity) {
+            if(!activity.resumed) return
+            if(runCatching { activity.startActivity(intent()) }.isFailure)
+                Toast.makeText(activity,"Couldn’t open $label. Visit $url in your Android browser.",Toast.LENGTH_LONG).show()
+        }
+    }
+
     // Deliberately no data-class toString, Parcelable, saved state or external intent.
     class T3 private constructor(val url:String, private val origin:String):CutefishRequest {
         fun allows(url:String)=url.startsWith("$origin/")
@@ -116,6 +137,7 @@ internal sealed interface CutefishRequest {
         fun parse(filename:String,catalog:Boolean):CutefishRequest? {
             if(filename=="luminux-browser.request") return Browser.DEFAULT
             if(filename=="luminux-brave.request") return Browser.BRAVE
+            Chat.entries.firstOrNull { filename=="luminux-ai-${it.token}.request" }?.let { return it }
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
             if(!catalog) return null
             Maintenance.entries.firstOrNull { filename=="luminux-store-${it.operation}.request" }?.let { return it }
@@ -238,12 +260,13 @@ internal fun CutefishPrompt(console:Console) {
         onDismissRequest=::dismiss,
         title={Text(when(request) {
             is CutefishRequest.T3 -> "Open T3 Code in Luminux?"
+            is CutefishRequest.Chat -> "Open ${request.label} on Android?"
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
             is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
             is CutefishRequest.Install -> when(request.name) {
                 "cutefish-reef" -> "Install Reef?"
                 "hangover-wine" -> "Install Windows Apps?"
-                "luminux-coding-deps" -> "Install coding dependencies?"
+                "luminux-coding-deps" -> "Install libraries and tools for AI apps?"
                 else -> "Install ${request.name}?"
             }
             CutefishRequest.Maintenance.DARLING -> "Set up experimental Darling?"
@@ -255,6 +278,8 @@ internal fun CutefishPrompt(console:Console) {
         text={Text(when(request) {
             is CutefishRequest.T3 ->
                 "Connect to the local server requested by ${console.item.name}. Only open it if you just started T3 Code. Keep the Linux server running and choose Supervised permissions before working on a project."
+            is CutefishRequest.Chat ->
+                "Android will open ${request.url} in your browser or a linked app. Your Linux desktop will keep running. Luminux won’t send any chat messages or files."
             is CutefishRequest.Panel ->
                 "Cutefish asked to open ${request.label} on this device. Your desktop will keep running."
             is CutefishRequest.Browser ->
@@ -264,7 +289,7 @@ internal fun CutefishPrompt(console:Console) {
             is CutefishRequest.Install -> if(request.name=="cutefish-reef")
                 "Download the closed-source ARM64 Reef runtime, WebKit and Toolkit from Cutefish and dependencies from Debian in ${console.item.name}. Your desktop stays open. Scripts run in PRoot without Android root. Reef updates daily by default while Cutefish runs. Change this in session settings. Only open trusted Mac apps."
                 else if(request.name=="luminux-coding-deps")
-                "Install Git, ripgrep, Bubblewrap and desktop libraries from Debian in ${console.item.name}. Setup uses PRoot without Android root. Cutefish will then download the coding tool you selected into your Linux Home."
+                "Install Git, ripgrep, Bubblewrap and desktop libraries from Debian in ${console.item.name}. Setup uses PRoot without Android root. Cutefish will then download the AI app you selected into your Linux Home."
                 else if(request.name=="hangover-wine")
                 "Install Hangover and Wine Mono (335 MB from GitHub) plus Debian dependencies in ${console.item.name}. Keep 3 GiB free. Setup runs in PRoot without Android root while you work. Windows Apps updates daily by default. Change this in session settings. Only open trusted Windows programs. They can change your files."
                 else "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."
@@ -286,6 +311,10 @@ internal fun CutefishPrompt(console:Console) {
                         inbox.clear()
                         active=request
                     }
+                    is CutefishRequest.Chat -> {
+                        dismiss()
+                        request.open(activity)
+                    }
                     is CutefishRequest.Panel -> {
                         dismiss()
                         request.open(activity)
@@ -303,6 +332,7 @@ internal fun CutefishPrompt(console:Console) {
         },enabled=canConfirm && !Sessions.opening) {
             Text(when(request) {
                 is CutefishRequest.T3 -> "Open T3 Code"
+                is CutefishRequest.Chat -> "Open on Android"
                 is CutefishRequest.Panel -> "Open settings"
                 is CutefishRequest.Browser -> "Open browser"
                 is CutefishRequest.Install -> "Install"

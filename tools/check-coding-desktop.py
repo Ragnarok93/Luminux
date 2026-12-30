@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app/src/main/asset
 import coding_desktop as desktop
 from coding_tools import Problem
 
+OPENAI = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/"
 CLAUDE = "https://downloads.claude.ai/claude-desktop/apt/stable/"
 GOOGLE = "https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/"
 ELF = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(44)
@@ -34,6 +35,26 @@ def index(text):
 
 
 class Repositories(unittest.TestCase):
+    def test_chatgpt_uses_the_versioned_arm64_package_and_checksum(self):
+        doc = stanza("26.1215.41732").replace("claude-desktop", "chatgpt")
+        fetch = index(stanza() + doc + doc.replace("arm64", "amd64"))
+        result = desktop.resolve("chatgpt", fetch)
+        feed = OPENAI + "dists/stable/main/binary-arm64/Packages"
+        url = OPENAI + "pool/main/c/chatgpt/chatgpt_26.1215.41732_arm64.deb"
+        fetch.assert_called_once_with(feed)
+        self.assertEqual(result["url"], url)
+        self.assertEqual(result["digest"], "ab" * 32)
+        self.assertEqual(result["executable"], "usr/lib/chatgpt/ChatGPT")
+        self.assertTrue(desktop.valid_url(feed) and desktop.valid_url(url))
+        for item in (url.replace("arm64", "amd64"), OPENAI + "latest/chatgpt_arm64.deb",
+                     url.replace("pool/", "../pool/"), url.replace("chatgpt/", "codex/"),
+                     feed.replace("arm64", "amd64"), feed.replace(".com/", ".com.invalid/")):
+            self.assertFalse(desktop.valid_url(item))
+        for invalid in (doc.replace("_arm64.deb", "_amd64.deb"), doc.replace("SHA256:", "SHA1:"),
+                        doc.replace("_26.1215.", "_26.1201."), doc.replace("Package: chatgpt", "Package: codex")):
+            with self.assertRaises(ValueError):
+                desktop.resolve("chatgpt", index(invalid))
+
     def test_latest_arm64_by_numeric_version(self):
         fetch = index(stanza("9.12.1") + stanza() + stanza("20.10192.2-rc") + stanza("20.999.2"))
         result = desktop.resolve("claude-desktop", fetch)
@@ -116,12 +137,17 @@ class Packages(unittest.TestCase):
             put(app + "/resources/app.asar", b"application data")
             if key == "antigravity":
                 put(app + "/resources/bin/language_server", ELF, 0o755)
+            elif key == "chatgpt":
+                put(app + "/resources/codex", ELF, 0o755)
+                put("usr/lib/chatgpt-backup/other", b"ignored")
+                (tree / "usr/bin").mkdir()
+                (tree / "usr/bin/chatgpt").symlink_to("../lib/chatgpt/codex-launcher")
         deb = self.root / f"{key}.deb"
         subprocess.run(["dpkg-deb", "--build", tree, deb], check=True, stdout=subprocess.DEVNULL)
         return deb, dict(version="1.2.3", executable=exe, size=deb.stat().st_size, format="deb")
 
     def test_real_deb_payload_without_maintainer_scripts_or_privileges(self):
-        for key in ("claude-desktop", "antigravity", "opencode-desktop"):
+        for key in ("chatgpt", "claude-desktop", "antigravity", "opencode-desktop"):
             with self.subTest(key=key):
                 deb, info = self.package(key)
                 dest = self.stage / key
@@ -135,6 +161,15 @@ class Packages(unittest.TestCase):
                                      for f in dest.rglob("*")))
                 if key == "opencode-desktop":
                     self.assertEqual((dest / "usr/share/opencode/i18n/en.txt").read_bytes(), b"labels")
+                elif key == "chatgpt":
+                    self.assertEqual((dest / "usr/lib/chatgpt/resources/codex").read_bytes(), ELF)
+                    self.assertFalse((dest / "usr/lib/chatgpt-backup").exists())
+                    self.assertFalse((dest / "usr/bin").exists())
+
+    def test_chatgpt_requires_its_bundled_helper(self):
+        deb, info = self.package("chatgpt", omit="usr/lib/chatgpt/resources/codex")
+        with self.assertRaises((OSError, Problem)):
+            desktop.extract("chatgpt", deb, self.stage, info)
 
     def test_mismatched_release_and_missing_approved_helper(self):
         deb, info = self.package("opencode-desktop", omit="usr/share/opencode/opencode-cli")

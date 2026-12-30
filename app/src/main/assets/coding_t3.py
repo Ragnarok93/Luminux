@@ -159,7 +159,8 @@ def _clean_env(env, *, identity):
 
 def _desktop(executable, env):
     """Launch a verified Electron app under Wayland without weakening its sandbox."""
-    app_id = {"antigravity-app": "antigravity", "claude-desktop": "claude-desktop"}.get(Path(executable).name, "t3")
+    app_id = {"ChatGPT": "chatgpt", "antigravity-app": "antigravity",
+               "claude-desktop": "claude-desktop"}.get(Path(executable).name, "t3")
     flags = ["--class=luminux-coding-" + app_id, "--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
              "--disable-dev-shm-usage", "--gpu-sandbox-failures-fatal"]
     # A verified guest Vulkan device can accelerate ANGLE. Keep Wayland

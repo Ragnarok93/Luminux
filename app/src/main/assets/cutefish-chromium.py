@@ -338,27 +338,60 @@ def temporary(browser, route):
                     "--disable-breakpad", "--disable-crash-reporter", page.as_uri()], env, route)
 
 
+def protected_launch(browser, args):
+    route = "vulkan" if gpu_candidate() else "software"
+    if os.geteuid() == 0 or not arm64(browser.path):
+        return f"A non-root desktop and the ARM64 {browser.label} package are required.", "error", route
+    report(browser, "normal", route)
+    reason, failure = run(browser, args, environment(browser, route == "vulkan"), route)
+    if failure == "gpu" and route == "vulkan":
+        # Only a GPU startup failure may automatically retry. Keep all
+        # browser protections, including the GPU process sandbox.
+        route = "retry"
+        report(browser, "normal", route)
+        reason, failure = run(browser, args, environment(browser, False), route)
+    return reason, failure, route
+
+
+def open_chat(key):
+    # The session launcher is staged alongside the Store. Never import a
+    # guest module as root or accept a URL or browser options from a shortcut.
+    if os.geteuid() == 0:
+        return 64
+    try:
+        from coding_tools import CHAT_URLS, Problem, request_chat
+    except ImportError:
+        return 1
+    if key not in CHAT_URLS:
+        return 64
+    browser = BROWSERS["chromium"]
+    if os.getenv("LUMINUX_PIDS") == "private" and os.getenv("LUMINUX_BROWSER_NS") == "ready":
+        reason, failure, route = protected_launch(browser, [
+            "--app=" + CHAT_URLS[key], "--class=luminux-coding-" + key])
+        if not reason:
+            return 0
+        report(browser, "blocked" if failure == "sandbox" else "failed", route)
+    # Account sign-in must never enter the temporary browser flow. Android
+    # confirms the fixed service independently and receives no guest URL.
+    try:
+        request_chat(key)
+    except (OSError, Problem):
+        return 1
+    return 0
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args = sys.argv[1:]
+    if any(arg == "--ai" or arg.startswith("--ai=") for arg in args):
+        return open_chat(args[1]) if len(args) == 2 and args[0] == "--ai" else 64
     browser_id = "chromium"
     if args and args[0].startswith("--browser="):
         browser_id = args.pop(0).partition("=")[2]
     if browser_id not in BROWSERS:
         return 64
     browser = BROWSERS[browser_id]
-    route = "vulkan" if gpu_candidate() else "software"
-    if os.geteuid() == 0 or not arm64(browser.path):
-        reason, failure = f"A non-root desktop and the ARM64 {browser.label} package are required.", "error"
-    else:
-        report(browser, "normal", route)
-        reason, failure = run(browser, standard_args(args), environment(browser, route == "vulkan"), route)
-        if failure == "gpu" and route == "vulkan":
-            # Only a GPU startup failure may automatically retry. Keep all
-            # browser protections, including the GPU process sandbox.
-            route = "retry"
-            report(browser, "normal", route)
-            reason, failure = run(browser, standard_args(args), environment(browser, False), route)
+    reason, failure, route = protected_launch(browser, standard_args(args))
     while reason:
         blocked = failure == "sandbox"
         report(browser, "blocked" if blocked else "failed", route)

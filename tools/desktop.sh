@@ -769,7 +769,7 @@ prepare_cutefish() {
     # A new App Store may run over an older installation. Export a narrowly
     # scoped command directory for T3 provider discovery and terminal use.
     export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
-    /usr/bin/python3 /tmp/coding_tools.py prepare || echo "Check Coding in the App Store."
+    /usr/bin/python3 /tmp/coding_tools.py prepare || echo "Check AI in the App Store."
     /usr/bin/python3 /tmp/coding_tools.py schedule >/dev/null 2>&1 &
   fi
   # Older installations still have the nightly client in the bundle.

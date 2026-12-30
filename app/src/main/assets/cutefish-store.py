@@ -53,6 +53,17 @@ BROWSERS = {
 CODING_MANAGER = Path(__file__).resolve().with_name("coding_tools.py")
 CODING_DEPS = "install-luminux-coding-deps"
 CODING = {
+    "chatgpt": ("OpenAI · Debian package", "Chat with ChatGPT in the Linux desktop app.",
+                "Install OpenAI’s ARM64 desktop app in your Linux account. For coding projects, "
+                "install OpenAI Codex separately."),
+    "deepseek": ("DeepSeek", "Chat with DeepSeek on the web.",
+                 "Add a shortcut to chat.deepseek.com. Sign in on the provider’s website."),
+    "gemini": ("Google", "Open Gemini on the web.",
+               "Add a shortcut to gemini.google.com. Use your Google account on the website."),
+    "grok": ("xAI", "Chat with Grok on the web.",
+             "Add a shortcut to grok.com. Sign in on the provider’s website."),
+    "perplexity": ("Perplexity", "Search and ask questions on the web.",
+                   "Add a shortcut to www.perplexity.ai. Sign in on the provider’s website."),
     "t3": ("T3 Tools · GitHub", "Desktop workspace for Codex, Claude Code and other agents.",
            "Try the Wayland app in chroot. PRoot and failed desktop launches use the local server. "
            "T3 Code Web takes priority over the bundled server when installed. Choose Supervised permissions."),
@@ -105,6 +116,8 @@ class Tool:
     desktop: bool
     terminal: bool
     opens: str
+    web: bool
+    chat: bool
 
 
 # Built from the guest's APT lists. Package names never become shell code.
@@ -526,7 +539,7 @@ def operation_message(status):
     if name == HANGOVER:
         name = "Windows Apps"
     elif status.action == CODING_DEPS:
-        name = "coding tool dependencies"
+        name = "AI app dependencies"
     done = {"reef-update": "Reef update finished.", "windows-update": "Windows Apps update finished.",
             "runtimes-update": "Reef and Windows Apps updates finished.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
             "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
@@ -603,7 +616,7 @@ class App:
     @property
     def source(self):
         if self.tool:
-            return CODING[self.tool.key][0] + " · ARM64"
+            return CODING[self.tool.key][0] + (" · Web app" if self.tool.web else " · ARM64")
         if self.id == REEF:
             return "Cutefish Reef · ARM64"
         if self.id == HANGOVER:
@@ -615,7 +628,8 @@ class App:
     def matches(self, query):
         keywords = f"{self.name} {self.id} {self.category} {self.description}"
         if self.tool:
-            keywords += f" {self.source} AI coding tools"
+            keywords += f" {self.source} AI"
+            keywords += " chat web" if self.tool.chat else " coding tools"
             if self.tool.desktop:
                 keywords += " desktop GUI"
             if self.tool.terminal:
@@ -703,16 +717,19 @@ def coding_catalog():
             tool = Tool(key, state.get("latest", ""), state.get("automatic", False),
                         state.get("busy", False), state.get("progress") or state.get("message", ""),
                         desktop=not terminal or key == "codex", terminal=terminal,
+                        web=key in manager.WEB_APPS, chat=key in manager.CHAT_URLS,
                         opens=manager.TOOLS[preferred] if preferred != key else "")
             # A separate namespace prevents collisions with Debian and offline IDs.
             ident = "coding:" + key
-            result[ident] = App(ident, name, summary, str(manager.icon_path(key)), "Coding", bundled=False,
-                                architecture="arm64", details=details, tool=tool,
+            result[ident] = App(ident, name, summary, str(manager.icon_path(key)), "AI", bundled=False,
+                                architecture="web" if tool.web else "arm64", details=details, tool=tool,
                                 version=state.get("version", ""), size=state.get("size", 0))
     return result
 
 
 def tool_version(app):
+    if app.tool.web:
+        return "Web app · Shortcut installed" if app.installed else ""
     version = f"Installed {app.version}" if app.version else ""
     if app.tool.latest and app.tool.latest != app.version:
         version += (" → " if app.version else "Available ") + app.tool.latest
@@ -843,7 +860,7 @@ def remove(app):
 def launch_args(app):
     if app.tool:
         if not app.installed:
-            raise StoreError(f"Install {app.name} from Coding first.")
+            raise StoreError(f"Install {app.name} from AI first.")
         return "/usr/bin/python3", [str(CODING_MANAGER), "open", app.tool.key]
     if app.id in RUNTIMES:
         if app.installed and app.can_open:
@@ -876,7 +893,7 @@ def perform(app, action):
         executable, args = launch_args(app)
         os.execv(executable, [executable, *args])
     if app.tool:
-        raise StoreError("Manage coding tools in the App Store.")
+        raise StoreError("Manage AI apps in the App Store.")
     if app.repo:
         if action != "install":
             raise StoreError("Use APT to remove Debian packages.")
@@ -915,7 +932,7 @@ def window(apps, updates=False, query=None, reef_office=False):
         "Offline": ("#ee932b", "M12 4V15M7 10L12 15L17 10M5 15V19H19V15"),
         "Cutefish": ("#07b8d6", "M4 6Q15 18 21 12Q15 5 4 18M16 12H16.2"),
         "Updates": ("#356bf7", "M20 10A8 8 0 0 0 6 7L4 10M4 5V10H9M4 14A8 8 0 0 0 18 17L20 14M20 19V14H15"),
-        "Coding": ("#8258df", "M5 7L10 12L5 17M12 17H19M16 4V10M13 7H19"),
+        "AI": ("#8258df", "M12 4H7Q4 4 4 7V15Q4 18 7 18H8V21L12 18H17Q20 18 20 15V12M16 3Q16 7 21 7Q16 7 16 11Q16 7 12 7Q16 7 16 3ZM8 13H14"),
         "Internet": ("#1786ff", "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0M4 12H20M12 4Q5 12 12 20Q19 12 12 4"),
         "Productivity": ("#ff9138", "M4 8H20V19H4ZM9 8V5H15V8M4 12H20M12 12V14"),
         "Graphics": ("#cc5cf4", "M4 5H20V19H4ZM5 17L10 11L16 18M13 14L16 11L20 16M15 8H15.5"),
@@ -1130,7 +1147,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             for name, icon in tiles.items():
                 if name == "Updates" and not allow_install:
                     continue
-                if name == "Coding" and not tools:
+                if name == "AI" and not tools:
                     continue
                 if name == "Internet":
                     nav.addSpacing(14)
@@ -1246,7 +1263,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             if self.pending_tool and time.monotonic() > self.tool_deadline:
                 self.pending_tool = None
                 self.redraw()
-                self.hint("Package setup timed out. Retry the coding tool installation when setup finishes.")
+                self.hint("Package setup timed out. Retry the AI app installation when setup finishes.")
                 self.expire.start(9000)
             if not new or (self.state and new.seq <= self.state.seq):
                 if self.awaiting and time.monotonic() > self.awaiting:
@@ -1328,24 +1345,25 @@ def window(apps, updates=False, query=None, reef_office=False):
             fresh = coding_catalog()
             if any(apps.get(key) != value for key, value in fresh.items()):
                 apps.update(fresh)
-                if self.search.text() or self.current in {"Installed", "Coding", "Updates"}:
+                if self.search.text() or self.current in {"Installed", "AI", "Updates"}:
                     self.redraw()
 
         def tool_summary(self, rows):
             header = QHBoxLayout()
-            header.addWidget(label("Coding tools" if self.on_updates() else "AI assistants · ARM64", "groupHeading"), 1)
-            check = QPushButton("Check coding tools")
+            header.addWidget(label("AI apps" if self.on_updates() else "Chat and coding", "groupHeading"), 1)
+            check = QPushButton("Check AI apps")
             check.setObjectName("action")
             check.setFixedHeight(30)
             check.setEnabled(not self.tools_busy())
             check.clicked.connect(lambda: self.run_tool("check"))
             header.addWidget(check)
             rows.addLayout(header)
-            note = ("PRoot can block app sandboxes. Try T3 Code Web."
-                    if tools.is_proot() else
-                    "Native chroot runs ARM64 apps.")
-            caption = label(note + " Open prefers an installed desktop app. Terminal runs the command directly. "
-                            "Automatic updates run daily while Cutefish is open.", "sub")
+            note = "PRoot" if tools.is_proot() else "Native chroot"
+            if tools.browser_ready():
+                note += " · Web opens a separate Chromium window."
+            else:
+                note += " · Some desktop apps need a browser sandbox unavailable here. Choose Web to open on Android."
+            caption = label(note + " Installed packages can update daily while Cutefish is open.", "sub")
             caption.setWordWrap(True)
             rows.addWidget(caption)
             rows.addSpacing(10)
@@ -1359,7 +1377,7 @@ def window(apps, updates=False, query=None, reef_office=False):
         def run_tool(self, action, app=None, then=None):
             if self.tools_busy():
                 return
-            name = app.name if app else "coding tools"
+            name = app.name if app else "AI apps"
             args = ["-u", str(CODING_MANAGER), action]
             if app:
                 args.append(app.tool.key)
@@ -1418,13 +1436,21 @@ def window(apps, updates=False, query=None, reef_office=False):
             proc.start("/usr/bin/python3", args)
 
         def confirm_tool(self, app, action):
-            missing = action == "install" and tools.needs_dependencies()
-            if action == "remove":
+            missing = action == "install" and not app.tool.web and tools.needs_dependencies()
+            if app.tool.web:
+                destination = ("Opens in a Chromium window." if tools.browser_ready() else
+                               "Luminux will ask before opening the site on Android.")
+                text = (f"{app.details} {destination} No package download is needed." if action == "install"
+                        else "Remove the desktop shortcut? Your browser data and account will stay unchanged.")
+            elif action == "remove":
                 text = "Remove the managed app and launcher? Your projects and account settings will be kept."
             else:
                 size = f"  ·  {app.size / 1048576:.1f} MiB download" if app.size else ""
                 text = f"{app.source}\n{tool_version(app)}{size}\n\n{app.details}"
-                if tools.is_proot():
+                if app.tool.chat and not tools.browser_ready():
+                    text += ("\n\nThis desktop app may fail to start on this kernel. "
+                             "Choose Web in AI to open the provider on Android without installing.")
+                elif tools.is_proot():
                     text += "\nPRoot can block browser and command sandboxes."
                 if action == "install":
                     if missing:
@@ -1432,7 +1458,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                                  if allow_install else
                                  "\n\nSome Debian packages are missing. Install Git, ripgrep, bubblewrap and "
                                  "any required desktop libraries in this imported system before opening the tool.")
-                    text += "\n\nDaily updates start enabled. You can turn them off for this tool in Coding."
+                    text += "\n\nDaily updates start enabled. You can turn them off for this tool in AI."
             choice = QMessageBox.question(self, f"{action.capitalize()} {app.name}?", text,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if choice == QMessageBox.StandardButton.Yes:
@@ -1498,7 +1524,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 rows.addWidget(self.row(apps[REEF], False))
             if windows:
                 rows.addWidget(self.row(apps[HANGOVER], False))
-            installed_tools = [app for app in apps.values() if app.tool and app.installed]
+            installed_tools = [app for app in apps.values() if app.tool and not app.tool.web and app.installed]
             if installed_tools:
                 self.tool_summary(rows)
                 for app in installed_tools:
@@ -1552,7 +1578,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                     message = "Available without a connection. Installs apply only to your Linux account."
                 elif self.current == "Cutefish" and not self.search.text():
                     message = "Apps and optional components for your Cutefish desktop."
-                elif self.current == "Coding" and not self.search.text():
+                elif self.current == "AI" and not self.search.text():
                     message = "Tools run as your desktop account. Review requests before granting access to files."
                 elif not index_ready:
                     message = INDEX_HINT
@@ -1625,7 +1651,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 choices = [a for a in choices if a.category == section]
             content = QWidget()
             rows = layout(content, margin=(22, 0, 22, 16))
-            coding = section == "Coding" and not query and tools is not None
+            coding = section == "AI" and not query and tools is not None
             if coding:
                 self.tool_summary(rows)
             featured = not query and section == "Discover"
@@ -1652,8 +1678,12 @@ def window(apps, updates=False, query=None, reef_office=False):
                 # of Settings while letting discovery scroll through all apps.
                 stride = 6 if featured else 12
                 if coding:
-                    groups = [(name, [a for a in choices if a.tool and a.tool.desktop == desktop])
-                              for name, desktop in (("Desktop apps", True), ("Terminal", False))]
+                    groups = [
+                        ("Desktop apps", [a for a in choices if a.tool.chat and not a.tool.web]),
+                        ("Web apps", [a for a in choices if a.tool.web]),
+                        ("Coding workspaces", [a for a in choices if a.tool.desktop and not a.tool.chat]),
+                        ("Terminal tools", [a for a in choices if not a.tool.desktop]),
+                    ]
                 else:
                     groups = [("More from Debian" if featured and start == stride else "", choices[start:start + stride])
                               for start in range(0, len(choices), stride)]
@@ -1726,7 +1756,12 @@ def window(apps, updates=False, query=None, reef_office=False):
             for widget in info.findChildren(QLabel):
                 widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             if app.tool:
-                if app.installed:
+                if app.tool.chat and not (app.tool.web and app.installed):
+                    line.addWidget(self.action(app, "Web"))
+                if app.tool.web:
+                    if app.installed:
+                        line.addWidget(self.action(app, "Remove"))
+                elif app.installed:
                     if app.tool.latest and app.tool.latest != app.version:
                         line.addWidget(self.action(app, "Update"))
                     controls = QHBoxLayout()
@@ -1775,6 +1810,9 @@ def window(apps, updates=False, query=None, reef_office=False):
             button.setAccessibleName(f"{title} {app.name}")
             if title == "Open" and app.tool and app.tool.opens:
                 button.setToolTip("Open " + app.tool.opens)
+            if title == "Web":
+                button.setToolTip("Open " + tools.CHAT_URLS[app.tool.key] +
+                                  (" in Chromium" if tools.browser_ready() else " on Android"))
             if title == "Terminal":
                 button.setToolTip(f"Run {app.name} directly in Cutefish Terminal")
             button.setObjectName("remove" if title == "Remove" else "action")
@@ -1806,7 +1844,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             text = label((app.details or app.description)[:520])
             text.setWordWrap(True)
             box.addWidget(text)
-            if app.tool:
+            if app.tool and not app.tool.web:
                 version = label(tool_version(app) or "Check the latest release when installing.", "sub")
                 version.setWordWrap(True)
                 box.addWidget(version)
@@ -1839,6 +1877,10 @@ def window(apps, updates=False, query=None, reef_office=False):
             close.clicked.connect(dialog.reject)
             close.setDefault(True)
             actions.addWidget(close)
+            if app.tool and app.tool.chat and not (app.tool.web and app.installed):
+                web = self.action(app, "Web")
+                web.clicked.connect(dialog.accept)
+                actions.addWidget(web)
             if app.tool and app.installed and app.tool.terminal and (app.tool.desktop or app.tool.opens):
                 console = self.action(app, "Terminal")
                 console.clicked.connect(dialog.accept)
@@ -1855,7 +1897,9 @@ def window(apps, updates=False, query=None, reef_office=False):
             if self.job:
                 return
             if app.tool:
-                if action == "install":
+                if action == "web" and app.tool.chat:
+                    self.run_tool("web", app)
+                elif action == "install" and not app.tool.web:
                     self.run_tool("check", app, then=lambda current: self.confirm_tool(current, action))
                 elif action == "console":
                     if app.installed and app.tool.terminal:

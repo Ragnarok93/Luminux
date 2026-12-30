@@ -12,6 +12,7 @@ import sys
 import traceback
 import tempfile
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, "/tmp")
 import coding_tools as manager
@@ -69,6 +70,34 @@ def dependencies(key):
     missing = [line.strip() for line in result.stdout.splitlines() if b"not found" in line]
     assert not result.returncode and not missing, (key, "ldd", missing or result.stdout[:400])
     print(mode, key, "ARM64 ELF and shared libraries verified")
+
+
+@contextlib.contextmanager
+def package_layout(key):
+    # Observe the verified .deb stream once. On failure log only a few
+    # executable/resource locations, never request URLs or file contents.
+    if key not in manager.DESKTOPS:
+        yield
+        return
+    import coding_desktop
+    selected = coding_desktop._selected
+    landmarks = {Path(coding_desktop.EXECUTABLES[key]).name.lower(), "app.asar", "codex",
+                 "language_server", "opencode-cli"}
+    paths = []
+
+    def observe(tool, path):
+        if (len(paths) < 8 and path.name.lower() in landmarks and
+                re.fullmatch(r"(?:usr|opt)/[A-Za-z0-9_./+-]{1,120}", str(path))):
+            paths.append(str(path))
+        return selected(tool, path)
+
+    with patch.object(coding_desktop, "_selected", observe):
+        try:
+            yield
+        except Exception:
+            if paths:
+                print(mode, key, "package layout", paths)
+            raise
 
 
 def stop_group(proc):
@@ -152,13 +181,25 @@ def wayland(key):
 for key in manager.TOOLS:
     try:
         print("Checking", key)
-        manager.operate("install", key, lambda msg: None)
+        with package_layout(key):
+            manager.operate("install", key, lambda msg: None)
+        if key in manager.DESKTOPS or key in manager.WEB_APPS:
+            assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / "coding-bin" / key).exists()
+            assert manager.launcher(key).read_text() == manager.launcher_text(key)
+        if key in manager.WEB_APPS:
+            status = manager.status(key)
+            assert status["version"] == "web" and not status["automatic"] and not status["size"]
+            assert not (manager.ROOT / key / "state.json").exists()
+            assert not list((manager.ROOT / key).glob("release-*"))
+            manager.operate("remove", key, lambda msg: None)
+            assert not manager.launcher(key).exists() and not manager.status(key)["version"]
+            print(mode, key, "web shortcut installed and removed")
+            continue
         receipt = manager.state(key)
         print(key, receipt["version"], receipt["size"], "verified")
         if key == "t3" or key in manager.DESKTOPS:
             dependencies(key)
         if key in manager.DESKTOPS:
-            assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / "coding-bin" / key).exists()
             continue
         cmd = ["t3" if key in manager.T3 else key]
         result = subprocess.run([*cmd, "--version"], capture_output=True, timeout=50,

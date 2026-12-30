@@ -19,10 +19,13 @@ except ImportError:
 
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
 STORE = runpy.run_path(str(ASSETS / "cutefish-store.py"))
-NAMES = {"t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
-         "antigravity": "Antigravity", "claude-desktop": "Claude Desktop",
+NAMES = {"chatgpt": "ChatGPT", "claude-desktop": "Claude Desktop", "antigravity": "Antigravity",
+         "deepseek": "DeepSeek", "gemini": "Gemini", "grok": "Grok", "perplexity": "Perplexity",
+         "t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
          "opencode-desktop": "OpenCode Desktop", "agy": "Antigravity CLI",
          "claude": "Claude Code", "opencode": "OpenCode", "freebuff": "Freebuff"}
+WEB_APPS = ("deepseek", "gemini", "grok", "perplexity")
+CHATS = ("chatgpt", "claude-desktop", "antigravity", *WEB_APPS)
 
 
 class CodingStore(unittest.TestCase):
@@ -38,6 +41,12 @@ root = Path(__file__).parent
 action, *ids = sys.argv[1:]
 with (root / "calls").open("a") as f:
     print(action, *ids, file=f)
+if ids == ["deepseek"]:
+    if action == "install":
+        (root / "shortcut").touch()
+    if action == "remove":
+        (root / "shortcut").unlink()
+    sys.exit(0)
 if action == "check":
     (root / "checked").touch()
 if action == "install":
@@ -61,6 +70,7 @@ if action == "remove":
         self.enterContext(patch.object(manager, "available_tool", lambda key: bool(self.status(key)["version"])))
         self.tools = SimpleNamespace(status=self.status, TOOLS=NAMES, is_proot=lambda: self.proot,
                                      preferred=manager.preferred, AGENTS=manager.AGENTS, icon_path=manager.icon_path,
+                                     browser_ready=lambda: False, WEB_APPS=manager.WEB_APPS, CHAT_URLS=manager.CHAT_URLS,
                                      needs_dependencies=lambda: self.missing)
         self.signal = None
         self.requests = []
@@ -72,6 +82,9 @@ if action == "remove":
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), LUMINUX_CATALOG_INSTALL="1"))
 
     def status(self, key):
+        if key in WEB_APPS:
+            installed = key in self.installed or key == "deepseek" and (self.root / "shortcut").is_file()
+            return dict(version="web" if installed else "", latest="", size=0, automatic=False, busy=False)
         installed = key in self.installed or key == "codex" and (self.root / "installed").is_file()
         busy = installed and (self.root / "busy").is_file()
         return dict(version="1.0" if installed else "", latest="1.1" if (self.root / "checked").is_file() else "",
@@ -80,13 +93,18 @@ if action == "remove":
 
     def test_catalog_and_dispatch(self):
         with patch.dict(self.api, CODING_MANAGER=ASSETS / "coding_tools.py"):
-            self.assertEqual(STORE["coding_manager"]().TOOLS, NAMES)
+            self.assertEqual(list(STORE["coding_manager"]().TOOLS.items()), list(NAMES.items()))
+        self.assertEqual(set(self.tools.WEB_APPS), set(WEB_APPS))
+        self.assertEqual(set(self.tools.CHAT_URLS), set(CHATS))
         self.assertEqual(set(NAMES), set(STORE["CODING"]))
         entries = STORE["coding_catalog"]()
         self.assertEqual(len(entries), len(NAMES))
         for key, app in entries.items():
-            self.assertTrue(app.category == "Coding" and app.architecture == "arm64")
-            self.assertTrue(app.matches("ai coding"))
+            self.assertEqual(app.category, "AI")
+            self.assertEqual(app.architecture, "web" if app.tool.key in WEB_APPS else "arm64")
+            self.assertEqual(app.tool.web, app.tool.key in WEB_APPS)
+            self.assertEqual(app.tool.chat, app.tool.key in CHATS)
+            self.assertTrue(app.matches("ai"))
             self.assertEqual(Path(app.icon_path).suffix, ".png")
             self.assertTrue(Path(app.icon_path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertFalse(app.repo or app.bundled or app.installed or STORE["SAFE_PACKAGE"].fullmatch(key))
@@ -102,8 +120,8 @@ if action == "remove":
     def test_companions_do_not_implicitly_install_the_cli(self):
         self.installed.update(("antigravity", "claude-desktop", "opencode-desktop", "t3"))
         apps = STORE["coding_catalog"]()
-        self.assertEqual([a.tool.key for a in apps.values() if a.matches("chatgpt")], ["codex"])
-        self.assertEqual([a.tool.key for a in apps.values() if a.tool.desktop], list(NAMES)[:6])
+        self.assertEqual([a.tool.key for a in apps.values() if a.matches("chatgpt")], ["chatgpt", "codex"])
+        self.assertEqual([a.tool.key for a in apps.values() if a.tool.desktop], list(NAMES)[:11])
         self.assertEqual({a.tool.key for a in apps.values() if a.tool.terminal}, set(self.tools.AGENTS))
         for key in ("agy", "claude", "opencode"):
             app = apps["coding:" + key]
@@ -140,11 +158,15 @@ if action == "remove":
 
             window = next(w for w in qt.topLevelWidgets() if w.objectName() == "store")
             window.resize(644, 404)
-            window.select("Coding")
+            nav = {w.accessibleName(): w for w in window.group.buttons()}
+            self.assertNotIn("Coding", nav)
+            nav["AI"].click()
             qt.processEvents()
+            self.assertEqual(window.heading.text(), "AI")
+            self.assertEqual(window.count.text(), "15 results")
             self.assertIn("Native chroot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
             headings = [w.text() for w in window.scroll.findChildren(QLabel) if w.objectName() == "groupHeading"]
-            self.assertEqual(headings[-2:], ["Desktop apps", "Terminal"])
+            self.assertEqual(headings[-4:], ["Desktop apps", "Web apps", "Coding workspaces", "Terminal tools"])
             buttons = [w.accessibleName() for w in window.scroll.findChildren(QPushButton)
                        if w.accessibleName().startswith("Install ")]
             self.assertEqual(buttons, ["Install " + name for name in NAMES.values()])
@@ -158,6 +180,35 @@ if action == "remove":
                 images = [w.pixmap().toImage() for w in row.findChildren(QLabel)
                           if w.pixmap() and not w.pixmap().isNull()]
                 self.assertIn(icon, images, name)
+            self.assertEqual([name for name in details if name.startswith("Web ")],
+                             ["Web " + NAMES[key] for key in CHATS])
+            # Launching a chat website needs neither a local receipt nor a
+            # package check. Installing its shortcut must bypass Debian setup.
+            for target in ("Web ChatGPT", "Web DeepSeek"):
+                click(target)
+                wait(lambda: not window.tool_job)
+            self.missing = True
+            click("Install DeepSeek")
+            self.assertTrue(question.called)
+            self.assertFalse(apps["coding:deepseek"].installed)
+            question.return_value = QMessageBox.StandardButton.Yes
+            click("Install DeepSeek")
+            wait(lambda: not window.tools_busy())
+            self.assertEqual(apps["coding:deepseek"].version, "web")
+            self.assertEqual(self.requests, [])
+            self.assertNotIn("Automatic updates for DeepSeek",
+                             [w.accessibleName() for w in window.scroll.findChildren(QCheckBox)])
+            click("Open DeepSeek")
+            wait(lambda: not window.tool_job)
+            question.return_value = QMessageBox.StandardButton.No
+            click("Remove DeepSeek")
+            self.assertTrue(apps["coding:deepseek"].installed)
+            question.return_value = QMessageBox.StandardButton.Yes
+            click("Remove DeepSeek")
+            wait(lambda: not window.tool_job)
+            self.assertFalse(apps["coding:deepseek"].installed)
+            question.return_value = QMessageBox.StandardButton.No
+            self.missing = False
             self.installed.update(("claude", "freebuff", "t3-web"))
             window.refresh_tools()
             self.assertEqual(apps["coding:claude"].tool.opens, "T3 Code Web")
@@ -166,6 +217,7 @@ if action == "remove":
             self.assertEqual(apps["coding:claude"].tool.opens, "Claude Desktop")
             actions = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
             self.assertIn("Claude Desktop", actions["Open Claude Code"].toolTip())
+            self.assertIn("Web Claude Desktop", actions)
             self.assertNotIn("Terminal Claude Desktop", actions)
             self.assertNotIn("Open Freebuff", actions)
             for target in ("Open Claude Code", "Terminal Claude Code", "Terminal Freebuff"):
@@ -178,7 +230,7 @@ if action == "remove":
             self.assertIn("PRoot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
             window.search.setText("chatgpt")
             window.refresh()
-            self.assertIn("1 result", window.count.text())
+            self.assertEqual(window.count.text(), "2 results")
             click("Install OpenAI Codex")
             wait(lambda: not window.tool_job)
             self.assertFalse((self.root / "installed").is_file())
@@ -243,7 +295,8 @@ if action == "remove":
             wait(lambda: not window.tool_job)
             self.assertFalse(apps["coding:codex"].installed)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
-                ["open claude", "console claude", "console freebuff", "check codex", "check codex",
+                ["web chatgpt", "web deepseek", "install deepseek", "open deepseek", "remove deepseek",
+                 "open claude", "console claude", "console freebuff", "check codex", "check codex",
                  "install codex", "check codex", "install codex", "install codex", "open codex",
                  "console codex", "auto-off codex", "update codex", "remove codex"])
             window.close()

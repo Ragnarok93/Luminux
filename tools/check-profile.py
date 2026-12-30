@@ -713,16 +713,21 @@ def check_profile(profile, environment):
   python3 - "$store" <<'CHECK_CODING'
 import os, runpy, sys
 apps = runpy.run_path(sys.argv[1])["coding_catalog"]()
-assert {app.tool.key for app in apps.values()} == {"t3", "t3-web", "codex", "claude", "freebuff", "opencode",
-    "antigravity", "agy", "claude-desktop", "opencode-desktop"}
+assert [(app.tool.key, app.name) for app in apps.values()] == [
+    ("chatgpt", "ChatGPT"), ("claude-desktop", "Claude Desktop"), ("antigravity", "Antigravity"),
+    ("deepseek", "DeepSeek"), ("gemini", "Gemini"), ("grok", "Grok"), ("perplexity", "Perplexity"),
+    ("t3", "T3 Code"), ("t3-web", "T3 Code Web"), ("codex", "OpenAI Codex"),
+    ("opencode-desktop", "OpenCode Desktop"), ("agy", "Antigravity CLI"), ("claude", "Claude Code"),
+    ("opencode", "OpenCode"), ("freebuff", "Freebuff")]
+assert all(app.category == "AI" for app in apps.values())
 assert all(app.icon_path.startswith("/tmp/coding-icons/") and os.path.isfile(app.icon_path)
            for app in apps.values())
 CHECK_CODING
   # No tool is installed on this fixture. Check CLI routing and forwarding
   # without opening a window, running a provider or making any downloads.
   message=$(luminux-store --open coding:codex 2>&1) && exit 1
-  test "$message" = "App Store: Install OpenAI Codex from Coding first."
-  echo "Verified the desktop and terminal Store launchers and ten Coding entries"
+  test "$message" = "App Store: Install OpenAI Codex from AI first."
+  echo "Verified the desktop and terminal Store launchers and fifteen AI entries"
 """)
         if not native or browser or windows:
             provision = "include_reef=off\ninclude_windows=off\n" + provision
@@ -1000,6 +1005,43 @@ def gpu_failure(*args):
 api["run"] = gpu_failure
 assert browser["main"]() == 0 and [c[2] for c in calls]==["vulkan","retry"]
 assert "VK_DRIVER_FILES" not in calls[1][-1]
+# The session-only Store module supplies the allowlist. Exercise app routing
+# with a local fixture, no external site or account is needed.
+from types import SimpleNamespace
+handoffs = []
+service = SimpleNamespace(CHAT_URLS={"deepseek": "https://chat.deepseek.com/"},
+                          Problem=ValueError, request_chat=handoffs.append)
+with patch.dict(sys.modules, coding_tools=service), patch.dict(
+        os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready"):
+    calls.clear()
+    for bad in (["--ai"], ["--ai=deepseek"], ["--ai", "https://example.org/"], ["--ai", "unknown"],
+                ["--ai", "deepseek", "--no-sandbox"], ["--browser=brave-browser", "--ai", "deepseek"]):
+        sys.argv = [launcher, *bad]
+        assert browser["main"]() == 64
+    assert not calls and not handoffs
+    sys.argv = [launcher, "--ai", "deepseek"]
+    with patch.object(os, "geteuid", return_value=0):
+        assert browser["main"]() == 64 and not calls and not handoffs
+    assert browser["main"]() == 0 and [c[2] for c in calls] == ["vulkan", "retry"]
+    assert all(c[0] == "chromium" and c[1] == ["--app=https://chat.deepseek.com/",
+                                              "--class=luminux-coding-deepseek"] for c in calls)
+    assert not handoffs
+    with patch.dict(api, run=unexpected):
+        for pids, ns in (("shared", "ready"), ("private", "unavailable"), ("", "")):
+            with patch.dict(os.environ, LUMINUX_PIDS=pids, LUMINUX_BROWSER_NS=ns):
+                assert browser["main"]() == 0
+        with patch.dict(api, arm64=lambda path: False):
+            assert browser["main"]() == 0
+    with patch.dict(api, run=lambda *args: ("sandbox failure", "sandbox")):
+        assert browser["main"]() == 0
+        assert handoffs == ["deepseek"] * 5
+
+        def unavailable(key):
+            raise ValueError("No Android marker")
+
+        service.request_chat = unavailable
+        assert browser["main"]() == 1
+sys.argv = [launcher]
 api["run"] = lambda *args: ("sandbox failure", "sandbox")
 api["prompt"] = lambda *args: 0
 assert browser["main"]() == 1
