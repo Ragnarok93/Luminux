@@ -317,6 +317,9 @@ private fun applicationSummary(raw:String,windows:Boolean):String? {
     if (!windows && parts[1]=="none") {
         when(parts[0]) {
             "framework" -> return "Reef · Required macOS framework unavailable"
+            "darling-launching" -> return "Darling · Launch requested"
+            "darling-closed" -> return "Darling · Closed"
+            "darling-failed" -> return "Darling · Launch failed"
             "importing" -> return "Reef · Importing Mac app"
             "imported" -> return "Reef · Imported into Applications · Choose Open in Reef"
             "existing" -> return "Reef · Already installed · Existing app kept"

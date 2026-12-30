@@ -119,6 +119,17 @@ class AptPlanTest {
             for(app in listOf("filemanager","terminal","calculator","text-editor"))
                 File(bundle,"bin/cutefish-$app").createNewFile()
             val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120)
+            val sessionDirs=mutableSetOf<File>()
+            fun verifyDarwinTools(dir:File) {
+                assertTrue(sessionDirs.add(dir))
+                for(name in listOf("darwin_bundle.py","darwin_runtime.py","darwin_install.py","darwin_setup.py")) {
+                    val file=File(dir,name)
+                    assertArrayEquals(context.assets.open(name).use { it.readBytes() },file.readBytes())
+                    assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(file.toPath()))
+                    assertFalse(File(root,"tmp/$name").exists())
+                }
+                assertFalse(File(dir,".luminux-darwin").exists())
+            }
             fun verify(options:LaunchOptions,flag:String) {
                 val command=plan(context,item,Task.DESKTOP,"",options)
                 assertTrue(command.wayland)
@@ -126,6 +137,8 @@ class AptPlanTest {
                 assertEquals(options.zink,command.zink)
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
+                verifyDarwinTools(dir)
+                assertEquals(item.hasCutefishStore(),File(dir,"ReefFixture.app/Contents/MacOS/ReefFixture").canExecute())
                 for(client in listOf("cutefish-filemanager","cutefish-settings")) {
                     val staged=File(dir,client)
                     assertTrue(staged.canExecute())
@@ -194,6 +207,7 @@ class AptPlanTest {
                 val options=defaults.copy(mode=Mode.CHROOT,environment=env,wayland=true)
                 val command=plan(context,rooted,Task.DESKTOP,"",options)
                 try {
+                    verifyDarwinTools(checkNotNull(command.screen))
                     val action=if(env==DesktopEnvironment.CUTEFISH) "desktop-browser" else "desktop"
                     assertTrue(" $action " in command.args.last())
                     assertEquals(env==DesktopEnvironment.CUTEFISH,File(checkNotNull(command.screen),"cutefish-filemanager").canExecute())

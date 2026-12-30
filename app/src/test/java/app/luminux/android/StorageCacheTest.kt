@@ -36,6 +36,39 @@ class StorageCacheTest {
         else Files.newInputStream(path, NOFOLLOW_LINKS).use { consume(it, file.length()) }
     }
 
+    @Test fun darlingSharesOnlyVerifiedArchiveCopiesAndPublishesAtomically() {
+        val archive=ImageSpec("macho.tar.xz","fixture","",pin,3,0)
+        val cache=create()
+        val parent=temp.newFolder()
+        val first=temp.newFolder()
+        val second=temp.newFolder()
+        val progress=mutableListOf<String>()
+        fun stage(session:File,spec:ImageSpec,body:String) {
+            stageDarlingArchives(parent,session,cache,listOf(spec),
+                { _,accept -> accept(body.byteInputStream()) },{},progress::add)
+        }
+        stage(first,archive,"abc")
+        stage(second,archive,"bad") // Requires a verified cache hit.
+        val name="luminux-darling/macho.tar.xz"
+        val a=File(first,name)
+        val b=File(second,name)
+        assertFalse(Files.isSameFile(a.toPath(),b.toPath()))
+        assertTrue(a.delete())
+        assertEquals("abc",b.readText())
+        assertTrue("download100" in progress)
+        val third=temp.newFolder()
+        assertThrows(IllegalArgumentException::class.java) { stage(third,archive.copy(sha="0".repeat(64)),"bad") }
+        assertFalse(File(third,"luminux-darling").exists())
+        assertThrows(CancellationException::class.java) {
+            stageDarlingArchives(parent,third,cache,listOf(archive),{ _,_ -> fail() },
+                { throw CancellationException() },{})
+        }
+        assertTrue(parent.list()!!.isEmpty())
+        Files.createSymbolicLink(File(third,"luminux-darling").toPath(),second.toPath())
+        assertThrows(IllegalStateException::class.java) { stage(third,archive,"abc") }
+        assertEquals("abc",b.readText())
+    }
+
     @Test fun storageFollowsTheInstallationAcrossRestartsAndRuntimeChanges() {
         val app = RuntimeEnvironment.getApplication()
         val base = temp.newFolder()

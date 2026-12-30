@@ -339,6 +339,27 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         check(File(it,"screen").path.toByteArray().size < 108) { "Display path is too long." }
         Files.createDirectory(it.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
     } else null
+    if(tmp!=null) {
+        // These APK resources are shared by all desktop profiles. Only the
+        // session-private copies are visible to guest code, never another Home.
+        try {
+            for(name in listOf("darwin_bundle.py","darwin_runtime.py","darwin_install.py","darwin_setup.py")) {
+                val file=File(tmp,name)
+                val bytes=context.assets.open(name).use { Files.copy(it,file.toPath()) }
+                check(bytes>0 && file.setReadOnly()) { "Could not stage Mac application tools." }
+            }
+            if(cutefish && item.hasCutefishStore()) {
+                val contents=File(tmp,"ReefFixture.app/Contents")
+                check(File(contents,"MacOS").mkdirs())
+                for(name in listOf("Info.plist","MacOS/ReefFixture")) {
+                    val file=File(contents,name)
+                    val bytes=context.assets.open("guest/ReefFixture.app/Contents/$name").use { Files.copy(it,file.toPath()) }
+                    check(bytes>0 && file.setReadOnly())
+                    if(name.startsWith("MacOS/")) check(file.setExecutable(true,true))
+                }
+            }
+        } catch(e:Exception) { removeTree(tmp); throw e }
+    }
     if(tmp!=null && alpine) {
         val stack=File(tmp,"luminux-stack.so")
         runCatching {
