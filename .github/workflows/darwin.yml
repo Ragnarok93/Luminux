@@ -6,7 +6,7 @@ on:
       - 'app/src/main/assets/darwin_*.py'
       - 'app/src/main/assets/cutefish-reef.py'
       - 'ci/check_darwin_*.py'
-      - 'ci/check-darling-upstream.sh'
+      - 'ci/check-darling-*.sh'
       - '.github/workflows/darwin.yml'
 permissions:
   contents: read

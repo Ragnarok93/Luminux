@@ -74,6 +74,18 @@ class DarwinRuntime(unittest.TestCase):
                 with self.assertRaises(runtime.RuntimeUnavailable):
                     runtime.check_status(self.facts)
 
+    def test_live_server_requires_same_user_executable_and_namespaces(self):
+        self.facts["container"] = {"running": True, "mode": None, "pid": os.getpid()}
+        # An actual running process owned by us is insufficient on its own.
+        with self.assertRaises(runtime.RuntimeUnavailable):
+            runtime.check_status(self.facts)
+        self.launcher.parent.mkdir()
+        self.launcher.with_name("darlingserver").symlink_to(sys.executable)
+        self.assertTrue(runtime.check_status(self.facts))
+        for field, value in (("pid", True), ("pid", -1), ("mode", "root"), ("mode", "rootless")):
+            with patch.dict(self.facts["container"], {field: value}), self.assertRaises(runtime.RuntimeUnavailable):
+                runtime.check_status(self.facts)
+
     def test_probe_does_not_accept_special_files_or_root(self):
         with patch.object(runtime.subprocess, "Popen", side_effect=AssertionError("started launcher")):
             self.fixture("exit 0")

@@ -76,6 +76,21 @@ def read_status(env):
         raise RuntimeUnavailable("Could not read Darling status. Check the installed ARM64 runtime.") from None
 
 
+def our_server(pid):
+    # Darling schema 1 reports null for a user-owned server in the initial
+    # namespace. Confirm the server identity and both namespaces locally.
+    if type(pid) is not int or pid < 1:
+        return False
+    proc = Path("/proc") / str(pid)
+    try:
+        return (proc.stat().st_uid == os.getuid()
+                and (proc / "exe").samefile(DARLING.with_name("darlingserver"))
+                and all((proc / ns).samefile(Path("/proc/self") / ns)
+                        for ns in ("ns/user", "ns/mnt")))
+    except OSError:
+        return False
+
+
 def check_status(data):
     try:
         if type(data["schema"]) is not int or data["schema"] != 1:
@@ -99,7 +114,8 @@ def check_status(data):
                     (prefix["owned_by_user"] is not True or prefix["writable"] is not True))):
             raise RuntimeUnavailable("The Luminux Darling prefix is unavailable. Its files were preserved.")
         server = data["container"]
-        if type(server["running"]) is not bool or (server["running"] and server["mode"] != "nonroot"):
+        if type(server["running"]) is not bool or (server["running"] and
+                (server["mode"] not in ("nonroot", None) or not our_server(server["pid"]))):
             raise RuntimeUnavailable("Could not confirm the mode of the running Darling session.")
         return server["running"]
     except (KeyError, TypeError):
@@ -127,16 +143,24 @@ def framework_report(path):
             + "\n\nOther libraries can require additional frameworks. This does not verify compatibility.")
 
 
+def launch_command(path):
+    # Validate before invoking even the guest launcher. Never forward
+    # extra arguments, URLs or documents. 'exec' bypasses Darling's shell.
+    binary = path.absolute() / "Contents/MacOS" / validate(path)
+    if not os.access(binary, os.X_OK):
+        raise BundleError("The Mac executable does not have execute permission.")
+    env = environment()
+    probe(env)
+    return [str(DARLING), "exec", str(binary)], env
+
+
 def run(action, path=None):
     if action == "inspect":
         print(framework_report(path))
         return 0
     if action == "launch":
-        # Validate before invoking even the guest launcher. Never forward
-        # extra arguments, URLs or documents. 'exec' bypasses Darling's shell.
-        binary = path.absolute() / "Contents/MacOS" / validate(path)
-        if not os.access(binary, os.X_OK):
-            raise BundleError("The Mac executable does not have execute permission.")
+        command, env = launch_command(path)
+        return os.execve(command[0], command, env)
     env = environment()
     running = probe(env)
     if action == "check":
@@ -147,8 +171,6 @@ def run(action, path=None):
         if not running:
             return 0
         args = ["shutdown"]
-    elif action == "launch":
-        args = ["exec", str(binary)]
     else:
         raise ValueError("Unknown Darwin action")
     # Replace this CLI process so exit codes and session teardown reach the

@@ -43,10 +43,20 @@ guest check
 test ! -e "$HOME/.luminux-darwin"
 guest inspect "$work/ReefFixture.app"
 trap 'guest shutdown || true' EXIT
-result=0
-guest launch "$work/ReefFixture.app" || result=$?
-echo "ARM64 Mach-O exited with $result (expected 37)"
-test "$result" = 37
+launch() {
+    local result=0
+    guest launch "$work/ReefFixture.app" || result=$?
+    echo "ARM64 Mach-O exited with $result (expected 37)"
+    test "$result" = 37
+    guest check | grep -F "session running"
+}
+launch
+pid=$(cat "$HOME/.luminux-darwin/.init.pid")
+launch
+test "$pid" = "$(cat "$HOME/.luminux-darwin/.init.pid")"
 guest shutdown
+guest check | grep -F "session stopped"
+launch
+guest shutdown
+guest check | grep -F "session stopped"
 trap - EXIT
-guest check
