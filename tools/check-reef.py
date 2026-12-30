@@ -164,12 +164,13 @@ class Reef(unittest.TestCase):
         document = self.root / "Example.txt"
         document.touch()
         with patch.dict(os.environ, {}, clear=True):
-            cmd = reef.reef_command(app, ["--launch-items", str(document), "https://example.invalid/"])
+            cmd, identifier = reef.reef_command(app, ["--launch-items", str(document), "https://example.invalid/"])
+            self.assertIsNone(identifier)
             self.assertEqual(cmd, [str(Path.home() / ".local/share/cutefish-reef/bin/Test App"),
                                    str(app), str(document)])
             for mode in ("private", "shared"):
                 os.environ["LUMINUX_PIDS"] = mode
-                self.assertEqual(reef.reef_command(app, []), ["/usr/bin/reef", str(app)])
+                self.assertEqual(reef.reef_command(app, []), (["/usr/bin/reef", str(app)], None))
         # Reject paths which are not individual executable names.
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "../x"}))
         with self.assertRaises(reef.BundleError):

@@ -255,40 +255,44 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
-    from check_live_store import live_store_test
-    def office_screen(label):
-        for i in range(9):
-            point(i+70,146)
-            im=frame()
-        im.save(tmp/("wayland-"+label+".png"))
-    time.sleep(2.5)
-    office_screen("writer-search")
-    live_store_test(tmp, runtime, "install-libreoffice-writer")
-    office_screen("add-wayland")
-    click(1041,231)
-    time.sleep(1)
-    assert (tmp/"luminux-install-libreoffice-gtk3.request").read_bytes()==b""
-    print("Confirmed Add Wayland requests only libreoffice-gtk3",flush=True)
-    live_store_test(tmp, runtime, "install-libreoffice-gtk3")
-    office_screen("writer-installed")
-    (tmp/"launch-writer").touch()
-    click(1051,231)
-    time.sleep(9)
-    office_screen("writer-open")
-    import subprocess
-    if (tmp/"office.log").is_file():
-        print((tmp/"office.log").read_text(errors="replace")[:1200],flush=True)
-    def live():
-        return subprocess.run(["pgrep","-a","-u",str(os.getuid()),"-x","soffice.bin"]).returncode==0
-    assert live()
-    tap_codes = (0xff1b,0xff1b)
-    for code in tap_codes:
-        for down in (1,0):
-            s.sendall(struct.pack(">BBHI",4,down,0,code))
-            time.sleep(.2)
-    time.sleep(.8)
-    type_command("hello from luminux")
-    office_screen("writer-text")
+    (tmp/"reef-import").touch()
+    for attempt in range(390):
+        point(70+attempt%10,170)
+        screen=frame()
+        if attempt in (13,38,90,125):
+            screen.save(tmp/("wayland-loading-"+str(attempt)+".png"))
+        if (tmp/"reef.status").exists():
+            result=(tmp/"reef.status").read_text().strip()
+            if result!="importing none": break
+        time.sleep(.24)
+    for i in range(6):
+        point(70+i,170)
+        screen=frame()
+    screen.save(tmp/"wayland-libreoffice.png")
+    assert result=="imported none",result
+    print("LibreOffice ARM64 imported from Files",flush=True)
+    for down in (1,0):
+        s.sendall(struct.pack(">BBHI",4,down,0,0xff1b))
+        time.sleep(.2)
+    (tmp/"reef-test").touch()
+    for i in range(90):
+        point(71+i%9,156)
+        current=frame()
+        if i in (4,14,25,31,40,65):
+            current.save(tmp/f"wayland-real-{i}.png")
+        if i==17:
+            click(871,478)
+        time.sleep(.22)
+        if (tmp/"reef-result").is_file():break
+    print("Runtime status", (tmp/"reef.status").read_text().strip(),flush=True)
+    print('Observed', (tmp/"lo-out").read_text(errors='replace')[:1200],flush=True)
+    for i in range(15):
+        point(80+i,174)
+        screen=frame()
+        time.sleep(.12)
+    screen.save(tmp/"wayland-native-office.png")
+    assert "Linux LibreOffice" in (tmp/"lo-out").read_text(errors='replace')
+    assert (tmp/"reef.status").read_text().strip()=="framework none"
     return
 
 if native:

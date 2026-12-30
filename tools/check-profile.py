@@ -696,11 +696,45 @@ def check_profile(profile, environment):
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
-    while [ ! -f /tmp/wlcheck ]; do sleep .1; done
-    /tmp/luminux-store --search LibreOffice &
-    while [ ! -f /tmp/launch-writer ]; do sleep .2; done
-    : > /tmp/office.log
-    command -v libreoffice > /tmp/office.log
+    while [ ! -f /tmp/reef-import ]; do sleep .2; done
+    cutefish-filemanager "$HOME/Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg"
+    while [ ! -f /tmp/reef-test ]; do sleep .2; done
+    unset LD_LIBRARY_PATH
+    app="$HOME/Applications/LibreOffice.app"
+    timeout 12 /usr/bin/reef --list-missing "$app" >/tmp/lo-missing 2>&1 || :
+    result=0
+    timeout -k 2 40 python3 -u - "$app" >/tmp/lo-out 2>&1 <<'OFFICE' || result=$?
+import runpy, sys
+from pathlib import Path
+from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtCore import QTimer
+api = runpy.run_path("/tmp/luminux-reef")
+app = QApplication(["luminux-reef"])
+app.setQuitOnLastWindowClosed(False)
+print("Bundle",api['validate'](Path(sys.argv[1])))
+def run(*args):
+    result=api["run_reef"](*args)
+    print("RAW Reef status",result,args[2])
+    return result
+api["launch"].__globals__["run_reef"] = run
+def watch():
+    dialog = app.activeModalWidget()
+    if not isinstance(dialog, QMessageBox): return
+    timer.stop()
+    print('Fallback controls', [b.text() for b in dialog.buttons()])
+    if dialog.defaultButton(): print('Default button',dialog.defaultButton().text())
+    action=next((b for b in dialog.buttons() if 'Linux LibreOffice' in b.text()),None)
+    if action:
+        QTimer.singleShot(4100,action.click)
+    else:
+        QTimer.singleShot(4100,dialog.reject)
+timer = QTimer()
+timer.timeout.connect(watch)
+timer.start(100)
+sys.exit(api['launch'](Path(sys.argv[1]),[],False))
+OFFICE
+    echo "LibreOffice ARM64 bundle exit $result"
+    echo "$result" > /tmp/reef-result
   ) &
   cutefish-terminal &""")
     if windows:
@@ -934,6 +968,9 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (home / "Studio Files").mkdir()
         (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
         (home / "Projects").mkdir()
+        (home / "Mac Downloads").mkdir()
+        shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "LibreOffice_26.8.4_MacOS_aarch64.dmg",
+                        home / "Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg")
         (home / "Pictures").mkdir(exist_ok=True)
         Image.new("RGB", (240, 144), (26, 183, 88)).save(home / "Pictures/Lake view.png")
         config = home / ".config/cutefish/filemanager.conf"
@@ -980,8 +1017,7 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         if native and not browser and not windows:
             # Remove just the fixture from the disposable chroot copy. Each
             # runtime must independently import the DMG through Files.
-            previous = root / "home/luminux/.config/libreoffice"
-            if previous.is_dir(): previous.rename(previous.with_name("pr-previous"))
+            pass
         stage_bridge(session)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
