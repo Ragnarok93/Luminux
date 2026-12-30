@@ -7,7 +7,8 @@ on:
       - 'app/src/main/assets/cutefish-reef.py'
       - 'ci/check_darwin_*.py'
       - 'ci/check-darling-*.sh'
-      - 'tools/proot-sendmsg.patch'
+      - 'ci/build-proot.sh'
+      - 'tools/proot-sources.sh'
       - '.github/workflows/darwin.yml'
 permissions:
   contents: read

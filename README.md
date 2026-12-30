@@ -164,8 +164,15 @@ application to pick up the change.
 #### Experimental Darling device test
 
 Start a **Cutefish preview** desktop installed from Luminux’s Debian 13
-catalog. End an older session first so the guest gets the new tools. In
-**Reef**, select an installed app and choose **Frameworks** to read its
+catalog. End an older session first so the guest gets the new tools.
+Use **chroot** first if available. For rootless testing, turn on
+**Experimental PRoot for Darling** in the desktop launch settings. This
+uses a separate PRoot build. Linux browsers may fail to start in this
+mode. Turn the switch off and restart the desktop for ordinary PRoot.
+The default PRoot, terminal and package installer stay on the established
+build.
+
+In **Reef**, select an installed app and choose **Frameworks** to read its
 direct ARM64 dependencies without executing it. The report distinguishes
 required and weak imports. Indirect and dynamically loaded dependencies
 can still keep an app from working.
@@ -185,14 +192,15 @@ can still keep an app from working.
 3. After a pass, select **Darling (experimental)** in the runtime menu.
    Import a trusted ZIP or DMG, select its app and choose **Open**. The
    existing Reef installation remains the default when both are present.
-   Files uses Reef when installed. With only Darling installed, Files asks for confirmation
-   before opening an app. No automatic retry with another runtime occurs. Reef graphics options only affect Reef.
+   Files uses Reef when installed. With only Darling installed, Files asks
+   for confirmation before opening an app. No automatic retry with another
+   runtime occurs. Reef graphics options only affect Reef.
 4. For a useful comparison, open the same app in both runtimes, edit a throwaway
    document, save, close and reopen it. Report the Android build, runtime,
    Home location, Mac app version, failing step and exact message. A successful
    test program does not establish GUI, Metal or application compatibility.
 
-The Debian catalog’s Cutefish PRoot session uses the Android app’s own
+The experimental Cutefish PRoot session uses the Android app’s own
 unprivileged UID for local Darling messages. The session overlays a temporary
 account file. The original Linux accounts and package installation identity
 remain unchanged. If the UID is already in use, the desktop keeps its

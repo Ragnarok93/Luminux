@@ -15,17 +15,10 @@ mkdir -p -m 700 "$guest" "$session" "$work/setup"
 # Match the pinned Termux PRoot and loader used by desktops.yml.
 (
     cd "$work"
-    curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
-    echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
-    mkdir proot
-    tar xzf proot.tar.gz --strip-components=1 -C proot
-    patch --batch --fuzz=0 -p1 -d proot < "$GITHUB_WORKSPACE/tools/proot-sendmsg.patch"
-    mkdir -p proot/src/linux
-    curl -fsSL --retry 6 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
-    sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
-    make -C proot/src -j2 CC=clang LD="clang -fuse-ld=lld" \
-        CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -Wno-error=implicit-function-declaration" \
-        PROOT_UNBUNDLE_LOADER="$PWD/proot/src/loader" proot loader
+    bash "$GITHUB_WORKSPACE/ci/build-proot.sh" proot
+    if [[ $GUEST_MODE == proot ]]; then
+        bash "$GITHUB_WORKSPACE/ci/build-proot.sh" proot-darwin
+    fi
 )
 
 # Both modes provision Debian with simulated root. Keep the runtime archives
@@ -68,7 +61,7 @@ cd "$HOME"
 export USER=luminux LOGNAME=luminux
 id
 case ${LUMINUX_PIDS:-proot} in
-    proot) test "$(id -u)" != 0 ;;
+    proot) test "$(id -u)" != 0; export LUMINUX_DARLING_PROOT=1 ;;
     private) test "$(id -u)" = 11001 ;;
     *) echo "Expected private chroot PID namespace" >&2; exit 1 ;;
 esac
@@ -128,6 +121,7 @@ if [[ $GUEST_MODE == proot ]]; then
     uid=$(id -u)
     sed "s/^luminux:x:1000:1000:/luminux:x:$uid:$uid:/" "$guest/etc/passwd" > "$session/passwd"
     chmod 400 "$session/passwd"
+    proot[2]="$work/proot-darwin/src/proot"
     "${proot[@]}" -i "$uid:$uid" -b "$session:/tmp" -b "$session/passwd:/etc/passwd" \
         -b "$session/shm:/dev/shm" "${shell[@]}" /tmp/desktop.sh
     grep -q '^luminux:x:1000:1000:' "$guest/etc/passwd"

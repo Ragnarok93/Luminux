@@ -675,6 +675,9 @@ def stage_arm64_app(directory):
 
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
+    darling = environment == "cutefish-darling"
+    if darling:
+        environment = "cutefish"
     shared = environment == "cutefish-chromium-shared"
     browser = environment == "cutefish-chromium" or shared
     windows = environment == "cutefish-windows"
@@ -1040,14 +1043,16 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
             (session / "guest-vk.so").write_bytes(b"invalid")
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         user = ["-i", "1000:1000"]
-        if environment == "cutefish":
+        desktop_proot = proot
+        if darling:
+            desktop_proot = ["proot-darwin/src/proot", *proot[1:]]
             uid = os.getuid()
             accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
             accounts.append(f"luminux:x:{uid}:{uid}:Luminux:/home/luminux:/bin/sh".encode())
             (session / "passwd").write_bytes(b"\n".join(accounts) + b"\n")
             (session / "passwd").chmod(0o400)
             user = ["-i", f"{uid}:{uid}", "-b", stage + "/passwd:/etc/passwd"]
-        command = [*proot, *user, "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
+        command = [*desktop_proot, *user, "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
         if native and not browser and not windows:

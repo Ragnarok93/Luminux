@@ -64,6 +64,15 @@ class Chooser(unittest.TestCase):
             raise errors[0]
         return result
 
+    def test_standard_proot_keeps_reef_without_starting_a_download(self):
+        def drive(dialog, combo, buttons):
+            buttons["Set up Darling…"].click()
+            self.assertEqual(combo.currentData(), "reef")
+            dialog.reject()
+        with patch.dict(os.environ, {"LUMINUX_DARLING_PROOT": "0"}), patch.object(darwin_setup, "setup") as setup:
+            self.assertIsNone(self.choose(drive)[0])
+            setup.assert_not_called()
+
     def test_setup_preserves_reef_and_requires_explicit_choice(self):
         def drive(dialog, combo, buttons):
             self.assertEqual(combo.currentData(), "reef")

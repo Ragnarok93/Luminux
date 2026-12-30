@@ -159,6 +159,8 @@ def check_status(data):
 
 
 def check_identity():
+    if os.environ.get("LUMINUX_DARLING_PROOT") == "0":
+        raise RuntimeUnavailable("Enable Experimental PRoot for Darling before starting the desktop. If already enabled, the Linux account could not be mapped.")
     if os.geteuid() == 0 or os.getuid() == 0:
         raise RuntimeUnavailable("Run Darling from the unprivileged Linux desktop.")
     # PRoot can report a simulated uid to getuid(). Darling rejects any
