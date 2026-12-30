@@ -14,12 +14,41 @@ internal fun requireEmptyHome(path:Path) {
     Files.newDirectoryStream(path).use { check(!it.iterator().hasNext()) }
 }
 
+// Count logical bytes without following links, reading payloads, or
+// building another manifest. The second pass hashes each destination.
+internal fun scanHome(source:Path,control:HomeMoveControl) {
+    check(Files.isDirectory(source,NOFOLLOW_LINKS))
+    Files.walkFileTree(source,object:SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
+            control.scan()
+            return FileVisitResult.CONTINUE
+        }
+        override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {
+            if(!attrs.isRegularFile && !attrs.isSymbolicLink) check(isHomeSocket(file))
+            control.scan(if(attrs.isRegularFile) attrs.size() else 0L)
+            return FileVisitResult.CONTINUE
+        }
+    })
+    control.begin()
+}
+
 // A source is immutable while the instance is stopped. Hash each file as it
 // crosses the volume boundary. Only metadata and one I/O buffer live in RAM.
 // Read back through a newly opened mount before publishing the new location.
-internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit):Map<String,String> {
+internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit,
+                      control:HomeMoveControl?=null,stagedVolume:Boolean=false):Map<String,String> {
     check(Files.isDirectory(source,NOFOLLOW_LINKS))
     if(destination!=null) requireEmptyHome(destination)
+    if(destination!=null && control!=null) {
+        // statvfs follows the private mount descriptor to its backing drive.
+        val free=destination.toFile().usableSpace
+        val reserve=if(stagedVolume) 0L else CACHE_RESERVE_BYTES
+        if(free>0) check(control.snapshot().total<=free-reserve) { HOME_NO_SPACE }
+    }
+    fun advance(delta:Long=0,entry:Boolean=false) {
+        if(destination==null) control?.verified(delta,entry) else control?.copied(delta,entry)
+    }
+    control?.checkpoint()
     val manifest=mutableMapOf<String,String>()
     val links=mutableMapOf<Any,Pair<Path,String>>()
     val buffer=ByteArray(256*1024)
@@ -33,17 +62,22 @@ internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit):Map<S
             Files.newInputStream(src,NOFOLLOW_LINKS).use { input ->
                 var count=0L
                 while(true) {
+                    control?.checkpoint()
                     val n=input.read(buffer)
                     if(n<0) break
+                    check(n>0)
                     digest.update(buffer,0,n)
                     output?.write(buffer,0,n)
                     count+=n
                     bytes+=n
+                    advance(n.toLong())
                     progress(bytes)
                 }
                 check(count==attrs.size())
             }
-            it?.force(true)
+            // A new encrypted candidate has its own fsync and mandatory
+            // reopen/readback barrier before the selection can be committed.
+            if(!stagedVolume) it?.force(true)
         }
         val after=Files.readAttributes(src,BasicFileAttributes::class.java,NOFOLLOW_LINKS)
         check(attrs.fileKey()==after.fileKey() && attrs.lastModifiedTime()==after.lastModifiedTime())
@@ -51,18 +85,22 @@ internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit):Map<S
     }
     Files.walkFileTree(source,object:SimpleFileVisitor<Path>() {
         override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
+            control?.checkpoint()
             if(dir!=source) destination?.let { Files.createDirectory(it.resolve(name(dir))) }
             manifest[name(dir)]="d"+permissions(dir)
+            advance(entry=true)
             return FileVisitResult.CONTINUE
         }
         override fun postVisitDirectory(dir:Path,failure:java.io.IOException?):FileVisitResult {
             if(failure!=null) throw failure
+            control?.checkpoint()
             destination?.let {
                 HomeAttributes(it.resolve(name(dir)),permissions(dir),Files.getLastModifiedTime(dir,NOFOLLOW_LINKS).toMillis()).apply()
             }
             return FileVisitResult.CONTINUE
         }
         override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {
+            control?.checkpoint()
             val path=name(file)
             val dst=destination?.resolve(path)
             when {
@@ -78,6 +116,7 @@ internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit):Map<S
                         true
                     } catch(_:java.io.IOException) { false } else false
                     val value=if(linked) checkNotNull(original).second else consume(file,attrs,dst)
+                    if(linked) advance(attrs.size())
                     val mode=permissions(file)
                     if(dst!=null && !linked) {
                         HomeAttributes(dst,mode,attrs.lastModifiedTime().toMillis()).apply()
@@ -87,6 +126,7 @@ internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit):Map<S
                 }
                 else -> check(isHomeSocket(file)) { "Unsupported special file in Home." }
             }
+            advance(entry=true)
             return FileVisitResult.CONTINUE
         }
     })

@@ -21,6 +21,35 @@ import java.io.File
 class DesignReviewTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    private fun reviewMove(dark:Boolean) {
+        val move=HomeMoveControl()
+        val item=Installed(File(ui.activity.filesDir,"linux-transfer"),"CutefishOS preview · Debian 13",Mode.CHROOT,0,images[1].sha)
+        repeat(8) { move.scan(128L*MIB) }
+        move.begin()
+        repeat(8) { move.copied(128L*MIB,true) }
+        repeat(4) { move.verified(128L*MIB,true) }
+        ui.runOnIdle { ui.activity.setContent {
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,if(dark) 1.4f else 1f)
+            ) {
+                androidx.compose.material3.MaterialTheme(colorScheme=if(dark) androidx.compose.material3.darkColorScheme()
+                    else androidx.compose.material3.lightColorScheme()) {
+                    HomeMoveDialog(item,move) {}
+                }
+            }
+        } }
+        ui.onNodeWithText("75%").assertIsDisplayed()
+        ui.onNodeWithText("4 of 8 items verified",substring=true).assertExists()
+        screen(if(dark) "home-move-wide" else "home-move-phone",true)
+        ui.onNodeWithText("Cancel move").performScrollTo().performClick()
+        ui.runOnIdle { check(move.cancelRequested) }
+    }
+    @Test fun compactHomeTransfer() = reviewMove(false)
+
+    @Test @Config(sdk=[35], qualifiers="w1280dp-h800dp-land-mdpi")
+    fun wideHomeTransfer() = reviewMove(true)
+
     private fun screen(name: String, dialog: Boolean = false) {
         ui.waitForIdle()
         ui.runOnIdle {

@@ -90,7 +90,17 @@ func openVolume(control int, session bool) (*Store, error) {
     db, key, create, err := receive(control,5*time.Second)
     if err != nil { return nil, err }
     defer clear(key)
+    if session && create {
+        db.Close()
+        return nil, errInvalidHome
+    }
     volume, err := NewStore(db,key,create)
+    if err == nil && create {
+        // This disconnected staging volume has no readers outside the move.
+        // Its original source remains authoritative until Android reopens and
+        // verifies it. Never relax durability on a published volume.
+        volume.db.NoSync = true
+    }
     if err == nil || !session || create || openStatus(err) == 'V' {
         return volume, err
     }

@@ -257,11 +257,10 @@ internal fun InstanceStorage(item:Installed) {
     if (open) {
         val app=LocalContext.current.applicationContext
         val choice=rememberHomeChoice(item)
-        val selection=choice.destination
-        val progress=Homes.working[item.folder]
+        val selection=if(choice.queued) choice.destination else choice.token
         val session=Sessions.live[item.folder]
         var selecting by remember(item.folder) { mutableStateOf(false) }
-        val choosingBulk=selecting || progress!=null
+        val choosingBulk=selecting || item.folder in Homes.working
         var target by remember(item.folder) { mutableStateOf<String?>(null) }
         val scope=rememberCoroutineScope()
         var error by remember(item.folder) { mutableStateOf<String?>(null) }
@@ -296,20 +295,20 @@ internal fun InstanceStorage(item:Installed) {
                         else LEGACY_PORTABLE)
                     if(choice.pending!=null) {
                         val running=session!=null && session.exit==null
-                        Text((if(running) "Home will move when this session ends." else "Home move pending.")+
-                            " Current location · "+bulkLabel(choice.token))
+                        Text((if(running && choice.queued) "Home will move when this session ends." else "Home move pending.")+
+                            "\nCurrent location · "+bulkLabel(choice.token)+"\nDestination · "+bulkLabel(choice.destination))
                         if(!running && choice.error==null)
                             TextButton({ change(choice.destination) },enabled=!choosingBulk) { Text("Finish move") }
                         TextButton({
                             if(running) change(choice.token)
                             else Homes.cancelPending(app,item)
+                            error=null
                         },enabled=!choosingBulk && session?.ending!=true) { Text("Cancel move") }
                     }
-                    progress?.let { Text(it) }
                     (error ?: choice.error)?.let {
                         Text(it,color=colors.error)
                         if(session==null || session.exit!=null)
-                            TextButton({ change(selection) },enabled=!choosingBulk) { Text("Retry saving Home") }
+                            TextButton({ change(choice.destination) },enabled=!choosingBulk) { Text("Retry move") }
                     }
                     val previous=rememberBulkSelection(item)
                     if(item.mode==Mode.CHROOT && previous.isNotEmpty() && choice.token.isEmpty() && choice.pending==null)

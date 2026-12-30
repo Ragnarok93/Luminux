@@ -45,6 +45,7 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
     private val listener=try { LocalServerSocket("luminux-home-$ticket") }
         catch(e:Exception) { volume.close(); throw e }
     @Volatile private var closed=false
+    @Volatile private var aborted=false
     @Volatile private var control:LocalSocket?=null
     @Volatile private var result=HomeRelease.UNAVAILABLE
     private val connected=CountDownLatch(1)
@@ -59,7 +60,7 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
         }
         val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(60)
         while(true) {
-            check(!closed && System.nanoTime()<deadline && process?.isAlive!=false)
+            check(!closed && !aborted && System.nanoTime()<deadline && process?.isAlive!=false)
             if(Os.poll(arrayOf(poll),250)==0) continue
             val socket=listener.accept()
             try {
@@ -69,7 +70,7 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
                 }
                 listener.close()
                 synchronized(this) {
-                    check(!closed)
+                    check(!closed && !aborted)
                     control=socket
                 }
                 socket.soTimeout=55000
@@ -140,6 +141,23 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
     // of the FUSE daemon, including on a new installation's offline mount.
     fun checkProvider() = volume.checkError()
 
+    // If an operation cannot reach its next copy checkpoint, let the
+    // private broker unwind the mount. Never close the borrowed directory
+    // here: the copy thread may still be resolving /proc/self/fd/<number>.
+    @Synchronized fun abortMigration() {
+        aborted=true
+        runCatching { control?.shutdownOutput() }
+        runCatching { control?.shutdownInput() }
+    }
+
+    fun drainMigration(socket:LocalSocket,process:Process) {
+        releaseDirectory()
+        socket.outputStream.write('Q'.code)
+        check(socket.inputStream.read()=='D'.code && process.waitFor(10,TimeUnit.SECONDS) &&
+            process.exitValue()==0) { LIVE_UNAVAILABLE }
+        checkProvider()
+    }
+
     fun finish():HomeRelease {
         if(!connected.await(2,TimeUnit.SECONDS)) return HomeRelease.UNAVAILABLE
         releaseDirectory()
@@ -173,13 +191,15 @@ internal interface LiveVolumes {
 }
 
 internal class AndroidVolumes(private val app:Context,private val item:Installed,
-                              private val folder:File):LiveVolumes {
+                              private val folder:File,private val control:HomeMoveControl?=null):LiveVolumes {
     override fun discard(token:String,ref:LiveRef)=ExternalBulk(app.contentResolver,token,item).discardLive(ref)
 
     override fun <T> mounted(token:String,ref:LiveRef,create:Boolean,block:(Path)->T):T {
         check(item.mode==Mode.CHROOT)
-        val disk=ExternalBulk(app.contentResolver,token,item)
+        control?.checkpoint()
+        val disk=ExternalBulk(app.contentResolver,token,item,control)
         LiveChannel(disk.openLive(ref,create),ref,create).use { channel ->
+            control?.checkpoint()
             val manager=GuestRuntime(File(app.applicationInfo.nativeLibraryDir),app.cacheDir)
             val args=manager.chroot(File(folder,"rootfs"),"home",home=channel.ticket)
             val process=ProcessBuilder(args).redirectErrorStream(true).start()
@@ -190,18 +210,41 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
                     while(input.read(buffer)>=0) Unit
                 } }
             }
+            val draining=CountDownLatch(1)
+            val move=control
+            if(move!=null) thread(name="Home move monitor",isDaemon=true) {
+                while(!draining.await(250,TimeUnit.MILLISECONDS)) {
+                    if(move.stalled()) move.timeout()
+                    if(move.cancelRequested) {
+                        // Usually the copy stops at its next chunk and drains
+                        // normally. Interrupt only a blocked channel, never a
+                        // successful mount's final sync and release handshake.
+                        if(!draining.await(2,TimeUnit.SECONDS)) channel.abortMigration()
+                        break
+                    }
+                }
+            }
             try {
                 channel.connect(process).use { socket ->
-                    val path=File("/proc/self/fd/"+checkNotNull(channel.directory).fd+"/.").toPath()
-                    val result=try { block(path) } finally { channel.releaseDirectory() }
-                    socket.outputStream.write('Q'.code)
-                    check(socket.inputStream.read()=='D'.code && process.waitFor(10,TimeUnit.SECONDS) &&
-                        process.exitValue()==0) { LIVE_UNAVAILABLE }
-                    channel.checkProvider()
+                    // .use preserves the original exception on cancellation
+                    // while still waiting for the broker to release its lock.
+                    val release=Closeable {
+                        draining.countDown()
+                        channel.drainMigration(socket,process)
+                    }
+                    val result=release.use {
+                        move?.checkpoint()
+                        block(File("/proc/self/fd/"+checkNotNull(channel.directory).fd+"/.").toPath())
+                    }
+                    move?.checkpoint()
                     return result
                 }
+            } catch(e:Exception) {
+                move?.checkpoint()
+                throw e
             } finally {
-                if(!process.waitFor(2,TimeUnit.SECONDS)) process.destroy()
+                draining.countDown()
+                if(!process.waitFor(8,TimeUnit.SECONDS)) process.destroy()
             }
         }
     }

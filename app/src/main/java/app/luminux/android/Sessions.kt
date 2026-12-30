@@ -317,15 +317,15 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
             if(storageFailed) {
                 // A missing mount or interrupted release cannot authorize a pending move.
                 Sessions.homeNotices.add(HomeNotice(item,task,options,storage))
-            } else if(home.pending!=null && mode==Mode.CHROOT && task==Task.SHELL &&
+            } else if(home.queued && mode==Mode.CHROOT && task==Task.SHELL &&
                 (requested || finishedSession.exitStatus!=0)) {
                 Homes.interrupted(app,item)
                 Sessions.failure=HOME_INTERRUPTED
-            } else if(home.pending!=null) {
+            } else if(home.queued) {
                 try { Homes.save(app,item,home.destination) }
                 catch(e:Exception) { Sessions.failure=storageError(e) }
             }
-            if(requested && storage==HomeRelease.RELEASED && home.pending==null)
+            if(requested && storage==HomeRelease.RELEASED && !home.queued)
                 Sessions.homeNotices.add(HomeNotice(item,task,options,storage))
             exit=finishedSession.exitStatus
             ending=false

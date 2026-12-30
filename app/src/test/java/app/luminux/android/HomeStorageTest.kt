@@ -14,6 +14,7 @@ import java.io.*
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.util.Random
+import java.util.concurrent.CancellationException
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +27,34 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class HomeStorageTest {
+    @Test fun interruptedMoveRequiresExplicitRetryAndCancellationClearsTheRequest() {
+        val item=installation(Mode.CHROOT)
+        val prefs=storagePreferences(app,item)
+        val target="usb"
+        class ProcessDied:Error()
+        assertThrows(ProcessDied::class.java) {
+            runHomeMove(prefs,target,HomeMoveControl()) { throw ProcessDied() }
+        }
+        val paused=homeSelection(app,item)
+        assertEquals("",paused.token)
+        assertEquals(target,paused.pending)
+        assertEquals(HOME_MOVE_PAUSED,paused.error)
+        assertFalse(paused.queued)
+        val control=HomeMoveControl()
+        assertEquals(HOME_CANCELLED,runHomeMove(prefs,target,control) {
+            assertTrue(control.cancel())
+            control.commit()
+        })
+        assertEquals(HomeSelection("",null,null),homeSelection(app,item))
+        val timeout=HomeMoveControl()
+        assertEquals(HOME_TIMEOUT,runHomeMove(prefs,target,timeout) {
+            timeout.timeout()
+            timeout.checkpoint()
+        })
+        assertFalse(homeSelection(app,item).queued)
+        assertEquals(target,homeSelection(app,item).pending)
+    }
+
     @get:Rule val temp=TemporaryFolder()
     private val app get()=RuntimeEnvironment.getApplication()
 
@@ -264,6 +293,7 @@ class HomeStorageTest {
         var corrupt=false
         var failOnClose=0
         var opens=0
+        var offline:String?=null
         override fun <T> mounted(token:String,ref:LiveRef,create:Boolean,block:(java.nio.file.Path)->T):T {
             opens++
             val id=token+"/"+ref.encode()
@@ -281,8 +311,103 @@ class HomeStorageTest {
             return result
         }
         override fun discard(token:String,ref:LiveRef) {
+            if(token==offline) throw IOException("Drive disconnected during cleanup")
             removeTree(checkNotNull(roots.remove(token+"/"+ref.encode())))
         }
+    }
+
+    @Test fun cancelDuringEitherPassKeepsOriginalAndRetryCanCommit() {
+        val item=installation(Mode.CHROOT)
+        val mounts=Mounts()
+        val prefs=storagePreferences(app,item)
+        fun storage()=HomeStorage(item.folder,prefs,mounts) { _,_ -> error("no snapshots") }
+        val source=File(item.folder,"rootfs/home/luminux/user")
+        val data=ByteArray(700_000) { it.toByte() }
+        source.writeBytes(data)
+        for(stage in listOf(MoveStage.COPY,MoveStage.VERIFY)) {
+            val control=HomeMoveControl()
+            assertThrows(CancellationException::class.java) {
+                storage().move("usb",control) {
+                    if(control.snapshot().stage==stage) assertTrue(control.cancel())
+                }
+            }
+            assertEquals(data.size.toLong(),control.snapshot().total)
+            storage().start()
+            assertArrayEquals(data,source.readBytes())
+            assertTrue(mounts.roots.isEmpty())
+            assertNull(prefs.liveRef())
+            assertFalse("usb" in storageGrants(prefs))
+        }
+        val control=HomeMoveControl()
+        storage().move("usb",control)
+        assertFalse(control.cancel())
+        assertEquals(data.size.toLong(),control.snapshot().copied)
+        assertEquals(data.size.toLong(),control.snapshot().verified)
+        assertArrayEquals(data,File(mounts.volume,"user").readBytes())
+        assertFalse(source.exists())
+    }
+
+    @Test fun killedBeforePublicationRestoresSourceEvenWhileTargetIsMissing() {
+        val item=installation(Mode.CHROOT)
+        val mounts=Mounts()
+        val prefs=storagePreferences(app,item)
+        fun storage()=HomeStorage(item.folder,prefs,mounts) { _,_ -> error("no snapshots") }
+        val home=File(item.folder,"rootfs/home/luminux")
+        val source=File(home,"note").apply { writeText("original") }
+        val control=HomeMoveControl()
+        // The drive disappears after the journal hits disk. Reconstruct
+        // the state of a killed worker after rename but before key commit.
+        assertThrows(CancellationException::class.java) {
+            storage().move("usb",control) {
+                mounts.offline="usb"
+                assertTrue(control.cancel())
+            }
+        }
+        val id=mounts.roots.keys.single().substringAfter('/').substringBefore('|')
+        Files.move(home.toPath(),File(item.folder,".home-source-$id").toPath())
+        assertTrue("usb" in storageGrants(prefs))
+        storage().start()
+        assertEquals("original",source.readText())
+        assertNull(prefs.liveRef())
+        assertTrue("usb" in storageGrants(prefs))
+        mounts.offline=null
+        repeat(2) { storage().recover() }
+        assertTrue(mounts.roots.isEmpty())
+        assertFalse("usb" in storageGrants(prefs))
+        assertEquals("original",source.readText())
+    }
+
+    @Test fun cancellingLiveMovesAndRecoveringAfterCommitNeverDeleteCurrentVolume() {
+        val item=installation(Mode.CHROOT)
+        val mounts=Mounts()
+        val prefs=storagePreferences(app,item)
+        fun storage()=HomeStorage(item.folder,prefs,mounts) { _,_ -> error("no snapshots") }
+        val source=File(item.folder,"rootfs/home/luminux/note").apply { writeText("precious") }
+        storage().move("usb")
+        val original=checkNotNull(prefs.liveRef()).encode()
+        for(target in listOf("","card")) {
+            val control=HomeMoveControl()
+            assertThrows(CancellationException::class.java) {
+                storage().move(target,control) { assertTrue(control.cancel()) }
+            }
+            storage().start()
+            assertEquals(original,prefs.liveRef()?.encode())
+            assertEquals("precious",File(mounts.volume,"note").readText())
+            assertFalse(source.exists())
+            assertFalse(item.folder.list()!!.any { it.startsWith(".home-return-") })
+        }
+        mounts.offline="usb"
+        storage().move("card")
+        val active=checkNotNull(prefs.liveRef()).encode()
+        assertNotEquals(original,active)
+        assertTrue(storageGrants(prefs).containsAll(listOf("usb","card")))
+        val selected=File(mounts.roots.getValue("card/"+active),"note")
+        selected.writeText("new work")
+        mounts.offline=null
+        repeat(2) { storage().recover() }
+        assertEquals(setOf("card/"+active),mounts.roots.keys)
+        assertFalse("usb" in storageGrants(prefs))
+        assertEquals("new work",selected.readText())
     }
 
     private fun Registry.installCutefish(mounts:Mounts,onStage:(Installed)->Unit={}) {

@@ -1210,6 +1210,20 @@ Use a filesystem that supports large files. FAT32 caps a single volume
 at just under 4 GiB. Free pages are reused inside the volume, so deleting
 a file may leave its size on the drive unchanged.
 
+**Moving an existing Home.** Use **Storage settings** to choose a new
+location. If the system is running, the move waits until the session ends.
+Luminux counts files and folders, then shows the bytes copied and verified.
+The progress bar covers both passes. **Cancel move** keeps the original
+location. Leave the drive connected until cleanup finishes. Cancellation
+closes when Luminux starts switching to the verified copy.
+
+Return to **Desktops** to check a running move. If Android stops the app,
+open it again. The saved location determines which copy is active. Before
+the switch, use **Retry move** in Storage settings to start over, or cancel
+the pending move. After the switch Luminux finishes cleanup from its private
+record. Reconnect the same drive if prompted. Keep the app installed and
+preserve its data and Home key.
+
 **If desktop setup shows Exit 0**, the installer has finished. When Home
 is external, package setup uses a temporary directory. **Done** closes the
 log. There is no need to start a desktop to release Home. Close any other

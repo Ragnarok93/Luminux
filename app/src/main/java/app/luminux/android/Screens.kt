@@ -89,6 +89,12 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
     val all = installer.installed
     val first = all.firstOrNull()
     Split(wide, left = {
+        all.forEach { item ->
+            val move=Homes.working[item.folder]
+            if(move!=null) Section("Moving Home") {
+                Box(Modifier.padding(16.dp)) { HomeMoveProgress(item,move) }
+            }
+        }
         Box(Modifier.fillMaxWidth().heightIn(min=if(wide) 330.dp else 264.dp)
             .clip(RoundedCornerShape(32.dp)).clickable { if (first == null) add() else focusId = first.folder.name }) {
             Landscape(Modifier.matchParentSize())
@@ -122,8 +128,9 @@ fun Home(wide: Boolean, installer: Installer, add: ()->Unit) {
             Item("chroot","Uses your existing root manager",Icons.Rounded.Key)
         }
         if(Sessions.opening) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(Sessions.live.isNotEmpty()) Section("Sessions") {
-            Sessions.live.values.forEach { console ->
+        val consoles=Sessions.live.values.filter { it.item.folder !in Homes.working }
+        if(consoles.isNotEmpty()) Section("Sessions") {
+            consoles.forEach { console ->
                 EndSessionDialog(console)
                 val status=when {
                     console.ending -> "Ending session…"

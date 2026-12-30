@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.luminux.android
+
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun HomeMoveProgress(item:Installed,control:HomeMoveControl) {
+    val context=LocalContext.current
+    val status by produceState(control.snapshot(),control) {
+        while(true) {
+            value=control.snapshot()
+            delay(250)
+        }
+    }
+    val p=status
+    fun size(bytes:Long)=Formatter.formatShortFileSize(context,bytes)
+    val label=when(p.stage) {
+        MoveStage.SCAN -> "Checking files"
+        MoveStage.COPY -> if(p.verifiedEntries>0 || p.verified>0) "Copying and verifying" else "Copying Home"
+        MoveStage.VERIFY -> "Verifying Home"
+        MoveStage.CANCELLING -> if(p.timedOut) "Stopping stalled move" else "Cancelling safely"
+        MoveStage.COMMIT -> "Switching Home"
+        MoveStage.CLEANUP -> "Finishing cleanup"
+    }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Text(item.name,style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            Text(label,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+            if(p.stage!=MoveStage.SCAN && p.entries>0)
+                Text("${(p.fraction*100).toInt()}%",style=MaterialTheme.typography.titleMedium,color=colors.primary)
+        }
+        if(p.stage==MoveStage.SCAN) {
+            Text("${p.entries} items found · "+size(p.total))
+        } else if(p.entries>0) {
+            LinearProgressIndicator(progress={p.fraction},modifier=Modifier.fillMaxWidth())
+            Text("Copied "+size(p.copied)+" of "+size(p.total)+"\n"+
+                "Verified "+size(p.verified)+" of "+size(p.total)+"\n"+
+                "${p.verifiedEntries} of ${p.entries} items verified",
+                style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+        }
+        Text(when {
+            p.stage==MoveStage.CANCELLING -> "Keep the drive connected while Luminux closes the temporary files."
+            !p.canCancel -> "Keep the drive connected until cleanup finishes."
+            p.idleSeconds>=10 -> "Waiting for storage · ${p.idleSeconds} s. The move will stop after 90 seconds without progress."
+            else -> "Keep the drive connected. You can cancel until the new Home is verified."
+        },style=MaterialTheme.typography.bodyMedium)
+        if(p.canCancel) OutlinedButton(onClick={ control.cancel() },
+            modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("Cancel move") }
+    }
+}
+
+@Composable
+internal fun HomeMoveDialog(item:Installed,control:HomeMoveControl,dismiss:()->Unit) {
+    AlertDialog(onDismissRequest=dismiss,title={Text("Moving Home")},
+        text={Column(Modifier.verticalScroll(rememberScrollState())) { HomeMoveProgress(item,control) }},
+        confirmButton={TextButton(dismiss) { Text("Return to desktops") }})
+}
+
+@Composable
+internal fun HomeMoveNotice() {
+    val notice=Homes.notices.values.firstOrNull() ?: return
+    fun close() { Homes.notices.remove(notice.item.folder) }
+    AlertDialog(onDismissRequest=::close,title={Text(notice.title)},
+        text={Text(notice.item.name+"\n\n"+notice.detail,Modifier.verticalScroll(rememberScrollState()))},
+        confirmButton={TextButton(::close) { Text("Done") }})
+}

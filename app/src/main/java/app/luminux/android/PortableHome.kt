@@ -64,9 +64,10 @@ internal fun portableStart(script:String?):String =
     "{ echo 'Reconnect the original Home drive and retry.' >&2; exit 125; }\n"+
     "done\n"+(script ?: "exec /bin/sh -i")
 
-internal fun movePortable(app:Context,item:Installed,target:String,folder:File,progress:(Long)->Unit) {
+internal fun movePortable(app:Context,item:Installed,target:String,folder:File,
+                          control:HomeMoveControl?=null,progress:(Long)->Unit) {
     check(item.mode==Mode.PROOT) { PORTABLE_UNAVAILABLE }
-    portableStore(app,item,folder).move(target,progress)
+    portableStore(app,item,folder).move(target,control,progress)
 }
 
 // A generation is unique to this installation and migration. The receipt
@@ -74,7 +75,8 @@ internal fun movePortable(app:Context,item:Installed,target:String,folder:File,p
 // card whose Android volume UUID happens to match.
 internal class PortableFolders(
     private val folder:Path, private val instance:String, private val current:()->String,
-    private val drive:(String)->Path?, private val publish:(String)->Unit
+    private val drive:(String)->Path?, private val publish:(String)->Unit,
+    private val available:(Path)->Long={ it.toFile().usableSpace }
 ) {
     private val home=folder.resolve("rootfs/home/luminux")
     private val receipt=folder.resolve(".portable-active")
@@ -118,6 +120,7 @@ internal class PortableFolders(
             while(offset<small.size) {
                 val n=it.read(small,offset,small.size-offset)
                 if(n<0) break
+                check(n>0)
                 offset+=n
             }
             check(offset<small.size)
@@ -142,19 +145,60 @@ internal class PortableFolders(
         Files.newDirectoryStream(real(dir)).use { check(!it.iterator().hasNext()) { PORTABLE_UNSAFE } }
     }
 
-    private fun hash(file:Path,out:FileChannel?=null,progress:(Long)->Unit={}):ByteArray {
+    private fun ordinary(file:Path,attrs:BasicFileAttributes) {
+        check(attrs.isRegularFile) { PORTABLE_UNSAFE }
+        val links=if(System.getProperty("java.vm.name")=="Dalvik")
+            Os.lstat(file.toString()).st_nlink else
+            (Files.getAttribute(file,"unix:nlink",NOFOLLOW_LINKS) as Number).toLong()
+        check(links==1L) { PORTABLE_UNSAFE }
+    }
+
+    // Count without following links or reading contents. Include each of the
+    // six roots, even when it must be created in an otherwise empty Home.
+    private fun measure(source:Path,internalSource:Boolean,control:HomeMoveControl?):Long {
+        var bytes=0L
+        val visitor=object:SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
+                control?.scan()
+                return FileVisitResult.CONTINUE
+            }
+            override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {
+                control?.checkpoint()
+                ordinary(file,attrs)
+                bytes=Math.addExact(bytes,attrs.size())
+                control?.scan(attrs.size())
+                return FileVisitResult.CONTINUE
+            }
+        }
+        for(name in mediaFolders) {
+            control?.checkpoint()
+            val src=source.resolve(name)
+            if(!internalSource) empty(home.resolve(name))
+            if(internalSource && Files.notExists(src,NOFOLLOW_LINKS)) control?.scan()
+            else Files.walkFileTree(real(src),visitor)
+        }
+        return bytes
+    }
+
+    private fun hash(file:Path,out:FileChannel?=null,control:HomeMoveControl?=null,
+                     progress:(Long)->Unit={}):ByteArray {
         check(Files.isRegularFile(file,NOFOLLOW_LINKS)) { PORTABLE_UNSAFE }
         val digest=MessageDigest.getInstance("SHA-256")
         Files.newInputStream(file,NOFOLLOW_LINKS).use { input ->
             while(true) {
+                control?.checkpoint()
                 val count=input.read(buffer)
                 if(count<0) break
                 check(count>0)
                 digest.update(buffer,0,count)
                 if(out!=null) {
                     val chunk=ByteBuffer.wrap(buffer,0,count)
-                    while(chunk.hasRemaining()) check(out.write(chunk)>0)
-                }
+                    while(chunk.hasRemaining()) {
+                        control?.checkpoint()
+                        check(out.write(chunk)>0)
+                    }
+                    control?.copied(count.toLong())
+                } else control?.verified(count.toLong())
                 done+=count
                 progress(done)
             }
@@ -164,32 +208,70 @@ internal class PortableFolders(
 
     // Only ordinary directories and single-link regular file contents can be
     // represented on shared Android media. Do not follow links in either tree.
-    private fun transfer(from:Path,to:Path,copy:Boolean,progress:(Long)->Unit={}) {
+    private fun transfer(from:Path,to:Path,copy:Boolean,control:HomeMoveControl?=null,
+                         progress:(Long)->Unit={}) {
         real(from)
         Files.walkFileTree(from,object:SimpleFileVisitor<Path>() {
             private fun dest(src:Path)=to.resolve(from.relativize(src))
             override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
-                if(copy) Files.createDirectory(dest(dir)) else real(dest(dir))
+                control?.checkpoint()
+                if(copy) {
+                    Files.createDirectory(dest(dir))
+                    control?.copied(entry=true)
+                }
+                real(dest(dir))
+                control?.verified(entry=true)
                 return FileVisitResult.CONTINUE
             }
             override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {
-                check(attrs.isRegularFile) { PORTABLE_UNSAFE }
-                val links=if(System.getProperty("java.vm.name")=="Dalvik")
-                    Os.lstat(file.toString()).st_nlink else
-                    (Files.getAttribute(file,"unix:nlink",NOFOLLOW_LINKS) as Number).toLong()
-                check(links==1L) { PORTABLE_UNSAFE }
+                control?.checkpoint()
+                ordinary(file,attrs)
                 val target=dest(file)
                 val digest=if(copy) FileChannel.open(target,CREATE_NEW,WRITE).use { out ->
-                    hash(file,out,progress).also { out.force(true) }
+                    hash(file,out,control,progress).also {
+                        check(out.size()==attrs.size())
+                        out.force(true)
+                    }
                 } else hash(file)
-                check(digest.contentEquals(hash(target,progress=progress)))
+                control?.copied(entry=true)
+                check(digest.contentEquals(hash(target,control=control,progress=progress)))
                 val after=Files.readAttributes(file,BasicFileAttributes::class.java,NOFOLLOW_LINKS)
                 check(after.isRegularFile && after.size()==attrs.size() &&
                     after.fileKey()==attrs.fileKey() && after.lastModifiedTime()==attrs.lastModifiedTime())
                 if(copy) runCatching { Files.setLastModifiedTime(target,attrs.lastModifiedTime()) }
+                control?.verified(entry=true)
                 return FileVisitResult.CONTINUE
             }
         })
+    }
+
+    private fun retirePortable(root:Path) {
+        for(name in mediaFolders) removeTree(root.resolve(name).toFile())
+        Files.delete(root.resolve(marker))
+        // Never delete unrelated files alongside the six managed folders.
+        try { Files.delete(root) } catch(_:DirectoryNotEmptyException) {}
+    }
+
+    // The journal becomes a private cleanup ticket only when publication
+    // did not happen. An absent or replaced card must never block launch.
+    private fun reclaimAborted() {
+        val prefix=".portable-aborted-"
+        for(file in folder.toFile().listFiles().orEmpty()) {
+            if(!file.name.startsWith(prefix)) continue
+            runCatching {
+                val id=file.name.removePrefix(prefix)
+                val ticket=file.toPath()
+                val fields=read(ticket).split('|')
+                check(fields.size==4 && fields[3]==id && fields[0]!=fields[2])
+                val target=fields[2]
+                if(current()==target) check(read(receipt)!=id)
+                // path checks the validated volume, instance, generation ID
+                // and marker again on every attempt. A kill during removal
+                // leaves the marker until all managed folders are gone.
+                retirePortable(path(target,id))
+                Files.delete(ticket)
+            }
+        }
     }
 
     // The private transaction record is written before copying. The preferences
@@ -206,8 +288,13 @@ internal class PortableFolders(
         val selected=current()
         if(selected==before) {
             // An aborted copy never owns any live files on the destination.
-            if(after.isEmpty()) removeTree(stage.toFile())
-            else runCatching { removeTree(path(after,toId).toFile()) }
+            if(after.isEmpty()) discardPrivateHome(stage)
+            else try {
+                retirePortable(path(after,toId))
+            } catch(_:Exception) {
+                Files.move(journal,folder.resolve(".portable-aborted-$toId"),ATOMIC_MOVE)
+                return
+            }
         } else {
             check(selected==after)
             val destination=if(after.isEmpty()) {
@@ -230,13 +317,17 @@ internal class PortableFolders(
                 if(before.isEmpty()) {
                     if(Files.notExists(stage,NOFOLLOW_LINKS)) Files.createDirectory(stage)
                     real(stage)
+                    // If a previous process stopped just after committing,
+                    // check all six copies before retiring any originals.
+                    if(verify) for(name in mediaFolders) {
+                        val retired=stage.resolve(name)
+                        val src=if(Files.notExists(retired,NOFOLLOW_LINKS)) home.resolve(name) else retired
+                        if(!Files.notExists(src,NOFOLLOW_LINKS)) transfer(src,target.resolve(name),false)
+                    }
                     for(name in mediaFolders) {
                         val original=home.resolve(name)
                         val retired=stage.resolve(name)
-                        if(!Files.notExists(retired,NOFOLLOW_LINKS)) {
-                            if(verify) transfer(retired,target.resolve(name),false)
-                        } else if(!Files.notExists(original,NOFOLLOW_LINKS)) {
-                            if(verify) transfer(original,target.resolve(name),false)
+                        if(Files.notExists(retired,NOFOLLOW_LINKS) && !Files.notExists(original,NOFOLLOW_LINKS)) {
                             Files.move(real(original),retired,ATOMIC_MOVE)
                         }
                         empty(original)
@@ -256,10 +347,7 @@ internal class PortableFolders(
                         val old=original.resolve(name)
                         if(!Files.notExists(old,NOFOLLOW_LINKS)) transfer(old,destination.resolve(name),false)
                     }
-                    for(name in mediaFolders) removeTree(original.resolve(name).toFile())
-                    Files.delete(original.resolve(marker))
-                    // Preserve any unrelated files next to the six folders.
-                    try { Files.delete(original) } catch(_:DirectoryNotEmptyException) {}
+                    retirePortable(original)
                 }
             }
         }
@@ -281,6 +369,7 @@ internal class PortableFolders(
 
     fun binds():List<String> {
         activeRoot=null
+        reclaimAborted()
         if(!isPortable(current()) && Files.notExists(journal,NOFOLLOW_LINKS)) return emptyList()
         try {
             ensureHome()
@@ -301,35 +390,57 @@ internal class PortableFolders(
         }
     }
 
-    fun move(target:String,progress:(Long)->Unit) {
+    fun move(target:String,control:HomeMoveControl?=null,progress:(Long)->Unit) {
         try {
+            control?.checkpoint()
             ensureHome()
+            reclaimAborted()
             finish(true)
             val before=current()
             check((before.isEmpty() || isPortable(before)) && (target.isEmpty() || isPortable(target)))
             if(before==target) { binds(); return }
             val fromId=if(before.isEmpty()) "" else read(receipt)
             val source=if(before.isEmpty()) home else path(before,fromId)
+            done=0L
+            val total=measure(source,before.isEmpty(),control)
+            control?.checkpoint()
+            val space=if(target.isEmpty()) available(folder)-CACHE_RESERVE_BYTES
+                else available(drive(target) ?: error(PORTABLE_UNAVAILABLE))
+            check(space>=total) { HOME_NO_SPACE }
+            control?.begin()
             val toId=UUID.randomUUID().toString()
             write(journal,listOf(before,fromId,target,toId).joinToString("|"))
             try {
                 val dest=if(target.isEmpty()) Files.createDirectory(folder.resolve(".portable-stage-$toId"))
                     else path(target,toId,true)
                 for(name in mediaFolders) {
+                    control?.checkpoint()
                     val src=source.resolve(name)
-                    if(before.isNotEmpty()) empty(home.resolve(name))
-                    if(before.isEmpty() && Files.notExists(src,NOFOLLOW_LINKS)) Files.createDirectory(dest.resolve(name))
-                    else transfer(src,dest.resolve(name),true,progress)
+                    if(before.isEmpty() && Files.notExists(src,NOFOLLOW_LINKS)) {
+                        val dir=Files.createDirectory(dest.resolve(name))
+                        control?.copied(entry=true)
+                        real(dir)
+                        control?.verified(entry=true)
+                    } else transfer(src,dest.resolve(name),true,control,progress)
                 }
-                if(target.isNotEmpty()) path(target,toId)
-                if(before.isNotEmpty()) path(before,fromId)
+                // A remounted card can now have a different path. Never
+                // publish or retire files from a new generation mid-copy.
+                if(target.isNotEmpty()) check(path(target,toId)==dest) { PORTABLE_UNAVAILABLE }
+                if(before.isNotEmpty()) check(path(before,fromId)==source) { PORTABLE_UNAVAILABLE }
+                for(name in mediaFolders) real(dest.resolve(name))
+                check(done==Math.multiplyExact(total,2L))
+                control?.commit()
                 publish(target)
-            } finally { finish(false) }
+            } finally {
+                control?.cleanup()
+                finish(false)
+            }
         } catch(e:CancellationException) { throw e }
         catch(e:Exception) {
             val reason=when(e.message) {
                 PORTABLE_UNAVAILABLE -> PORTABLE_UNAVAILABLE
                 PORTABLE_UNSAFE -> PORTABLE_UNSAFE
+                HOME_NO_SPACE -> HOME_NO_SPACE
                 else -> PORTABLE_MOVE_FAILED
             }
             throw IllegalStateException(reason,e)

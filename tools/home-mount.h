@@ -272,10 +272,18 @@ static int home_migrate(struct home_port *port, const struct stat *st) {
         _exit(n==1 && byte=='Q' ? 0 : 125);
     }
     int result=home_wait(client,-1);
-    // EBUSY is a failure, never acknowledge an incomplete migration.
-    if (umount2("/mnt",0)) fail("unmount live Home");
+    // An abandoned control channel can leave an Android read or write
+    // blocked with an open descriptor. Only detach our private mount.
+    // Give the server a chance to drain before stopping our direct child.
+    // EBUSY on the normal path is also a failure, never acknowledge it.
+    if (result!=0 || umount2("/mnt",0)) {
+        (void)umount2("/mnt",MNT_DETACH);
+        drop(st);
+        (void)home_wait(port->server,5000);
+        return 125;
+    }
     drop(st);
-    if (home_wait(port->server,30000)!=0 || result!=0) return 125;
+    if (home_wait(port->server,30000)!=0) return 125;
     if (send(port->control,"D",1,MSG_NOSIGNAL)!=1) return 125;
     home_close(port);
     return 0;

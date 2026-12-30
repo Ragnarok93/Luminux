@@ -154,6 +154,66 @@ func TestHomeReopenWaitsForPreviousOwner(t *testing.T) {
 	}
 }
 
+func TestMigrationBatchesOnlyFreshDestination(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "document")
+	stream := func(create, session bool) (*Store, error) {
+		t.Helper()
+		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(pair[0])
+		defer unix.Close(pair[1])
+		fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		request := append([]byte{0}, bytes.Repeat([]byte{42}, 32)...)
+		if create {
+			request[0] = 1
+		}
+		if err := unix.Sendmsg(pair[0], request, unix.UnixRights(fd), nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		return openVolume(pair[1], session)
+	}
+	if _, err := stream(true, true); err == nil || openStatus(err) != 'V' {
+		t.Fatal("live guest could initialize a volume")
+	}
+	stage, err := stream(true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stage.db.NoSync {
+		t.Fatal("stage retained per-transaction sync")
+	}
+	id := testCreate(t, stage, 1, "doc", syscall.S_IFREG)
+	expectOK(t, stage.Sync())
+	for i := 1; i <= stageSyncEvery+1; i++ {
+		testWrite(t, stage, id, uint64(i-1), []byte{42})
+		if stage.pending != i%stageSyncEvery {
+			t.Fatal("unexpected checkpoint schedule", i, stage.pending)
+		}
+	}
+	if err := stage.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []bool{false, true} {
+		s, err := stream(false, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.db.NoSync {
+			t.Fatal("grouped sync escaped unpublished staging")
+		}
+		testRead(t, s, id, 0, bytes.Repeat([]byte{42}, stageSyncEvery+1))
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestHomeMediaFailureRequiresFreshOpen(t *testing.T) {
 	for _, operation := range []string{"commit", "sync"} {
 		t.Run(operation, func(t *testing.T) {

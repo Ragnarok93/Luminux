@@ -133,6 +133,7 @@ fun Luminux(installer: Installer = viewModel()) {
     }
     MaterialTheme(colorScheme = palette, motionScheme = MotionScheme.expressive()) {
         DockLaunch(installer,page==0 && selected<0 && !info)
+        if(Sessions.visible?.let { it.exit!=null }!=false) HomeMoveNotice()
         Sessions.visible?.let { console ->
             key(console) { Workspace(console) }
             return@MaterialTheme

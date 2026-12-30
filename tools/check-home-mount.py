@@ -18,8 +18,8 @@ import uuid
 uid = 11001
 key = os.urandom(32)
 refusals = {"wrong-key": b"V", "empty": b"V", "busy": b"B"}
-creating = {"create", "fresh-create"}
-offline = creating | {"verify", "fresh-verify", "first-reopen"}
+creating = {"create", "fresh-create", "cancel-copy"}
+offline = creating | {"verify", "fresh-verify", "first-reopen", "lost-client"}
 
 
 def offer(conn, document, credentials):
@@ -75,7 +75,22 @@ def mounted(control, conn, document, phase, credentials):
     directory, = struct.unpack("i", payload)
     try:
         assert os.fstat(directory).st_uid == uid
-        if phase in ("fresh-create", "fresh-verify"):
+        if phase == "lost-client":
+            # The Android watchdog shuts down the control connection if a
+            # stalled transfer holds the private directory open. The broker
+            # must release this mount without acknowledging a clean move.
+            conn.settimeout(15)
+            conn.shutdown(socket.SHUT_WR)
+            assert conn.recv(1) == b""
+            return
+        if phase == "cancel-copy":
+            # No per-file fsync in a fresh staging volume. At the next
+            # checkpoint the cancelled client still performs the Q/D drain.
+            for i in range(150):
+                fd = os.open(str(i), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+                with os.fdopen(fd, "wb") as out:
+                    out.write(b"unpublished")
+        elif phase in ("fresh-create", "fresh-verify"):
             assert os.listdir(directory) == []
         elif phase == "first-reopen":
             with os.fdopen(os.open("first-save", os.O_RDONLY, dir_fd=directory), "rb") as f:
@@ -152,7 +167,8 @@ exit 0
         runner.close()
     print(guest.stderr, end="", flush=True)
     assert os.waitpid(child, 0)[1] == 0, phase
-    assert guest.returncode == (125 if phase in refusals or phase == "blocked" else 0), (phase, guest.returncode)
+    failed = phase in refusals or phase in ("blocked", "lost-client")
+    assert guest.returncode == (125 if failed else 0), (phase, guest.returncode)
     if phase == "first-desktop":
         assert "Keeping standard chroot" in guest.stderr
         assert "shared Android process IDs, private mounts" in guest.stderr
@@ -179,7 +195,13 @@ def first_launch(work, binary, root, display, session):
     card.mkdir()
     os.chown(card, uid, uid)
     document = card / "document"
+    partial = card / "partial"
+    run(binary, stage / "rootfs", partial, "cancel-copy")
+    with partial.open("r+b") as closed:
+        fcntl.flock(closed, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    partial.unlink()
     run(binary, stage / "rootfs", document, "fresh-create")
+    run(binary, stage / "rootfs", document, "lost-client")
     run(binary, stage / "rootfs", document, "fresh-verify")
     root = stage.rename(stage.with_name("linux-" + instance)) / "rootfs"
 

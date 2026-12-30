@@ -4,6 +4,8 @@ package app.luminux.android
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.UUID
+import java.util.concurrent.CancellationException
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
@@ -140,9 +142,132 @@ class PortableHomeTest {
         assertTrue(drives.getValue(usb).resolve("Luminux-a").toFile().list()!!.isEmpty())
     }
 
+    @Test fun cancelDuringCopyOrReadbackKeepsTheOriginalAndAllowsRetry() {
+        val source=Files.createDirectories(home.resolve("Documents")).resolve("note")
+        val data=ByteArray(300_000) { it.toByte() }
+        Files.write(source,data)
+        for(duringReadback in listOf(false,true)) {
+            val control=HomeMoveControl()
+            assertThrows(CancellationException::class.java) {
+                store().move(usb,control) { bytes ->
+                    if(!duringReadback || bytes>data.size) assertTrue(control.cancel())
+                }
+            }
+            assertEquals("",selected)
+            assertTrue(store().binds().isEmpty())
+            assertArrayEquals(data,Files.readAllBytes(source))
+            assertTrue(Files.notExists(folder.resolve(".portable-move")))
+            assertTrue(drives.getValue(usb).resolve("Luminux-a").toFile().list()!!.isEmpty())
+        }
+
+        val control=HomeMoveControl()
+        var previous=0f
+        store { token ->
+            assertFalse(control.cancel())
+            selected=token
+        }.move(usb,control) {
+            val progress=control.snapshot()
+            assertEquals(data.size.toLong(),progress.total)
+            assertEquals(7L,progress.entries)
+            assertTrue(progress.fraction>=previous)
+            previous=progress.fraction
+        }
+        val completed=control.snapshot()
+        assertEquals(completed.total,completed.copied)
+        assertEquals(completed.total,completed.verified)
+        assertEquals(completed.entries,completed.copiedEntries)
+        assertEquals(completed.entries,completed.verifiedEntries)
+        assertArrayEquals(data,Files.readAllBytes(documents().resolve("note")))
+    }
+
+    @Test fun timeoutOnReturnLeavesPortableFilesAndReceiptIntact() {
+        store().move(usb) {}
+        val source=Files.write(documents().resolve("test"),byteArrayOf(2,3))
+        val control=HomeMoveControl()
+        assertThrows(CancellationException::class.java) {
+            store().move("",control) { control.timeout() }
+        }
+        assertTrue(control.timedOut)
+        assertEquals(usb,selected)
+        assertEquals(source.parent,documents())
+        assertArrayEquals(byteArrayOf(2,3),Files.readAllBytes(source))
+        assertFalse(folder.toFile().list()!!.any { it.startsWith(".portable-stage-") })
+        store().move("") {}
+        assertArrayEquals(byteArrayOf(2,3),Files.readAllBytes(home.resolve("Documents/test")))
+    }
+
+    @Test fun spaceCheckRunsBeforeCreatingAnyDestination() {
+        val local=Files.createDirectories(home.resolve("Downloads")).resolve("large")
+        Files.write(local,byteArrayOf(1,2,3))
+        val small=PortableFolders(folder,"Luminux-a",{ selected },{ drives[it] },
+            { fail("Unexpected publish") },{ 2L })
+        val error=assertThrows(IllegalStateException::class.java) {
+            small.move(usb,HomeMoveControl()) { fail("Unexpected write") }
+        }
+        assertEquals(HOME_NO_SPACE,error.message)
+        assertTrue(Files.exists(local))
+        assertTrue(Files.notExists(folder.resolve(".portable-move")))
+        assertTrue(Files.notExists(drives.getValue(usb).resolve("Luminux-a")))
+    }
+
+    @Test fun reopeningAfterInterruptedCopyKeepsInternalHomeAndDropsOnlyStagedFolders() {
+        val source=Files.write(Files.createDirectories(home.resolve("Documents")).resolve("test"),byteArrayOf(7))
+        val id=UUID.randomUUID().toString()
+        val partial=Files.createDirectories(drives.getValue(usb).resolve("Luminux-a/Home-$id"))
+        Files.write(partial.resolve("Luminux-volume"),id.toByteArray())
+        val staged=Files.createFile(Files.createDirectory(partial.resolve("Documents")).resolve("test"))
+        val unrelated=Files.createFile(partial.resolve("extra"))
+        Files.write(folder.resolve(".portable-move"),"||$usb|$id".toByteArray())
+        assertTrue(store().binds().isEmpty())
+        assertTrue(Files.notExists(staged))
+        assertTrue(Files.exists(unrelated))
+        assertArrayEquals(byteArrayOf(7),Files.readAllBytes(source))
+        assertTrue(Files.notExists(folder.resolve(".portable-move")))
+    }
+
+    @Test fun offlineRollbackReclaimsOnlyItsOwnUnpublishedGeneration() {
+        val source=Files.write(Files.createDirectories(home.resolve("Pictures")).resolve("one"),byteArrayOf(6))
+        val drive=drives.getValue(usb)
+        val control=HomeMoveControl()
+        assertThrows(CancellationException::class.java) {
+            store().move(usb,control) {
+                drives.remove(usb)
+                assertTrue(control.cancel())
+            }
+        }
+        assertTrue(store().binds().isEmpty())
+        val staged=drive.resolve("Luminux-a").toFile().listFiles()!!.single().toPath()
+        val marker=staged.resolve("Luminux-volume")
+        val id=Files.readAllBytes(marker)
+        val extra=Files.createFile(staged.resolve("unrelated"))
+        val other=Files.createFile(staged.parent.resolve("another"))
+        Files.write(marker,"wrong".toByteArray())
+        drives[usb]=drive
+        assertTrue(store().binds().isEmpty())
+        assertTrue(Files.exists(staged.resolve("Pictures/one")))
+        Files.write(marker,id)
+        // Interrupt reclamation after one managed directory was deleted.
+        Files.delete(staged.resolve("Documents"))
+        repeat(2) { assertTrue(store().binds().isEmpty()) }
+        assertTrue(Files.notExists(staged.resolve("Pictures/one")))
+        assertTrue(Files.exists(extra) && Files.exists(other))
+        assertArrayEquals(byteArrayOf(6),Files.readAllBytes(source))
+        assertFalse(folder.toFile().list()!!.any { it.startsWith(".portable-") })
+    }
+
+    @Test fun staleCleanupTicketCannotRetireAnActiveGeneration() {
+        store().move(usb) {}
+        val file=Files.write(documents().resolve("live"),byteArrayOf(3))
+        val id=file.parent.parent.fileName.toString().removePrefix("Home-")
+        Files.write(folder.resolve(".portable-aborted-$id"),"||$usb|$id".toByteArray())
+        assertEquals(file.parent,documents())
+        assertArrayEquals(byteArrayOf(3),Files.readAllBytes(file))
+    }
+
     @Test fun disconnectAfterCommitResumesBeforeNextBind() {
         val local=Files.createDirectories(home.resolve("Documents")).resolve("resume")
         Files.write(local,byteArrayOf(3))
+        val last=Files.write(Files.createDirectories(home.resolve("Pictures")).resolve("photo"),byteArrayOf(9))
         val mount=drives.getValue(usb)
         assertThrows(IllegalStateException::class.java) {
             store { selected=it; drives.remove(it) }.move(usb) {}
@@ -151,11 +276,12 @@ class PortableHomeTest {
         assertTrue(Files.exists(local))
         drives[usb]=mount
         val generation=mount.resolve("Luminux-a").toFile().listFiles()!!.single().toPath()
-        val copy=generation.resolve("Documents/resume")
+        val copy=generation.resolve("Pictures/photo")
         Files.write(copy,byteArrayOf(4))
         assertThrows(IllegalStateException::class.java) { store().binds() }
         assertArrayEquals(byteArrayOf(3),Files.readAllBytes(local))
-        Files.write(copy,byteArrayOf(3))
+        assertArrayEquals(byteArrayOf(9),Files.readAllBytes(last))
+        Files.write(copy,byteArrayOf(9))
         assertArrayEquals(byteArrayOf(3),Files.readAllBytes(documents().resolve("resume")))
         assertTrue(Files.notExists(local))
     }

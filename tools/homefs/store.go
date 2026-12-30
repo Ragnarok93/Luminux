@@ -38,6 +38,7 @@ type Store struct {
 	refs     map[uint64]uint64
 	trimDue  bool
 	failed   error // a failed commit or sync is sticky until a fresh open
+	pending  int   // transactions since the last staging sync
 }
 
 type Attr struct {
@@ -69,6 +70,9 @@ const (
 	groupSize = 2048 // one encrypted 256-byte bitmap per 64 MiB of data
 	maxSize   = 4 << 40
 	txnBytes  = 1 << 20
+	// FUSE negotiates writes of up to 128 KiB. Bound writeback to at
+	// most 16 MiB of payload or 128 metadata updates between checkpoints.
+	stageSyncEvery = 128
 )
 
 var (
@@ -216,6 +220,7 @@ func (s *Store) Sync() syscall.Errno {
 	}
 	if s.failed == nil {
 		s.failed = s.db.Sync()
+		s.pending = 0
 	}
 	return errnoOf(s.failed)
 }
@@ -248,6 +253,17 @@ func (s *Store) update(fn func(*bolt.Tx) error) error {
 	})
 	if err != nil && !rejected {
 		s.failed = err
+	}
+	// bbolt normally flushes twice per mutation. For a new, unpublished
+	// migration target group these flushes. Explicit fsync and final close
+	// still force all writes, and a failed checkpoint poisons the move.
+	if err == nil && s.db.NoSync {
+		s.pending++
+		if s.pending >= stageSyncEvery {
+			err = s.db.Sync()
+			s.failed = err
+			s.pending = 0
+		}
 	}
 	return err
 }

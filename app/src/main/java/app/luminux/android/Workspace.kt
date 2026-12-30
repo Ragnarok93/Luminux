@@ -75,6 +75,10 @@ private fun X11Presentation(driver:String,checked:Boolean,launch:Boolean,onChang
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
+    Homes.working[item.folder]?.let {
+        HomeMoveDialog(item,it,dismiss)
+        return
+    }
     val context=LocalContext.current
     val launchView=LocalView.current
     val session=Sessions.live[item.folder]
@@ -667,9 +671,14 @@ fun Workspace(console:Console) {
     if(console.ending) {
         BackHandler { Sessions.visible=null }
         Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
-            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                CircularProgressIndicator()
-                Text(Homes.working[console.item.folder] ?: if(console.store?.busy==true) "Finishing App Store changes…" else if(console.externalHome) "Closing Home… Keep the drive connected." else "Ending session…",color=colors.onBackground)
+            Column(Modifier.widthIn(max=460.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                val move=Homes.working[console.item.folder]
+                if(move!=null) HomeMoveProgress(console.item,move)
+                else {
+                    CircularProgressIndicator()
+                    Text(if(console.store?.busy==true) "Finishing App Store changes…" else if(console.externalHome) "Closing Home… Keep the drive connected." else "Ending session…",color=colors.onBackground)
+                }
                 TextButton({Sessions.visible=null}) { Text("Return to desktops") }
             }
         }

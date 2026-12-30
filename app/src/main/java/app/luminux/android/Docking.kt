@@ -149,7 +149,8 @@ internal fun DockLaunch(installer:Installer,home:Boolean) {
     var handled by rememberSaveable { mutableStateOf<Int?>(null) }
     var confirmation by remember(id) { mutableStateOf<Installed?>(null) }
     val prefs=remember(activity){activity.getSharedPreferences("desktops",Context.MODE_PRIVATE)}
-    val allowed=home && sessions==null && !Sessions.opening && installer.status==null && Sessions.failure==null && Sessions.homeNotices.isEmpty()
+    val allowed=home && sessions==null && !Sessions.opening && installer.status==null &&
+        Sessions.failure==null && Sessions.homeNotices.isEmpty() && Homes.working.isEmpty() && Homes.notices.isEmpty()
     fun options(item:Installed)=dockOptions(item,prefs,streamTarget(view.display?.rates(),
         monitor?.display?.takeIf { it.isValid }?.rates(),0))
     LaunchedEffect(id,resumed,installer.installed,allowed) {

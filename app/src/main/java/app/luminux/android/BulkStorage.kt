@@ -59,12 +59,13 @@ private const val DUPLICATE="That filename already exists. Rename the source or 
 private const val FORMAT="Choose storage that allows new folders, files and renaming."
 private const val MIME="application/octet-stream"
 
-private fun ContentResolver.writableTree(uri:Uri,requirePersisted:Boolean=true):Uri {
+private fun ContentResolver.writableTree(uri:Uri,requirePersisted:Boolean=true,
+                                         signal:android.os.CancellationSignal?=null):Uri {
     require(uri.scheme==ContentResolver.SCHEME_CONTENT && Docs.isTreeUri(uri))
     if(requirePersisted && persistedUriPermissions.none { it.uri==uri && it.isReadPermission && it.isWritePermission })
         throw TransferError(LOST_FOLDER)
     val root=Docs.buildDocumentUriUsingTree(uri,Docs.getTreeDocumentId(uri))
-    query(root,arrayOf(Document.COLUMN_MIME_TYPE,Document.COLUMN_FLAGS),null,null,null)?.use {
+    query(root,arrayOf(Document.COLUMN_MIME_TYPE,Document.COLUMN_FLAGS),null,null,null,signal)?.use {
         if(!it.moveToFirst()) throw TransferError(LOST_FOLDER)
         if(it.getString(0)!=Document.MIME_TYPE_DIR || it.getInt(1) and Document.FLAG_DIR_SUPPORTS_CREATE==0)
             throw TransferError(FORMAT)
@@ -114,7 +115,7 @@ internal fun recoverBulk(app:Context,items:List<Installed>) = synchronized(bulkL
     bulkRecovered=true
     items.forEach { runCatching { cleanBulkStage(it) } }
     val active=items.mapTo(mutableSetOf()) { selectedBulk(app,it) }
-    items.forEach { active.add(homeSelection(app,it).destination) }
+    items.forEach { active.addAll(storageGrants(storagePreferences(app,it))) }
     active.addAll(currentChoices)
     releaseUnusedBulkTrees(app,active,System.currentTimeMillis())
 }
@@ -319,7 +320,8 @@ internal fun bulkPage(entries:Sequence<String>,offset:Int):BulkPage {
 
 private data class Doc(val uri:Uri,val name:String,val type:String,val bytes:Long?)
 
-internal class ExternalBulk(private val resolver:ContentResolver,token:String,item:Installed) {
+internal class ExternalBulk(private val resolver:ContentResolver,token:String,item:Installed,
+                            private val control:HomeMoveControl?=null) {
     private val tree=Uri.parse(token)
     private val child=bulkChild(item)
 
@@ -328,8 +330,10 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
         val list=Docs.buildChildDocumentsUriUsingTree(tree,Docs.getDocumentId(folder))
         val columns=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE)
         val result=mutableListOf<Doc>()
-        resolver.query(list,columns,null,null,null)?.use { cursor ->
+        control?.checkpoint()
+        resolver.query(list,columns,null,null,null,control?.signal)?.use { cursor ->
             while(cursor.moveToNext()) {
+                control?.checkpoint()
                 val name=cursor.getString(1) ?: continue
                 if(match!=null && name!=match) continue
                 if(!validBulkName(name)) continue
@@ -347,7 +351,7 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
     }
 
     private fun directory(create:Boolean=true):Uri {
-        val parent=resolver.writableTree(tree)
+        val parent=resolver.writableTree(tree,signal=control?.signal)
         val found=children(parent,child).firstOrNull()
         if(found!=null) {
             if(found.type!=Document.MIME_TYPE_DIR) throw TransferError(DUPLICATE)
@@ -378,7 +382,8 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
         // Request a seekable document. Never resolve a provider path on the
         // host, truncate an existing file or accept an auto-renamed document.
         check(children(parent,ref.name).single().uri==uri)
-        return checkNotNull(resolver.openFileDescriptor(uri,"rw")).also { fd ->
+        control?.checkpoint()
+        return checkNotNull(resolver.openFileDescriptor(uri,"rw",control?.signal)).also { fd ->
             try {
                 val st=Os.fstat(fd.fileDescriptor)
                 check(S_ISREG(st.st_mode) && (if(create) st.st_size==0L else st.st_size>0L))
@@ -391,7 +396,7 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
 
     fun discardLive(ref:LiveRef) {
         val doc=children(homeDirectory(false),ref.name).singleOrNull() ?: return
-        if(doc.type!=Document.MIME_TYPE_DIR) Docs.deleteDocument(resolver,doc.uri)
+        check(doc.type!=Document.MIME_TYPE_DIR && Docs.deleteDocument(resolver,doc.uri))
     }
 
     fun homeDisk(create:Boolean):HomeDisk {
