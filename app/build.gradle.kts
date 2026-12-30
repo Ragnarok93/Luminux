@@ -41,6 +41,7 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.material3:material3:1.5.0-alpha06")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")

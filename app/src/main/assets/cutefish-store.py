@@ -54,20 +54,32 @@ CODING_MANAGER = Path(__file__).resolve().with_name("coding_tools.py")
 CODING_DEPS = "install-luminux-coding-deps"
 CODING = {
     "t3": ("T3 Tools · GitHub", "Desktop workspace for Codex, Claude Code and other agents.",
-           "Start with a native Wayland window in chroot. PRoot and failed desktop launches use the "
-           "bundled local server. Choose Supervised permissions before starting a thread."),
-    "t3-web": ("T3 Tools · GitHub", "Run T3 locally and open it in a browser.",
-               "The standalone ARM64 server runs without Electron. Keep its window open. "
-               "Choose Supervised permissions before starting a thread."),
+           "Try the Wayland app in chroot. PRoot and failed desktop launches use the local server. "
+           "T3 Code Web takes priority over the bundled server when installed. Choose Supervised permissions."),
+    "t3-web": ("T3 Tools · GitHub", "Standalone local server with a web interface.",
+               "Keep the server window open while using T3 in Luminux or a browser. This edition works "
+               "independently of T3 Code. Keep pairing links private and choose Supervised permissions."),
+    "codex": ("OpenAI · npm", "ChatGPT coding assistant in a Luminux window.",
+              "Choose a Git project and sign in through Cutefish Terminal. Each message starts read-only "
+              "unless you allow edits. Codex needs Linux namespaces for sandboxed commands. "
+              "Choose Terminal to use the Codex CLI directly."),
+    "antigravity": ("Google · Debian package", "Open the Antigravity desktop app.",
+                    "Install Google’s ARM64 desktop package in your Linux account. The agy terminal command "
+                    "is a separate download under Terminal."),
+    "claude-desktop": ("Anthropic · Debian package", "Chat and work in the Claude desktop app.",
+                       "Sign in with Anthropic in the desktop app. Install Claude Code separately "
+                       "to use the claude command or connect a coding workspace."),
+    "opencode-desktop": ("OpenCode · GitHub", "Use OpenCode in a desktop window.",
+                         "Choose a provider in the OpenCode desktop app. Install OpenCode under Terminal "
+                         "if you also want the opencode command on your path."),
+    "agy": ("Google", "Run Antigravity from Terminal with agy.",
+            "Install Google’s ARM64 command-line agent. Choose Terminal to launch agy directly."),
     "claude": ("Anthropic · npm", "Use Claude Code in a Linux terminal.",
                "Sign in with Anthropic when prompted. Review terminal commands and file changes."),
-    "codex": ("OpenAI · npm", "Run the ChatGPT Codex CLI in a Linux terminal.",
-              "Sign in with your ChatGPT account. Codex needs Linux namespaces for sandboxed commands. "
-              "Sign-in can work even if commands fail."),
-    "freebuff": ("Codebuff", "Start Freebuff in a Linux terminal.",
-                 "Open a project and review the files you want to share with the coding agent."),
     "opencode": ("OpenCode · npm", "Work with a choice of AI providers in a Linux terminal.",
                  "Choose a provider and sign in from OpenCode."),
+    "freebuff": ("Codebuff", "Start Freebuff in a Linux terminal.",
+                 "Open a project and review the files you want to share with the coding agent."),
 }
 
 
@@ -90,6 +102,9 @@ class Tool:
     automatic: bool
     busy: bool
     message: str
+    desktop: bool
+    terminal: bool
+    opens: str
 
 
 # Built from the guest's APT lists. Package names never become shell code.
@@ -601,6 +616,10 @@ class App:
         keywords = f"{self.name} {self.id} {self.category} {self.description}"
         if self.tool:
             keywords += f" {self.source} AI coding tools"
+            if self.tool.desktop:
+                keywords += " desktop GUI"
+            if self.tool.terminal:
+                keywords += " terminal CLI"
         return query in keywords.casefold()
 
     @property
@@ -677,11 +696,17 @@ def coding_catalog():
         for key, name in manager.TOOLS.items():
             state = manager.status(key)
             _, summary, details = CODING[key]
+            # A companion affects Open only. Install, Remove and updates
+            # must always refer to this tool's own receipt.
+            terminal = key in manager.AGENTS
+            preferred = manager.preferred(key) if state.get("version") else key
             tool = Tool(key, state.get("latest", ""), state.get("automatic", False),
-                        state.get("busy", False), state.get("progress") or state.get("message", ""))
+                        state.get("busy", False), state.get("progress") or state.get("message", ""),
+                        desktop=not terminal or key == "codex", terminal=terminal,
+                        opens=manager.TOOLS[preferred] if preferred != key else "")
             # A separate namespace prevents collisions with Debian and offline IDs.
             ident = "coding:" + key
-            result[ident] = App(ident, name, summary, "utilities-terminal", "Coding", bundled=False,
+            result[ident] = App(ident, name, summary, str(manager.icon_path(key)), "Coding", bundled=False,
                                 architecture="arm64", details=details, tool=tool,
                                 version=state.get("version", ""), size=state.get("size", 0))
     return result
@@ -965,8 +990,6 @@ def window(apps, updates=False, query=None, reef_office=False):
         <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
     """))
     runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
-    for key, color in zip(CODING, ("#ac3e84", "#7951bb", "#c15831", "#2674c3", "#168363", "#505972")):
-        runtime_icons["coding:" + key] = tile(color, sections["Coding"][1])
 
     def icon_for(app, size):
         key = str(app.icon_path)
@@ -1318,10 +1341,11 @@ def window(apps, updates=False, query=None, reef_office=False):
             check.clicked.connect(lambda: self.run_tool("check"))
             header.addWidget(check)
             rows.addLayout(header)
-            note = ("PRoot can block sandboxed commands. Try T3 Code Web with a supported browser."
+            note = ("PRoot can block app sandboxes. Try T3 Code Web."
                     if tools.is_proot() else
-                    "Native chroot uses ARM64 builds. Start with T3 Code and install an agent below.")
-            caption = label(note + " Automatic updates run daily while Cutefish is open.", "sub")
+                    "Native chroot runs ARM64 apps.")
+            caption = label(note + " Open prefers an installed desktop app. Terminal runs the command directly. "
+                            "Automatic updates run daily while Cutefish is open.", "sub")
             caption.setWordWrap(True)
             rows.addWidget(caption)
             rows.addSpacing(10)
@@ -1601,7 +1625,8 @@ def window(apps, updates=False, query=None, reef_office=False):
                 choices = [a for a in choices if a.category == section]
             content = QWidget()
             rows = layout(content, margin=(22, 0, 22, 16))
-            if section == "Coding" and not query and tools:
+            coding = section == "Coding" and not query and tools is not None
+            if coding:
                 self.tool_summary(rows)
             featured = not query and section == "Discover"
             count = len(choices)
@@ -1626,18 +1651,26 @@ def window(apps, updates=False, query=None, reef_office=False):
                 # Bounded groups keep the white surfaces and fine separators
                 # of Settings while letting discovery scroll through all apps.
                 stride = 6 if featured else 12
-                for start in range(0, len(choices), stride):
-                    if start == stride and featured:
-                        title = label("More from Debian", "groupHeading")
-                        title.setFixedHeight(46)
+                if coding:
+                    groups = [(name, [a for a in choices if a.tool and a.tool.desktop == desktop])
+                              for name, desktop in (("Desktop apps", True), ("Terminal", False))]
+                else:
+                    groups = [("More from Debian" if featured and start == stride else "", choices[start:start + stride])
+                              for start in range(0, len(choices), stride)]
+                for index, (heading, members) in enumerate(groups):
+                    if not members:
+                        continue
+                    if heading:
+                        title = label(heading, "groupHeading")
+                        title.setFixedHeight(36 if coding else 46)
                         rows.addWidget(title)
-                    elif start:
+                    elif index:
                         rows.addSpacing(12)
                     group = frame("group")
                     grid = layout(group, QGridLayout)
                     for col in range(columns):
                         grid.setColumnStretch(col, 1)
-                    for i, app in enumerate(choices[start:start + stride]):
+                    for i, app in enumerate(members):
                         row, col = divmod(i, columns)
                         if row:
                             divider = frame("divider")
@@ -1686,6 +1719,8 @@ def window(apps, updates=False, query=None, reef_office=False):
             if app.tool:
                 subtitle = tool_version(app) or app.description
             detail.addWidget(label(subtitle, "sub", True))
+            if app.tool and app.tool.opens:
+                detail.addWidget(label("Opens " + app.tool.opens, "sub", True))
             detail.addStretch()
             contents.addLayout(detail, 1)
             for widget in info.findChildren(QLabel):
@@ -1696,13 +1731,15 @@ def window(apps, updates=False, query=None, reef_office=False):
                         line.addWidget(self.action(app, "Update"))
                     controls = QHBoxLayout()
                     controls.addSpacing(11)
-                    toggle = QCheckBox("Automatic updates  ·  " + ("On" if app.tool.automatic else "Off"))
+                    toggle = QCheckBox("Automatic updates")
                     toggle.setAccessibleName(f"Automatic updates for {app.name}")
                     toggle.setChecked(app.tool.automatic)
                     toggle.setEnabled(not self.tools_busy() and not app.tool.busy)
                     toggle.clicked.connect(lambda on: self.run_tool("auto-on" if on else "auto-off", app))
                     controls.addWidget(toggle)
                     controls.addStretch()
+                    if app.tool.terminal and (app.tool.desktop or app.tool.opens):
+                        controls.addWidget(self.action(app, "Terminal"))
                     controls.addWidget(self.action(app, "Remove"))
                     card.addLayout(controls)
                 if app.tool.message:
@@ -1728,11 +1765,18 @@ def window(apps, updates=False, query=None, reef_office=False):
                 return button
             if not title:
                 if app.installed:
-                    title = "Open" if app.can_open else "Installed"
+                    if app.tool and not app.tool.desktop and not app.tool.opens:
+                        title = "Terminal"
+                    else:
+                        title = "Open" if app.can_open else "Installed"
                 else:
                     title = "Use terminal" if app.repo and not allow_install else "Install"
             button = QPushButton(title)
             button.setAccessibleName(f"{title} {app.name}")
+            if title == "Open" and app.tool and app.tool.opens:
+                button.setToolTip("Open " + app.tool.opens)
+            if title == "Terminal":
+                button.setToolTip(f"Run {app.name} directly in Cutefish Terminal")
             button.setObjectName("remove" if title == "Remove" else "action")
             button.setFixedHeight(29)
             if app.tool and (self.tools_busy() or app.tool.busy):
@@ -1742,7 +1786,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))
             else:
-                button.clicked.connect(lambda: self.request(app, title.lower()))
+                button.clicked.connect(lambda: self.request(app, "console" if title == "Terminal" else title.lower()))
             return button
 
         def details(self, app):
@@ -1795,6 +1839,10 @@ def window(apps, updates=False, query=None, reef_office=False):
             close.clicked.connect(dialog.reject)
             close.setDefault(True)
             actions.addWidget(close)
+            if app.tool and app.installed and app.tool.terminal and (app.tool.desktop or app.tool.opens):
+                console = self.action(app, "Terminal")
+                console.clicked.connect(dialog.accept)
+                actions.addWidget(console)
             if app.installed or allow_install or not app.repo:
                 button = self.action(app)
                 button.clicked.connect(dialog.accept)
@@ -1809,6 +1857,9 @@ def window(apps, updates=False, query=None, reef_office=False):
             if app.tool:
                 if action == "install":
                     self.run_tool("check", app, then=lambda current: self.confirm_tool(current, action))
+                elif action == "console":
+                    if app.installed and app.tool.terminal:
+                        self.run_tool(action, app)
                 elif action == "open":
                     self.run_tool(action, app)
                 else:

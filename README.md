@@ -360,12 +360,20 @@ system, install those dependencies with its package manager.
 
 | Tool | How it opens |
 | --- | --- |
-| T3 Code | Native Wayland in chroot. If startup fails, it tries its bundled local server. PRoot starts that server directly. |
-| T3 Code Web | Standalone ARM64 server with a local browser interface. This also works independently of the desktop package. |
-| OpenAI Codex | Cutefish Terminal. Sign in with ChatGPT when prompted. |
-| Claude Code | Cutefish Terminal. Complete Anthropic sign-in in the tool. |
+| T3 Code | Tries native Wayland in chroot. On a startup failure or in PRoot, it prefers the separately installed T3 Code Web server. Without that package it tries the bundled server. |
+| T3 Code Web | Standalone Linux ARM64 server with a graphical workspace inside Luminux. Install this alongside T3 Code on phones where Electron cannot start. |
+| OpenAI Codex | The Luminux chat window uses the installed Codex CLI. **Sign in** opens Terminal. Choose a Git project and press Ctrl+Enter to send a message. Edit permission applies to one message. |
+| Antigravity | Google's desktop app. Install **Antigravity CLI** separately to supply `agy` to T3. |
+| Claude Desktop | Anthropic's desktop app. Install **Claude Code** separately to use its CLI or T3 provider. |
+| OpenCode Desktop | Graphical OpenCode client. The terminal package has its own installation and updates. |
+| Antigravity CLI, Claude Code and OpenCode | **Open** uses the installed companion app, then an installed T3 workspace. **Terminal** runs the selected agent directly. |
 | Freebuff | Cutefish Terminal. Follow the provider’s account prompts. |
-| OpenCode | Cutefish Terminal. Choose a provider and sign in. |
+
+The native Cutefish menu uses the white Luminux L and star with the original
+rounded highlight. The desktop clients and terminal tools have independent
+receipts. Installing the APK alone does not download third-party clients.
+If an Electron application cannot start, its recovery dialog offers the
+installed agent in T3 or Terminal when available.
 
 For T3, install at least one coding agent from **Coding**, then open T3 and
 select it under **Settings → Providers**. Check that new threads use
@@ -376,17 +384,22 @@ API key or stores the provider’s password.
 
 Open an installed tool from the Store or its desktop shortcut. In a Cutefish
 terminal you can also enter a project directory and run `codex`, `claude`,
-`freebuff`, `opencode` or `t3`. If both T3 packages are installed, the
+`freebuff`, `opencode`, `agy` or `t3`. If both T3 packages are installed, the
 `t3` command uses the standalone server. The desktop launchers stay separate.
 Close one T3 session before starting another. Keep the local server window
 open while you work. **Stop** or closing the window ends that server.
-Use **Open Chromium** with a sandboxed browser or **Copy pairing link** and
+Confirm **Open T3 Code** in Android when starting the local workspace.
+The in-app view uses an isolated WebView profile and a one-time pairing link
+on this phone. **Back to desktop** closes the view. Choose **Open in Luminux**
+on the server window to reconnect. External sign-in pages may need a separate
+browser. If Android System WebView lacks multiple profiles, update it,
+use **Open Chromium** with a sandboxed browser or **Copy pairing link** and
 transfer it through the clipboard controls to a trusted Android browser on
 this phone. Keep pairing links private.
 
 **Compatibility.** Try native chroot first on a rooted phone. PRoot uses the
 same ARM64 executables. Linux namespace support depends on the Android kernel
-and runtime. Opening Codex from the Store tests a restricted command before
+and runtime. Opening Codex in Terminal tests a restricted command before
 the interactive session. Sign-in alone does not establish that commands can
 run. If a sandbox check fails, keep the protections enabled and try a supported
 runtime. On the ARM64 test runner the PRoot command probe timed out with
@@ -394,7 +407,7 @@ both the system and the bundled Bubblewrap. Use chroot for local Codex
 commands when that happens. Avoid temporary unsandboxed browser profiles
 for sign-in.
 
-When Linux cannot read the host boot identifier, the two T3 launchers use
+When Linux cannot read the host boot identifier, the T3 launchers use
 a private UUID for the lifetime of the desktop to distinguish old process
 IDs from current ones. The private chroot also selects a non-setuid
 [Bubblewrap build](THIRD_PARTY.md#private-chroot-command-helper) for Codex.
@@ -1380,10 +1393,11 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
-13 guests. It checks T3 loopback pairing, a native Wayland surface, the
+13 guests. It checks T3 loopback pairing, icon migration, the native Wayland
+windows of T3 Code, Codex, Claude Desktop, OpenCode Desktop and Antigravity, the
 restricted command probe and a disposable Codex workspace write in chroot.
 The PRoot run hides the host boot ID, tests both T3 servers and reports
-sandbox capability separately. It uses no provider credentials. Sign-in,
+window and sandbox availability separately. It uses no provider credentials. Sign-in,
 agent responses, actual phone GPU acceleration and Android namespace behavior
 still require device tests.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published

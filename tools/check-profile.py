@@ -711,15 +711,18 @@ def check_profile(profile, environment):
   store=$(sed -n 's/^Exec=//p' "$entry")
   test "$store" = /tmp/luminux-store
   python3 - "$store" <<'CHECK_CODING'
-import runpy, sys
+import os, runpy, sys
 apps = runpy.run_path(sys.argv[1])["coding_catalog"]()
-assert {app.tool.key for app in apps.values()} == {"t3", "t3-web", "codex", "claude", "freebuff", "opencode"}
+assert {app.tool.key for app in apps.values()} == {"t3", "t3-web", "codex", "claude", "freebuff", "opencode",
+    "antigravity", "agy", "claude-desktop", "opencode-desktop"}
+assert all(app.icon_path.startswith("/tmp/coding-icons/") and os.path.isfile(app.icon_path)
+           for app in apps.values())
 CHECK_CODING
   # No tool is installed on this fixture. Check CLI routing and forwarding
   # without opening a window, running a provider or making any downloads.
   message=$(luminux-store --open coding:codex 2>&1) && exit 1
   test "$message" = "App Store: Install OpenAI Codex from Coding first."
-  echo "Verified the desktop and terminal Store launchers and six Coding entries"
+  echo "Verified the desktop and terminal Store launchers and ten Coding entries"
 """)
         if not native or browser or windows:
             provision = "include_reef=off\ninclude_windows=off\n" + provision
@@ -839,7 +842,8 @@ TEST_REEF
             for tool in ("cutefish-settings", "cutefish-filemanager"):
                 shutil.copyfile(Path("bridge") / tool, directory / tool)
                 (directory / tool).chmod(0o700)
-            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py"):
+            shutil.copytree("app/src/main/assets/coding-icons", directory / "coding-icons")
+            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
             for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):

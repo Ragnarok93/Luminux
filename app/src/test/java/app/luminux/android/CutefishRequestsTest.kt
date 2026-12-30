@@ -23,6 +23,27 @@ import org.robolectric.annotation.LooperMode
 class CutefishRequestsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun t3PairingLinksArePrivateAndRestrictedToOneLocalOrigin() {
+        val base="http://127.0.0.1:3773"
+        val url="$base/pair#token=8a_B-5~.a40"
+        val local=checkNotNull(CutefishRequest.T3.parse(url))
+        assertEquals(url,local.url)
+        assertFalse(local.toString().contains("8a_B-5"))
+        assertTrue(local.allows("$base/"))
+        assertTrue(local.allows("$base/static/client.js"))
+        for(other in listOf("http://example.org","https://127.0.0.1:3773","file:///tmp",
+            "$base@evil.example","$base.as.example","http://localhost:3773","http://127.0.0.1:37730")) {
+            assertFalse(local.allows("$other/"))
+        }
+        for(bad in listOf(url.replace("3773","1023"),url.replace("3773","65536"),
+            url.replace("3773","03773"),url.replace("127.0.0.1","localhost"),
+            url.replace("127.0.0.1","127.0.0.1@host"),url.replace("#","?"),
+            url+"\n",url+"&arg=1",url+"/another",url+"a".repeat(1024),"$base/pair#token=short"))
+            assertNull(CutefishRequest.T3.parse(bad))
+        for(port in listOf(1024,65535)) assertNotNull(CutefishRequest.T3.parse(url.replace("3773","$port")))
+        assertNull(CutefishRequest.parse("luminux-t3.request",true))
+    }
+
     @Test fun fixedSettingsActionsWithFallbacksOnly() {
         val targets=mapOf(
             "wifi" to AndroidSettings.Panel.ACTION_WIFI,

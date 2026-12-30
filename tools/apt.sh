@@ -526,7 +526,7 @@ PY
             echo LUMINUX_STORE_INSTALL
             install_apt --no-install-recommends git ripgrep bubblewrap xdg-utils \
                 libasound2t64 libatspi2.0-0t64 libgbm1 libgtk-3-0t64 libnotify4 \
-                libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6
+                libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6 libpipewire-0.3-0t64
             apt-get -q check
             # Keep the private chroot helper separate from the Debian package.
             runtime=/opt/luminux-cutefish/coding-runtime

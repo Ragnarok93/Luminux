@@ -204,6 +204,53 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
 change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
        'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
 
+# Terminal always advertises "cutefish-terminal". Associate only the exact
+# managed -e invocations with their installed dock entries. Use the command
+# already read by ProcessCommand, without retaining arguments or changing
+# the Wayland client ID, permissions, launch command or ordinary terminals.
+process = "src/shell/common/process_info"
+tasks = "src/shell/common/task_manager"
+change(process + ".h", "    std::string name;", "    std::string name;\n    std::string codingEntry = {};")
+change(process + ".cpp", "#include <optional>", "#include <optional>\n#include <string_view>")
+change(process + ".cpp", "ProcessCommand processCommand(int64_t pid)", r'''static std::string codingTerminalEntry(std::string_view command)
+{
+    using namespace std::string_view_literals;
+    constexpr auto prefix = "/opt/luminux-cutefish/current/usr/bin/cutefish-terminal\0-e\0"
+                            "/usr/bin/python3\0/tmp/coding_tools.py\0"sv;
+    if (!command.starts_with(prefix))
+        return {};
+    command.remove_prefix(prefix.size());
+    if (command == "run\0codex\0login\0"sv)
+        return "luminux-coding-codex";
+    constexpr auto action = "terminal\0"sv;
+    if (!command.starts_with(action) || !command.ends_with('\0'))
+        return {};
+    command.remove_prefix(action.size());
+    if (command.empty())
+        return {};
+    command.remove_suffix(1);
+    for (const auto *key : {"agy", "claude", "codex", "opencode", "freebuff"}) {
+        if (command == key)
+            return std::string("luminux-coding-") + key;
+    }
+    return {};
+}
+
+ProcessCommand processCommand(int64_t pid)''')
+change(process + ".cpp", "    return {program, fileName(program)};",
+       "    return {program, fileName(program), codingTerminalEntry(*cmdline)};")
+change(tasks + ".h", "        std::string programName;", "        std::string programName;\n        std::string codingEntry;")
+change(tasks + ".cpp", "    window.programName = command.name;",
+       "    window.programName = command.name;\n    window.codingEntry = command.codingEntry;")
+change(tasks + ".cpp", """    DesktopEntryPtr entry = window.appId.empty() && window.program.empty()
+            ? nullptr
+            : m_applications.resolveWindow(window.appId, window.appId, window.program, window.programName);""",
+       """    DesktopEntryPtr entry;
+    if (window.appId == "cutefish-terminal" && !window.codingEntry.empty())
+        entry = m_applications.byId(window.codingEntry);
+    if (!entry && (!window.appId.empty() || !window.program.empty()))
+        entry = m_applications.resolveWindow(window.appId, window.appId, window.program, window.programName);""")
+
 # The stock settings shortcut skips the app launcher, leaking compositor
 # renderer overrides into Settings. Use the same guest launch path as the
 # dock for the user menu and for shortcuts to individual settings pages.
@@ -215,6 +262,79 @@ change("src/shell/shell.cpp", '''    const std::string token = m_environment.cre
        '''    std::vector<std::string> command {"cutefish-settings"};
     command.insert(command.end(), arguments.begin(), arguments.end());
     launcher().launchCommand(command, {}, "cutefish-settings");''')
+
+# This menu belongs to the Luminux session. Replace the account picture and
+# its coloured fallback together, leaving the upstream hit target, highlight,
+# actions, keyboard navigation and menu placement intact.
+def replace_section(path, start, end, replacement=""):
+    source = Path(path).read_text()
+    first = source.index(start)
+    last = source.index(end, first + len(start))
+    change(path, source[first:last], replacement)
+
+view = "src/shell/menubar/app_menus_view.cpp"
+header = "src/shell/menubar/app_menus_view.h"
+replace_section(header, "namespace cutefish::accounts {", "namespace cutefish::ui {")
+replace_section(header, "    // Empty shows the account", "\nprotected:")
+change(header, "    std::unique_ptr<accounts::UserAccount> m_account;\n", "")
+change(header, "    std::string m_userIcon;\n    ui::Color m_userColor;\n", "")
+replace_section(view, "#include <pwd.h>", '#include "core/main_loop.h"')
+replace_section(view, '#include "cutefish/accounts/account_picture.h"', '#include "shell/shell.h"')
+change(view, '#include "ui/image_view.h"', '#include "ui/path.h"')
+replace_section(view, "            m_disc = addChild<Disc>();", "        } else {")
+change(view, "        if (m_avatar)\n", "        if (m_row.kind == AppMenusModel::Kind::User)\n")
+replace_section(view, "    void setAvatar(", "    void updateLook()")
+replace_section(view, "        if (m_avatar) {", "        if (m_label)")
+replace_section(view, "    class Disc final", "    const AppMenusModel::Row m_row;")
+replace_section(view, "    Disc *m_disc =", "};")
+replace_section(view, "    if (const passwd *entry", "    rebuildEntries();")
+replace_section(view, "void AppMenusView::setUserIcon(", "void AppMenusView::barChanged()")
+change(view, """    if (!m_entries.empty())
+        m_entries.front()->setAvatar(m_userIcon, m_userColor);
+""", "")
+change(view, "    void layout() override", """    void paint(ui::Painter &painter) override
+    {
+        BarItem::paint(painter);
+        if (m_row.kind != AppMenusModel::Kind::User)
+            return;
+
+        // The two foreground paths of res/drawable/ic_luminux.xml. Crop
+        // the launcher padding to a 32-unit square in the 48-unit viewport.
+        static const ui::Path mark = [] {
+            const auto point = [](double x, double y) {
+                constexpr double scale = BarContext::kIconSize / 32.0;
+                return ui::PointF{(x - 8) * scale, (y - 6) * scale};
+            };
+            ui::Path path;
+            path.moveTo(point(18, 10));
+            path.cubicTo(point(20, 10), point(22, 12), point(21, 15));
+            path.lineTo(point(16, 30));
+            path.lineTo(point(34, 30));
+            path.quadTo(point(38, 30), point(36, 34));
+            path.quadTo(point(35, 37), point(31, 37));
+            path.lineTo(point(13, 37));
+            path.quadTo(point(7, 37), point(10, 30));
+            path.lineTo(point(15, 14));
+            path.quadTo(point(16, 10), point(18, 10));
+            path.close();
+            path.moveTo(point(31, 8));
+            path.quadTo(point(32, 16), point(40, 17));
+            path.quadTo(point(32, 18), point(31, 26));
+            path.quadTo(point(30, 18), point(22, 17));
+            path.quadTo(point(30, 16), point(31, 8));
+            path.close();
+            return path;
+        }();
+        const auto bounds = centred({BarContext::kIconSize, BarContext::kIconSize});
+        painter.save();
+        painter.translate({bounds.x, bounds.y});
+        // Keep both strokes white even over a bright wallpaper.
+        painter.strokePath(mark, ui::Color{0, 0, 0, 100}, 1.5);
+        painter.fillPath(mark, ui::Color::rgb(0xFFFFFF));
+        painter.restore();
+    }
+
+    void layout() override""")
 
 # Keep About and Log out in their usual positions. A nested session has no
 # host power controls or login manager. Keep the menu independent of them.

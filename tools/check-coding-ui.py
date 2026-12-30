@@ -12,14 +12,17 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
+    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel, QMessageBox, QPushButton
 except ImportError:
     QApplication = None
 
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
 STORE = runpy.run_path(str(ASSETS / "cutefish-store.py"))
-NAMES = {"t3": "T3 Code", "t3-web": "T3 Code Web", "claude": "Claude Code",
-         "codex": "OpenAI Codex", "freebuff": "Freebuff", "opencode": "OpenCode"}
+NAMES = {"t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
+         "antigravity": "Antigravity", "claude-desktop": "Claude Desktop",
+         "opencode-desktop": "OpenCode Desktop", "agy": "Antigravity CLI",
+         "claude": "Claude Code", "opencode": "OpenCode", "freebuff": "Freebuff"}
 
 
 class CodingStore(unittest.TestCase):
@@ -53,7 +56,11 @@ if action == "remove":
 """)
         self.proot = False
         self.missing = False
+        self.installed = set()
+        manager = STORE["coding_manager"]()
+        self.enterContext(patch.object(manager, "available_tool", lambda key: bool(self.status(key)["version"])))
         self.tools = SimpleNamespace(status=self.status, TOOLS=NAMES, is_proot=lambda: self.proot,
+                                     preferred=manager.preferred, AGENTS=manager.AGENTS, icon_path=manager.icon_path,
                                      needs_dependencies=lambda: self.missing)
         self.signal = None
         self.requests = []
@@ -65,7 +72,7 @@ if action == "remove":
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), LUMINUX_CATALOG_INSTALL="1"))
 
     def status(self, key):
-        installed = key == "codex" and (self.root / "installed").is_file()
+        installed = key in self.installed or key == "codex" and (self.root / "installed").is_file()
         busy = installed and (self.root / "busy").is_file()
         return dict(version="1.0" if installed else "", latest="1.1" if (self.root / "checked").is_file() else "",
                     size=5242880, automatic=not (self.root / "manual").is_file(), busy=busy,
@@ -80,6 +87,8 @@ if action == "remove":
         for key, app in entries.items():
             self.assertTrue(app.category == "Coding" and app.architecture == "arm64")
             self.assertTrue(app.matches("ai coding"))
+            self.assertEqual(Path(app.icon_path).suffix, ".png")
+            self.assertTrue(Path(app.icon_path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertFalse(app.repo or app.bundled or app.installed or STORE["SAFE_PACKAGE"].fullmatch(key))
             for action in ("install", "remove", "open"):
                 with self.assertRaises(STORE["StoreError"]):
@@ -89,6 +98,24 @@ if action == "remove":
         app = STORE["coding_catalog"]()["coding:codex"]
         self.assertEqual(STORE["tool_version"](app), "Installed 1.0 → 1.1")
         self.assertEqual(STORE["launch_args"](app), ("/usr/bin/python3", [str(self.manager), "open", "codex"]))
+
+    def test_companions_do_not_implicitly_install_the_cli(self):
+        self.installed.update(("antigravity", "claude-desktop", "opencode-desktop", "t3"))
+        apps = STORE["coding_catalog"]()
+        self.assertEqual([a.tool.key for a in apps.values() if a.matches("chatgpt")], ["codex"])
+        self.assertEqual([a.tool.key for a in apps.values() if a.tool.desktop], list(NAMES)[:6])
+        self.assertEqual({a.tool.key for a in apps.values() if a.tool.terminal}, set(self.tools.AGENTS))
+        for key in ("agy", "claude", "opencode"):
+            app = apps["coding:" + key]
+            self.assertFalse(app.installed or app.tool.opens)
+            self.assertTrue(app.matches("cli"))
+            with self.assertRaises(STORE["StoreError"]):
+                STORE["launch_args"](app)
+        self.installed.update(self.tools.AGENTS)
+        apps = STORE["coding_catalog"]()
+        for cli, target in (("agy", "Antigravity"), ("claude", "Claude Desktop"), ("opencode", "OpenCode Desktop")):
+            self.assertEqual(apps["coding:" + cli].tool.opens, target)
+        self.assertFalse(apps["coding:freebuff"].tool.opens)
 
     def test_legacy_store(self):
         with patch.dict(self.api, coding_manager=lambda: None):
@@ -116,6 +143,36 @@ if action == "remove":
             window.select("Coding")
             qt.processEvents()
             self.assertIn("Native chroot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
+            headings = [w.text() for w in window.scroll.findChildren(QLabel) if w.objectName() == "groupHeading"]
+            self.assertEqual(headings[-2:], ["Desktop apps", "Terminal"])
+            buttons = [w.accessibleName() for w in window.scroll.findChildren(QPushButton)
+                       if w.accessibleName().startswith("Install ")]
+            self.assertEqual(buttons, ["Install " + name for name in NAMES.values()])
+            # Compare the actual row images with the packaged logos, including
+            # duplicate editions. A readable PNG alone could still show a hammer.
+            details = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
+            for key, name in NAMES.items():
+                icon = QIcon(apps["coding:" + key].icon_path).pixmap(44, 44).toImage()
+                self.assertFalse(icon.isNull(), name)
+                row = details["Details for " + name]
+                images = [w.pixmap().toImage() for w in row.findChildren(QLabel)
+                          if w.pixmap() and not w.pixmap().isNull()]
+                self.assertIn(icon, images, name)
+            self.installed.update(("claude", "freebuff", "t3-web"))
+            window.refresh_tools()
+            self.assertEqual(apps["coding:claude"].tool.opens, "T3 Code Web")
+            self.installed.add("claude-desktop")
+            window.refresh_tools()
+            self.assertEqual(apps["coding:claude"].tool.opens, "Claude Desktop")
+            actions = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
+            self.assertIn("Claude Desktop", actions["Open Claude Code"].toolTip())
+            self.assertNotIn("Terminal Claude Desktop", actions)
+            self.assertNotIn("Open Freebuff", actions)
+            for target in ("Open Claude Code", "Terminal Claude Code", "Terminal Freebuff"):
+                click(target)
+                wait(lambda: not window.tool_job)
+            self.installed.clear()
+            window.refresh_tools()
             self.proot = True
             window.refresh()
             self.assertIn("PRoot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
@@ -173,6 +230,8 @@ if action == "remove":
             window.refresh_tools()
             click("Open OpenAI Codex")
             wait(lambda: not window.tool_job)
+            click("Terminal OpenAI Codex")
+            wait(lambda: not window.tool_job)
             window.select("Updates")
             wait(lambda: not window.scan)
             click("Automatic updates for OpenAI Codex", QCheckBox)
@@ -184,8 +243,9 @@ if action == "remove":
             wait(lambda: not window.tool_job)
             self.assertFalse(apps["coding:codex"].installed)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
-                ["check codex", "check codex", "install codex", "check codex", "install codex", "install codex",
-                 "open codex", "auto-off codex", "update codex", "remove codex"])
+                ["open claude", "console claude", "console freebuff", "check codex", "check codex",
+                 "install codex", "check codex", "install codex", "install codex", "open codex",
+                 "console codex", "auto-off codex", "update codex", "remove codex"])
             window.close()
             return 0
 

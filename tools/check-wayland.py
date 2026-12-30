@@ -250,6 +250,22 @@ def native_preview():
     assert check==["cutefish-0","wayland"],check
     print("Verified nested keyboard and file write",runtime,check,flush=True)
 
+    def check_menu_mark(image):
+        # The first menu entry centres its 16 px glyph at (26,16) on the
+        # 1280 x 720 fixture. Sample the two white shapes separately. The
+        # gap above the foot distinguishes the mark from a white disc.
+        def white(box):
+            return sum(min(rgb)>=230 for rgb in image.crop(box).getdata())
+        stem=white((20,12,24,18))
+        foot=white((20,20,31,23))
+        star=white((27,11,32,16))
+        gap=white((25,18,30,20))
+        assert stem>=5 and foot>=14 and star>=3 and gap<9, (
+            "Missing white Luminux L and star",runtime,stem,foot,star,gap)
+
+    check_menu_mark(after)
+    print("Verified white Luminux L and star in the desktop menu",runtime,flush=True)
+
     def click(x,y):
         point(x,y)
         point(x,y,1)
@@ -758,9 +774,9 @@ def native_preview():
                       im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
     assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
     click(640,150)
-    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
+    check_menu_mark(snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110))
     click(510,150)
-    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
+    check_menu_mark(snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215))
     print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
 
     # Check the dock itself and its stored preferences. A change to the

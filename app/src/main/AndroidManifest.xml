@@ -10,6 +10,7 @@
         <package android:name="com.brave.browser" />
     </queries>
     <application android:theme="@style/AppTheme" android:label="Luminux"
+        android:networkSecurityConfig="@xml/luminux_network_security"
         android:icon="@drawable/ic_luminux" android:allowBackup="false" android:supportsRtl="true">
         <service android:name=".DisplayService" android:exported="false" android:process=":graphics" />
         <service android:name=".HomeMoveService" android:exported="false" android:foregroundServiceType="dataSync" />

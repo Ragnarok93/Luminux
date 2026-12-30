@@ -232,6 +232,26 @@ class CodingTools(unittest.TestCase):
         self.assertTrue(t.status("codex")["message"])
         self.assertFalse((self.commands / "codex").exists())
 
+    def test_legacy_hammer_is_replaced_only_for_unmodified_launchers(self):
+        t = self.tools
+        self.action("install")
+        entry = t.launcher("claude")
+        old = t.launcher_text("claude", legacy=True)
+        self.assertIn("Icon=applications-development\n", old)
+        entry.write_text(old)
+        self.action("clean")
+        self.assertEqual(entry.read_text(), t.launcher_text("claude"))
+        self.assertIn("Icon=" + str(t.icon_path("claude")) + "\n", entry.read_text())
+        edited = old.replace("Name=Claude Code", "Name=My agent")
+        entry.write_text(edited)
+        with self.assertRaises(t.Problem):
+            self.action("clean")
+        self.assertEqual(entry.read_text(), edited)
+        self.assertEqual(len({t.icon_path(k) for k in t.TOOLS}), 7)
+        for key in t.TOOLS:
+            self.assertTrue(t.icon_path(key).is_file())
+            self.assertNotIn("applications-development", t.launcher_text(key))
+
     def test_t3_web_supplies_the_shared_command(self):
         t = self.tools
         t.directory(t.ROOT / "t3-web")
@@ -349,7 +369,7 @@ class CodingTools(unittest.TestCase):
                 self.assertEqual(t.main(["open", "claude"]), 0)
             args, kwargs = spawn.call_args
             self.assertEqual(Path(args[0][0]).name, "cutefish-terminal")
-            self.assertEqual(args[0][1:], ["-e", sys.executable, t.SCRIPT, "terminal", "claude"])
+            self.assertEqual(args[0][1:], ["-e", "/usr/bin/python3", t.SCRIPT, "terminal", "claude"])
             self.assertTrue(kwargs["start_new_session"])
             self.assertEqual(kwargs["cwd"], self.home)
             self.assertFalse(kwargs.get("shell", False))
@@ -357,6 +377,36 @@ class CodingTools(unittest.TestCase):
                 for key in t.T3:
                     self.assertEqual(t.main(["open", key]), 0)
                     self.assertEqual(spawn.call_args.args[0], [sys.executable, t.SCRIPT, "desktop", key])
+
+    def test_desktop_preference_and_explicit_terminal(self):
+        t = self.tools
+        with patch.object(t.os, "geteuid", return_value=1000), patch("builtins.print"), \
+                patch.object(t.os, "access", return_value=True), patch.object(t, "executable"), \
+                patch.object(t.subprocess, "Popen") as spawn:
+            for cli, gui in t.COMPANIONS.items():
+                for installed, expected in (({gui, "t3"}, gui), ({"t3"}, "t3"), ({"t3-web"}, "t3-web")):
+                    with patch.object(t, "available_tool", side_effect=installed.__contains__):
+                        self.assertEqual(t.main(["open", cli]), 0)
+                        self.assertEqual(spawn.call_args.args[0], [sys.executable, t.SCRIPT, "desktop", expected])
+                        self.assertEqual(t.main(["console", cli]), 0)
+                        self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", cli])
+                self.assertEqual(t.main(["console", gui]), 64)
+            self.assertEqual(t.main(["open", "codex"]), 0)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "codex"])
+            self.assertEqual(t.main(["console", "codex"]), 0)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", "codex"])
+            self.assertEqual(t.main(["console", "t3-web"]), 64)
+
+    def test_managed_agents_only_on_command_path(self):
+        t = self.tools
+        with patch.object(t, "available_tool", return_value=True):
+            t.wrappers()
+        self.assertEqual({p.name for p in self.commands.iterdir()}, {*t.AGENTS, "t3"})
+        self.assertIn('run agy "$@"', (self.commands / "agy").read_text())
+        with patch.dict(os.environ, ELECTRON_DISABLE_SANDBOX="1", CHROME_DEVEL_SANDBOX="not-a-helper"):
+            for key in (*t.T3, *t.DESKTOPS):
+                for var in ("ELECTRON_DISABLE_SANDBOX", "CHROME_DEVEL_SANDBOX"):
+                    self.assertNotIn(var, t.environment(key))
 
     def test_noninteractive_commands_preserve_arguments_and_exit_directly(self):
         t = self.tools

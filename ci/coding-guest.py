@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory() as stage:
     prepare = Path("tools/apt.sh").read_text() + """
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
-install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus
+install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
+dbus-uuidgen --ensure
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps
 """
@@ -36,6 +37,8 @@ def session(folder):
     (folder / "luminux-session-id").write_text(str(uuid.uuid4()) + "\n")
     (folder / "coding-runtime").mkdir()
     shutil.copy("build/coding/coding-identity.so", folder / "coding-runtime")
+    for dest in (folder / "coding-icons", folder / assets / "coding-icons"):
+        shutil.copytree(assets / "coding-icons", dest)
     for path in [*assets.glob("coding_*.py"), assets / "cutefish-store.py", *Path("tools").glob("check-coding-*.py")]:
         dest = folder / path
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -48,8 +51,11 @@ cd /tmp
 export XDG_RUNTIME_DIR=/tmp/w PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen
 mkdir -m700 "$XDG_RUNTIME_DIR"
 export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
+export USER=$(id -un)
+export LOGNAME="$USER"
+dbus-run-session -- /usr/bin/true
 if [ -n "${LUMINUX_PIDS:-}" ]; then
-  for name in sources tools t3 ui; do python3 "tools/check-coding-$name.py"; done
+  for name in sources tools t3 desktop chat ui; do python3 "tools/check-coding-$name.py"; done
 fi
 python3 /tmp/coding_tools.py prepare
 python3 -u tools/check-coding-live.py
@@ -76,6 +82,15 @@ with (display / "lease").open("wb") as lease:
                              "desktop-browser", root, token], timeout=480)
 with tempfile.TemporaryDirectory() as tmp:
     session(Path(tmp))
+    # Match provision.sh. The base tarball has no desktop user, so a
+    # private session bus otherwise exits before starting any GUI client.
+    (guest / "dev/shm").mkdir(exist_ok=True)
+    for database, entry in (("passwd", b"luminux:x:1000:1000:Luminux:/home/luminux:/bin/sh"),
+                            ("group", b"luminux:x:1000:")):
+        table = guest / "etc" / database
+        if not any(row.split(b":")[2:3] == [b"1000"] for row in table.read_bytes().splitlines()):
+            with table.open("ab") as stream:
+                stream.write(entry + b"\n")
     # Simulate an Android host that withholds its system-wide boot ID.
     hidden = Path(tmp) / "private-boot-id"
     hidden.touch(mode=0)
