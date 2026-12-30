@@ -140,12 +140,15 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
     // The sole nonempty marker is consumed once from this session's private /tmp.
     // Check the open descriptor, including owner, before reading even one byte.
     private fun pairing(file:File):CutefishRequest.T3? = runCatching {
+        // Android 8.0 uses the same ARM64 UAPI bit (02000000), but the
+        // public OsConstants field first shipped on Android 8.1.
+        val closeOnExec=if(Build.VERSION.SDK_INT>=27) OsConstants.O_CLOEXEC else 0x80000
         val fd=Os.open(file.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or
-            OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC,0)
+            OsConstants.O_NOFOLLOW or closeOnExec,0)
         try {
             val stat=Os.fstat(fd)
             if(!OsConstants.S_ISREG(stat.st_mode) || stat.st_uid!=android.os.Process.myUid() ||
-                stat.st_nlink!=1L || (stat.st_mode and 511)!=384 || stat.st_size !in 1L..1100L)
+                stat.st_nlink!=1L || (stat.st_mode and 0x1ff)!=(OsConstants.S_IRUSR or OsConstants.S_IWUSR) || stat.st_size !in 1L..1100L)
                 return@runCatching null
             val bytes=ByteArray(stat.st_size.toInt()+1)
             if(Os.read(fd,bytes,0,bytes.size)!=bytes.size-1) return@runCatching null
