@@ -426,7 +426,8 @@ application or a promise of account access.
 | OpenCode Desktop | [OpenCode Linux ARM64 release](https://github.com/anomalyco/opencode/releases), 2.7.0, GitHub asset SHA-256 | MIT and bundled component licenses |
 | Claude Code | [Anthropic native Linux ARM64](https://www.npmjs.com/package/@anthropic-ai/claude-code-linux-arm64) 2.1.358, npm SHA-512 integrity | Anthropic license in LICENSE.md and applicable service terms |
 | Codex | [OpenAI release packaging](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-cli/scripts/build_npm_package.py), @openai/codex 0.180.0 ARM64 platform alias, npm SHA-512 integrity | Apache-2.0 and bundled component licenses |
-| Freebuff | [Codebuff launcher](https://github.com/CodebuffAI/freebuff/blob/627c6f6e6c9dad2fdc6a5f99c0fd6c41ef10f73f/cli/release-core/launcher.js), freebuff 0.2.39 binaryChecksums for the Linux ARM64 archive from codebuff.com | MIT CLI, separate service terms |
+| Freebuff Desktop | [Linux ARM64 Debian update feed](https://freebuff.com/api/desktop/updates/linux-arm64-deb/latest-linux-arm64.yml), [0.0.213](https://github.com/CodebuffAI/codebuff-community/releases/tag/freebuff-desktop-v0.0.213), package SHA-512 | Freebuff desktop and service terms and bundled component notices |
+| Freebuff CLI | [Codebuff launcher](https://github.com/CodebuffAI/freebuff/blob/627c6f6e6c9dad2fdc6a5f99c0fd6c41ef10f73f/cli/release-core/launcher.js), freebuff 0.2.39 binaryChecksums for the Linux ARM64 archive from codebuff.com | MIT CLI, separate service terms |
 | OpenCode | [OpenCode release build](https://github.com/anomalyco/opencode/blob/610e24a56c81e1058649df8135bb16c667e12ade/packages/cli/script/build.ts), @opencode/cli-linux-arm64 2.7.0, npm SHA-512 integrity | MIT and bundled component licenses |
 
 Web shortcuts open the providers’ own sites. DeepSeek, Gemini, Grok and
@@ -452,7 +453,8 @@ The Android T3 window uses [AndroidX WebKit 1.14.0](https://developer.android.co
 window uses Debian's PyQt6 and invokes the separately installed CLI.
 
 [Desktop packages](app/src/main/assets/coding_desktop.py) use SHA-256 from
-the publisher's HTTPS index or release API. Luminux does not independently
+the publisher's HTTPS index or release API, except Freebuff Desktop which
+uses SHA-512 from its Debian update feed. Luminux does not independently
 verify third-party APT signatures, import keys or add package sources.
 The desktop account extracts verified data without executing npm lifecycle
 scripts or Debian maintainer scripts from those publishers. The separate

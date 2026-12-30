@@ -715,6 +715,7 @@ import os, runpy, sys
 apps = runpy.run_path(sys.argv[1])["coding_catalog"]()
 assert [(app.tool.key, app.name) for app in apps.values()] == [
     ("chatgpt", "ChatGPT"), ("claude-desktop", "Claude Desktop"), ("antigravity", "Antigravity"),
+    ("freebuff-desktop", "Freebuff Desktop"),
     ("deepseek", "DeepSeek"), ("gemini", "Gemini"), ("grok", "Grok"), ("perplexity", "Perplexity"),
     ("t3", "T3 Code"), ("t3-web", "T3 Code Web"), ("codex", "OpenAI Codex"),
     ("opencode-desktop", "OpenCode Desktop"), ("agy", "Antigravity CLI"), ("claude", "Claude Code"),
@@ -727,7 +728,7 @@ CHECK_CODING
   # without opening a window, running a provider or making any downloads.
   message=$(luminux-store --open coding:codex 2>&1) && exit 1
   test "$message" = "App Store: Install OpenAI Codex from AI first."
-  echo "Verified the desktop and terminal Store launchers and fifteen AI entries"
+  echo "Verified the desktop and terminal Store launchers and sixteen AI entries"
 """)
         if not native or browser or windows:
             provision = "include_reef=off\ninclude_windows=off\n" + provision

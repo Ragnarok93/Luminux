@@ -388,7 +388,8 @@ system, install those dependencies with its package manager.
 | Claude Desktop | Anthropic's desktop app. Install **Claude Code** separately to use its CLI or T3 provider. |
 | OpenCode Desktop | Graphical OpenCode client. The terminal package has its own installation and updates. |
 | Antigravity CLI, Claude Code and OpenCode | **Open** uses the installed companion app, then an installed T3 workspace. **Terminal** runs the selected agent directly. |
-| Freebuff | Cutefish Terminal. Follow the provider’s account prompts. |
+| Freebuff Desktop | Choose **Install** for the Linux ARM64 app or **Web** to open [Freebuff’s browser workspace](https://freebuff.com/app) without downloading the app. If the desktop sandbox cannot start, choose **Open web app** in the recovery dialog. |
+| Freebuff | The separate CLI. **Terminal** always runs the command. When both editions are installed, **Open** launches Freebuff Desktop. Each edition has its own updates and can be removed independently. |
 
 The native Cutefish menu uses the white Luminux L and star with the original
 rounded highlight. The desktop clients and terminal tools have independent
@@ -1430,7 +1431,7 @@ with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
 13 guests. It checks T3 loopback pairing, icon migration, the native Wayland
-windows of T3 Code, Codex, ChatGPT, Claude Desktop, OpenCode Desktop and Antigravity, the
+windows of T3 Code, Codex, ChatGPT, Claude Desktop, Freebuff Desktop, OpenCode Desktop and Antigravity, the
 restricted command probe and a disposable Codex workspace write in chroot.
 The PRoot run hides the host boot ID, tests both T3 servers and reports
 window and sandbox availability separately. It uses no provider credentials. Sign-in,

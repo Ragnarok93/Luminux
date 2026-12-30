@@ -77,6 +77,9 @@ CODING = {
     "antigravity": ("Google · Debian package", "Open the Antigravity desktop app.",
                     "Install Google’s ARM64 desktop package in your Linux account. The agy terminal command "
                     "is a separate download under Terminal tools. Web opens Antigravity’s cloud workspace."),
+    "freebuff-desktop": ("Codebuff · Debian package", "Run coding agents in Freebuff Desktop.",
+                         "Choose a local project in the desktop app or use Web for Freebuff’s browser workspace. "
+                         "Install Freebuff under Terminal tools separately to use the freebuff command."),
     "claude-desktop": ("Anthropic · Debian package", "Chat and work in the Claude desktop app.",
                        "Sign in with Anthropic in the desktop app. Install Claude Code separately "
                        "to use the claude command or connect a coding workspace."),
@@ -89,8 +92,9 @@ CODING = {
                "Sign in with Anthropic when prompted. Review terminal commands and file changes."),
     "opencode": ("OpenCode · npm", "Work with a choice of AI providers in a Linux terminal.",
                  "Choose a provider and sign in from OpenCode."),
-    "freebuff": ("Codebuff", "Start Freebuff in a Linux terminal.",
-                 "Open a project and review the files you want to share with the coding agent."),
+    "freebuff": ("Codebuff", "Use the Freebuff CLI in a Linux terminal.",
+                 "Terminal runs the freebuff command. Open uses Freebuff Desktop when installed. "
+                 "Review the files you want to share with the coding agent."),
 }
 
 

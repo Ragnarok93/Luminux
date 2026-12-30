@@ -20,12 +20,13 @@ except ImportError:
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
 STORE = runpy.run_path(str(ASSETS / "cutefish-store.py"))
 NAMES = {"chatgpt": "ChatGPT", "claude-desktop": "Claude Desktop", "antigravity": "Antigravity",
+         "freebuff-desktop": "Freebuff Desktop",
          "deepseek": "DeepSeek", "gemini": "Gemini", "grok": "Grok", "perplexity": "Perplexity",
          "t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
          "opencode-desktop": "OpenCode Desktop", "agy": "Antigravity CLI",
          "claude": "Claude Code", "opencode": "OpenCode", "freebuff": "Freebuff"}
 WEB_APPS = ("deepseek", "gemini", "grok", "perplexity")
-CHATS = ("chatgpt", "claude-desktop", "antigravity", *WEB_APPS)
+CHATS = ("chatgpt", "claude-desktop", "antigravity", "freebuff-desktop", *WEB_APPS)
 
 
 class CodingStore(unittest.TestCase):
@@ -41,11 +42,12 @@ root = Path(__file__).parent
 action, *ids = sys.argv[1:]
 with (root / "calls").open("a") as f:
     print(action, *ids, file=f)
-if ids == ["deepseek"]:
+if ids in (["deepseek"], ["freebuff-desktop"]):
+    receipt = root / ids[0]
     if action == "install":
-        (root / "shortcut").touch()
+        receipt.touch()
     if action == "remove":
-        (root / "shortcut").unlink()
+        receipt.unlink()
     sys.exit(0)
 if action == "check":
     (root / "checked").touch()
@@ -82,10 +84,10 @@ if action == "remove":
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), LUMINUX_CATALOG_INSTALL="1"))
 
     def status(self, key):
+        installed = key in self.installed or (self.root / key).is_file()
         if key in WEB_APPS:
-            installed = key in self.installed or key == "deepseek" and (self.root / "shortcut").is_file()
             return dict(version="web" if installed else "", latest="", size=0, automatic=False, busy=False)
-        installed = key in self.installed or key == "codex" and (self.root / "installed").is_file()
+        installed = installed or key == "codex" and (self.root / "installed").is_file()
         busy = installed and (self.root / "busy").is_file()
         return dict(version="1.0" if installed else "", latest="1.1" if (self.root / "checked").is_file() else "",
                     size=5242880, automatic=not (self.root / "manual").is_file(), busy=busy,
@@ -118,15 +120,18 @@ if action == "remove":
         self.assertEqual(STORE["launch_args"](app), ("/usr/bin/python3", [str(self.manager), "open", "codex"]))
 
     def test_companions_do_not_implicitly_install_the_cli(self):
-        self.installed.update(("antigravity", "claude-desktop", "opencode-desktop", "t3"))
+        self.installed.update(("antigravity", "claude-desktop", "freebuff-desktop", "opencode-desktop", "t3"))
         apps = STORE["coding_catalog"]()
         self.assertFalse(any(apps["coding:" + key].matches("coding") for key in (*WEB_APPS, "chatgpt")))
         self.assertTrue(apps["coding:codex"].matches("coding:codex"))
         self.assertTrue(apps["coding:t3"].matches("coding"))
         self.assertEqual([a.tool.key for a in apps.values() if a.matches("chatgpt")], ["chatgpt", "codex"])
-        self.assertEqual([a.tool.key for a in apps.values() if a.tool.desktop], list(NAMES)[:11])
+        self.assertEqual([a.tool.key for a in apps.values() if a.matches("freebuff")], ["freebuff-desktop", "freebuff"])
+        self.assertTrue(apps["coding:freebuff-desktop"].matches("coding"))
+        self.assertEqual(Path(apps["coding:freebuff-desktop"].icon_path).name, "freebuff.png")
+        self.assertEqual([a.tool.key for a in apps.values() if a.tool.desktop], list(NAMES)[:-4])
         self.assertEqual({a.tool.key for a in apps.values() if a.tool.terminal}, set(self.tools.AGENTS))
-        for key in ("agy", "claude", "opencode"):
+        for key in ("agy", "claude", "opencode", "freebuff"):
             app = apps["coding:" + key]
             self.assertFalse(app.installed or app.tool.opens)
             self.assertTrue(app.matches("cli"))
@@ -134,8 +139,12 @@ if action == "remove":
                 STORE["launch_args"](app)
         self.installed.update(self.tools.AGENTS)
         apps = STORE["coding_catalog"]()
-        for cli, target in (("agy", "Antigravity"), ("claude", "Claude Desktop"), ("opencode", "OpenCode Desktop")):
+        for cli, target in (("agy", "Antigravity"), ("claude", "Claude Desktop"), ("opencode", "OpenCode Desktop"),
+                            ("freebuff", "Freebuff Desktop")):
             self.assertEqual(apps["coding:" + cli].tool.opens, target)
+        self.installed.remove("freebuff-desktop")
+        apps = STORE["coding_catalog"]()
+        self.assertTrue(apps["coding:freebuff"].installed)
         self.assertFalse(apps["coding:freebuff"].tool.opens)
 
     def test_legacy_store(self):
@@ -166,7 +175,7 @@ if action == "remove":
             nav["AI"].click()
             qt.processEvents()
             self.assertEqual(window.heading.text(), "AI")
-            self.assertEqual(window.count.text(), "15 results")
+            self.assertEqual(window.count.text(), "16 results")
             self.assertIn("Native chroot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
             headings = [w.text() for w in window.scroll.findChildren(QLabel) if w.objectName() == "groupHeading"]
             self.assertEqual(headings[-4:], ["Desktop apps", "Web apps", "Coding workspaces", "Terminal tools"])
@@ -187,9 +196,10 @@ if action == "remove":
                              ["Web " + NAMES[key] for key in CHATS])
             # Launching a chat website needs neither a local receipt nor a
             # package check. Installing its shortcut must bypass Debian setup.
-            for target in ("Web ChatGPT", "Web DeepSeek"):
+            for target in ("Web ChatGPT", "Web Freebuff Desktop", "Web DeepSeek"):
                 click(target)
                 wait(lambda: not window.tool_job)
+            self.assertFalse(apps["coding:freebuff-desktop"].installed)
             self.missing = True
             click("Install DeepSeek")
             self.assertTrue(question.called)
@@ -226,6 +236,18 @@ if action == "remove":
             for target in ("Open Claude Code", "Terminal Claude Code", "Terminal Freebuff"):
                 click(target)
                 wait(lambda: not window.tool_job)
+            question.return_value = QMessageBox.StandardButton.Yes
+            click("Install Freebuff Desktop")
+            wait(lambda: not window.tools_busy())
+            self.assertEqual(apps["coding:freebuff"].tool.opens, "Freebuff Desktop")
+            for target in ("Open Freebuff Desktop", "Web Freebuff Desktop", "Open Freebuff",
+                           "Terminal Freebuff", "Remove Freebuff Desktop"):
+                click(target)
+                wait(lambda: not window.tool_job)
+            self.assertFalse(apps["coding:freebuff-desktop"].installed)
+            self.assertTrue(apps["coding:freebuff"].installed)
+            self.assertFalse(apps["coding:freebuff"].tool.opens)
+            question.return_value = QMessageBox.StandardButton.No
             self.installed.clear()
             window.refresh_tools()
             self.proot = True
@@ -298,8 +320,10 @@ if action == "remove":
             wait(lambda: not window.tool_job)
             self.assertFalse(apps["coding:codex"].installed)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
-                ["web chatgpt", "web deepseek", "install deepseek", "open deepseek", "remove deepseek",
-                 "open claude", "console claude", "console freebuff", "check codex", "check codex",
+                ["web chatgpt", "web freebuff-desktop", "web deepseek", "install deepseek", "open deepseek",
+                 "remove deepseek", "open claude", "console claude", "console freebuff", "check freebuff-desktop",
+                 "install freebuff-desktop", "open freebuff-desktop", "web freebuff-desktop", "open freebuff",
+                 "console freebuff", "remove freebuff-desktop", "check codex", "check codex",
                  "install codex", "check codex", "install codex", "install codex", "open codex",
                  "console codex", "auto-off codex", "update codex", "remove codex"])
             window.close()

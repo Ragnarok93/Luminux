@@ -139,12 +139,14 @@ class CutefishRequestsTest {
             "chatgpt" to "https://chatgpt.com/",
             "claude-desktop" to "https://claude.ai/",
             "antigravity" to "https://antigravity.google.com/",
+            "freebuff-desktop" to "https://freebuff.com/app",
             "deepseek" to "https://chat.deepseek.com/",
             "gemini" to "https://gemini.google.com/app",
             "grok" to "https://grok.com/",
             "perplexity" to "https://www.perplexity.ai/"
         )
         assertEquals(targets,CutefishRequest.Chat.entries.associate { it.token to it.url })
+        assertEquals("Freebuff Desktop",CutefishRequest.Chat.FREEBUFF.label)
         val dir=temp.newFolder()
         for((token,url) in targets) {
             val name="luminux-ai-$token.request"
@@ -172,8 +174,12 @@ class CutefishRequestsTest {
         val name="luminux-ai-chatgpt.request"
         for(bad in listOf("../$name","$name.extra","$name\n","luminux-ai-ChatGPT.request",
             "luminux-ai-claude.request","luminux-ai-chatgpt?prompt=42.request",
+            "luminux-ai-freebuff.request","luminux-ai-freebuff-desktop?url=https://example.org.request",
             "luminux-ai-chatgpt.evil.example.request","luminux-ai-https://chatgpt.com/.request"))
             assertNull(CutefishRequest.parse(bad,true))
+        val freebuff=File(dir,"luminux-ai-freebuff-desktop.request")
+        freebuff.writeText("https://freebuff.com/app?prompt=42")
+        assertNull(inbox.readMarker(freebuff.name))
         val file=File(dir,name)
         file.writeText("https://chatgpt.com/?prompt=42")
         assertNull(inbox.readMarker(name))
