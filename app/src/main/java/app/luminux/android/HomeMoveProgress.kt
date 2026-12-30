@@ -47,8 +47,8 @@ internal fun HomeMoveProgress(item:Installed,control:HomeMoveControl) {
         } else if(p.entries>0) {
             LinearProgressIndicator(progress={p.fraction},modifier=Modifier.fillMaxWidth())
             val drive=if(p.volumeBytes>0) "Written to drive "+size(p.written)+" of "+size(p.volumeBytes)+"\n" else ""
-            Text("Copied "+size(p.copied)+" of "+size(p.total)+" · ${p.copiedEntries} of ${p.entries} items\n"+
-                drive+"Verified "+size(p.verified)+" of "+size(p.total)+" · ${p.verifiedEntries} of ${p.entries} items",
+            Text("${p.copiedEntries} of ${p.entries} items copied · "+size(p.copied)+" of "+size(p.total)+"\n"+
+                drive+"${p.verifiedEntries} of ${p.entries} items verified · "+size(p.verified)+" of "+size(p.total),
                 style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
         }
         Text(when {
