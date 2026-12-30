@@ -238,6 +238,10 @@ def unpack(records, stage, source, stream=None, progress=None):
                     link = inp.read(size)
                     if len(link) != size or not link:
                         raise BundleError("Unsafe framework link.")
+                    # 7-Zip reports the APFS link's terminating NUL in
+                    # the item size. Consume it, never trim embedded NULs.
+                    if member is None:
+                        link = link.removesuffix(b"\0")
                     pending.append((target, os.fsdecode(link)))
                     completed += size
                     continue

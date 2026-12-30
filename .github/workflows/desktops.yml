@@ -31,7 +31,6 @@ on:
       - '.github/workflows/desktops.yml'
 permissions:
   contents: read
-  actions: read
 jobs:
   wayland:
     uses: ./.github/workflows/debian-wayland.yml
@@ -74,18 +73,14 @@ jobs:
         if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
         working-directory: bridge
         run: sha256sum -c checksums && chmod 700 cutefish-compositor
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'cutefish-native'
-        with:
-          name: Reef-test-image
-          github-token: ${{ github.token }}
-          run-id: 52650220305
-          path: ${{ runner.temp }}
       - name: Check Reef bundle handling
         if: matrix.desktop == 'cutefish-native'
         run: |
-          (cd "$RUNNER_TEMP" && sha256sum -c ReefFixture.sha256)
           python3 tools/check-reef.py
+          # Exercise APFS import with a real image. Only our own fixture executes.
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 27994624 \
+            https://github.com/coteditor/CotEditor/releases/download/7.2.1/CotEditor_7.2.1.dmg -o "$RUNNER_TEMP/CotEditor.dmg"
+          echo "6665e670faaba5c246ce603240f65d50537b45b184154bd9c640bdedf13829ae  $RUNNER_TEMP/CotEditor.dmg" | sha256sum -c -
       - name: Check Windows executable handling and drive initialization
         if: matrix.desktop == 'cutefish-windows'
         run: |

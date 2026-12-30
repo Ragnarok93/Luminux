@@ -910,7 +910,7 @@ def native_preview():
     for offset in range(5):
         point(132+offset,155)
         foreground,_=cutefish_frame()
-    fixture=home/"Applications/ReefFixture.app"
+    fixture=home/"Applications/CotEditor.app"
     status_file=tmp/"reef.status"
     assert not fixture.exists()
     (tmp/"reef-import").touch()
@@ -921,17 +921,18 @@ def native_preview():
         return sum(delta.histogram()[24:])>4000
     snapshot("reef-import",imported)
     info=fixture/"Contents/Info.plist"
-    link=fixture/"Contents/Resources/Info.link"
-    assert info.is_file() and link.is_symlink() and link.samefile(info)
-    assert os.access(fixture/"Contents/MacOS/ReefFixture",os.X_OK)
+    framework=fixture/"Contents/Frameworks/Sparkle.framework"
+    link=framework/"Resources"
+    assert info.is_file() and link.is_symlink() and link.samefile(framework/"Versions/B/Resources")
+    assert os.access(fixture/"Contents/MacOS/CotEditor",os.X_OK)
     assert not (fixture.parent/"Applications").is_symlink()
     assert (home/"Mac Downloads/Reef fixture.DmG").is_file()
     tap(0xff1b)
     snapshot("reef-dismissed",lambda im: not running(r"/tmp/luminux-reef( |$)") and launched(im))
     print("Verified Files DMG import, chooser and dismissal",runtime,flush=True)
 
-    # Only this isolated test guest runs the imported ARM64 fixture. Leave
-    # Reef's unverified developer prompt intact in production.
+    # Do not launch the downloaded app. Exercise Reef with our own
+    # small ARM64 fixture and leave the normal trust prompt intact.
     (tmp/"reef-test").touch()
     accepted=False
     for i in range(100):

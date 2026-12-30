@@ -87,6 +87,22 @@ class Reef(unittest.TestCase):
             self.assertEqual(reef.import_bundle(path), reef.APPS / "Test App.app")
             seven.assert_called_with("x", path, "-so", "-i!Disk/Test App.app")
 
+    def test_apfs_terminated_link(self):
+        path = self.root / "Apple.dmg"
+        path.touch()
+        for payload in [b"../Info.plist\0bad", b"../Info.plist\0\0", b"../Info.plist\0"]:
+            listing = (f"Path = Disk/{APP}Info.plist\nSize = {len(INFO)}\n\n"
+                       f"Path = Disk/{APP}MacOS/Test App\nSize = 32\n\n"
+                       f"Path = Disk/{APP}MacOS/metadata\nSize = {len(payload)}\nMode = lrwxr-xr-x\n")
+            with patch.object(reef, "seven_zip", side_effect=[
+                    io.BytesIO(listing.encode()), io.BytesIO(INFO + executable(ARM) + payload)]):
+                if payload == b"../Info.plist\0":
+                    app = reef.import_bundle(path)
+                    self.assertTrue((app / "Contents/MacOS/metadata").samefile(app / "Contents/Info.plist"))
+                else:
+                    with self.assertRaises(reef.BundleError):
+                        reef.import_bundle(path)
+
     def test_internal_framework_links(self):
         steps = []
         app = reef.import_bundle(self.archive(link_target="../Info.plist"), steps.append)

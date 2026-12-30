@@ -24,17 +24,10 @@ jobs:
           apt-get install -y --no-install-recommends python3 7zip >/dev/null
           useradd -m test
           runuser -u test -- /bin/bash -es <<'READ'
-          7z l test.dmg | head -80
           python3 - <<'PY'
           from pathlib import Path
           import runpy
           handler=runpy.run_path('app/src/main/assets/cutefish-reef.py')
-          import os
-          def inspect(app,pending):
-              print('total links',len(pending))
-              for t,link in pending[:65]:
-                  print("LINK",str(t.relative_to(app)), repr(link)[:160])
-          handler['unpack'].__globals__['restore_links']=inspect
           prog=[]
           app=handler['import_bundle'](Path('/src/test.dmg'),prog.append)
           print('Verified',app.name,handler['validate'](app),prog[-1],len(list(app.rglob('*'))),'entries')
