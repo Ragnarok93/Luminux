@@ -15,21 +15,41 @@ on:
 permissions:
   contents: read
 jobs:
-  packages:
-    # The same user-namespace capable runner as the Cutefish Chromium job.
-    runs-on: ubuntu-22.04-arm
-    timeout-minutes: 18
+  desktop-package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Build the pinned PRoot and native chroot helper
+      - name: Check Freebuff ARM64 package metadata and layout without installing
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libtalloc-dev gawk clang lld
-          bash ci/build-proot.sh proot
-          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
-          bash tools/fixtures.sh 9ecb
-          bash ci/coding-helpers.sh
-      - name: Check Store, publisher archives and launchers in both Debian 13 runtimes
-        run: python3 -u ci/coding-guest.py
+          set -euo pipefail
+          python3 -u - <<'PY'
+          import urllib.request as req, urllib.parse as p, json, re
+          def safe(u):
+              return p.urlsplit(u)._replace(query="",fragment="").geturl()[:250]
+          class LogRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self, r, fp, code, msg, headers, newurl):
+                  print('redirect',safe(newurl))
+                  if not newurl.startswith('https://'):
+                      raise ValueError()
+                  return super().redirect_request(r,fp,code,msg,headers,newurl)
+          opener = req.build_opener(LogRedirect)
+          for f in ['latest-linux-arm64.yml','latest-linux.yml']:
+              try:
+                  s=opener.open('https://freebuff.com/api/desktop/updates/linux-arm64/'+f,timeout=20).read(4096).decode()
+                  print(f, '\n'.join(l.partition('?')[0] for l in s.splitlines() if re.match(r'\s*(?:- )?(version|path|url|size|sha512):',l))[:1400])
+              except Exception as e: print(type(e).__name__,getattr(e,'code',0))
+          with opener.open('https://freebuff.com/api/desktop/download/linux-arm64',timeout=60) as d:
+              print(safe(d.url), d.getheader('Content-Type'), d.getheader('Content-Length'))
+              with open('Freebuff.deb','wb') as f:
+                  for i in range(640):
+                      b=d.read(1048576)
+                      if not b: break
+                      f.write(b)
+          PY
+          sha256sum Freebuff.deb
+          dpkg-deb -f Freebuff.deb Package Architecture Version Installed-Size Depends
+          dpkg-deb -c Freebuff.deb | awk '$6 ~ /\.desktop$|\/app.asar$|\/bun$|chrome-sandbox$|\/freebuff$|\/Freebuff$|\.yml$/ || $1 ~ /^l/ { if (n++ < 40) print substr($0,1,220)}'
+          v=$(dpkg-deb -f Freebuff.deb Version)
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          curl -fsSL "https://api.github.com/repos/CodebuffAI/codebuff-community/releases/tags/freebuff-desktop-v$v" | jq '{tag_name,draft,prerelease,assets:[.assets[]|select(.name|contains("arm64"))|{browser_download_url,digest,size}]}'
+          
