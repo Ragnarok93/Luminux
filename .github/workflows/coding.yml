@@ -22,34 +22,15 @@ jobs:
       - name: Check Freebuff ARM64 package metadata and layout without installing
         run: |
           set -euo pipefail
-          python3 -u - <<'PY'
-          import urllib.request as req, urllib.parse as p, json, re
-          def safe(u):
-              return p.urlsplit(u)._replace(query="",fragment="").geturl()[:250]
-          class LogRedirect(req.HTTPRedirectHandler):
-              def redirect_request(self, r, fp, code, msg, headers, newurl):
-                  print('redirect',safe(newurl))
-                  if not newurl.startswith('https://'):
-                      raise ValueError()
-                  return super().redirect_request(r,fp,code,msg,headers,newurl)
-          opener = req.build_opener(LogRedirect)
-          for f in ['latest-linux-arm64.yml','latest-linux.yml']:
-              try:
-                  s=opener.open('https://freebuff.com/api/desktop/updates/linux-arm64/'+f,timeout=20).read(4096).decode()
-                  print(f, '\n'.join(l.partition('?')[0] for l in s.splitlines() if re.match(r'\s*(?:- )?(version|path|url|size|sha512):',l))[:1400])
-              except Exception as e: print(type(e).__name__,getattr(e,'code',0))
-          with opener.open('https://freebuff.com/api/desktop/download/linux-arm64',timeout=60) as d:
-              print(safe(d.url), d.getheader('Content-Type'), d.getheader('Content-Length'))
-              with open('Freebuff.deb','wb') as f:
-                  for i in range(640):
-                      b=d.read(1048576)
-                      if not b: break
-                      f.write(b)
-          PY
-          sha256sum Freebuff.deb
-          dpkg-deb -f Freebuff.deb Package Architecture Version Installed-Size Depends
-          dpkg-deb -c Freebuff.deb | awk '$6 ~ /\.desktop$|\/app.asar$|\/bun$|chrome-sandbox$|\/freebuff$|\/Freebuff$|\.yml$/ || $1 ~ /^l/ { if (n++ < 40) print substr($0,1,220)}'
-          v=$(dpkg-deb -f Freebuff.deb Version)
-          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          curl -fsSL "https://api.github.com/repos/CodebuffAI/codebuff-community/releases/tags/freebuff-desktop-v$v" | jq '{tag_name,draft,prerelease,assets:[.assets[]|select(.name|contains("arm64"))|{browser_download_url,digest,size}]}'
+          for path in linux-arm64-deb/latest-linux-arm64.yml linux-arm64/latest-linux-arm64-deb.yml linux-arm64-deb/latest-linux.yml; do
+            echo "$path"
+            curl -fsSL --max-filesize 16384 --proto '=https' "https://freebuff.com/api/desktop/updates/$path" | head -c 900 || true
+          done
+          curl -fsSL --max-filesize 16384 --proto '=https' "https://github.com/CodebuffAI/codebuff-community/releases/download/freebuff-desktop-v0.0.213/Freebuff-0.0.213-linux-arm64-deb.yml" | head -c 900 || true
+          curl -fsSL --max-filesize 640M --proto '=https' "https://github.com/CodebuffAI/codebuff-community/releases/download/freebuff-desktop-v0.0.213/Freebuff-0.0.213-linux-arm64.deb" -o Freebuff.deb
+          echo '9223c2d6f867ddc20b336a1ecb05495add5f9528c550abe4c8b2d215aa416ddc  Freebuff.deb' | sha256sum -c -
+          dpkg-deb -c Freebuff.deb > list
+          awk '$6 ~ /\.desktop$|\/app.asar$|\/bun$|chrome-sandbox$|\/freebuff$|\/Freebuff$|\.yml$|\/git$|\/rg$/ || (($1 ~ /^l/ || $1 ~ /^h/) && $8!="git") { if(n++<40) print substr($0,1,220) }' list
+          awk '$1 ~ /^l/ {print $8}' list | sort | uniq -c | head -40 
+          dpkg-deb --fsys-tarfile Freebuff.deb | tar -xOf - ./usr/share/applications/freebuff.desktop
           
