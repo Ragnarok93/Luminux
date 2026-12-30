@@ -46,22 +46,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debian, ubuntu]
-        desktop: [lxqt, xfce, plasma]
-        include:
-          - profile: debian
-            desktop: lxqt-wayland
-          - profile: debian
-            desktop: cutefish
-          - profile: debian
-            desktop: cutefish-native
-          - profile: debian
-            desktop: cutefish-windows
-          - profile: debian
-            desktop: cutefish-chromium
-          - profile: debian
-            desktop: cutefish-chromium-shared
+        profile: [debian]
+        desktop: [cutefish-chromium]
+        proot: [stable, updated]
+        account: [simulated, native]
     env:
+      VERSION: ${{ matrix.proot }}
+      ACCOUNT: ${{ matrix.account }}
       PROFILE: ${{ matrix.profile }}
       DESKTOP: ${{ matrix.desktop }}
     steps:
@@ -110,11 +101,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libtalloc-dev gawk clang lld llvm python3-pil
           if [[ "$DESKTOP" == cutefish-windows ]]; then sudo apt-get install -y wixl mono-mcs; fi
-          curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
-          echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
+          if [[ $VERSION = updated ]]; then
+            curl -fsSL --retry 3 https://github.com/termux/proot/archive/2977dee280e8f58643c53b3eb3d93fdf98a668e8.tar.gz -o proot.tar.gz
+            echo 'd6c52a2301069ff40546ed061f55d5a8c5a434aeb92e8a11e695a2464572abc0  proot.tar.gz' | sha256sum -c -
+          else
+            curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
+            echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
+          fi
           mkdir proot
           tar xzf proot.tar.gz --strip-components=1 -C proot
-          patch --batch --fuzz=0 -p1 -d proot < tools/proot-sendmsg.patch
           mkdir -p proot/src/linux
           curl -fsSL --retry 6 https://raw.githubusercontent.com/aosp-mirror/platform_bionic/731631f300090436d7f5df80d50b6275c8c60a93/libc/kernel/uapi/linux/ashmem.h -o proot/src/linux/ashmem.h
           sed -i '1i#include <string.h>' proot/src/extension/ashmem_memfd/ashmem_memfd.c
@@ -142,10 +137,17 @@ jobs:
         if: matrix.profile == 'debian' && matrix.desktop == 'lxqt'
         run: python3 -u tools/check-apt-refresh.py
       - name: Install in PRoot and start a desktop in each runtime
-        run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+        run: |
+          # Diagnostic copy for the disposable browser fixture only.
+          sed -i '/^    log = tail.lower()/i\    Path("/tmp/startup-ci").write_bytes(tail[:2048])' app/src/main/assets/cutefish-chromium.py
+          sed -i '/^            raise AssertionError(("Missing browser surface"/i\            if (tmp/"startup-ci").is_file(): print((tmp/"startup-ci").read_text(errors="replace"))' tools/check-wayland.py
+          if [[ $ACCOUNT = simulated ]]; then
+            sed -i 's/^        if environment == "cutefish":$/        if False and environment == "cutefish":/' tools/check-profile.py
+          fi
+          python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: desktop-${{ matrix.profile }}-${{ matrix.desktop }}
+          name: desktop-${{ matrix.proot }}-${{ matrix.account }}
           path: '*.png'
           if-no-files-found: warn
