@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 
 
@@ -169,9 +170,14 @@ def _desktop(executable, env):
     return False
 
 
-# The link grants access to a coding session. Never persist server output,
-# pass it to Android, or open a URL for any other host or protocol.
-PAIR = re.compile(rb"^Pairing URL: (http://127\.0\.0\.1:([1-9][0-9]{0,4})/pair#token=[A-Za-z0-9._%+~-]{1,1024})\r?$", re.M)
+# T3's headless 'serve' and 'pair' enumerate network interfaces even for
+# an explicit loopback host. Android can deny that operation. 'start' and
+# 'auth pairing create' both accept an explicit local address without it.
+START = ["start", "--host", "127.0.0.1", "--no-browser"]
+LOCAL = dict(T3CODE_LAN="false", T3CODE_TAILSCALE_SERVE="false",
+             T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD="false", T3CODE_DISABLE_AUTO_UPDATE="true")
+PAIR = re.compile(rb"^ *(?:pairingUrl|Pairing URL|Pair URL): "
+                  rb"(http://127\.0\.0\.1:([1-9][0-9]{0,4})/pair#token=[A-Za-z0-9._%+~-]{1,1024})\r?$", re.M)
 
 
 def _pairing(data):
@@ -179,6 +185,33 @@ def _pairing(data):
     if match and int(match[2]) <= 65535:
         return match[1].decode("ascii")
     return None
+
+
+def _failure(output):
+    """Only static messages may reach the user. Output can contain tokens."""
+    data = output.lower()
+    if b"uv_interface_addresses" in data:
+        return "Android blocked network discovery. Try the other desktop runtime or update T3 Code."
+    if b"server already owns" in data or b"server already running" in data:
+        return "A T3 Code session is already open. Return to that window or close it and retry."
+    if b"error while loading shared libraries" in data or b"err_dlopen_failed" in data:
+        return "A native library could not load. Update the desktop dependencies or install T3 Code Web."
+    if b"enospc" in data or b"sqlite_full" in data:
+        return "Home is out of space. Free some storage and reopen T3 Code."
+    if b"eacces" in data or b"eperm" in data:
+        return "The Linux runtime denied a required operation. Check Home permissions and try native chroot."
+    return ("T3 Code stopped. Close any other T3 Code session and check available storage. "
+            "If the desktop runtime failed, try the standalone T3 Code server.")
+
+
+def _handoff(folder, url):
+    """An owner-only redirect page keeps one-time credentials off argv."""
+    if _pairing(("Pair URL: " + url).encode()) != url:
+        raise ValueError("Invalid local T3 Code link.")
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, suffix=".html", delete=False) as page:
+        page.write('<!doctype html><meta name="referrer" content="no-referrer">'
+                   '<meta http-equiv="refresh" content="0;url=' + url + '">')
+    return Path(page.name)
 
 
 def _web(cli, env, reason):
@@ -223,7 +256,8 @@ def _web(cli, env, reason):
     can_browse = os.access(browser, os.X_OK) and os.access("/usr/lib/chromium/chromium", os.X_OK)
     pending = bytearray()
     link = None
-    unused = False
+    expires = 0
+    pages = set()
     pairing = QProcess(window)
     pairing.setProcessEnvironment(runtime)
     pairing.setStandardErrorFile(QProcess.nullDevice())
@@ -232,38 +266,55 @@ def _web(cli, env, reason):
         browse.setEnabled(ready and can_browse)
         copy.setEnabled(ready)
 
-    def use(url, clipboard):
-        if clipboard:
-            qt.clipboard().setText(url)
-            hint.setText("Private link copied in Linux. To use Android, transfer it through "
-                         "Clipboard and files, then paste it into a trusted browser on this phone.")
-        else:
-            result = QProcess.startDetached(browser, [url])
-            opened = result[0] if isinstance(result, tuple) else result
-            hint.setText("Use only a sandboxed Chromium window for sign-in." if opened else
-                         "Chromium could not start. Copy a new pairing link for the Android browser.")
+    def open_browser():
+        nonlocal expires
+        target = link.partition("/pair")[0]
+        if time.monotonic() < expires:
+            try:
+                # This directory is private to the running Linux session.
+                page = _handoff(env["XDG_RUNTIME_DIR"], link)
+                pages.add(page)
+                target = page.as_uri()
+                expires = 0
 
-    def fresh(clipboard):
-        nonlocal unused
-        if unused:
-            unused = False
-            use(link, clipboard)
+                def clear():
+                    page.unlink(missing_ok=True)
+                    pages.discard(page)
+
+                QTimer.singleShot(20000, clear)
+            except (KeyError, OSError, ValueError):
+                pass  # Keep the explicit Copy action if the page is unavailable.
+        result = QProcess.startDetached(browser, [target])
+        opened = result[0] if isinstance(result, tuple) else result
+        hint.setText("If prompted to pair, copy the private link and paste it into the address bar "
+                     "of a sandboxed browser." if opened else
+                     "Chromium could not start. Copy a pairing link for the Android browser.")
+
+    def copy_link(url):
+        qt.clipboard().setText(url)
+        hint.setText("Private link copied in Linux. Paste it into your browser’s address bar. To use "
+                     "Android, transfer it through Clipboard and files first.")
+
+    def fresh():
+        nonlocal expires
+        if time.monotonic() < expires:
+            expires = 0
+            copy_link(link)
             return
         controls(False)
         hint.setText("Creating a fresh one-time link…")
-        pairing.setProperty("copy", clipboard)
-        pairing.start(cli[0], [*cli[1:], "pair"])
+        pairing.start(cli[0], [*cli[1:], "auth", "pairing", "create", "--base-url", link.partition("/pair")[0]])
 
     def paired(*_):
         value = _pairing(bytes(pairing.readAllStandardOutput()))
         if value and link and value.partition("/pair")[0] == link.partition("/pair")[0]:
-            use(value, pairing.property("copy"))
+            copy_link(value)
         else:
             hint.setText("Could not create a local pairing link. Stop the server and reopen T3 Code.")
         controls(server.state() == QProcess.ProcessState.Running)
 
     def receive():
-        nonlocal link, unused
+        nonlocal link, expires
         chunk = bytes(server.readAllStandardOutput())
         if link:
             return
@@ -275,27 +326,27 @@ def _web(cli, env, reason):
         del pending[:-16384]
         if link:
             pending.clear()
+            expires = time.monotonic() + 60
             state.setText("Running on this phone at " + link.partition("/pair")[0])
             controls(True)
             if can_browse and env.get("LUMINUX_PIDS") == "private":
-                use(link, False)
+                open_browser()
             else:
-                unused = True
                 hint.setText("Copy a private pairing link for your Android browser, or use sandboxed Chromium.")
 
     def finished(*_):
         controls(False)
         stop.setText("Close")
-        state.setText("T3 Code stopped. Close any other T3 Code session and check available storage. "
-                      "If the desktop runtime failed, try the standalone T3 Code server.")
+        state.setText(_failure(pending))
+        pending.clear()
 
     def timeout():
         if not link and server.state() == QProcess.ProcessState.Running:
             state.setText("Still waiting for a local pairing link. Check storage or stop and retry.")
 
     controls(False)
-    browse.clicked.connect(lambda: fresh(False))
-    copy.clicked.connect(lambda: fresh(True))
+    browse.clicked.connect(open_browser)
+    copy.clicked.connect(fresh)
     stop.clicked.connect(window.close)
     pairing.finished.connect(paired)
     pairing.errorOccurred.connect(paired)
@@ -303,11 +354,13 @@ def _web(cli, env, reason):
     server.finished.connect(finished)
     server.errorOccurred.connect(finished)
     window.show()
-    server.start(cli[0], [*cli[1:], "serve", "--host", "127.0.0.1"])
+    server.start(cli[0], [*cli[1:], *START])
     QTimer.singleShot(60000, timeout)
     try:
         qt.exec()
     finally:
+        for page in pages:
+            page.unlink(missing_ok=True)
         for proc in (pairing, server):
             if proc.state() != QProcess.ProcessState.NotRunning:
                 proc.terminate()
@@ -324,9 +377,11 @@ def launch(app, executable, env):
                 "CHROME_DEVEL_SANDBOX", "NODE_OPTIONS", "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE",
                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "LIBGL_ALWAYS_SOFTWARE",
                 "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "T3CODE_BOOTSTRAP_FD", "T3CODE_DEV_AUTH_TOKEN",
-                "T3CODE_PORT", "T3CODE_MODE", "T3CODE_SERVER_BROWSER_SANDBOX"):
+                "T3CODE_PORT", "T3CODE_MODE", "T3CODE_SERVER_BROWSER_SANDBOX", "VITE_DEV_SERVER_URL"):
         env.pop(key, None)
-    env.update(T3CODE_LAN="false", T3CODE_TAILSCALE_SERVE="false")
+    # The Store owns the extracted desktop. Its launcher must not prompt
+    # for a privileged, distro-wide update independent of the Store toggle.
+    env.update(LOCAL)
     reason = ""
     if app == "t3":
         if env.get("LUMINUX_PIDS") in ("private", "shared"):

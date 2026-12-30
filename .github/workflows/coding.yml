@@ -6,33 +6,25 @@ on:
       - 'app/src/main/assets/coding_*.py'
       - 'app/src/main/assets/cutefish-store.py'
       - 'tools/check-coding-*.py'
+      - 'ci/coding-guest.py'
       - '.github/workflows/coding.yml'
 permissions:
   contents: read
 jobs:
   packages:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # The same user-namespace capable runner as the Cutefish Chromium job.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build the pinned Luminux PRoot
+      - name: Build the pinned PRoot and native chroot helper
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libtalloc-dev gawk clang lld
           bash ci/build-proot.sh proot
-      - name: Check stable archives and launchers on ARM64 Debian 13
-        run: |
-          docker run --rm --init -v "$PWD:/src:ro" -w /src debian:13-slim sh -ec '
-            apt-get update -qq
-            apt-get install -qy --no-install-recommends git ca-certificates python3-pyqt6 libqt6svg6 libasound2t64 libatspi2.0-0t64 libgbm1 libgtk-3-0t64 libnotify4 libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6 xdg-utils bubblewrap ripgrep libtalloc2
-            useradd -m -u 1000 tester
-            export PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen PROOT_LOADER=/src/proot/src/loader
-            failed=0
-            for suite in tools/check-coding-sources.py tools/check-coding-tools.py tools/check-coding-t3.py tools/check-coding-ui.py; do
-              runuser -u tester -- python3 "$suite" || failed=1
-            done
-            runuser -u tester -- python3 -u tools/check-coding-live.py
-            exit "$failed"
-          '
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+      - name: Check Store, publisher archives and launchers in both Debian 13 runtimes
+        run: python3 -u ci/coding-guest.py

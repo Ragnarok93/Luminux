@@ -40,8 +40,8 @@ APP = Path("/tmp/user directory/desktop/t3code")
 def live_pair(cli):
     """Opt-in ARM64 smoke check. Keep the server's pairing data out of CI logs."""
     with tempfile.TemporaryDirectory() as home, selectors.DefaultSelector() as selector:
-        env = dict(os.environ, T3CODE_HOME=home, T3CODE_LAN="false", T3CODE_TAILSCALE_SERVE="false")
-        proc = subprocess.Popen([*cli, "serve", "--host", "127.0.0.1"],
+        env = dict(os.environ, T3CODE_HOME=home, **t3.LOCAL)
+        proc = subprocess.Popen([*cli, *t3.START],
                                 cwd=home, env=env, start_new_session=True,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
@@ -52,10 +52,18 @@ def live_pair(cli):
                 if selector.select(timeout=1):
                     chunk = os.read(proc.stdout.fileno(), 16384)
                     if not chunk:
-                        raise AssertionError("T3 exited before issuing a local pairing link")
+                        raise AssertionError(t3._failure(pending))
                     pending.extend(chunk)
-                    if t3._pairing(pending[:pending.rfind(b"\n") + 1]):
-                        print("T3 issued a loopback-only pairing URL", flush=True)
+                    link = t3._pairing(pending[:pending.rfind(b"\n") + 1])
+                    if link:
+                        origin = link.partition("/pair")[0]
+                        second = subprocess.run([*cli, "auth", "pairing", "create", "--base-url", origin],
+                                                cwd=home, env=env, capture_output=True,
+                                                timeout=30, stdin=subprocess.DEVNULL)
+                        fresh = t3._pairing(second.stdout)
+                        if second.returncode or not fresh or fresh == link or not fresh.startswith(origin + "/"):
+                            raise AssertionError("T3 could not refresh the loopback pairing link")
+                        print("T3 issued and refreshed a loopback-only pairing URL", flush=True)
                         return
                     del pending[:-32768]
             raise AssertionError("T3 did not issue a loopback-only pairing URL within 60 seconds")
@@ -182,13 +190,13 @@ class Session(unittest.TestCase):
         # should request a new pairing URL, not reuse a consumed token.
         fixture = """
 import sys, time
-if sys.argv[1:] == ["serve", "--host", "127.0.0.1"]:
-    print("Pairing URL: http://127.0.0.1:3773/pair#token=start", end="", flush=True)
+if sys.argv[1:] == ["start", "--host", "127.0.0.1", "--no-browser"]:
+    print("  pairingUrl: http://127.0.0.1:3773/pair#token=start", end="", flush=True)
     time.sleep(.1)
     print("up", flush=True)
     time.sleep(20)
-elif sys.argv[1:] == ["pair"]:
-    print("Pairing URL: http://127.0.0.1:3773/pair#token=fresh")
+elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0.1:3773"]:
+    print("Pair URL: http://127.0.0.1:3773/pair#token=fresh")
 """
         history = []
 
@@ -222,6 +230,18 @@ elif sys.argv[1:] == ["pair"]:
                       url + b" extra", url.replace(b"127.0.0.1", b"127.0.0.1@other.invalid")):
             self.assertIsNone(t3._pairing(b"Pairing URL: " + other + b"\n"))
 
+    def test_private_handoff_and_diagnostics(self):
+        url = "http://127.0.0.1:3773/pair#token=secret"
+        with tempfile.TemporaryDirectory() as tmp:
+            page = t3._handoff(tmp, url)
+            self.assertEqual(stat.S_IMODE(page.stat().st_mode), 0o600)
+            self.assertNotIn("secret", page.as_uri())
+            self.assertIn(url, page.read_text())
+            with self.assertRaises(ValueError):
+                t3._handoff(tmp, url + '"><script>')
+        for error in ("uv_interface_addresses", "server already owns", "EACCES", "secret"):
+            self.assertNotIn("secret", t3._failure((error + " " + url).encode()))
+
     @patch("os.geteuid", return_value=1000)
     @patch.object(t3, "_web")
     @patch.object(t3, "_desktop")
@@ -232,6 +252,7 @@ elif sys.argv[1:] == ["pair"]:
         native.assert_called_once()
         web.assert_not_called()
         self.assertNotIn("ELECTRON_DISABLE_SANDBOX", native.call_args.args[1])
+        self.assertEqual(native.call_args.args[1]["T3CODE_DISABLE_AUTO_UPDATE"], "true")
         native.return_value = False
         t3.launch("t3", APP, env)
         cli, run_env, reason = web.call_args.args
