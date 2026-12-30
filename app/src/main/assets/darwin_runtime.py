@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import stat
 import subprocess
@@ -92,15 +93,20 @@ def exited_server(pid):
 
 
 def same_namespaces(proc):
-    # Some Android kernels omit user namespaces. Only skip a missing
-    # user namespace when /proc/self has none either. Always check mounts.
-    if not (proc / "ns/mnt").samefile("/proc/self/ns/mnt"):
-        return False
-    try:
-        user = os.stat("/proc/self/ns/user")
-    except FileNotFoundError:
-        return True
-    return os.path.samestat(user, (proc / "ns/user").stat())
+    # Compare the kernel's namespace identifiers. PRoot can return the
+    # correct magic link text but treats stat's target as a guest path.
+    # Only a missing user namespace on the caller permits skipping one.
+    for kind in ("mnt", "user"):
+        try:
+            current = os.readlink(f"/proc/self/ns/{kind}")
+        except FileNotFoundError:
+            if kind == "user":
+                continue
+            raise
+        if (not re.fullmatch(kind + r":\[[0-9]+\]", current)
+                or os.readlink(proc / "ns" / kind) != current):
+            return False
+    return True
 
 
 def our_server(pid):

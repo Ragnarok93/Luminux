@@ -113,6 +113,24 @@ if [ "$result" != 37 ]; then
     done
     exit 1
 fi
+python3 - <<'CHECK'
+import os, sys
+sys.path.insert(0, '/tmp')
+import darwin_runtime as runtime
+info = runtime.read_status(runtime.environment())["container"]
+print("Service status", info["mode"], info["running"], flush=True)
+proc = runtime.Path("/proc") / str(info["pid"])
+for test in (lambda: proc.stat().st_uid == os.getuid(),
+             lambda: (proc / "exe").samefile(runtime.DARLING.with_name("darlingserver")),
+             lambda: os.readlink(proc / "exe"),
+             lambda: runtime.same_namespaces(proc),
+             lambda: os.readlink(proc / "ns/mnt"),
+             lambda: os.readlink("/proc/self/ns/mnt")):
+    try:
+        print("Service identity", test(), flush=True)
+    except OSError as e:
+        print("Service identity", e, flush=True)
+CHECK
 expect_session running
 runtime shutdown
 expect_session stopped
