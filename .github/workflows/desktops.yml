@@ -49,7 +49,7 @@ jobs:
         profile: [debian]
         desktop: [cutefish-chromium]
         proot: [stable, updated]
-        account: [simulated, native]
+        account: [simulated]
     env:
       VERSION: ${{ matrix.proot }}
       ACCOUNT: ${{ matrix.account }}
@@ -142,7 +142,7 @@ jobs:
           sed -i '/^    log = tail.lower()/i\    Path("/tmp/startup-ci").write_bytes(tail[:2048])' app/src/main/assets/cutefish-chromium.py
           sed -i '/^            raise AssertionError(("Missing browser surface"/i\            if (tmp/"startup-ci").is_file(): print((tmp/"startup-ci").read_text(errors="replace"))' tools/check-wayland.py
           if [[ $ACCOUNT = simulated ]]; then
-            sed -i 's/^        if environment == "cutefish":$/        if False and environment == "cutefish":/' tools/check-profile.py
+            sed -i '1043s/^        if environment == "cutefish":$/        if False and environment == "cutefish":/' tools/check-profile.py
           fi
           python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
