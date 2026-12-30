@@ -742,7 +742,7 @@ def perform(app, action):
         remove(app)
 
 
-def window(apps, updates=False):
+def window(apps, updates=False, query=None):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -1019,6 +1019,8 @@ def window(apps, updates=False):
             self.expire.setSingleShot(True)
             self.expire.timeout.connect(self.hint)
             self.current = initial
+            if query:
+                self.search.setText(query)
             self.refresh()
             if allow_install:
                 self.poll = QTimer(self)
@@ -1546,6 +1548,7 @@ def main():
     actions.add_argument("--index", metavar="DIRECTORY")
     actions.add_argument("--refresh-index", action="store_true")
     actions.add_argument("--updates", action="store_true")
+    actions.add_argument("--search", metavar="QUERY")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
@@ -1559,13 +1562,14 @@ def main():
             return 0
         apps = catalog()
         updates = vars(args).pop("updates")
+        query = vars(args).pop("search")
         for action, key in vars(args).items():
             if key is not None:
                 if key not in apps:
                     raise StoreError("Unknown app.")
                 perform(apps[key], action)
                 return 0
-        return window(apps, updates)
+        return window(apps, updates, query)
     except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1

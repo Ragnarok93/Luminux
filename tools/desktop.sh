@@ -791,7 +791,7 @@ Comment=Open Apple silicon or Universal Mac apps
 Icon=application-x-executable
 TryExec=/tmp/luminux-reef
 Exec=/tmp/luminux-reef %f
-MimeType=application/x-apple-app;
+MimeType=application/x-apple-app;application/x-apple-diskimage;
 Categories=Utility;
 Terminal=false
 REEF

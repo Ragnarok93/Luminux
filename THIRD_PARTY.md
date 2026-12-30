@@ -268,7 +268,11 @@ the three Cutefish packages. Temporary signed sources stay separate from
 Debian updates. Versions track the signed nightly release. Inspect them with
 `dpkg-query -W cutefish-reef cutefish-webkit cutefish-toolkit 7zip`.
 The APK contains no vendor Reef runtime, Apple software or Mac applications.
-The Actions test builds a tiny ARM64 Mach-O fixture using clang and lld.
+The Actions test downloads the [CotEditor 7.2.1 disk image](https://github.com/coteditor/CotEditor/releases/tag/7.2.1)
+from its upstream release and checks the SHA-256 in the desktop workflow.
+It imports the APFS image through Files and checks framework links without
+launching CotEditor. The runtime check runs a small ARM64 Mach-O fixture
+built with Clang and LLD. Neither test input ships in the APK.
 
 The [Windows Apps launcher](app/src/main/assets/cutefish-windows.py)
 is GPL-3.0-or-later. The optional runtime downloads directly from the

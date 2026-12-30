@@ -719,9 +719,10 @@ def check_profile(profile, environment):
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
+    while [ ! -f /tmp/reef-import ]; do sleep .2; done
+    cutefish-filemanager "$HOME/Mac Downloads/Reef fixture.DmG"
     while [ ! -f /tmp/reef-test ]; do sleep .2; done
     unset LD_LIBRARY_PATH
-    mkdir -p "$HOME/Applications" "$HOME/.local/share" "$HOME/.config" "$HOME/.cache"
     app="$HOME/Applications/ReefFixture.app"
     cp -R /tmp/ReefFixture.app "$HOME/Applications/"
     /usr/bin/reef --list-missing "$app" || :
@@ -972,6 +973,9 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (home / "Studio Files").mkdir()
         (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
         (home / "Projects").mkdir()
+        (home / "Mac Downloads").mkdir()
+        shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "CotEditor.dmg",
+                        home / "Mac Downloads/Reef fixture.DmG")
         (home / "Pictures").mkdir(exist_ok=True)
         Image.new("RGB", (240, 144), (26, 183, 88)).save(home / "Pictures/Lake view.png")
         config = home / ".config/cutefish/filemanager.conf"
@@ -1029,6 +1033,10 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
         subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
+        if native and not browser and not windows:
+            # Remove just the fixture from the disposable chroot copy. Each
+            # runtime must independently import the DMG through Files.
+            shutil.rmtree(root / "home/luminux/Applications/CotEditor.app")
         stage_bridge(session)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]

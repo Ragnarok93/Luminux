@@ -108,14 +108,34 @@ stays open. If the ARM64 Store is missing, rerun **Install Cutefish preview**.
 Imported images can install Reef during setup. The live package worker and
 automatic updates are restricted to catalog Debian systems.
 
-Choose **Open** in the Store. Select a trusted Apple silicon or Universal
-`.app` folder, or import a single app from a ZIP or a disk image readable
-by 7-Zip. Imports go in `~/Applications`. Review before launching.
+Open a local **.dmg** in Files, or choose **Reef → Import ZIP or DMG**.
+Reef imports one Apple silicon or Universal app into `~/Applications`
+without mounting the image. Wait for the progress indicator to finish,
+then review the selected app and click **Open**. Reopening the image
+keeps your installed copy. Move it aside in Files to import a replacement.
+You can also open an extracted `.app` in Files or use **Choose .app**.
+
+Images must be readable by the guest's 7-Zip. The compressed archive and
+expanded app are each limited to 2 GiB, with at most 50,000 files and
+512 MiB of free space left after import. Internal framework links are
+supported. Links outside the app and circular links are rejected.
+Package installers, encrypted volumes and images with multiple top-level
+apps require another distribution format. Session details records the
+import or launch result without including filenames.
 If Reef asks whether to open an unverified developer's app, choose
 **Open** only if you trust its source. Mac apps can access your Linux
 files. Intel-only apps cannot run in this
 ARM64 guest. Consult [Cutefish compatibility](https://cutefish.org/reef/apps/)
 for individual apps. Compatibility with specific frameworks can vary.
+
+If a required macOS framework cannot load, Reef reports a compatibility
+problem in **Session details**. Changing graphics drivers cannot resolve
+a missing framework. For example, the Apple silicon build of LibreOffice
+26.8.4 imports but requires frameworks missing from the tested Reef build,
+including Kerberos. Select **LibreOffice.app** in Reef and choose **Find
+Linux LibreOffice in the App Store** to see native Debian applications.
+This opens a search. You choose whether to install Writer, Calc or another
+component. Your Mac app and original disk image stay in place.
 
 Cutefish [translates Metal to OpenGL](https://cutefish.org/blog/mac-apps-first-milestone/).
 With **Try GPU acceleration** and **Use Zink for Cutefish and OpenGL**

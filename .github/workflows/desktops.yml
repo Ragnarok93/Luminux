@@ -89,6 +89,10 @@ jobs:
         if: matrix.desktop == 'cutefish-native'
         run: |
           python3 tools/check-reef.py
+          # Exercise APFS import with a real image. Only our own fixture executes.
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 27994624 \
+            https://github.com/coteditor/CotEditor/releases/download/7.2.1/CotEditor_7.2.1.dmg -o "$RUNNER_TEMP/CotEditor.dmg"
+          echo "6665e670faaba5c246ce603240f65d50537b45b184154bd9c640bdedf13829ae  $RUNNER_TEMP/CotEditor.dmg" | sha256sum -c -
       - name: Check Windows executable handling and drive initialization
         if: matrix.desktop == 'cutefish-windows'
         run: |

@@ -1,10 +1,13 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unprivileged macOS bundle handler for Cutefish on Debian ARM64."""
+from collections import deque
 from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import plistlib
+import re
+import select
 import shutil
 import stat
 import struct
@@ -21,6 +24,25 @@ ICD = Path("/tmp/guest-vk.json")
 
 class BundleError(Exception):
     pass
+
+
+class AlreadyInstalled(BundleError):
+    def __init__(self, app):
+        super().__init__(f"{app.name} is already in Applications. Open the existing copy or move it aside to import this one.")
+        self.app = app
+
+
+def check_destination(path):
+    if not os.path.lexists(path):
+        return
+    if not path.is_symlink():
+        try:
+            validate(path)
+        except (BundleError, OSError):
+            pass
+        else:
+            raise AlreadyInstalled(path)
+    raise BundleError("A file or invalid app already has this name in Applications. Move it aside in Files and retry.")
 
 
 def report(state, route="none"):
@@ -114,7 +136,7 @@ def seven_zip(action, path, *args):
     if not Path("/usr/bin/7z").is_file():
         raise BundleError("Install 7zip from the App Store to import disk images.")
     command = ["/usr/bin/timeout", "-k", "3", "240", "/usr/bin/7z", action,
-               "-sccUTF-8", "-spd", *args, "--", str(path)]
+               "-sccUTF-8", "-spd", "-ssc", "-sns-", *args, "--", str(path)]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
         try:
@@ -131,9 +153,14 @@ def image_records(path):
         data = stream.read(limit + 1)
         if len(data) > limit:
             raise BundleError("The disk image contains too many items.")
-    for block in data.decode("utf-8").strip().split("\n\n"):
+    # HFS+ often ends the listing with "Method = ". The space after
+    # '=' is part of the delimiter even when the property has no value.
+    listing = data.decode("utf-8").replace("\r\n", "\n").strip("\n")
+    if not listing:
+        raise BundleError("This image is empty or uses an unsupported disk format.")
+    for block in listing.split("\n\n"):
         fields = {}
-        for row in block.splitlines():
+        for row in block.split("\n"):
             key, separator, value = row.partition(" = ")
             if not separator or key in fields:
                 raise BundleError("Unsupported disk image listing.")
@@ -147,7 +174,39 @@ def image_records(path):
         yield fields["Path"], int(fields["Size"]), mode.startswith("l") or " lrwx" in mode, None
 
 
-def unpack(records, stage, source, stream=None):
+def restore_links(app, pending):
+    # Frameworks commonly link from MacOS to ../Resources or ../Frameworks.
+    # Check the entire graph before creating *any* links. Resolve each linked
+    # component before a later '..' so a chain cannot escape the bundle.
+    links = {target.relative_to(app).parts: link for target, link in pending}
+    for origin in links:
+        stack = list(origin[:-1])
+        todo = deque([origin[-1]])
+        hops = 0
+        while todo:
+            part = todo.popleft()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    raise BundleError("A link points outside the Mac app.")
+                stack.pop()
+                continue
+            stack.append(part)
+            target = links.get(tuple(stack))
+            if target is not None:
+                hops += 1
+                if hops > 40 or target.startswith("/") or not target or "\0" in target:
+                    raise BundleError("Unsafe or circular framework link.")
+                stack.pop()
+                todo.extendleft(reversed(target.split("/")))
+    # Parents were created while extracting regular files. An archive
+    # cannot replace an existing directory with one of these links.
+    for target, link in pending:
+        target.symlink_to(link)
+
+
+def unpack(records, stage, source, stream=None, progress=None):
     candidates = []
     paths = set()
     byte_count = 0
@@ -176,21 +235,29 @@ def unpack(records, stage, source, stream=None):
         candidates.append((target, size, symlink, member))
     if not candidates:
         raise BundleError("No Mac app found. Try a ZIP or an extracted .app.")
+    app = stage / Path(bundle).name
+    destination = stage.parent / app.name
+    check_destination(destination)
     if shutil.disk_usage(stage).free < byte_count + 512 * 1024**2:
         raise BundleError("Free up storage before importing this Mac app.")
-    app = stage / Path(bundle).name
+    completed = 0
+    previous = -1
     pending = []
-    # Write only new regular files in an empty private directory. Framework
-    # links are created last and may only refer to a relative subpath.
+    # Write only new regular files in an empty private directory.
     with source(bundle) as opened:
         for target, size, symlink, member in candidates:
             target.parent.mkdir(parents=True, exist_ok=True)
             with (stream(member) if stream else nullcontext(opened)) as inp:
                 if symlink:
                     link = inp.read(size)
-                    if len(link) != size or link.startswith(b"/") or b".." in link.split(b"/") or not link:
+                    if len(link) != size or not link:
                         raise BundleError("Unsafe framework link.")
+                    # 7-Zip reports the APFS link's terminating NUL in
+                    # the item size. Consume it, never trim embedded NULs.
+                    if member is None:
+                        link = link.removesuffix(b"\0")
                     pending.append((target, os.fsdecode(link)))
+                    completed += size
                     continue
                 with target.open("xb") as out:
                     remaining = size
@@ -200,17 +267,21 @@ def unpack(records, stage, source, stream=None):
                             raise BundleError("The archive is incomplete.")
                         out.write(chunk)
                         remaining -= len(chunk)
+                        completed += len(chunk)
+                        percent = 100 * completed // max(1, byte_count)
+                        if progress and percent != previous:
+                            progress(percent)
+                            previous = percent
                 if member is None or member.external_attr >> 16 & 0o111 or "MacOS" in target.parts:
                     target.chmod(0o700)
         if stream is None and opened.read(1):
             raise BundleError("Could not confirm the app contents.")
-    for target, link in pending:
-        target.symlink_to(link)
+    restore_links(app, pending)
     validate(app)
     return app
 
 
-def import_bundle(path):
+def import_bundle(path, progress=None):
     APPS.mkdir(exist_ok=True)
     if APPS.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
         raise BundleError("Choose an archive of up to 2 GiB and a local Applications directory.")
@@ -219,33 +290,41 @@ def import_bundle(path):
             with zipfile.ZipFile(path) as archive:
                 records = ((m.filename, m.file_size, stat.S_ISLNK(m.external_attr >> 16), m)
                            for m in archive.infolist() if not m.is_dir())
-                app = unpack(records, Path(tmp), lambda _: nullcontext(), archive.open)
-        elif path.suffix.lower() == ".dmg":
-            app = unpack(image_records(path), Path(tmp),
-                         lambda folder: seven_zip("x", path, "-so", "-i!" + folder))
+                app = unpack(records, Path(tmp), lambda _: nullcontext(), archive.open, progress)
         else:
-            raise BundleError("Choose a ZIP or DMG.")
+            # Files may identify an Apple disk image by MIME without an extension.
+            app = unpack(image_records(path), Path(tmp),
+                         lambda folder: seven_zip("x", path, "-so", "-i!" + folder),
+                         progress=progress)
         dest = APPS / app.name
-        if os.path.lexists(dest):
-            raise BundleError("This app already exists. Move it aside in Files to keep both versions.")
+        check_destination(dest)
         app.rename(dest)
         return dest
 
 
-def chooser(self_test=False):
-    from PyQt6.QtCore import Qt, QThread, QTimer
+def chooser(self_test=False, archive=None):
+    from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
-                                 QLabel, QListWidget, QPushButton, QVBoxLayout)
+                                 QLabel, QListWidget, QProgressBar, QPushButton, QVBoxLayout)
 
     class Import(QThread):
+        progress = pyqtSignal(int)
+
         def run(self):
             self.result = self.error = None
             try:
-                self.result = import_bundle(self.path)
+                self.result = import_bundle(self.path, self.progress.emit)
+            except AlreadyInstalled as exc:
+                self.result = exc.app
+                self.error = str(exc)
             except BundleError as exc:
                 self.error = str(exc)
+            except (zipfile.BadZipFile, EOFError, UnicodeError):
+                self.error = "This archive is incomplete or invalid. Check that the download finished."
+            except OSError:
+                self.error = "Import failed. Check available space and write access to Applications."
             except Exception:
-                self.error = "Import failed. Check the file, available storage and permissions."
+                self.error = "Could not import this archive. Try an extracted .app folder."
 
     class Window(QDialog):
         def reject(self):
@@ -272,6 +351,15 @@ def chooser(self_test=False):
     status.setWordWrap(True)
     status.setMinimumHeight(35)
     box.addWidget(status)
+    native = QPushButton("Find Linux LibreOffice in the App Store")
+    native.setAutoDefault(False)
+    native.setMinimumHeight(32)
+    native.hide()
+    box.addWidget(native)
+    meter = QProgressBar()
+    meter.setAccessibleName("Mac app import progress")
+    meter.hide()
+    box.addWidget(meter)
     route, _ = graphics()
     label = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
     if label:
@@ -296,13 +384,27 @@ def chooser(self_test=False):
     worker = Import(dialog)
     dialog.chosen = None
 
+    def selected_app(index):
+        ok = index >= 0 and not worker.isRunning()
+        run.setEnabled(ok)
+        native.setVisible(ok and apps.item(index).text() == "LibreOffice.app"
+                          and os.access("/tmp/luminux-store", os.X_OK))
+
+    def find_native():
+        from PyQt6.QtCore import QProcess
+        # A fixed search only. Never use an archive-supplied command or
+        # pass documents to the Linux app without user consent.
+        started, _ = QProcess.startDetached("/tmp/luminux-store", ["--search", "LibreOffice"])
+        if not started:
+            status.setText("Open App Store and search for LibreOffice to see the Linux versions.")
+
     def refresh(selected=None):
         apps.clear()
         paths = sorted((p for p in APPS.glob("*.app") if p.is_dir()), key=lambda p: p.name.casefold())
         apps.addItems([p.name for p in paths])
-        if paths:
-            apps.setCurrentRow(paths.index(selected) if selected in paths else 0)
-        run.setEnabled(bool(paths))
+        if paths and (not selected or selected in paths):
+            apps.setCurrentRow(paths.index(selected) if selected else 0)
+        run.setEnabled(apps.currentRow() >= 0)
         if not paths:
             status.setText("Choose an extracted .app folder or import a Mac app from a ZIP or supported disk image.")
         elif selected:
@@ -310,25 +412,49 @@ def chooser(self_test=False):
         else:
             status.setText("Only open apps you trust. They can access your Linux files.")
 
+    def show_progress(percent):
+        meter.setRange(0, 100)
+        meter.setValue(percent)
+        if percent == 100:
+            status.setText("Checking the Mac app and its framework links…")
+
     def done():
+        meter.hide()
         for button in buttons:
             button.setEnabled(True)
         apps.setEnabled(True)
         refresh(worker.result)
         if worker.error:
+            report("existing" if worker.result else "import-failed")
             status.setText(worker.error)
+            # Never leave an unrelated app selected after a failed import.
+            if not worker.result:
+                apps.setCurrentRow(-1)
+        else:
+            report("imported")
+            status.setText(f"Imported {worker.result.name}. Choose Open to run it only if you trust its source.")
+        if run.isEnabled():
+            run.setFocus()
 
-    def extract():
-        archive, _ = QFileDialog.getOpenFileName(dialog, "Import a Mac application", str(Path.home()),
-                                                  "Mac app archives (*.zip *.dmg *.ZIP *.DMG)")
-        if not archive:
+    def start_import(path):
+        if worker.isRunning():
             return
         for button in buttons:
             button.setEnabled(False)
         apps.setEnabled(False)
-        status.setText("Checking and importing into Applications…")
-        worker.path = Path(archive)
+        native.hide()
+        report("importing")
+        status.setText(f"Checking and importing {path.name} into Applications…")
+        meter.setRange(0, 0)
+        meter.show()
+        worker.path = path
         worker.start()
+
+    def extract():
+        chosen, _ = QFileDialog.getOpenFileName(dialog, "Import a Mac application", str(Path.home()),
+                                                 "Mac app archives (*.[zZ][iI][pP] *.[dD][mM][gG]);;All files (*)")
+        if chosen:
+            start_import(Path(chosen))
 
     def open_app():
         if apps.currentItem() and not worker.isRunning():
@@ -341,12 +467,17 @@ def chooser(self_test=False):
             dialog.chosen = Path(folder)
             dialog.accept()
 
+    apps.currentRowChanged.connect(selected_app)
+    native.clicked.connect(find_native)
     refresh()
+    worker.progress.connect(show_progress)
     worker.finished.connect(done)
     load.clicked.connect(extract)
     choose.clicked.connect(select)
     run.clicked.connect(open_app)
     apps.itemDoubleClicked.connect(open_app)
+    if archive is not None:
+        QTimer.singleShot(0, lambda: start_import(archive))
     if self_test:
         def check():
             dialog.checked = (dialog.isVisible() and choose.isEnabled() and load.isEnabled()
@@ -374,7 +505,13 @@ def reef_command(path, documents):
     return args
 
 
-def run_reef(args, env):
+def missing_framework(output):
+    match = re.search(rb"(?m)^reef: library not loaded: /System/Library/(?:Private)?Frameworks/"
+                      rb"([A-Za-z0-9_+-]{1,72}\.framework)/", output)
+    return match.group(1).decode("ascii") if match else None
+
+
+def run_reef(args, env, problems=None):
     from PyQt6.QtCore import QEventLoop, QThread
 
     class Run(QThread):
@@ -382,8 +519,24 @@ def run_reef(args, env):
 
         def run(self):
             try:
-                self.result = subprocess.run(args, executable=str(REEF), env=env, stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+                with subprocess.Popen(args, executable=str(REEF), env=env, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as proc:
+                    # Drain diagnostics without retaining application logs or
+                    # waiting on a detached child's inherited descriptor.
+                    prefix = bytearray()
+                    poll = select.poll()
+                    poll.register(proc.stderr, select.POLLIN)
+                    while True:
+                        if poll.poll(200):
+                            data = os.read(proc.stderr.fileno(), 16384)
+                            if not data:
+                                break
+                            prefix.extend(data[:65536 - len(prefix)])
+                        if proc.poll() is not None:
+                            break
+                    self.result = proc.wait()
+                    if problems is not None and (framework := missing_framework(prefix)):
+                        problems.append(framework)
             except OSError:
                 pass
 
@@ -409,7 +562,17 @@ def launch(path, documents, force_cpu):
     while True:
         route, env = graphics(force_cpu)
         report("launching", route)
-        if run_reef(args, env) == 0:
+        problems = []
+        result = run_reef(args, env, problems)
+        if problems:
+            report("framework")
+            message = (f"This Mac app needs {problems[0]}, which this version of Reef could not load. "
+                       "Changing graphics settings won’t provide the missing macOS framework.")
+            if path.name == "LibreOffice.app":
+                message += "\n\nFor Linux, search for LibreOffice in the App Store or use the shortcut in Reef."
+            QMessageBox.information(None, "Reef compatibility", message)
+            return 1
+        if result == 0:
             report("closed", route)
             return 0
         report("failed", route)
@@ -437,9 +600,24 @@ def main(args):
         report("missing")
         QMessageBox.information(None, "Reef", "Install Reef from the Cutefish App Store to open Mac applications.")
         return 1
+    archive = None
     if args:
-        return launch(Path(args[0]), args[1:], False)
-    path, force_cpu = chooser()
+        from PyQt6.QtCore import QUrl
+        source = args[0]
+        if source.startswith("file:"):
+            url = QUrl(source)
+            source = url.toLocalFile() if not url.host() or url.host() == "localhost" else ""
+        if not source or source.startswith("-") or "://" in source:
+            report("unsupported")
+            QMessageBox.warning(None, "Reef", "Choose a local Mac disk image, ZIP, or .app folder.")
+            return 1
+        selected = Path(source).absolute()
+        if selected.is_dir() or selected.suffix == ".app":
+            return launch(selected, args[1:], False)
+        archive = selected
+    # Archives always end at the chooser. Importing is not permission to
+    # execute a downloaded application or forward the remaining arguments.
+    path, force_cpu = chooser(archive=archive)
     return launch(path, [], force_cpu) if path else 0
 
 

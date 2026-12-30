@@ -683,9 +683,9 @@ def native_preview():
 
     # Trigger actual shell actions and inspect their surfaces, including
     # switching pages while the same Settings instance already owns its bus.
-    def snapshot(label,ready):
+    def snapshot(label,ready,attempts=40):
         time.sleep(.85)
-        for i in range(40):
+        for i in range(attempts):
             point(78+(i%6),295)
             shot=frame()
             if i>=3 and ready(shot):
@@ -904,14 +904,39 @@ def native_preview():
     last=snapshot("featherpad",launched)
     print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
 
-    # Only this isolated test guest runs the local fixture. Reef asks
-    # before starting an unsigned app. Leave that prompt intact in production.
-    # Give FeatherPad time to map its surface and take keyboard focus
-    # before opening a second window in the middle of the desktop.
+    # Exercise Files' open request in the running desktop. The chooser must
+    # import a disk image with spaces and mixed case without starting the app.
     time.sleep(1.6)
     for offset in range(5):
         point(132+offset,155)
-        cutefish_frame()
+        # snapshot() validates cumulative damage. Keep every intervening
+        # frame in the same history, including cursor-only frames.
+        foreground=frame()
+    fixture=home/"Applications/CotEditor.app"
+    status_file=tmp/"reef.status"
+    assert not fixture.exists()
+    (tmp/"reef-import").touch()
+    def imported(im):
+        if not status_file.is_file() or status_file.read_text().strip()!="imported none":
+            return False
+        delta=ImageChops.difference(foreground,im).crop((335,145,945,575)).convert("L")
+        return sum(delta.histogram()[24:])>4000
+    # Extracting a real APFS volume under PRoot can take longer than
+    # opening an ordinary window on a busy ARM64 worker.
+    snapshot("reef-import",imported,attempts=260)
+    info=fixture/"Contents/Info.plist"
+    framework=fixture/"Contents/Frameworks/Sparkle.framework"
+    link=framework/"Resources"
+    assert info.is_file() and link.is_symlink() and link.samefile(framework/"Versions/B/Resources")
+    assert os.access(fixture/"Contents/MacOS/CotEditor",os.X_OK)
+    assert not (fixture.parent/"Applications").is_symlink()
+    assert (home/"Mac Downloads/Reef fixture.DmG").is_file()
+    tap(0xff1b)
+    snapshot("reef-dismissed",lambda im: not running(r"/tmp/luminux-reef( |$)") and launched(im))
+    print("Verified Files DMG import, chooser and dismissal",runtime,flush=True)
+
+    # Do not launch the downloaded app. Exercise Reef with our own
+    # small ARM64 fixture and leave the normal trust prompt intact.
     (tmp/"reef-test").touch()
     accepted=False
     for i in range(100):

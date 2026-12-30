@@ -81,11 +81,83 @@ class Reef(unittest.TestCase):
         path = self.root / "Download.dmg"
         path.touch()
         listing = (f"Path = Disk/{APP}Info.plist\nSize = {len(INFO)}\n\n"
-                   f"Path = Disk/{APP}MacOS/Test App\nSize = 32\n")
+                   f"Path = Disk/{APP}MacOS/Test App\nSize = 32\nMethod = \n\n")
         with patch.object(reef, "seven_zip", side_effect=[
                 io.BytesIO(listing.encode()), io.BytesIO(INFO + executable(ARM))]) as seven:
             self.assertEqual(reef.import_bundle(path), reef.APPS / "Test App.app")
             seven.assert_called_with("x", path, "-so", "-i!Disk/Test App.app")
+
+    def test_apfs_terminated_link(self):
+        path = self.root / "Apple.dmg"
+        path.touch()
+        for payload in [b"../Info.plist\0bad", b"../Info.plist\0\0", b"../Info.plist\0"]:
+            listing = (f"Path = Disk/{APP}Info.plist\nSize = {len(INFO)}\n\n"
+                       f"Path = Disk/{APP}MacOS/Test App\nSize = 32\n\n"
+                       f"Path = Disk/{APP}MacOS/metadata\nSize = {len(payload)}\nMode = lrwxr-xr-x\n")
+            with patch.object(reef, "seven_zip", side_effect=[
+                    io.BytesIO(listing.encode()), io.BytesIO(INFO + executable(ARM) + payload)]):
+                if payload == b"../Info.plist\0":
+                    app = reef.import_bundle(path)
+                    self.assertTrue((app / "Contents/MacOS/metadata").samefile(app / "Contents/Info.plist"))
+                else:
+                    with self.assertRaises(reef.BundleError):
+                        reef.import_bundle(path)
+
+    def test_internal_framework_links(self):
+        steps = []
+        app = reef.import_bundle(self.archive(link_target="../Info.plist"), steps.append)
+        link = app / "Contents/Frameworks/Current"
+        self.assertTrue(link.samefile(app / "Contents/Info.plist"))
+        self.assertEqual(steps, sorted(set(steps)))
+        self.assertTrue(steps)
+        with self.assertRaises(reef.AlreadyInstalled) as err:
+            reef.import_bundle(self.archive())
+        self.assertEqual(err.exception.app, app)
+
+    def test_destination_collision(self):
+        reef.APPS.mkdir()
+        other = reef.APPS / "Test App.app"
+        other.write_text("Keep me")
+        with self.assertRaises(reef.BundleError) as conflict:
+            reef.import_bundle(self.archive())
+        self.assertNotIsInstance(conflict.exception, reef.AlreadyInstalled)
+        self.assertEqual(other.read_text(), "Keep me")
+        other.unlink()
+        other.symlink_to("/missing")
+        with self.assertRaises(reef.BundleError) as conflict:
+            reef.import_bundle(self.archive())
+        self.assertNotIsInstance(conflict.exception, reef.AlreadyInstalled)
+        self.assertTrue(other.is_symlink())
+
+    def test_runtime_diagnostics(self):
+        line = b"reef: library not loaded: /System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos"
+        self.assertEqual(reef.missing_framework(b"prefix\n" + line), "Kerberos.framework")
+        self.assertIsNone(reef.missing_framework(line.replace(b"Kerberos", b"<x>")))
+        self.assertIsNone(reef.missing_framework(line.replace(b"/System", b"/home/user")))
+        self.assertIsNone(reef.missing_framework(b"unrelated application log"))
+
+    def test_link_chains_cannot_escape(self):
+        for first, second in (("Loop", "Current"), ("../..", "Current/../outside"),
+                              ("/tmp", "Current"), ("Versions/A", "../../..")):
+            archive = self.archive(link_target=first)
+            with zipfile.ZipFile(archive, "a") as items:
+                link = zipfile.ZipInfo(APP + "Frameworks/Loop")
+                link.create_system = 3
+                link.external_attr = 0o120777 << 16
+                items.writestr(link, second)
+            with self.subTest(first=first, second=second), self.assertRaises(reef.BundleError):
+                reef.import_bundle(archive)
+            self.assertEqual(list(reef.APPS.iterdir()), [])
+
+    def test_bad_dmg(self):
+        path = self.root / "Bad.DmG"
+        path.touch()
+        for listing in [b"Path = file\nPath = file\n", b"Path = malformed\nSize = -1\n",
+                        b"Path = Disk/Test.app/Contents/Info.plist\nSize = 20\nMethod = \n\n"]:
+            with self.subTest(listing=listing), patch.object(reef, "seven_zip", side_effect=[
+                    io.BytesIO(listing), io.BytesIO(b"short")]), self.assertRaises(reef.BundleError):
+                reef.import_bundle(path)
+            self.assertEqual(list(reef.APPS.iterdir()), [])
 
     def test_launch_identity(self):
         app = reef.import_bundle(self.archive()).rename(self.root / "Other Name.app")
@@ -127,7 +199,7 @@ class Reef(unittest.TestCase):
     def test_desktop_entry(self):
         desktop = (ROOT / "tools/desktop.sh").read_text()
         self.assertIn("Exec=/tmp/luminux-reef %f", desktop)
-        self.assertIn("MimeType=application/x-apple-app;", desktop)
+        self.assertIn("MimeType=application/x-apple-app;application/x-apple-diskimage;", desktop)
 
 
 if __name__ == "__main__":

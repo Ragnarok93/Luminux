@@ -217,3 +217,113 @@ change("core/launcher.cpp", '    const auto reply = runtime().call("launchComman
        '''    if (command.empty() || command.front().empty())
         return false;
     const auto reply = runtime().call("launchCommand", appId, command, workingDirectory, token);''')
+
+# The guest has no system mount service. Both an explicit Files request
+# and a selection in a browser or desktop window must reach the same
+# unprivileged importer. Keep the original path as one argument, including
+# when the filename contains spaces or shell metacharacters.
+launcher = "core/launcher.cpp"
+change("core/launcher.h", "bool launchFile(const std::string& path);",
+       '''bool launchFile(const std::string& path);
+bool openWithReef(const std::string& path, const std::string& mime,
+                  const std::function<void(const std::string&)>& notify);''')
+change(launcher, '#include "base/process.h"', '''#include "base/process.h"
+#include "base/i18n.h"
+#include "base/strings.h"''')
+change(launcher, "bool launchFile(const std::string& path)", '''bool openWithReef(
+        const std::string& path, const std::string& mime,
+        const std::function<void(const std::string&)>& notify)
+{
+    using cutefish::i18n::tr;
+    if (!path.starts_with('/'))
+        return false;
+    const bool image = mime == "application/x-apple-diskimage"
+            || base::strings::endsWith(path, ".dmg", base::strings::CaseSensitivity::Insensitive);
+    if (!image && !path.ends_with(".app"))
+        return false;
+
+    struct stat info {};
+    if (image) {
+        const bool exists = ::stat(path.c_str(), &info) == 0;
+        if (exists && S_ISDIR(info.st_mode))
+            return false;
+        if (!exists || !S_ISREG(info.st_mode) || ::access(path.c_str(), R_OK) != 0) {
+            notify(tr("Cannot read this Mac disk image. Check the file and its permissions."));
+            return true;
+        }
+    } else {
+        // Debian's os-release does not enable the upstream bundle handler.
+        // Check the bundle structure on Open, leaving ordinary directories
+        // and the folder picker alone. Reef validates the actual executable.
+        const std::string contents = path + "/Contents/";
+        if (::stat((contents + "MacOS").c_str(), &info) != 0 || !S_ISDIR(info.st_mode)
+            || ::stat((contents + "Info.plist").c_str(), &info) != 0 || !S_ISREG(info.st_mode)
+            || info.st_size > 1024 * 1024 || !base::bundle::read(path, {}))
+            return false;
+    }
+    const std::string reef = "/tmp/luminux-reef";
+    if (::access(reef.c_str(), X_OK) != 0) {
+        notify(tr("Reef launcher unavailable. Refresh Cutefish in Luminux and restart the desktop."));
+        return true;
+    }
+    // startCommand itself only reports that a token request was queued.
+    // Check the result when Files actually dispatches the launch.
+    auto launch = [reef, path, notify](const std::string& token) {
+        if (!startCommandWithToken({reef, path}, {}, "cutefish-reef", token))
+            notify(tr("Could not start Reef. Check its installation in the App Store."));
+    };
+    if (s_tokenSource)
+        s_tokenSource(launch);
+    else
+        launch({});
+    return true;
+}
+
+bool launchFile(const std::string& path)''')
+
+# Check before archive extraction (some images also match an archive MIME)
+# and before folder navigation. Do not intercept Trash, remote URLs or
+# explicit Open With selections.
+source = (Path("src") / folder).read_text()
+start = source.index("    if (!opensFoldersInWindows() && rows.size() == 1 && item(rows.front())->isDir)")
+end = source.index("        if (opensFoldersInWindows() && file->isDir)", start)
+change(folder, source[start:end], '''    for (const int row : rows) {
+        const FileItemPtr file = item(row);
+        if (file->isLocalFile() && launcher::openWithReef(file->path, file->mimeType,
+                [this, alive = m_alive](const std::string& message) {
+                    if (*alive)
+                        notification.emit(message);
+                }))
+            continue;
+        if (rows.size() == 1 && !opensFoldersInWindows() && file->isDir) {
+            setUrl(file->url);
+            return;
+        }
+        if (rows.size() == 1 && isArchive(*file)) {
+            extractSelectedArchive();
+            return;
+        }
+''')
+change(folder, '''        if (mimeType == "application/x-apple-diskimage" && file->isLocalFile() && !file->isDir) {
+            mountDiskImage(file->path);
+            continue;
+        }
+''', "")
+source = (Path("src") / folder).read_text()
+start = source.index("void FolderModel::mountDiskImage(")
+end = source.index("void FolderModel::showOpenWithDialog()", start)
+change(folder, source[start:end], "")
+change("model/foldermodel.h", "    void mountDiskImage(const std::string& path);\n", "")
+
+application = "app/application.cpp"
+source = (Path("src") / application).read_text()
+start = source.index("        // A disk image mounts,")
+end = source.index("        if (local && isCutefishSystem()", start)
+change(application, source[start:end], "")
+change(application, "        if (local && m_preview && isFontType(base::mime::typeForFile(*local))) {",
+       '''        const auto mime = local ? base::mime::typeForFile(*local) : std::string();
+        if (local && launcher::openWithReef(*local, mime, [](const std::string& message) {
+                notifications::show("cutefish-filemanager", "drive-removable-media", message, 5000);
+            }))
+            continue;
+        if (local && m_preview && isFontType(mime)) {''')
