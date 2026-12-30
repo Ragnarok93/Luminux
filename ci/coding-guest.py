@@ -22,6 +22,7 @@ shell = ["/usr/bin/env", "-i", "HOME=/home/luminux", "SHELL=/bin/sh", "LANG=C.UT
 assets = Path("app/src/main/assets")
 with tempfile.TemporaryDirectory() as stage:
     shutil.copyfile(assets / "cutefish-store.py", Path(stage) / "cutefish-store.py")
+    shutil.copyfile("build/coding/bwrap", Path(stage) / "bwrap")
     prepare = Path("tools/apt.sh").read_text() + """
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
@@ -65,8 +66,7 @@ subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
 session(display)
 (display / "luminux-session-id").write_text(token + "\n")
 (display / "coding-runtime").mkdir()
-for helper in ["bwrap", "coding-identity.so"]:
-    shutil.copy(Path("build/coding") / helper, display / "coding-runtime")
+shutil.copy("build/coding/coding-identity.so", display / "coding-runtime")
 (display / "passwd").write_bytes((root / "etc/passwd").read_bytes() +
                               b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh\n")
 with (display / "lease").open("wb") as lease:

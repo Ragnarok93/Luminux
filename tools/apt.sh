@@ -528,6 +528,12 @@ PY
                 libasound2t64 libatspi2.0-0t64 libgbm1 libgtk-3-0t64 libnotify4 \
                 libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6
             apt-get -q check
+            # Keep the private chroot helper separate from the Debian package.
+            runtime=/opt/luminux-cutefish/coding-runtime
+            install -d -m 0755 "$runtime"
+            helper=$(mktemp "$runtime/.bwrap.XXXXXXXX")
+            install -m 0755 /tmp/bwrap "$helper"
+            mv -Tf "$helper" "$runtime/bwrap"
             ;;
         install-cutefish-reef) store_refresh; reef_sync install ;;
         install-hangover-wine) store_refresh; windows_sync install ;;

@@ -43,7 +43,13 @@ sed 's/^$/ /' > "$work/src/process-only-proc.patch" <<'PATCH'
 +
    if (map_root && parent_uid != 0 && sandbox_uid != 0)
      uid_map = xasprintf ("0 %d 1\n"
-@@ -2932,6 +2938,4 @@
+@@ -1439,3 +1445,4 @@
+-            static const char *const devnodes[] = { "null", "zero", "full", "random", "urandom", "tty" };
++            /* Only devices available in the private Luminux guest. */
++            static const char *const devnodes[] = { "null", "zero", "random", "urandom" };
+             for (i = 0; i < N_ELEMENTS (devnodes); i++)
+               {
+@@ -2932,6 +2939,4 @@
       (i.e. CAP_SYS_ADMIN), so take lots of care. */
 
 -  read_overflowids ();
@@ -96,6 +102,7 @@ Source $url
 SHA-256 $sha
 Luminux modification, 2026-12-29
 Read overflow UID and GID only when mapping root requires those values.
+Restrict the sandbox device list to null, zero, random and urandom.
 All namespace, mount and privilege checks remain unchanged.
 
 The src folder includes the original release, source patch and scripts.

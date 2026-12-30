@@ -430,3 +430,17 @@ Debian dependency transaction uses the guest's signed APT index. See
 [the release resolvers](app/src/main/assets/coding_sources.py),
 [T3 package handling](app/src/main/assets/coding_t3.py) and
 [the update worker](app/src/main/assets/coding_tools.py).
+
+### Private chroot command helper
+
+[Bubblewrap 0.13.1](https://github.com/containers/bubblewrap/releases/tag/v0.13.1)
+is LGPL-2.1-or-later. The [build script](ci/coding-bwrap.sh) verifies the
+upstream source tarball against SHA-256
+`0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d`
+and builds it on Debian 13 ARM64 with glibc, libcap and libselinux. The patch
+defers reading overflow IDs until needed for a root mapping and restricts
+the device list to the four standard nodes in the private guest. The binary
+has no setuid bit. Only the managed chroot Codex command selects it on PATH.
+The APK includes the license, notice, upstream source archive, patch and
+rebuild scripts in `assets/licenses/bubblewrap`. The native sources artifact
+also includes those files. The guest's packaged Bubblewrap remains in place.

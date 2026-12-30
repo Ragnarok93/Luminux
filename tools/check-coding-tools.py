@@ -384,16 +384,20 @@ class CodingTools(unittest.TestCase):
                 patch.object(t.sys, "stdin", SimpleNamespace(isatty=lambda: False)), patch.dict(os.environ, LUMINUX_PIDS=""):
             for result in (0, 1, t.subprocess.TimeoutExpired("sensitive-command", 12)):
                 with self.subTest(result=result), patch("builtins.print") as notify, \
-                        patch.object(t.subprocess, "run") as probe, patch.object(t.subprocess, "call", return_value=0) as run:
-                    if isinstance(result, Exception):
-                        probe.side_effect = result
-                    else:
-                        probe.return_value = SimpleNamespace(returncode=result)
+                        patch.object(t.subprocess, "Popen") as probe, patch.object(t.os, "killpg") as kill, \
+                        patch.object(t.subprocess, "call", return_value=0) as run:
+                    child = probe.return_value.__enter__.return_value
+                    child.wait.side_effect = [result]
                     self.assertEqual(t.main(["terminal", "codex"]), 0)
                     probe.assert_called_once()
-                    self.assertEqual(probe.call_args.args[0], [str(cli), "sandbox", "linux", "--", "/bin/pwd"])
+                    self.assertEqual(probe.call_args.args[0], [str(cli), "sandbox", "--", "/bin/pwd"])
                     self.assertEqual(probe.call_args.kwargs["stderr"], t.subprocess.DEVNULL)
-                    self.assertGreater(probe.call_args.kwargs["timeout"], 0)
+                    self.assertTrue(probe.call_args.kwargs["start_new_session"])
+                    self.assertGreater(child.wait.call_args.kwargs["timeout"], 0)
+                    if isinstance(result, Exception):
+                        kill.assert_called_once_with(child.pid, t.signal.SIGKILL)
+                    else:
+                        kill.assert_not_called()
                     run.assert_called_once()
                     self.assertEqual(run.call_args.args[0][0], str(cli))
                     self.assertNotIn("/bin/pwd", run.call_args.args[0])

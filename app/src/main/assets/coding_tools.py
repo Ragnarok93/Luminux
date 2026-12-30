@@ -32,6 +32,7 @@ DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 ROOT = DATA / "luminux-coding"
 APPS = DATA / "applications"
 SCRIPT = Path(__file__).absolute()
+RUNTIME = Path("/opt/luminux-cutefish/coding-runtime")
 MIB = 1024 * 1024
 MAX_DOWNLOAD = 640 * MIB
 MAX_EXPANDED = 2048 * MIB
@@ -445,7 +446,8 @@ def describe(exc):
 
 def needs_dependencies():
     lib = Path("/usr/lib/aarch64-linux-gnu")
-    return (any(not os.access("/usr/bin/" + name, os.X_OK)
+    return ((os.environ.get("LUMINUX_PIDS") == "private" and not os.access(RUNTIME / "bwrap", os.X_OK)) or
+            any(not os.access("/usr/bin/" + name, os.X_OK)
                 for name in ("git", "bwrap", "rg", "xdg-open")) or
             any(not (lib / name).is_file() for name in
                 ("libnotify.so.4", "libsecret-1.so.0", "libnss3.so", "libXss.so.1", "libXtst.so.6")))
@@ -461,8 +463,9 @@ def environment(key):
         helpers = Path("/tmp/coding-runtime")
         if key in T3 and not Path("/proc/sys/kernel/random/boot_id").exists() and (helpers / "coding-identity.so").is_file():
             env["LD_PRELOAD"] = str(helpers / "coding-identity.so")
-        if key == "codex" and os.access(helpers / "bwrap", os.X_OK):
-            env["PATH"] = str(helpers) + ":" + env.get("PATH", os.defpath)
+        # Codex rejects helpers in its writable workspace and temp trees.
+        if key == "codex" and os.access(RUNTIME / "bwrap", os.X_OK):
+            env["PATH"] = str(RUNTIME) + ":" + env.get("PATH", os.defpath)
     if key in T3 or key == "claude":
         env["DISABLE_AUTOUPDATER"] = "1"
     if key in T3 or key == "opencode":
@@ -491,10 +494,18 @@ def run_command(key, args, interactive=False):
         # Sign-in is independent of filesystem sandbox support. Check a
         # harmless command without ever retrying outside the sandbox.
         try:
-            code = subprocess.run([*cmd, "sandbox", "linux", "--", "/bin/pwd"], env=env,
+            with subprocess.Popen([*cmd, "sandbox", "--", "/bin/pwd"], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  stdin=subprocess.DEVNULL, timeout=12).returncode
-        except (OSError, subprocess.TimeoutExpired):
+                                  stdin=subprocess.DEVNULL, start_new_session=True) as probe:
+                try:
+                    code = probe.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    # A nested namespace setup can stall under PRoot. Only
+                    # stop our own probe group, never the interactive CLI.
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(probe.pid, signal.SIGKILL)
+                    code = -1
+        except OSError:
             code = -1
         if code:
             print("Codex could not run a sandboxed command. Check bubblewrap and user namespaces. "

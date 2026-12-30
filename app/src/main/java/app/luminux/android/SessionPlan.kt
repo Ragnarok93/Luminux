@@ -444,10 +444,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                         check(setReadOnly())
                     }
                     check(File(tmp,"coding-runtime").mkdir())
-                    for(asset in listOf("bwrap","coding-identity.so")) {
-                        stageExecutable("guest/$asset","coding-runtime/$asset")
-                        check(File(tmp,"coding-runtime/$asset").setReadOnly())
-                    }
+                    stageExecutable("guest/coding-identity.so","coding-runtime/coding-identity.so")
+                    check(File(tmp,"coding-runtime/coding-identity.so").setReadOnly())
                 }
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
@@ -535,6 +533,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
             if(storeOp!=null) stageAsset("cutefish-store.py")
+            if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
                 stageAsset("cutefish-chromium.py")

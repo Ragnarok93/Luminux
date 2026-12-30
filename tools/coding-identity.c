@@ -3,6 +3,8 @@
 // process start time to distinguish provider processes across restarts.
 // Private sessions have their own PID namespace and no global /proc/sys.
 #define _GNU_SOURCE
+// Supply both symbol names even when a build sets _FILE_OFFSET_BITS=64.
+#undef _FILE_OFFSET_BITS
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -32,7 +34,7 @@ static void identify_session(void) {
     // dedicated preload from the server to provider shells or programs.
     if (strcmp(name, "env") && (!desktop || getenv("ELECTRON_RUN_AS_NODE"))) {
         const char *preload = getenv("LD_PRELOAD");
-        if (preload && !strpbrk(preload, " :\t")) unsetenv("LD_PRELOAD");
+        if (preload && !strcmp(preload, "/tmp/coding-runtime/coding-identity.so")) unsetenv("LD_PRELOAD");
     }
 }
 

@@ -88,11 +88,11 @@ for key in manager.TOOLS:
         if key in manager.T3:
             runpy.run_path("tools/check-coding-t3.py")["live_pair"](cmd)
         if key == "codex":
-            command = ["codex", "sandbox", "linux", "--", "/bin/pwd"]
+            command = ["codex", "sandbox", "--", "/bin/pwd"]
             ok = sandbox(command, os.environ, "Codex")
             print(mode, "sandbox available", ok)
             if mode == "chroot":
-                probe = ["bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "/bin/pwd"]
+                probe = ["bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--", "/bin/pwd"]
                 print("Private bwrap", subprocess.check_output(["bwrap", "--version"], env=manager.environment(key)))
                 sandbox(probe, manager.environment(key), "Bubblewrap")
                 assert ok, "Restricted Codex command did not complete in native chroot"
