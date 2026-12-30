@@ -314,6 +314,14 @@ private fun applicationSummary(raw:String,windows:Boolean):String? {
         "none" -> "Windows"
         else -> return null
     }
+    if (!windows && parts[1]=="none") {
+        when(parts[0]) {
+            "importing" -> return "Reef · Importing Mac app"
+            "imported" -> return "Reef · Imported into Applications · Choose Open in Reef"
+            "existing" -> return "Reef · Already installed · Existing app kept"
+            "import-failed" -> return "Reef · Import failed · Check the message in Reef"
+        }
+    }
     val state=when(parts[0]) {
         "launching" -> "Launch requested"
         "running" -> if(windows) "Wine started" else return null

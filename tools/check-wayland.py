@@ -255,46 +255,735 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    if "--windows" in sys.argv:
+        from check_live_store import live_store_test
+
+        def snapshot_windows(name):
+            for i in range(7):
+                point(65+i,204)
+                shot,_=cutefish_frame()
+            shot.save(tmp/f"wayland-windows-{name}.png")
+
+        state=tmp/"luminux-store.status"
+        state.write_text("1 none idle off\n")
+        click(26,16)
+        click(85,108)
+        time.sleep(3)
+        snapshot_windows("discover")
+        click(225,247)
+        snapshot_windows("store")
+        if runtime=="proot":
+            click(1055,231)
+            prompt=tmp/"luminux-install-hangover-wine.request"
+            for _ in range(60):
+                if prompt.is_file(): break
+                time.sleep(.1)
+            assert not prompt.is_symlink() and prompt.read_bytes()==b""
+            prompt.unlink()
+            live_store_test(tmp,runtime,"install-hangover-wine")
+            snapshot_windows("installed")
+        # Exercise the launcher's actual prefix, driver selection and PE parser
+        # with the test programs and pinned third-party binaries.
+        (tmp/"windows-test").touch()
+        end=time.monotonic()+435
+        iteration=0
+        gui_start=None
+        saved=0
+        # Reproduce a real app workflow. Closing the editor with Alt+F4 must
+        # leave the outer Wayland client and desktop connection alive.
+        npp_time=None
+        typed=False
+        closed=False
+        def chord(mod,code):
+            for keycode,pressed in [(mod,1),(code,1),(code,0),(mod,0)]:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,keycode))
+                time.sleep(.13)
+        while not (tmp/"windows-result").is_file():
+            assert time.monotonic()<end,"Windows apps timed out"
+            point(58+(iteration%20),180)
+            image,_=cutefish_frame()
+            if (tmp/"test-npp").exists():
+                if npp_time is None: npp_time=time.monotonic()
+                age=time.monotonic()-npp_time
+                if age>10 and not typed:
+                    image.save(tmp/"wayland-npp-open.png")
+                    type_command("hello luminux")
+                    time.sleep(.4)
+                    chord(0xffe3,ord("s"))
+                    typed=True
+                elif age>15 and not closed:
+                    image.save(tmp/"wayland-npp-typed.png")
+                    chord(0xffe9,0xffc1)
+                    closed=True
+                elif age>45:
+                    image.save(tmp/"wayland-npp-end.png")
+                    raise AssertionError("The editor did not close after Alt+F4")
+            if (tmp/"windows-gui").exists():
+                if gui_start is None: gui_start=time.monotonic()
+                if saved<10 and time.monotonic()-gui_start >= .45*(saved+1):
+                    image.save(tmp/f"wayland-windows-app-{saved}.png")
+                    saved+=1
+            if iteration in (3,15,55,100,200,400):
+                image.save(tmp/f"wayland-windows-{iteration}.png")
+            iteration+=1
+        assert typed and closed, "Missing Notepad++ keyboard test"
+        assert (tmp/"windows-result").read_text().strip()=="0", "Windows test failed"
+        check_retained()
+        s.sendall(bytes(10+slot for slot,_ in retained))
+        print("Verified Windows launcher, ARM64, x86, x64 and window creation on",runtime,flush=True)
+        return
+
+    if "--chromium" in sys.argv:
+        # Exercise the installed Debian package through Cutefish itself.
+        def wait_for(label,ready):
+            for i in range(100):
+                point(82+i%8,282)
+                shot=frame()
+                if i>=4 and ready(shot):
+                    # Let the window animation settle and the confirmation
+                    # timer finish, then drain both pending frame slots.
+                    time.sleep(1.5 if label.endswith("warning") else .45)
+                    for x in (86,85,84):
+                        point(x,282)
+                        shot=frame()
+                    assert ready(shot),(label,runtime)
+                    shot.save(tmp/f"wayland-{label}.png")
+                    return
+            shot.save(tmp/f"wayland-{label}.png")
+            raise AssertionError(("Missing browser surface",label,runtime))
+
+        def has_color(shot,rgb,minimum):
+            return sum(pixel==rgb for pixel in shot.convert("RGB").resize((320,180),getattr(Image,"Resampling",Image).NEAREST).getdata())>=minimum
+
+        def key(code,down):
+            s.sendall(struct.pack(">BBHI",4,down,0,code))
+            time.sleep(.15)
+
+        def profiles():
+            return list(tmp.glob("luminux-once-*"))
+
+        private=(tmp/"ns-state").read_text().strip()=="ready"
+        print("Browser user namespace support",runtime,private,flush=True)
+        def status():
+            report_file=tmp/"browser.status"
+            return report_file.read_text().split() if report_file.exists() else []
+        # Verify a real renderer in a nested PID namespace with seccomp
+        # rather than trusting the command line or the startup probe.
+        import re, subprocess
+        def renderer(binary):
+            for pid in subprocess.run(["pgrep","-u",str(os.getuid()),"-f","--","^"+re.escape(binary)+" .*--type=renderer"],
+                                       capture_output=True,text=True).stdout.split():
+                try:
+                    details=dict(line.split(":",1) for line in Path("/proc",pid,"status").read_text().splitlines())
+                    if (len(details["NSpid"].split())>=3 and details["Seccomp"].strip()=="2"
+                            and details["NoNewPrivs"].strip()=="1"):
+                        return True
+                except (KeyError,OSError):
+                    pass
+            return False
+
+        def check_text_click(family,surface):
+            marker=tmp/"cutefish-ime.request"
+            if not private:
+                shot=Image.open(tmp/f"wayland-{surface}.png").convert("RGB")
+                assert has_color(shot,(242,246,252),500), "Missing WebGL result"
+                # The local test page has a distinct input fill. Avoid hardcoding
+                # the position relative to the browser's toolbar and warning.
+                points=[(x,y) for y in range(0,h,4) for x in range(0,w,4)
+                        if shot.getpixel((x,y))==(230,244,241)]
+                assert len(points)>500,("Missing keyboard field",family,len(points))
+                x,y=[(min(v)+max(v))//2 for v in zip(*points)]
+                marker.unlink(missing_ok=True)
+                click(x,y)
+                time.sleep(.8)
+                print("Text field hint",family,runtime,x,y,marker.exists(),flush=True)
+                assert marker.is_file() and marker.stat().st_size==0
+                key(ord("t"),1)
+                key(ord("t"),0)
+                for dx in (20,21,22):
+                    point(x+dx,y)
+                    after=frame()
+                after.save(tmp/f"wayland-{surface}-typing.png")
+                # The placeholder disappears when the guest receives the key.
+                region=(x-300,y-12,x-65,y+12)
+                delta=ImageChops.difference(shot.crop(region),after.convert("RGB").crop(region))
+                assert sum(delta.convert("L").histogram()[24:])>100, "Field did not receive input"
+                marker.unlink(missing_ok=True)
+                click(x,y-55)
+                time.sleep(.8)
+                assert not marker.exists(), "Non-editable page text requested the keyboard"
+            marker.unlink(missing_ok=True)
+            click(500,94)  # Omnibox in the 1280x720 fixture.
+            time.sleep(.8)
+            print("Address bar hint",family,runtime,marker.exists(),flush=True)
+            assert marker.is_file() and marker.stat().st_size==0
+            print("Verified keyboard hints",family,runtime,flush=True)
+
+        def check_launch(family,binary,surface):
+            if private:
+                wait_for(surface+"-sandbox",lambda im: renderer(binary))
+                assert status()==[family,"normal","software","private"],status()
+                assert not profiles()
+                print("Verified",family,"renderer with seccomp and nested private PIDs",runtime,flush=True)
+            else:
+                wait_for(surface+"-warning",lambda im: has_color(im,(255,237,227),800))
+                assert status()[:2]==[family,"blocked"],status()
+                assert not profiles() and not (tmp/"luminux-browser.request").exists()
+                assert not (tmp/"luminux-brave.request").exists()
+                print("Verified",family,"sandbox warning before consent",runtime,flush=True)
+                for code in (0xff09,0x20):  # Tab from Close, then explicitly activate Open once.
+                    key(code,1)
+                    key(code,0)
+                wait_for(surface,lambda im: has_color(im,(237,243,255),3000) and has_color(im,(155,53,26),1))
+                assert status()[:2]==[family,"temporary"],status()
+                assert len(profiles())==1 and (profiles()[0]/"profile/Default").is_dir()
+                print("Verified",family,"temporary profile and local warning page",runtime,flush=True)
+            check_text_click(family,surface)
+            key(0xffe3,1)
+            key(ord("w"),1)
+            key(ord("w"),0)
+            key(0xffe3,0)
+            for i in range(100):
+                if not profiles(): break
+                time.sleep(.15)
+            assert not profiles(),"Temporary profile survived browser close"
+
+        (tmp/"brave").write_text("/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
+        type_command("sh /tmp/brave")
+        check_launch("brave","/opt/brave.com/brave/brave","brave")
+        time.sleep(1.5)
+        click(26,16)
+        click(85,108)
+        wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
+        click(1052,494)  # Open Chromium on Discover.
+        check_launch("chromium","/usr/lib/chromium/chromium","browser")
+        return
+
+    def final_pointer(previous,x,y):
+        # At most two GPU readbacks can precede the final movement.
+        # After draining those, it must reach the viewer without another
+        # pointer event. Check a wallpaper area outside the clock and apps.
+        point(x,y)
+        box=(x-5,y-5,x+35,y+35)
+        for _ in range(3):
+            current=frame()
+            diff=ImageChops.difference(previous.crop(box),current.crop(box))
+            if sum(diff.convert("L").histogram()[30:])>20:
+                return current
+        raise AssertionError(("Last pointer update missing after idle",x,y))
+
+    left=final_pointer(after,92,121)
+    right=final_pointer(left,w-94,121)
+    right.save(tmp/"wayland-pointer.png")
+    # PRoot exits with a personal image selected. Check its actual pixels in
+    # a new session on the same Home, before launching Files or Settings.
+    personal=(26,183,88)
+    def personal_wall(im):
+        return all(max(abs(a-b) for a,b in zip(im.getpixel(xy),personal))<15
+                   for xy in ((135,220),(1190,440)))
+    if runtime=="chroot":
+        assert personal_wall(right),"Wallpaper lost on restart"
+        print("Verified wallpaper persisted from PRoot to chroot",flush=True)
+    movement=ImageChops.difference(left,right).crop((45,75,145,180)).getbbox()
+    assert movement,"No pointer movement in the native shell capture"
+
+    # Verify that a live output change reaches the inner timer and wl_output.
+    status=(tmp/"cutefish.status").read_text().splitlines()
+    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "failed"),status
+    assert "llvmpipe" in status[2].lower() and status[3]=="120",status
+    for rate in (90,60,120):
+        request=tmp/f"test-refresh-{rate}-{rate}"
+        request.with_suffix(".request").touch()
+        for attempt in range(100):
+            values=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+            if request.with_suffix(".done").exists() and values[0]==rate: break
+            time.sleep(.15)
+        assert values[0]==rate and request.with_suffix(".done").exists(),(rate,values)
+        point(150+rate,115)
+        frame()  # Clock changes alone must stay on the direct path.
+        print("Applied nested refresh",runtime,values,flush=True)
+
+    # Open a folder with a space in its name using the running terminal.
+    # The chroot session starts from the home saved by the PRoot session.
+    from configparser import ConfigParser
+    home=Path(os.environ["TEST_ROOT"])/"home/luminux"
+    config=home/".config/cutefish/filemanager.conf"
+    def favorites():
+        prefs=ConfigParser(interpolation=None,strict=False)
+        prefs.read(config)
+        return [entry.strip() for entry in prefs.get("Sidebar","favorites",fallback="").split(",")]
+
+    folders=("Desktop","Pictures","Videos","Documents","Projects")
+    defaults=["file:///home/luminux"]+[f"file:///home/luminux/{folder}" for folder in folders]
+    studio=defaults[0]+"/Studio%20Files"
+    if runtime=="chroot":
+        assert favorites()==defaults+[studio], ("Missing saved favorites",favorites())
+    (tmp/"openfiles").write_text(
+        'cutefish-filemanager "$HOME/Studio Files"\n'
+        'echo $? >/tmp/files-exit\n')
+    type_command("sh /tmp/openfiles")
+
+    def capture_files(label):
+        time.sleep(.6)
+        for step in range(6):
+            point(70+step,235)
+            shot=frame()
+        shot.save(tmp/f"wayland-files-{label}.png")
+        return shot
+
+    def control(letter,shift=False):
+        keys=[0xffe3]+([0xffe1] if shift else [])+[ord(letter)]
+        for pressed,codes in ((1,keys),(0,reversed(keys))):
+            for key in codes:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,key))
+                time.sleep(.1)
+
+    def pin(remove=False,button=False):
+        if button:
+            # Center of the Favorites + in the 1280 x 720 fixture.
+            point(392,145)
+            point(392,145,1)
+            point(392,145)
+        else:
+            control("d",shift=remove)
+        expected=defaults if remove else defaults+[studio]
+        for _ in range(50):
+            if favorites()==expected: break
+            time.sleep(.1)
+        image=capture_files("removed" if remove else "pinned")
+        assert favorites()==expected, ("Files favorites",runtime,expected,favorites())
+        assert (home/"Studio Files/Notes.txt").read_text()=="Keep my notes.\n"
+        return image
+
+    time.sleep(1.3)
+    capture_files("restored" if runtime=="chroot" else "defaults")
+    # The session daemon owns the window. The command returns once it has
+    # forwarded the open request. An old executable returns 42 instead.
+    if (tmp/"files-exit").exists():
+        assert (tmp/"files-exit").read_text().strip()=="0"
+    for folder in folders:
+        assert (home/folder).is_dir(), ("Missing sidebar directory",folder)
+    if runtime=="proot":
+        pin()
+        control("d")  # Re-adding the current folder must not duplicate it.
+        time.sleep(.4)
+        assert favorites()==defaults+[studio]
+    removed=pin(remove=True)
+    added=pin(button=True)
+    sidebar=(180,130,460,580)
+    changed=ImageChops.difference(removed,added).crop(sidebar).convert("L")
+    assert sum(changed.histogram()[25:])>200, "Favorites changed on disk but not in the sidebar"
+    # Exercise file operations across the session bus, then restore the test folder.
+    click(484,170)
+    control("c")
+    click(286,352)
+    time.sleep(.7)
+    control("v")
+    copied_note=home/"Projects/Notes.txt"
+    for _ in range(60):
+        if copied_note.exists() and copied_note.read_text()=="Keep my notes.\n": break
+        time.sleep(.1)
+    capture_files("copied")
+    assert copied_note.read_text()=="Keep my notes.\n"
+    control("z")
+    for _ in range(60):
+        if not copied_note.exists(): break
+        time.sleep(.1)
+    capture_files("undo")
+    assert not copied_note.exists() and (home/"Studio Files/Notes.txt").is_file()
+    print("Verified Files copy and undo",runtime,flush=True)
+    control("w")
+    for _ in range(60):
+        if (tmp/"files-exit").is_file(): break
+        time.sleep(.1)
+    assert (tmp/"files-exit").read_text().strip()=="0" and favorites()==defaults+[studio]
+    print("Verified Files defaults, legacy pin, Favorites +, shortcuts, persistence and saved document",runtime,flush=True)
+
+    # Exercise the visible launcher instead of starting a background job
+    # through the terminal. Its focused user session must start Calculator.
+    # Open the Apps tile and drain any queued frames before checking the
+    # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    point(348,h-48)
+    point(348,h-48,1)
+    point(348,h-48)
+    time.sleep(1)
+    for attempt in range(20):
+        point(100+attempt,300)
+        grid=frame()
+        grid.save(tmp/"wayland-launchpad.png")
+        labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
+                for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
+        if min(labels)>32 and grid.getpixel((380,154))[2]>200:
+            print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
+            break
+        time.sleep(.35)
+    else:
+        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
+
+    import subprocess
+    point(385,150)
+    point(385,150,1)
+    point(385,150)
+    def alive():
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-calculator( |$)"],
+                              stdout=subprocess.DEVNULL).returncode==0
+    # A process and a changing launch animation can precede the app's
+    # first surface. Keep returning credits until the keypad itself paints.
+    deadline=time.monotonic()+40
+    visible_since=None
+    while time.monotonic()<deadline:
+        point(105+(frames%4),120)
+        calculator=frame()
+        pad=calculator.crop((510,245,770,574))
+        bright=sum(pad.convert("L").histogram()[180:])
+        edges=sharp_edges(pad)
+        if alive() and bright>45000 and edges>150:
+            if visible_since is None: visible_since=time.monotonic()
+            if time.monotonic()-visible_since>=3:
+                print("Verified stable Calculator keypad",runtime,bright,edges,flush=True)
+                calculator.save(tmp/"wayland-calculator.png")
+                break
+        else:
+            visible_since=None
+    else:
+        calculator.save(tmp/"wayland-calculator.png")
+        raise AssertionError(("Missing stable Calculator keypad",bright,edges,alive()))
+    # A series of small cursor movements must not require full readbacks.
+    for i in range(12):
+        point(107+3*i,122)
+        last=frame()
+    # Return credits promptly for a sustained sequence. Every frame must
+    # reconstruct correctly, including when an earlier fence needed a retry.
+    for x in range(62,190,4):
+        s.sendall(struct.pack(">BBHH",5,0,x,160))
+        last=frame()
+    print("Verified 32 successive Cutefish updates",runtime,flush=True)
+    # Queue motion while neither shared slot may be written. Verify that
+    # the final move survives coalescing and a subsequent idle period.
+    for x in range(60,200,10):
+        s.sendall(struct.pack(">BBHH",5,0,x,190))
+        time.sleep(.025)
+    check_retained()
+    last=final_pointer(last,165,245)
+    print("Verified final pointer after backpressure with no further input",runtime,flush=True)
+    stats=list(map(int,(tmp/"cutefish.stats").read_text().splitlines()))
+    assert len(stats)==14,stats
+    rate,sent,dirty,read,maximum=stats[:5]
+    samples,draw_us,read_us,deferred=stats[5:9]
+    mode,submitted,enqueue_us,fence_us,coalesced=stats[9:]
+    assert 0<samples<=sent and draw_us>0 and read_us>0 and deferred>=0,stats
+    assert mode==1 and submitted>0 and enqueue_us>0 and fence_us>0 and coalesced>=0,stats
+    print("Direct Cutefish samples, draw us, readback us, deferred",runtime,*stats[5:9],flush=True)
+    print("Verified PBO readback, submissions, enqueue us, fence us, coalesced",runtime,*stats[10:],flush=True)
+    print("Cutefish readback",runtime,rate,sent,dirty,read,maximum,
+          "Wayland capture",frames,partial,copied,flush=True)
+    assert rate==120 and 0<dirty<=sent and 0<read<maximum and maximum==sent*w*h
+    assert partial>0 and copied<frames*w*h
+    print("Verified Cutefish shell, pointer and second application",runtime,frames,flush=True)
+
+    # Trigger actual shell actions and inspect their surfaces, including
+    # switching pages while the same Settings instance already owns its bus.
+    def snapshot(label,ready):
+        time.sleep(.85)
+        for i in range(40):
+            point(78+(i%6),295)
+            shot=frame()
+            if i>=3 and ready(shot):
+                shot.save(tmp/f"wayland-{label}.png")
+                return shot
+        shot.save(tmp/f"wayland-{label}.png")
+        raise AssertionError(("Cutefish action failed",label,runtime))
+
+    def running(pattern):
+        return subprocess.run(["pgrep","-u",str(os.getuid()),"-f",pattern],
+                              stdout=subprocess.DEVNULL).returncode==0
+
+    # A real Files desktop accepts a right click even without a browser
+    # window. A normal application window cannot substitute for this role.
+    assert running(r"cutefish-filemanager --daemon --desktop-socket [0-9]+")
+    point(72,120)
+    point(72,120,4)
+    point(72,120)
+    snapshot("desktop-menu",lambda im: sharp_edges(im.crop((75,125,280,380)))>
+             sharp_edges(calculator.crop((75,125,280,380)))+500)
+    for pressed in (1,0):
+        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff1b))
+        time.sleep(.14)
+    print("Verified native Files desktop and context menu",runtime,flush=True)
+    def show_desktop():
+        for pressed,codes in ((1,(0xffe3,0xffe9,ord("d"))),(0,(ord("d"),0xffe9,0xffe3))):
+            for code in codes:
+                s.sendall(struct.pack(">BBHI",4,pressed,0,code))
+                time.sleep(.08)
+    def bright_pad(im):
+        return sum(im.crop((510,245,770,574)).convert("L").histogram()[180:])
+    show_desktop()
+    snapshot("show-desktop",lambda im: bright_pad(im)<30000)
+    show_desktop()
+    snapshot("restore-windows",lambda im: bright_pad(im)>45000)
+    print("Verified Show Desktop and Restore",runtime,flush=True)
+
+    def menu(y):
+        click(26,16)
+        click(85,y)
+
+    def marker(name):
+        return tmp/("luminux-"+name+".request")
+
+    def confirm(name):
+        path=marker(name)
+        for _ in range(40):
+            if path.is_file() and not path.is_symlink() and path.read_bytes()==b"":
+                path.unlink()
+                return
+            time.sleep(.1)
+        raise AssertionError(("Missing Android request",name,runtime))
+
+    menu(141)
+    lock=tmp/"lock-desktop.request"
+    for _ in range(40):
+        if lock.is_file():
+            break
+        time.sleep(.1)
+    assert lock.is_file() and not lock.is_symlink() and lock.read_bytes()==b"", ("Missing desktop lock request",runtime)
+    lock.unlink()
+    print("Verified Android desktop lock request",runtime,flush=True)
+    menu(56)
+    about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
+                   sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
+    click(630,310)
+    confirm("device")
+    menu(82)
+    settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
+                      im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
+    assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
+    click(640,150)
+    snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110)
+    click(510,150)
+    snapshot("light",lambda im: min(im.getpixel((915,155))[:3])>215)
+    print("Verified About, Appearance and live dark/light changes",runtime,flush=True)
+
+    # Check the dock itself and its stored preferences. A change to the
+    # Settings page's own selection alone must not satisfy either check.
+    shell_conf=Path(os.environ["TEST_ROOT"])/"home/luminux/.config/cutefish/shell.conf"
+    def dock_values():
+        config=ConfigParser(interpolation=None,strict=False)
+        config.read(shell_conf)
+        return config["Dock"]
+    dock=dock_values()
+    assert dock.getint("IconSize")==50 and dock.getint("MagnifiedIconSize")==72,dict(dock)
+    assert dock.getfloat("GlassTint")==.75 and not dock.getboolean("MinimizedArea"),dict(dock)
+    assert dock.getint("MinimizeEffect")==1 and dock.getint("Direction")==1,dict(dock)
+    click(282,333)
+    initial=snapshot("dock-settings",lambda im: True)
+    side=(0,80,72,h-80)
+    def new_edges(im):
+        return sharp_edges(im.crop(side))-sharp_edges(initial.crop(side))
+    # 80 px previews with 24 px spacing, starting at the card inset.
+    click(495,155)
+    snapshot("dock-left",lambda im: dock_values().getint("Direction")==0 and new_edges(im)>100)
+    click(599,155)
+    snapshot("dock-bottom",lambda im: dock_values().getint("Direction")==1 and new_edges(im)<100)
+    print("Verified Cutefish settings services, live dock movement and saved preferences",runtime,flush=True)
+
+    # Find the native colour grid independently of the number of bundled
+    # wallpaper thumbnails, then verify the actual desktop on both sides.
+    click(282,441)
+    def near(im,x,y,color):
+        return max(abs(a-b) for a,b in zip(im.getpixel((x,y)),color))<15
+    pink=(238,114,235)
+    def swatches(im):
+        return [y for y in range(335,595)
+                if near(im,477,y,(43,138,218)) and near(im,677,y,pink)]
+    choices=snapshot("wallpaper",swatches)
+    rows=swatches(choices)
+    click(677,rows[len(rows)//2])
+    def pink_wall(im):
+        return near(im,135,220,pink) and near(im,1190,440,pink)
+    snapshot("wallpaper-color",pink_wall)
+    # Select the first system image below the user's Add wallpaper tile.
+    click(510,312)
+    snapshot("wallpaper-image",lambda im: not pink_wall(im) and
+             sharp_edges(im.crop((0,45,175,600)))>50)
+    print("Verified live Cutefish wallpaper colour and image selection",runtime,flush=True)
+
+    # Use the actual picker to select a personal photo with an escaped
+    # filename. Verify the shell behind Settings separately from the thumbnail.
+    def tap(code):
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,code))
+            time.sleep(.1)
+    click(512,173)
+    snapshot("add-menu",lambda im: True)
+    click(560,191)
+    snapshot("picker",lambda im: True)
+    tap(0xff54)  # First photo
+    tap(0xff0d)
+    snapshot("personal",personal_wall)
+    assert (home/"Pictures/Lake view.png").is_file()
+    print("Verified wallpaper through the Files chooser",runtime,flush=True)
+    if runtime=="chroot":
+        click(510,312)
+        snapshot("restored-image",lambda im: not personal_wall(im))
+
+    for panel,y in (("wifi",137),("bluetooth",173),("network",209),("display",369),("sound",529),
+                    ("privacy",581),("power",612)):
+        click(282,y)
+        snapshot(panel,lambda im: True)
+        if panel=="sound":
+            events=tmp/"test-mute"
+            for state in ("yes","no"):
+                click(1022,246)
+                for i in range(50):
+                    latest=events.read_text().splitlines() if events.exists() else []
+                    if latest and latest[-1]=="Mute: "+state:
+                        break
+                    time.sleep(.1)
+                else:
+                    snapshot("mute-failed",lambda im: True)
+                    raise AssertionError(("Desktop sink mute",state,latest[-3:]))
+            print("Verified desktop mute and unmute on the PulseAudio sink",runtime,flush=True)
+        click(630,128)
+        confirm(panel)
+    print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
+    for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
+        click(1094,15)
+        # Translucent panel gaps change colour with the wallpaper. Look
+        # for the Wi-Fi tile's icon and label above the Settings card.
+        snapshot("controls",lambda im: sharp_edges(im.crop((964,55,1068,95)))>100)
+        click(x,y)
+        confirm(panel)
+        click(104,188)
+    print("Verified Control Center actions",runtime,flush=True)
+
+    from check_live_store import live_store_test
+    state=tmp/"luminux-store.status"
+    state.write_text("1 none idle off\n")
+    menu(108)
+    def discover(im):
+        r,g,b=im.getpixel((525,214))[:3]
+        return b>r+65 and r<155 and running(r"/luminux-store( |$)")
+    store=snapshot("store",discover)
+    click(680,355)
+    confirm("install-firefox-esr")
+    state.write_text("10 install-firefox-esr cancelled off\n")
+    time.sleep(.85)
+    click(230,98)
+    type_command("galculator")
+    snapshot("search",lambda im: not discover(im))
+    click(1055,161)
+    confirm("install-galculator")
+    live_store_test(tmp,runtime,"install-galculator")
+    snapshot("live-install",lambda im:True)
+    click(225,282)
+    snapshot("updates",lambda im:True)
+    click(450,212)
+    confirm("store-check")
+    live_store_test(tmp,runtime,"check")
+    snapshot("checked",lambda im:True)
+    click(1040,295)
+    confirm("store-auto-on")
+    state.write_text("40 auto-on done on\n")
+    snapshot("automatic",lambda im:True)
+    click(1040,295)
+    confirm("store-auto-off")
+    state.write_text("50 auto-off done off\n")
+    time.sleep(.8)
+    print("Verified automatic update controls",runtime,flush=True)
+    print("Verified featured and searched Debian install requests",runtime,flush=True)
+    click(225,212)
+    snapshot("offline",lambda im:True)
+    click(1055,161)
+    installed=snapshot("installed",lambda im:
+                       sharp_edges(im.crop((928,145,1010,179)))>45)
+    click(1055,161)
+    def launched(im):
+        delta=ImageChops.difference(installed,im).convert("L")
+        return (running(r"luminux-store/featherpad/app( |$)") and
+                sum(delta.histogram()[30:])>18000)
+    last=snapshot("featherpad",launched)
+    print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
+
+    # Exercise Files' open request in the running desktop. The chooser must
+    # import a disk image with spaces and mixed case without starting the app.
+    time.sleep(1.6)
+    for offset in range(5):
+        point(132+offset,155)
+        foreground,_=cutefish_frame()
+    fixture=home/"Applications/ReefFixture.app"
+    status_file=tmp/"reef.status"
+    assert not fixture.exists()
     (tmp/"reef-import").touch()
-    for attempt in range(390):
-        point(70+attempt%10,170)
-        screen=frame()
-        if attempt in (13,38,90,125):
-            screen.save(tmp/("wayland-loading-"+str(attempt)+".png"))
-        if (tmp/"reef.status").exists():
-            result=(tmp/"reef.status").read_text().strip()
-            if result!="importing none": break
-        time.sleep(.24)
-    for i in range(6):
-        point(70+i,170)
-        screen=frame()
-    screen.save(tmp/"wayland-libreoffice.png")
-    assert result=="imported none",result
-    print("LibreOffice ARM64 imported from Files",flush=True)
-    for down in (1,0):
-        s.sendall(struct.pack(">BBHI",4,down,0,0xff1b))
-        time.sleep(.17)
+    def imported(im):
+        if not status_file.is_file() or status_file.read_text().strip()!="imported none":
+            return False
+        delta=ImageChops.difference(foreground,im).crop((335,145,945,575)).convert("L")
+        return sum(delta.histogram()[24:])>4000
+    snapshot("reef-import",imported)
+    info=fixture/"Contents/Info.plist"
+    link=fixture/"Contents/Resources/Info.link"
+    assert info.is_file() and link.is_symlink() and link.samefile(info)
+    assert os.access(fixture/"Contents/MacOS/ReefFixture",os.X_OK)
+    assert not (fixture.parent/"Applications").is_symlink()
+    assert (home/"Mac Downloads/Reef fixture.DmG").is_file()
+    tap(0xff1b)
+    snapshot("reef-dismissed",lambda im: not running(r"/tmp/luminux-reef( |$)") and launched(im))
+    print("Verified Files DMG import, chooser and dismissal",runtime,flush=True)
+
+    # Only this isolated test guest runs the imported ARM64 fixture. Leave
+    # Reef's unverified developer prompt intact in production.
     (tmp/"reef-test").touch()
     accepted=False
-    for i in range(150):
-        point(71+i%9,156)
-        current=frame()
-        if i in (4,14,29,60,85):
-            current.save(tmp/f"wayland-real-{i}.png")
+    for i in range(100):
+        if (tmp/"reef-result").is_file():
+            break
+        time.sleep(.16)
+        point(72+i,156)
+        current,_=cutefish_frame()
+        if i in (9,28,50):
+            current.save(tmp/f"wayland-reef-fixture-{i}.png")
         if not accepted:
             region=current.crop((718,314,895,468))
             pts=[(x,y) for y in range(0,region.height,2) for x in range(0,region.width,2)
                  if (lambda r,g,b: r<66 and 65<g<160 and b>205)(*region.getpixel((x,y))[:3])]
             if len(pts)>260 and i>=4:
-                current.save(tmp/"wayland-real-open.png")
+                current.save(tmp/"wayland-reef-open.png")
                 click(718+sum(x for x,y in pts)//len(pts),314+sum(y for x,y in pts)//len(pts))
                 accepted=True
-        time.sleep(.22)
-        if (tmp/"reef-result").is_file():break
-    print("Runtime status", (tmp/"reef-result").read_text().strip(),flush=True)
-    for log in ("lo-missing","lo-out"):
-        print(log,(tmp/log).read_text(errors='replace')[:3200],flush=True)
-    return
+    result=(tmp/"reef-result").read_text().strip()
+    assert result=="37", ("Reef ARM64 app failed",runtime,result,accepted)
+    print("Verified ARM64 Mach-O app execution under Reef",runtime,flush=True)
+    time.sleep(.5)
+    for offset in range(5):
+        point(180+offset,145)
+        last,_=cutefish_frame()
+    assert launched(last)
+
+    # Change geometry with both 720p slots still owned by the viewer.
+    # The first parent capture must refresh every tile of the new mode.
+    change_output("mode-900",52)
+    time.sleep(1)
+    check_retained()
+    point(240,150)
+    resized,_=cutefish_frame(1,True)
+    reference=last.resize((320,180))
+    for tick in range(15):
+        resized.save(tmp/"wayland-cutefish-resized.png")
+        diff=ImageChops.difference(reference,resized.resize(reference.size)).convert("L")
+        if sum(diff.histogram()[30:])<320*180//50: break
+        point(235+tick,150)
+        resized,_=cutefish_frame(1)
+    else:
+        raise AssertionError("Missing current Cutefish desktop after 900p recovery")
+    point(100,150)
+    left,_=cutefish_frame(1)
+    point(1440,150)
+    right,_=cutefish_frame(1)
+    assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
+    assert alive(),"Calculator exited during display recovery"
+    check_retained()
+    s.sendall(bytes(10+slot for slot,_ in retained))
+    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
 
 if native:
     native_preview()

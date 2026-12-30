@@ -145,6 +145,11 @@ class LiveStoreTest {
         finish(later)
         assertEquals(listOf("reef-update","debian-update"),calls)
         assertTrue(reefSummary("launching xclipse\n")!!.contains("Vulkan requested"))
+        assertTrue(reefSummary("imported none\n")!!.contains("Choose Open"))
+        assertTrue(reefSummary("import-failed none")!!.contains("Import failed"))
+        assertTrue(reefSummary("existing none")!!.contains("Existing app kept"))
+        assertNull(reefSummary("imported software"))
+        assertNull(windowsSummary("imported none arm64"))
         assertNull(reefSummary("launching /home/path"))
         assertNull(reefSummary("closed software\nsensitive"))
     }
