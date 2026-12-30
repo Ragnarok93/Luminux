@@ -17,6 +17,8 @@ import uuid
 
 uid = 11001
 key = os.urandom(32)
+copy_chunk = 256 * 1024
+copy_data = os.urandom(8 * copy_chunk + 37)
 refusals = {"wrong-key": b"V", "empty": b"V", "busy": b"B"}
 creating = {"create", "fresh-create", "cancel-copy"}
 offline = creating | {"verify", "fresh-verify", "first-reopen", "lost-client"}
@@ -102,6 +104,15 @@ def mounted(control, conn, document, phase, credentials):
                 out.write(b"from-android\n")
                 out.flush()
                 os.fsync(out.fileno())
+            # Match Android's copy buffer and finish with a short write.
+            # The staged file relies on the mount's final sync and drain.
+            descriptor = os.open("payload", os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                                 0o600, dir_fd=directory)
+            with os.fdopen(descriptor, "wb", buffering=0) as out:
+                for offset in range(0, len(copy_data), copy_chunk):
+                    chunk = copy_data[offset:offset + copy_chunk]
+                    written = out.write(chunk)
+                    assert written == len(chunk)
             os.symlink("/", "pending-link", dir_fd=directory)
             os.rename("pending-link", "z:", src_dir_fd=directory, dst_dir_fd=directory)
         else:
@@ -114,11 +125,13 @@ def mounted(control, conn, document, phase, credentials):
                 assert os.listdir(directory) == ["first-save"]
             else:
                 assert os.readlink("z:", dir_fd=directory) == "/"
-            if phase == "verify":
+            if phase == "shell":
+                # Executable mappings are a live guest requirement.
                 with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=directory), "rb") as f:
                     with mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE,
                                    prot=mmap.PROT_READ | mmap.PROT_EXEC) as pages:
                         assert pages[:] == b"from-android\n"
+            if phase == "verify":
                 # Read the last checkpoint from the mounted directory, even though
                 # the Android-side client cannot resolve the guest's mount path.
                 with os.fdopen(os.open("apps.db", os.O_RDONLY, dir_fd=directory), "rb") as f:
@@ -128,6 +141,12 @@ def mounted(control, conn, document, phase, credentials):
                                         ("desktop-result", "from-desktop")]:
                     with os.fdopen(os.open(entry, os.O_RDONLY, dir_fd=directory)) as f:
                         assert f.read().strip() == expected
+        if phase in ("create", "verify"):
+            # Read back on the staging mount and after a full close and reopen.
+            with os.fdopen(os.open("payload", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                for offset in range(0, len(copy_data), copy_chunk):
+                    assert f.read(copy_chunk) == copy_data[offset:offset + copy_chunk]
+                assert f.read(1) == b""
     finally:
         os.close(directory)
     if phase in offline:
