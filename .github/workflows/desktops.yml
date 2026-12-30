@@ -31,42 +31,14 @@ on:
       - '.github/workflows/desktops.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
   wayland:
     uses: ./.github/workflows/debian-wayland.yml
   native:
     uses: ./.github/workflows/cutefish-native.yml
-  reef-image:
-    runs-on: macos-26
-    timeout-minutes: 6
-    steps:
-      - name: Create a compressed HFS+ image with our ARM64 test application
-        run: |
-          set -euo pipefail
-          contents="volume/ReefFixture.app/Contents"
-          mkdir -p "$contents/MacOS" "$contents/Resources"
-          python3 - <<'PY'
-          from pathlib import Path
-          import plistlib
-          Path("volume/ReefFixture.app/Contents/Info.plist").write_bytes(plistlib.dumps({
-              "CFBundleExecutable": "ReefFixture", "CFBundleName": "ReefFixture",
-              "CFBundleIdentifier": "app.luminux.fixture", "CFBundlePackageType": "APPL",
-          }))
-          PY
-          printf '%s\n' '#include <unistd.h>' 'int main(void) { _exit(37); }' |
-            xcrun clang -arch arm64 -mmacosx-version-min=13.0 -O2 -x c - -o "$contents/MacOS/ReefFixture"
-          ln -s ../Info.plist "$contents/Resources/Info.link"
-          ln -s /Applications volume/Applications
-          hdiutil create -quiet -fs HFS+ -volname "Reef test" -format UDZO -srcfolder volume ReefFixture.dmg
-          shasum -a 256 ReefFixture.dmg > ReefFixture.sha256
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: Reef-test-image
-          path: ReefFixture.*
-          if-no-files-found: error
-          retention-days: 1
   desktop:
-    needs: [wayland, native, reef-image]
+    needs: [wayland, native]
     # Use a runner that allows Chromium to create its own nested namespaces.
     # A second job exercises kernels with only shared Android process IDs.
     runs-on: ${{ matrix.desktop == 'cutefish-chromium' && 'ubuntu-22.04-arm' || 'ubuntu-24.04-arm' }}
@@ -106,6 +78,8 @@ jobs:
         if: matrix.desktop == 'cutefish-native'
         with:
           name: Reef-test-image
+          github-token: ${{ github.token }}
+          run-id: 52650220305
           path: ${{ runner.temp }}
       - name: Check Reef bundle handling
         if: matrix.desktop == 'cutefish-native'
