@@ -285,20 +285,29 @@ def import_bundle(path, progress=None):
         return dest
 
 
-def chooser(self_test=False):
-    from PyQt6.QtCore import Qt, QThread, QTimer
+def chooser(self_test=False, archive=None):
+    from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
-                                 QLabel, QListWidget, QPushButton, QVBoxLayout)
+                                 QLabel, QListWidget, QProgressBar, QPushButton, QVBoxLayout)
 
     class Import(QThread):
+        progress = pyqtSignal(int)
+
         def run(self):
             self.result = self.error = None
             try:
-                self.result = import_bundle(self.path)
+                self.result = import_bundle(self.path, self.progress.emit)
+            except AlreadyInstalled as exc:
+                self.result = exc.app
+                self.error = str(exc)
             except BundleError as exc:
                 self.error = str(exc)
+            except (zipfile.BadZipFile, EOFError, UnicodeError):
+                self.error = "This archive is incomplete or invalid. Check that the download finished."
+            except OSError:
+                self.error = "Import failed. Check available space and write access to Applications."
             except Exception:
-                self.error = "Import failed. Check the file, available storage and permissions."
+                self.error = "Could not import this archive. Try an extracted .app folder."
 
     class Window(QDialog):
         def reject(self):
@@ -325,6 +334,10 @@ def chooser(self_test=False):
     status.setWordWrap(True)
     status.setMinimumHeight(35)
     box.addWidget(status)
+    meter = QProgressBar()
+    meter.setAccessibleName("Mac app import progress")
+    meter.hide()
+    box.addWidget(meter)
     route, _ = graphics()
     label = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
     if label:
@@ -363,25 +376,48 @@ def chooser(self_test=False):
         else:
             status.setText("Only open apps you trust. They can access your Linux files.")
 
+    def show_progress(percent):
+        meter.setRange(0, 100)
+        meter.setValue(percent)
+        if percent == 100:
+            status.setText("Checking the Mac app and its framework links…")
+
     def done():
+        meter.hide()
         for button in buttons:
             button.setEnabled(True)
         apps.setEnabled(True)
         refresh(worker.result)
         if worker.error:
+            report("existing" if worker.result else "import-failed")
             status.setText(worker.error)
+            # Never leave an unrelated app selected after a failed import.
+            if not worker.result:
+                apps.setCurrentRow(-1)
+        else:
+            report("imported")
+            status.setText(f"Imported {worker.result.name}. Choose Open to run it only if you trust its source.")
+        if run.isEnabled():
+            run.setFocus()
 
-    def extract():
-        archive, _ = QFileDialog.getOpenFileName(dialog, "Import a Mac application", str(Path.home()),
-                                                  "Mac app archives (*.zip *.dmg *.ZIP *.DMG)")
-        if not archive:
+    def start_import(path):
+        if worker.isRunning():
             return
         for button in buttons:
             button.setEnabled(False)
         apps.setEnabled(False)
-        status.setText("Checking and importing into Applications…")
-        worker.path = Path(archive)
+        report("importing")
+        status.setText(f"Checking and importing {path.name} into Applications…")
+        meter.setRange(0, 0)
+        meter.show()
+        worker.path = path
         worker.start()
+
+    def extract():
+        chosen, _ = QFileDialog.getOpenFileName(dialog, "Import a Mac application", str(Path.home()),
+                                                 "Mac app archives (*.[zZ][iI][pP] *.[dD][mM][gG]);;All files (*)")
+        if chosen:
+            start_import(Path(chosen))
 
     def open_app():
         if apps.currentItem() and not worker.isRunning():
@@ -394,12 +430,16 @@ def chooser(self_test=False):
             dialog.chosen = Path(folder)
             dialog.accept()
 
+    apps.currentRowChanged.connect(lambda index: run.setEnabled(index >= 0 and not worker.isRunning()))
     refresh()
+    worker.progress.connect(show_progress)
     worker.finished.connect(done)
     load.clicked.connect(extract)
     choose.clicked.connect(select)
     run.clicked.connect(open_app)
     apps.itemDoubleClicked.connect(open_app)
+    if archive is not None:
+        QTimer.singleShot(0, lambda: start_import(archive))
     if self_test:
         def check():
             dialog.checked = (dialog.isVisible() and choose.isEnabled() and load.isEnabled()
@@ -490,9 +530,24 @@ def main(args):
         report("missing")
         QMessageBox.information(None, "Reef", "Install Reef from the Cutefish App Store to open Mac applications.")
         return 1
+    archive = None
     if args:
-        return launch(Path(args[0]), args[1:], False)
-    path, force_cpu = chooser()
+        from PyQt6.QtCore import QUrl
+        source = args[0]
+        if source.startswith("file:"):
+            url = QUrl(source)
+            source = url.toLocalFile() if not url.host() or url.host() == "localhost" else ""
+        if not source or source.startswith("-") or "://" in source:
+            report("unsupported")
+            QMessageBox.warning(None, "Reef", "Choose a local Mac disk image, ZIP, or .app folder.")
+            return 1
+        selected = Path(source).absolute()
+        if selected.is_dir() or selected.suffix == ".app":
+            return launch(selected, args[1:], False)
+        archive = selected
+    # Archives always end at the chooser. Importing is not permission to
+    # execute a downloaded application or forward the remaining arguments.
+    path, force_cpu = chooser(archive=archive)
     return launch(path, [], force_cpu) if path else 0
 
 

@@ -904,14 +904,34 @@ def native_preview():
     last=snapshot("featherpad",launched)
     print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
 
-    # Only this isolated test guest runs the local fixture. Reef asks
-    # before starting an unsigned app. Leave that prompt intact in production.
-    # Give FeatherPad time to map its surface and take keyboard focus
-    # before opening a second window in the middle of the desktop.
+    # Exercise Files' open request in the running desktop. The chooser must
+    # import a disk image with spaces and mixed case without starting the app.
     time.sleep(1.6)
     for offset in range(5):
         point(132+offset,155)
-        cutefish_frame()
+        foreground,_=cutefish_frame()
+    fixture=home/"Applications/ReefFixture.app"
+    status_file=tmp/"reef.status"
+    assert not fixture.exists()
+    (tmp/"reef-import").touch()
+    def imported(im):
+        if not status_file.is_file() or status_file.read_text().strip()!="imported none":
+            return False
+        delta=ImageChops.difference(foreground,im).crop((335,145,945,575)).convert("L")
+        return sum(delta.histogram()[24:])>4000
+    snapshot("reef-import",imported)
+    info=fixture/"Contents/Info.plist"
+    link=fixture/"Contents/Resources/Info.link"
+    assert info.is_file() and link.is_symlink() and link.samefile(info)
+    assert os.access(fixture/"Contents/MacOS/ReefFixture",os.X_OK)
+    assert not (fixture.parent/"Applications").is_symlink()
+    assert (home/"Mac Downloads/Reef fixture.DmG").is_file()
+    tap(0xff1b)
+    snapshot("reef-dismissed",lambda im: not running(r"/tmp/luminux-reef( |$)") and launched(im))
+    print("Verified Files DMG import, chooser and dismissal",runtime,flush=True)
+
+    # Only this isolated test guest runs the imported ARM64 fixture. Leave
+    # Reef's unverified developer prompt intact in production.
     (tmp/"reef-test").touch()
     accepted=False
     for i in range(100):
