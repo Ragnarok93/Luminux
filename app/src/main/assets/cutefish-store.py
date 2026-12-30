@@ -375,6 +375,19 @@ def installed_desktop_apps():
         return found
 
 
+OFFICE = {"libreoffice", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress",
+          "libreoffice-draw", "libreoffice-math", "libreoffice-base"}
+
+
+def needs_office_backend(app):
+    # Older minimal installations could have a desktop entry but only
+    # LibreOffice's X11 backend. Don't interfere with another working VCL.
+    return (app.repo and app.id in OFFICE and app.installed and os.environ.get("WAYLAND_DISPLAY")
+            and not os.environ.get("DISPLAY") and installed_packages().isdisjoint({
+                "libreoffice-gtk3", "libreoffice-gtk4", "libreoffice-qt5", "libreoffice-qt6",
+                "libreoffice-kf5", "libreoffice-kf6"}))
+
+
 def request_install(app):
     if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
             or (app.id not in RUNTIMES and not any(row.id == app.id for row in repository(app.id)))):
@@ -1366,6 +1379,16 @@ def window(apps, updates=False, query=None):
             return item
 
         def action(self, app, title=""):
+            if not title and allow_install and needs_office_backend(app):
+                button = QPushButton("Add Wayland")
+                button.setObjectName("action")
+                button.setFixedHeight(29)
+                button.setToolTip("Install libreoffice-gtk3 to open LibreOffice in Cutefish")
+                button.setEnabled(not self.working())
+                button.clicked.connect(lambda: self.request(
+                    App("libreoffice-gtk3", "LibreOffice Wayland support", "", "", bundled=False,
+                        repo=True, architecture="arm64"), "install"))
+                return button
             if not title:
                 if app.installed:
                     title = "Open" if app.can_open else "Installed"
@@ -1406,7 +1429,9 @@ def window(apps, updates=False, query=None):
                 base.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 base.setWordWrap(True)
                 box.addWidget(base)
-                if app.id not in RUNTIMES:
+                if app.id in OFFICE:
+                    box.addWidget(label("Wayland support requires libreoffice-gtk3.", "sub"))
+                elif app.id not in RUNTIMES:
                     box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
                 if not app.installed:
                     note = ("Confirm in Luminux to install while Cutefish stays open. "

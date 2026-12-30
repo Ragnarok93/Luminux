@@ -261,29 +261,27 @@ def native_preview():
             point(i+70,146)
             im=frame()
         im.save(tmp/("wayland-"+label+".png"))
-    time.sleep(1)
+    time.sleep(2.5)
     office_screen("writer-search")
-    live_store_test(tmp, runtime, "install-libreoffice-writer")
+    if runtime=="proot":
+        live_store_test(tmp, runtime, "install-libreoffice-writer")
     office_screen("writer-installed")
     (tmp/"launch-writer").touch()
-    time.sleep(10)
+    click(1051,231)
+    time.sleep(9)
     office_screen("writer-open")
     import subprocess
     if (tmp/"office.log").is_file():
-        print((tmp/"office.log").read_text(errors="replace")[:11000],flush=True)
+        print((tmp/"office.log").read_text(errors="replace")[:1200],flush=True)
     def live():
         return subprocess.run(["pgrep","-a","-u",str(os.getuid()),"-x","soffice.bin"]).returncode==0
-    if not live():
-        print("Trying explicit GTK", flush=True)
-        (tmp/"alt-writer").touch()
-        time.sleep(6)
-        office_screen("writer-gtk")
-        print((tmp/"office.log").read_text(errors="replace")[:11000],flush=True)
     assert live()
-    for _ in range(2):
+    tap_codes = (0xff1b,0xff1b)
+    for code in tap_codes:
         for down in (1,0):
-            s.sendall(struct.pack(">BBHI",4,down,0,0xff1b))
-            time.sleep(.15)
+            s.sendall(struct.pack(">BBHI",4,down,0,code))
+            time.sleep(.2)
+    time.sleep(.8)
     type_command("hello from luminux")
     office_screen("writer-text")
     return

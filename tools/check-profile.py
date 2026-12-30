@@ -700,23 +700,8 @@ def check_profile(profile, environment):
     while [ ! -f /tmp/wlcheck ]; do sleep .1; done
     /tmp/luminux-store --search LibreOffice &
     while [ ! -f /tmp/launch-writer ]; do sleep .2; done
-    set +e
-    exec >/tmp/office.log 2>&1
-    grep '^Exec=' /usr/share/applications/libreoffice-writer.desktop
-    cat /usr/bin/libreoffice | grep -C 3 /proc
-    ls -l /proc/self/exe /proc/version /proc/cpuinfo /usr/bin/libreoffice /usr/lib/libreoffice/program/soffice*
-    export SAL_USE_VCLPLUGIN=gtk3
-    echo BEFORE
-    sh -x /usr/bin/libreoffice --version || :
-    echo AFTER
-    cd /usr/lib/libreoffice/program
-    export SAL_LOG=+WARN
-    ./soffice.bin --version || echo "version rc=$?"
-    ./soffice.bin --nologo --norestore --writer || echo "Writer rc=$?"
-    echo SECOND
-    ./soffice.bin --nologo --norestore --writer || echo "second Writer rc=$?"
-    echo THIRD
-    ./soffice --nologo --norestore --writer || echo "third Writer rc=$?"
+    : > /tmp/office.log
+    command -v libreoffice > /tmp/office.log
   ) &
   cutefish-terminal &""")
     if windows:
@@ -978,6 +963,7 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
+        check_desktop(command, panel, session, name + "-proot", expected, wayland)
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
     base = Path("/data/user/0/app.luminux.android")
@@ -996,7 +982,8 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         if native and not browser and not windows:
             # Remove just the fixture from the disposable chroot copy. Each
             # runtime must independently import the DMG through Files.
-            pass
+            previous = root / "home/luminux/.config/libreoffice"
+            if previous.is_dir(): previous.rename(previous.with_name("pr-previous"))
         stage_bridge(session)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
