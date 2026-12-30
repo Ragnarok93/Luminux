@@ -125,6 +125,7 @@ class LiveStoreTest {
         assertFalse(store.busy)
         store.prompt("darling")
         store.submit(Maintenance.DARLING)
+        await { !store.busy }
         finish(store)
         assertEquals(listOf("darling"),calls)
         assertTrue(File(dir,"luminux-store.status").readText().endsWith(" darling expired off\n"))

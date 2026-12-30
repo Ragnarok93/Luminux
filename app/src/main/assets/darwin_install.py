@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Install a pinned Darling pair from Luminux's transfer directory as the desktop user."""
 import ctypes
+import fcntl
 import hashlib
 import lzma
 import os
@@ -24,6 +25,7 @@ ARCHIVES = {
 SOURCE = Path("/tmp/luminux-darling")
 DESTINATION = Path.home() / ".local/opt/luminux-darling"
 MARKER = ".luminux-build"
+SCRATCH_MARKER = ".luminux-darling-scratch-v1"
 IMAGE = Path("libexec/darling")
 PROGRAMS = (Path("bin/darling"), Path("bin/darlingserver"), IMAGE / "usr/libexec/darling/mldr")
 CORE = IMAGE / "usr/lib/system/libsystem_kernel.dylib"
@@ -68,9 +70,15 @@ def snapshot(source_fd, name, dest):
 def guest_link(path, link):
     # Upstream uses macOS absolute paths relative to its virtual root. Express
     # these relative to the same directory *inside* the image, never Linux /.
+    if not path.is_relative_to(IMAGE):
+        raise InstallError("Unexpected link outside the Darling image.")
+    # The nightly SDK Headers link goes up twelve levels from depth eleven.
+    # Guest /.. is /, but copying it literally could point outside DPREFIX.
+    if link == "../" * 12 + "Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include":
+        return link.removeprefix("../")
     if not link.startswith("/"):
         return link
-    if (not path.is_relative_to(IMAGE) or ".." in link.split("/")
+    if (".." in link.split("/")
             or not (link.startswith(("/System/", "/Volumes/SystemRoot/"))
                     or link in ("/proc/self/mounts", "/dev/log", "/usr/share/zoneinfo")
                     or (link == "/" and path == IMAGE / "Volumes/DarlingEmulatedDrive"))):
@@ -122,7 +130,7 @@ def unpack(stage, archives):
     progress("Checking Darling framework links…")
     # Reuse Reef's complete graph validation. No archive entries can be
     # written through links, even when the two tarballs share directories.
-    restore_links(stage, pending)
+    restore_links(stage / IMAGE, pending)
     for path in (*PROGRAMS, CORE):
         mode = (stage / path).lstat().st_mode
         if not stat.S_ISREG(mode) or (path in PROGRAMS and not mode & 0o100):
@@ -140,6 +148,38 @@ def publish(stage, target):
         raise OSError(ctypes.get_errno(), "Cannot publish Darling")
 
 
+def reclaim(parent_fd):
+    # Never treat a matching name alone as evidence of ownership. Keep the
+    # marker until the large tree is gone, including if recovery is interrupted.
+    for name in os.listdir(parent_fd):
+        if not name.startswith(".darling-"):
+            continue
+        try:
+            fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=parent_fd)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+        try:
+            info = os.fstat(fd)
+            if (info.st_uid != os.fstat(parent_fd).st_uid or info.st_mode & 0o077
+                    or set(os.listdir(fd)) != {SCRATCH_MARKER, "runtime"}):
+                continue
+            marker = os.stat(SCRATCH_MARKER, dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISREG(marker.st_mode) or marker.st_nlink != 1
+                    or marker.st_uid != info.st_uid
+                    or not stat.S_ISDIR(os.stat("runtime", dir_fd=fd, follow_symlinks=False).st_mode)):
+                continue
+            with os.fdopen(os.open(SCRATCH_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                  dir_fd=fd), "rb") as stream:
+                if stream.read(256) != os.fsencode(name):
+                    continue
+            shutil.rmtree("runtime", dir_fd=fd)
+            os.unlink(SCRATCH_MARKER, dir_fd=fd)
+            if os.path.samestat(info, os.stat(name, dir_fd=parent_fd, follow_symlinks=False)):
+                os.rmdir(name, dir_fd=parent_fd)
+        finally:
+            os.close(fd)
+
+
 def install(source=SOURCE):
     if os.getuid() == 0 or os.geteuid() == 0:
         raise InstallError("Install Darling from the regular desktop account.")
@@ -149,12 +189,29 @@ def install(source=SOURCE):
         folder.mkdir(mode=0o700, exist_ok=True)
         if not stat.S_ISDIR(folder.lstat().st_mode):
             raise InstallError("Use a local, writable installation directory in Home.")
-    if os.path.lexists(target):
-        raise InstallError("The Darling installation folder already exists. No files were replaced.")
+    fd = os.open(parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise InstallError("Darling setup is already running. Try again when it finishes.") from None
+        if os.path.lexists(target):
+            raise InstallError("The Darling installation folder already exists. No files were replaced.")
+        reclaim(fd)
+        install_locked(source, target)
+    finally:
+        os.close(fd)
+
+
+def install_locked(source, target):
+    parent = target.parent
     if shutil.disk_usage(parent).free < FREE_REQUIRED:
         raise InstallError("Free at least 5 GiB in Home for Darling and its first launch.")
     with tempfile.TemporaryDirectory(prefix=".darling-", dir=parent) as tmp:
-        stage = Path(tmp)
+        work = Path(tmp)
+        (work / SCRATCH_MARKER).write_bytes(os.fsencode(work.name))
+        stage = work / "runtime"
+        stage.mkdir(mode=0o700)
         progress("Verifying Darling downloads…")
         with tempfile.TemporaryFile(dir=parent) as host, tempfile.TemporaryFile(dir=parent) as image:
             fd = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)

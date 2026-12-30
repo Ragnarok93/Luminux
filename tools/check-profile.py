@@ -751,6 +751,8 @@ def check_profile(profile, environment):
     unset LD_LIBRARY_PATH
     app="$HOME/Applications/ReefFixture.app"
     cp -R /tmp/ReefFixture.app "$HOME/Applications/"
+    python3 /tmp/darwin_runtime.py inspect "$HOME/Applications/CotEditor.app" || exit 1
+    test ! -e "$HOME/.luminux-darwin" || exit 1
     /usr/bin/reef --list-missing "$app" || :
     result=0
     timeout 15 python3 - "$app" <<'TEST_REEF' || result=$?
@@ -758,6 +760,7 @@ from pathlib import Path
 import runpy, sys
 from PyQt6.QtWidgets import QApplication
 qt = QApplication(["reef-test"])
+sys.path.insert(0, "/tmp")
 reef = runpy.run_path("/tmp/luminux-reef")
 command = reef["reef_command"](Path(sys.argv[1]), [])
 sys.exit(reef["run_reef"](command, reef["graphics"]()[1]))
@@ -792,6 +795,8 @@ TEST_REEF
         desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
 
     def stage_bridge(directory):
+        for name in ("darwin_bundle.py", "darwin_runtime.py", "darwin_setup.py", "darwin_install.py"):
+            shutil.copyfile(Path("app/src/main/assets") / name, directory / name)
         if wayland:
             shutil.copy("bridge/luminux-wl", directory)
         if native:

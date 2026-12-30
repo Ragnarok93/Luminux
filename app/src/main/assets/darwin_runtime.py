@@ -78,6 +78,19 @@ def read_status(env):
         raise RuntimeUnavailable("Could not read Darling status. Check the installed ARM64 runtime.") from None
 
 
+def exited_server(pid):
+    # Darling status uses kill(pid, 0), which also succeeds on a zombie.
+    # Like Darling's findInitProcess, check the state after the last ')'.
+    # Luminux's chroot PID 1 reaps exited processes every 200 ms.
+    if type(pid) is not int or pid < 1:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as info:
+            return info.read(1024).rpartition(b") ")[2][:2] in (b"Z ", b"X ")
+    except OSError:
+        return False
+
+
 def our_server(pid):
     # Darling schema 1 reports null for a user-owned server in the initial
     # namespace. Confirm the server identity and both namespaces locally.
@@ -116,6 +129,8 @@ def check_status(data):
                     (prefix["owned_by_user"] is not True or prefix["writable"] is not True))):
             raise RuntimeUnavailable("The Luminux Darling prefix is unavailable. Its files were preserved.")
         server = data["container"]
+        if server["running"] is True and exited_server(server["pid"]):
+            return False
         if type(server["running"]) is not bool or (server["running"] and
                 (server["mode"] not in ("nonroot", None) or not our_server(server["pid"]))):
             raise RuntimeUnavailable("Could not confirm the mode of the running Darling session.")
@@ -130,7 +145,17 @@ def probe(env):
     if PREFIX.is_symlink() or (PREFIX.exists() and not PREFIX.is_dir()):
         raise RuntimeUnavailable("The Luminux Darling prefix must be a local directory.")
     check_executable(DARLING)
-    running = check_status(read_status(env))
+    facts = read_status(env)
+    try:
+        running = check_status(facts)
+    except RuntimeUnavailable:
+        # The status snapshot can race PID 1 reaping the server. A fresh
+        # status must still pass the same ownership and mode checks.
+        if not (isinstance(facts, dict) and isinstance(facts.get("container"), dict)
+                and facts["container"].get("running") is True):
+            raise
+        time.sleep(0.25)
+        running = check_status(read_status(env))
     check_executable(DARLING.with_name("darlingserver"))
     check_executable(DARLING.parent.parent / "libexec/darling/usr/libexec/darling/mldr")
     return running
@@ -156,7 +181,37 @@ def launch_command(path):
     return [str(DARLING), "exec", str(binary)], env
 
 
+def device_test():
+    """Run only Luminux's own fixture. Never interrupt another Mac app."""
+    env = environment()
+    if probe(env):
+        raise RuntimeUnavailable("A Darling session is active. End the desktop and reopen it before testing.")
+    fixture = Path(__file__).resolve().with_name("ReefFixture.app")
+    command, env = launch_command(fixture)
+    def invoke(argv, seconds):
+        try:
+            return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=seconds).returncode
+        except subprocess.TimeoutExpired:
+            raise RuntimeUnavailable("Darling timed out. End the desktop session and try again.") from None
+    try:
+        for step in ("First launch", "Second launch"):
+            result = invoke(command, 180)
+            if result != 37:
+                raise RuntimeUnavailable(f"{step} returned {result}. The ARM64 test expected 37.")
+            if not probe(env):
+                raise RuntimeUnavailable("The ARM64 test ran, but the Darling server stopped unexpectedly.")
+    finally:
+        if probe(env) and (invoke([str(DARLING), "shutdown"], 30) or probe(env)):
+            raise RuntimeUnavailable("Darling did not stop cleanly. End the desktop session before retrying.")
+    return "ARM64 test passed. Two launches returned 37 and Darling stopped cleanly."
+
+
 def run(action, path=None):
+    if action == "test":
+        print(device_test())
+        return 0
     if action == "inspect":
         print(framework_report(path))
         return 0
@@ -183,6 +238,7 @@ def run(action, path=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("test", help="Run the Luminux ARM64 fixture and stop the test session")
     actions.add_parser("check", help="Check an installed Darling without starting it")
     actions.add_parser("shutdown", help="Stop this desktop user's Luminux Darling session")
     for action in ("inspect", "launch"):

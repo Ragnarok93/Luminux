@@ -1,29 +1,25 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unprivileged macOS bundle handler for Cutefish on Debian ARM64."""
-from collections import deque
 from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
-import plistlib
 import re
 import select
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
 
+from darwin_bundle import BundleError, mac_arm64, restore_links, validate
+import darwin_runtime
+
 REEF = Path("/usr/bin/reef")
 APPS = Path.home() / "Applications"
 LIMIT = 2 * 1024**3
 ICD = Path("/tmp/guest-vk.json")
-
-
-class BundleError(Exception):
-    pass
 
 
 class AlreadyInstalled(BundleError):
@@ -78,57 +74,6 @@ def graphics(force_cpu=False):
     return "software", env
 
 
-def mac_arm64(file):
-    # Mach-O 64-bit executable, or a Universal binary containing that slice.
-    arm64 = 0x0100000C
-
-    def thin(offset):
-        file.seek(offset)
-        data = file.read(32)
-        return len(data) == 32 and struct.unpack_from("<II4xI", data) == (0xFEEDFACF, arm64, 2)
-
-    if thin(0):
-        return True
-    size = file.seek(0, os.SEEK_END)
-    if size < 8:
-        return False
-    file.seek(0)
-    magic, count = struct.unpack(">II", file.read(8))
-    if magic not in (0xCAFEBABE, 0xCAFEBABF) or count > 64:
-        return False
-    entry = struct.Struct(">IIIII" if magic == 0xCAFEBABE else ">IIQQII")
-    table = file.read(count * entry.size)
-    if len(table) != count * entry.size:
-        return False
-    for cpu, _, offset, length, *_ in entry.iter_unpack(table):
-        if (cpu == arm64 and offset >= 8 + len(table) and length >= 32 and
-                offset + length <= size and thin(offset)):
-            return True
-    return False
-
-
-def validate(path):
-    if path.suffix != ".app" or not path.is_dir():
-        raise BundleError("Choose an application folder ending in .app.")
-    contents = path.resolve() / "Contents"
-    info = contents / "Info.plist"
-    try:
-        if not info.is_file() or info.stat().st_size > 2**20 or not info.resolve().is_relative_to(contents):
-            raise BundleError("Missing or invalid Info.plist.")
-        name = plistlib.loads(info.read_bytes())["CFBundleExecutable"]
-        if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
-            raise BundleError("Invalid Mac executable name.")
-        binary = contents / "MacOS" / name
-        if not binary.is_file() or not binary.resolve().is_relative_to(contents):
-            raise BundleError("This bundle is missing its executable.")
-        with binary.open("rb") as file:
-            if not mac_arm64(file):
-                raise BundleError("Choose an Apple silicon or Universal Mac application. Intel-only apps cannot run here.")
-        return name
-    except (plistlib.InvalidFileException, KeyError, TypeError, ValueError, OSError) as exc:
-        raise BundleError("Could not read the Mac app. Check its files and try again.") from exc
-
-
 @contextmanager
 def seven_zip(action, path, *args):
     # Keep untrusted disk image paths away from the filesystem. Never ask
@@ -172,38 +117,6 @@ def image_records(path):
         if "Path" not in fields or not fields.get("Size", "").isdigit():
             raise BundleError("Unsupported disk image. Download the ZIP version instead.")
         yield fields["Path"], int(fields["Size"]), mode.startswith("l") or " lrwx" in mode, None
-
-
-def restore_links(app, pending):
-    # Frameworks commonly link from MacOS to ../Resources or ../Frameworks.
-    # Check the entire graph before creating *any* links. Resolve each linked
-    # component before a later '..' so a chain cannot escape the bundle.
-    links = {target.relative_to(app).parts: link for target, link in pending}
-    for origin in links:
-        stack = list(origin[:-1])
-        todo = deque([origin[-1]])
-        hops = 0
-        while todo:
-            part = todo.popleft()
-            if part in ("", "."):
-                continue
-            if part == "..":
-                if not stack:
-                    raise BundleError("A link points outside the Mac app.")
-                stack.pop()
-                continue
-            stack.append(part)
-            target = links.get(tuple(stack))
-            if target is not None:
-                hops += 1
-                if hops > 40 or target.startswith("/") or not target or "\0" in target:
-                    raise BundleError("Unsafe or circular framework link.")
-                stack.pop()
-                todo.extendleft(reversed(target.split("/")))
-    # Parents were created while extracting regular files. An archive
-    # cannot replace an existing directory with one of these links.
-    for target, link in pending:
-        target.symlink_to(link)
 
 
 def unpack(records, stage, source, stream=None, progress=None):
@@ -302,9 +215,39 @@ def import_bundle(path, progress=None):
         return dest
 
 
+def show_frameworks(parent, path):
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit, QVBoxLayout
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Mac app frameworks")
+    dialog.resize(490, 340)
+    layout = QVBoxLayout(dialog)
+    details = QPlainTextEdit(dialog)
+    details.setReadOnly(True)
+    details.setPlainText("Reading the ARM64 executable…")
+    layout.addWidget(details)
+    close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    close.rejected.connect(dialog.reject)
+    layout.addWidget(close)
+    # Use the same read-only operation offered to other desktops, off the
+    # event loop. No runtime, guest app or dynamic library is loaded.
+    task = QProcess(dialog)
+    def complete(code, _):
+        result = task.readAllStandardOutput() if code == 0 else task.readAllStandardError()
+        details.setPlainText(bytes(result).decode("utf-8", "replace").strip() if code in (0, 1)
+                             else "Could not inspect this Mac app.")
+    task.finished.connect(complete)
+    task.errorOccurred.connect(lambda _: details.setPlainText("Could not inspect this Mac app."))
+    task.start(sys.executable, [darwin_runtime.__file__, "inspect", str(path)])
+    dialog.exec()
+    if task.state() != QProcess.ProcessState.NotRunning:
+        task.kill()
+        task.waitForFinished(1000)
+
+
 def chooser(self_test=False, archive=None):
     from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
-    from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
+    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
                                  QLabel, QListWidget, QProgressBar, QPushButton, QVBoxLayout)
 
     class Import(QThread):
@@ -333,7 +276,7 @@ def chooser(self_test=False, archive=None):
 
     dialog = Window()
     dialog.setWindowTitle("Reef")
-    dialog.resize(560, 398)
+    dialog.resize(580, 460)
     box = QVBoxLayout(dialog)
     box.setContentsMargins(22, 18, 22, 20)
     box.setSpacing(10)
@@ -360,24 +303,46 @@ def chooser(self_test=False, archive=None):
     meter.setAccessibleName("Mac app import progress")
     meter.hide()
     box.addWidget(meter)
+    runtime = QComboBox()
+    runtime.setAccessibleName("Mac app runtime")
+    route_row = QHBoxLayout()
+    box.addLayout(route_row)
+    route_row.addWidget(runtime, 1)
+    manage = QPushButton()
+    manage.setMinimumHeight(34)
+    manage.setAutoDefault(False)
+    route_row.addWidget(manage)
+    if reef_installed():
+        runtime.addItem("Reef", "reef")
+    if darwin_runtime.DARLING.is_file():
+        runtime.addItem("Darling (experimental)", "darling")
+    manage.setVisible(darwin_runtime.DARLING.is_file() or os.environ.get("LUMINUX_CATALOG_INSTALL") == "1")
+    manage.setText("Test Darling" if darwin_runtime.DARLING.is_file() else "Set up Darling…")
+    runtime.setVisible(runtime.count() > 0)
     route, _ = graphics()
     label = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
-    if label:
-        box.addWidget(QLabel(f"Graphics · Zink over {label} Vulkan requested"))
+    gpu_label = QLabel(f"Graphics · Zink over {label} Vulkan requested")
+    box.addWidget(gpu_label)
     software = QCheckBox("Use software rendering for this launch" if label else "Software rendering · Hardware Zink unavailable")
     software.setChecked(route == "software")
     software.setEnabled(route != "software")
     box.addWidget(software)
+    def update_runtime():
+        use_reef = runtime.currentData() == "reef"
+        gpu_label.setVisible(use_reef and bool(label))
+        software.setVisible(use_reef)
+    runtime.currentIndexChanged.connect(update_runtime)
+    update_runtime()
     row = QHBoxLayout()
     box.addLayout(row)
     buttons = []
-    for text in ("Import ZIP or DMG", "Choose .app", "Open"):
+    for text in ("Import ZIP or DMG", "Choose .app", "Frameworks", "Open"):
         button = QPushButton(text)
         buttons.append(button)
         button.setMinimumHeight(34)
         row.addWidget(button)
         button.setAutoDefault(False)
-    load, choose, run = buttons
+    load, choose, inspect, run = buttons
     run.setDefault(True)
     run.setStyleSheet("QPushButton {background:#0964d4;color:white;border-radius:14px;"
                       "font-weight:600;padding:0 22px} QPushButton:disabled {background:#858995}")
@@ -386,9 +351,65 @@ def chooser(self_test=False, archive=None):
 
     def selected_app(index):
         ok = index >= 0 and not worker.isRunning()
-        run.setEnabled(ok)
+        run.setEnabled(ok and runtime.count() > 0)
+        choose.setEnabled(not worker.isRunning() and runtime.count() > 0)
+        inspect.setEnabled(ok)
         native.setVisible(ok and apps.item(index).text() == "LibreOffice.app"
                           and os.access("/tmp/luminux-store", os.X_OK))
+
+    class Test(QThread):
+        passed = False
+        message = "Could not start the ARM64 test."
+
+        def run(self):
+            try:
+                self.message = darwin_runtime.device_test()
+                self.passed = True
+            except (BundleError, darwin_runtime.RuntimeUnavailable) as exc:
+                self.message = str(exc)
+            except OSError:
+                pass
+
+    def manage_darling():
+        if not darwin_runtime.DARLING.is_file():
+            from darwin_setup import setup
+            if not setup(dialog):
+                return
+            if not darwin_runtime.DARLING.is_file():
+                status.setText("Darling is unavailable. End the desktop session and try again.")
+                return
+            if runtime.findData("darling") < 0:
+                runtime.addItem("Darling (experimental)", "darling")
+            runtime.show()
+            manage.setText("Test Darling")
+            selected_app(apps.currentRow())
+            status.setText("Darling installed. Choose Test Darling to check this desktop.")
+            return
+        from PyQt6.QtCore import QEventLoop
+        from PyQt6.QtWidgets import QMessageBox
+        class Testing(QDialog):
+            def reject(self):
+                pass
+        notice = Testing(dialog)
+        notice.setWindowTitle("Testing Darling")
+        progress = QVBoxLayout(notice)
+        progress.addWidget(QLabel("Running Luminux’s ARM64 test twice. First launch may take a few minutes."))
+        wait = QProgressBar()
+        wait.setRange(0, 0)
+        progress.addWidget(wait)
+        task = Test()
+        loop = QEventLoop()
+        task.finished.connect(loop.quit)
+        notice.setModal(True)
+        notice.show()
+        task.start()
+        loop.exec()
+        task.wait()
+        notice.accept()
+        notice.deleteLater()
+        report("darling-tested" if task.passed else "darling-test-failed")
+        status.setText(task.message)
+        (QMessageBox.information if task.passed else QMessageBox.warning)(dialog, "Darling", task.message)
 
     def find_native():
         from PyQt6.QtCore import QProcess
@@ -404,7 +425,7 @@ def chooser(self_test=False, archive=None):
         apps.addItems([p.name for p in paths])
         if paths and (not selected or selected in paths):
             apps.setCurrentRow(paths.index(selected) if selected else 0)
-        run.setEnabled(apps.currentRow() >= 0)
+        selected_app(apps.currentRow())
         if not paths:
             status.setText("Choose an extracted .app folder or import a Mac app from a ZIP or supported disk image.")
         elif selected:
@@ -420,6 +441,7 @@ def chooser(self_test=False, archive=None):
 
     def done():
         meter.hide()
+        manage.setEnabled(True)
         for button in buttons:
             button.setEnabled(True)
         apps.setEnabled(True)
@@ -442,6 +464,7 @@ def chooser(self_test=False, archive=None):
         for button in buttons:
             button.setEnabled(False)
         apps.setEnabled(False)
+        manage.setEnabled(False)
         native.hide()
         report("importing")
         status.setText(f"Checking and importing {path.name} into Applications…")
@@ -457,7 +480,7 @@ def chooser(self_test=False, archive=None):
             start_import(Path(chosen))
 
     def open_app():
-        if apps.currentItem() and not worker.isRunning():
+        if runtime.count() and apps.currentItem() and not worker.isRunning():
             dialog.chosen = APPS / apps.currentItem().text()
             dialog.accept()
 
@@ -468,19 +491,21 @@ def chooser(self_test=False, archive=None):
             dialog.accept()
 
     apps.currentRowChanged.connect(selected_app)
+    manage.clicked.connect(manage_darling)
     native.clicked.connect(find_native)
     refresh()
     worker.progress.connect(show_progress)
     worker.finished.connect(done)
     load.clicked.connect(extract)
     choose.clicked.connect(select)
+    inspect.clicked.connect(lambda: show_frameworks(dialog, APPS / apps.currentItem().text()))
     run.clicked.connect(open_app)
     apps.itemDoubleClicked.connect(open_app)
     if archive is not None:
         QTimer.singleShot(0, lambda: start_import(archive))
     if self_test:
         def check():
-            dialog.checked = (dialog.isVisible() and choose.isEnabled() and load.isEnabled()
+            dialog.checked = (dialog.isVisible() and choose.isEnabled() == bool(runtime.count()) and load.isEnabled()
                               and software.isChecked() == (route == "software"))
             dialog.reject()
         QTimer.singleShot(500, check)
@@ -489,7 +514,7 @@ def chooser(self_test=False, archive=None):
         if not getattr(dialog, "checked", False):
             raise RuntimeError("Reef chooser did not open correctly")
         print("Verified Reef chooser and close", route, flush=True)
-    return dialog.chosen, software.isChecked()
+    return dialog.chosen, software.isChecked(), runtime.currentData()
 
 
 def reef_command(path, documents):
@@ -588,6 +613,41 @@ def launch(path, documents, force_cpu):
         force_cpu = True
 
 
+def reef_installed():
+    return REEF.is_file() and os.access(REEF, os.X_OK)
+
+
+def launch_darling(path):
+    from PyQt6.QtCore import QEventLoop, QThread
+    from PyQt6.QtWidgets import QMessageBox
+
+    class Launch(QThread):
+        message = "Darling could not run this Mac app."
+        result = 1
+
+        def run(self):
+            try:
+                command, env = darwin_runtime.launch_command(path)
+                report("darling-launching")
+                self.result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            except (BundleError, darwin_runtime.RuntimeUnavailable) as error:
+                self.message = str(error)
+            except OSError:
+                pass
+
+    task = Launch()
+    loop = QEventLoop()
+    task.finished.connect(loop.quit)
+    task.start()
+    loop.exec()
+    task.wait()
+    report("darling-failed" if task.result else "darling-closed")
+    if task.result:
+        QMessageBox.warning(None, "Darling", task.message)
+    return task.result
+
+
 def main(args):
     from PyQt6.QtWidgets import QApplication, QMessageBox
     app = QApplication(["luminux-reef"])
@@ -596,7 +656,7 @@ def main(args):
     if args == ["--self-test"]:
         chooser(True)
         return 0
-    if not REEF.is_file() or not os.access(REEF, os.X_OK):
+    if not reef_installed() and not darwin_runtime.DARLING.is_file() and os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
         report("missing")
         QMessageBox.information(None, "Reef", "Install Reef from the Cutefish App Store to open Mac applications.")
         return 1
@@ -613,11 +673,17 @@ def main(args):
             return 1
         selected = Path(source).absolute()
         if selected.is_dir() or selected.suffix == ".app":
+            if not reef_installed():
+                QMessageBox.information(None, "Mac applications",
+                                        "Open Reef to set up Darling or install Reef from the App Store.")
+                return 1
             return launch(selected, args[1:], False)
         archive = selected
     # Archives always end at the chooser. Importing is not permission to
     # execute a downloaded application or forward the remaining arguments.
-    path, force_cpu = chooser(archive=archive)
+    path, force_cpu, runtime = chooser(archive=archive)
+    if path and runtime == "darling":
+        return launch_darling(path)
     return launch(path, [], force_cpu) if path else 0
 
 

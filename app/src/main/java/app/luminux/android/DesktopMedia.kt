@@ -317,6 +317,8 @@ private fun applicationSummary(raw:String,windows:Boolean):String? {
     if (!windows && parts[1]=="none") {
         when(parts[0]) {
             "framework" -> return "Reef · Required macOS framework unavailable"
+            "darling-tested" -> return "Darling · ARM64 launch and shutdown passed"
+            "darling-test-failed" -> return "Darling · ARM64 test failed"
             "darling-launching" -> return "Darling · Launch requested"
             "darling-closed" -> return "Darling · Closed"
             "darling-failed" -> return "Darling · Launch failed"

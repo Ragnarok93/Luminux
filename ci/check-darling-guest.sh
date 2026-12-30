@@ -8,9 +8,9 @@ case "$GUEST_MODE" in
     *) echo "Expected GUEST_MODE=chroot or proot" >&2; exit 64 ;;
 esac
 work=$(mktemp -d /tmp/darwin.XXXXXXXX)
-guest="$work/guest"
+guest="$work/no_backup/systems/linux-$(cat /proc/sys/kernel/random/uuid)/rootfs"
 session="$work/session"
-mkdir -m 700 "$guest" "$session" "$work/setup"
+mkdir -p -m 700 "$guest" "$session" "$work/setup"
 
 # Match the pinned Termux PRoot and loader used by desktops.yml.
 (
@@ -56,7 +56,7 @@ SETUP
 mkdir "$session/shm" "$session/luminux-darling"
 cp "$RUNNER_TEMP"/darling-archives/{host-arm64,macho}.tar.xz "$session/luminux-darling/"
 cp app/src/main/assets/darwin_{install,runtime,bundle}.py "$session/"
-python3 - "$guest/home/luminux" <<'PY'
+python3 - "$session" <<'PY'
 from pathlib import Path
 import runpy, sys
 runpy.run_path("tools/check-profile.py")["stage_arm64_app"](Path(sys.argv[1]))
@@ -85,14 +85,16 @@ expect_session() {
 }
 expect_session stopped
 test ! -e "$HOME/.luminux-darwin"
-runtime inspect "$HOME/ReefFixture.app"
+runtime inspect /tmp/ReefFixture.app
 trap 'runtime shutdown || true' EXIT
 result=0
-runtime launch "$HOME/ReefFixture.app" || result=$?
+runtime launch /tmp/ReefFixture.app || result=$?
 echo "ARM64 Mach-O exited with $result (expected 37)"
 test "$result" = 37
 expect_session running
 runtime shutdown
+expect_session stopped
+python3 /tmp/darwin_runtime.py test
 expect_session stopped
 trap - EXIT
 touch /tmp/darwin-ok
@@ -124,7 +126,7 @@ with open(lease_path, "xb") as lease:
     fcntl.lockf(lease, fcntl.LOCK_EX, 1)
     try:
         subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-        subprocess.run(["sudo", helper, "desktop", root, token], check=True, timeout=900)
+        subprocess.run(["sudo", helper, "desktop-browser", root, token], check=True, timeout=900)
     finally:
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
 for mount in ("tmp", "proc", "dev"):

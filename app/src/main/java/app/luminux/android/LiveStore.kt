@@ -139,6 +139,7 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     }
     private var schedule:Job?=null
     private var work:Job?=null
+    private var onlyDownloading=false
     private var prompt:String?=null
     private var serial=0L
     private var stopped=false
@@ -211,6 +212,7 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     private fun run(operation:String) {
         check(operation=="darling" || validStoreOperation(operation))
         busy=true
+        onlyDownloading=operation=="darling"
         val plan=UpdatePlan.entries.firstOrNull { it.operation==operation }
         val op=if(plan?.debian==true) "update" else operation
         val now=clock()
@@ -242,6 +244,7 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 105 -> if(op=="darling") "expired" else "failed"
                 else -> "failed"
             })
+            onlyDownloading=false
             busy=false
         }
     }
@@ -249,6 +252,8 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
     fun stopScheduling() {
         stopped=true
         schedule?.cancel()
+        // Unlike dpkg, the optional download can always be discarded.
+        if(onlyDownloading) work?.cancel()
     }
 
     suspend fun finish() {

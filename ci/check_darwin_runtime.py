@@ -74,6 +74,17 @@ class DarwinRuntime(unittest.TestCase):
                 with self.assertRaises(runtime.RuntimeUnavailable):
                     runtime.check_status(self.facts)
 
+    def test_zombie_awaiting_chroot_reaper_has_exited(self):
+        pid = os.fork()
+        if not pid:
+            os._exit(0)
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            self.facts["container"] = {"running": True, "mode": None, "pid": pid}
+            self.assertFalse(runtime.check_status(self.facts))
+        finally:
+            os.waitpid(pid, 0)
+
     def test_live_server_requires_same_user_executable_and_namespaces(self):
         self.facts["container"] = {"running": True, "mode": None, "pid": os.getpid()}
         # An actual running process owned by us is insufficient on its own.

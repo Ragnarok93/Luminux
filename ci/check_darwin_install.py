@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Disposable upstream-shaped archives, no network or execution of their contents."""
 from contextlib import redirect_stderr, redirect_stdout
+import fcntl
 import hashlib
 import io
 import os
@@ -129,8 +130,9 @@ class DarwinInstall(unittest.TestCase):
             [(base + "bin/darling", b"overwrite")],
             [(base + "escape", (tarfile.SYMTYPE, "../../outside"))],
             [(self.image + "escape", (tarfile.SYMTYPE, "/etc/shadow"))],
-            [(base + "a", (tarfile.SYMTYPE, "b")), (base + "b", (tarfile.SYMTYPE, "a"))],
-            [(base + "a", (tarfile.SYMTYPE, "bin")), (base + "a/file", b"payload")],
+            [(self.image + "escape", (tarfile.SYMTYPE, "../outside-image"))],
+            [(self.image + "a", (tarfile.SYMTYPE, "b")), (self.image + "b", (tarfile.SYMTYPE, "a"))],
+            [(self.image + "a", (tarfile.SYMTYPE, "usr")), (self.image + "a/file", b"payload")],
         ]:
             with self.subTest(members=members):
                 self.make_guest(*members)
@@ -146,6 +148,49 @@ class DarwinInstall(unittest.TestCase):
         with patch.object(setup, "restore_links", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             setup.install(self.source)
         self.assert_clean()
+
+    def test_recover_only_marked_scratch_after_lock_before_free_space_check(self):
+        parent = self.dest.parent
+        parent.mkdir(parents=True)
+        scratch = parent / ".darling-interrupted"
+        scratch.mkdir(mode=0o700)
+        (scratch / setup.SCRATCH_MARKER).write_bytes(os.fsencode(scratch.name))
+        (scratch / "runtime").mkdir()
+        (scratch / "runtime/partial").write_bytes(b"incomplete")
+        (scratch / "runtime/link").symlink_to(self.source)
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(setup.InstallError, "already running"):
+                setup.install(self.source)
+            self.assertTrue((scratch / "runtime/partial").exists())
+        finally:
+            os.close(fd)
+        with patch.object(setup, "FREE_REQUIRED", 2**63), self.assertRaisesRegex(setup.InstallError, "5 GiB"):
+            setup.install(self.source)
+        self.assertFalse(scratch.exists())
+        self.assertTrue(self.host.is_file())
+        setup.install(self.source)
+        self.assertTrue((self.dest / setup.MARKER).is_file())
+        self.assertFalse((self.dest / setup.SCRATCH_MARKER).exists())
+
+    def test_preserve_unknown_directories_and_symlinks(self):
+        parent = self.dest.parent
+        parent.mkdir(parents=True)
+        unknown = parent / ".darling-unrelated"
+        unknown.mkdir(mode=0o700)
+        (unknown / "runtime").mkdir()
+        (unknown / setup.SCRATCH_MARKER).write_bytes(b"different marker")
+        linked = parent / ".darling-link"
+        linked.symlink_to(unknown)
+        bad = parent / ".darling-symlink-marker"
+        bad.mkdir(mode=0o700)
+        (bad / "runtime").mkdir()
+        (bad / setup.SCRATCH_MARKER).symlink_to(self.host)
+        setup.install(self.source)
+        self.assertTrue((unknown / "runtime").is_dir())
+        self.assertTrue(linked.is_symlink())
+        self.assertTrue((bad / "runtime").is_dir())
 
     def test_cli_hides_private_paths(self):
         errors = io.StringIO()
