@@ -21,7 +21,7 @@ jobs:
           done
           echo '1629464ee5531ffc20f22a9136ec0161931de99d79ca0013e5cab547117dcf5d  test.dmg' | sha256sum -c -
           docker pull debian:trixie-slim
-          docker run --rm -v "$PWD:/src:ro" -w /src debian:trixie-slim /bin/bash -es <<'SCRIPT'
+          docker run -i --rm -v "$PWD:/src:ro" -w /src debian:trixie-slim /bin/bash -es <<'SCRIPT'
           apt-get update -qq
           apt-get install -y --no-install-recommends python3 7zip >/dev/null
           useradd -m test
@@ -31,7 +31,7 @@ jobs:
           wc -cl /tmp/list
           head -80 /tmp/list
           grep -B2 -A10 -m 3 -E '^Mode = l|^Symbolic Link' /tmp/list || true
-          grep -m 10 -E '^Path = .*\.app(/Contents/(Info.plist|MacOS/soffice))?$' /tmp/list
+          grep -m 10 -E '^Path = .*\.app(/Contents/(Info.plist|MacOS/soffice))?$' /tmp/list || true
           python3 - <<'PY'
           import runpy,pathlib
           mod=runpy.run_path('app/src/main/assets/cutefish-reef.py')
