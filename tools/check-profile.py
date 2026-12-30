@@ -696,14 +696,10 @@ def check_profile(profile, environment):
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
-    while [ ! -f /tmp/reef-import ]; do sleep .2; done
-    cutefish-filemanager "$HOME/Mac Downloads"
-    while [ ! -f /tmp/reef-test ]; do sleep .2; done
     unset LD_LIBRARY_PATH
-    mv "$HOME/Applications/LibreOffice.app" "$HOME/imported-from-files" || exit 1
-    ln -s "$HOME/Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg" "$HOME/office.dmg" || exit 1
-    echo waiting > /tmp/reef.status
-    /tmp/luminux-reef
+    /tmp/luminux-store --search LibreOffice &
+    while [ ! -f /tmp/launch-writer ]; do sleep .2; done
+    /tmp/luminux-store --open libreoffice-writer >/tmp/office.log 2>&1
   ) &
   cutefish-terminal &""")
     if windows:
@@ -937,9 +933,6 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (home / "Studio Files").mkdir()
         (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
         (home / "Projects").mkdir()
-        (home / "Mac Downloads").mkdir()
-        shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "LibreOffice_26.8.4_MacOS_aarch64.dmg",
-                        home / "Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg")
         (home / "Pictures").mkdir(exist_ok=True)
         Image.new("RGB", (240, 144), (26, 183, 88)).save(home / "Pictures/Lake view.png")
         config = home / ".config/cutefish/filemanager.conf"

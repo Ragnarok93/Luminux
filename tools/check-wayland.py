@@ -255,52 +255,25 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
-    def capture(label,wait=1.1):
-        time.sleep(wait)
-        for i in range(6):
-            point(62+i,165)
+    from check_live_store import live_store_test
+    def office_screen(label):
+        for i in range(9):
+            point(i+70,146)
             im=frame()
         im.save(tmp/("wayland-"+label+".png"))
-    def tap(code):
-        for down in (1,0):
-            s.sendall(struct.pack(">BBHI",4,down,0,code))
-            time.sleep(.11)
-    def imported(label):
-        result=""
-        for attempt in range(255):
-            point(70+attempt%10,170)
-            screen=frame()
-            if attempt in (6,22,70):
-                screen.save(tmp/f"wayland-{label}-{attempt}.png")
-            if (tmp/"reef.status").exists():
-                result=(tmp/"reef.status").read_text().strip()
-                if result not in ("waiting","importing none"): break
-            if attempt>45 and result in ("waiting",""):break
-            time.sleep(.24)
-        capture(label)
-        print("Import result",label,result,flush=True)
-        return result
-    (tmp/"reef-import").touch()
-    capture("files",2)
-    point(486,165)
-    for button in (1,0,1,0):
-        s.sendall(struct.pack(">BBHH",5,button,486,165))
-        time.sleep(.075)
-    assert imported("doubleclick")=="imported none"
-    tap(0xff1b)
-    time.sleep(.7)
-    (tmp/"reef-test").touch()
-    capture("reef-picker",1.8)
-    click(466,513)
-    capture("choose-mac")
-    s.sendall(struct.pack(">BBHI",4,1,0,0xffe3))
-    tap(ord("l"))
-    s.sendall(struct.pack(">BBHI",4,0,0,0xffe3))
-    time.sleep(.3)
-    type_command("/home/luminux/office.dmg")
-    assert imported("reef-picker-import")=="imported none"
-    click(600,434)
-    capture("linux",2.8)
+    time.sleep(1)
+    office_screen("writer-search")
+    live_store_test(tmp, runtime, "install-libreoffice-writer")
+    office_screen("writer-installed")
+    (tmp/"launch-writer").touch()
+    time.sleep(5)
+    office_screen("writer-open")
+    import subprocess
+    if (tmp/"office.log").is_file():
+        print((tmp/"office.log").read_text(errors="replace")[:1200],flush=True)
+    subprocess.run(["pgrep","-a","-u",str(os.getuid()),"-x","soffice.bin"],check=True)
+    type_command("hello from luminux")
+    office_screen("writer-text")
     return
 
 if native:
