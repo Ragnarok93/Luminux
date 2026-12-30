@@ -17,9 +17,16 @@ import uuid
 
 uid = 11001
 key = os.urandom(32)
+refusals = {"wrong-key": b"V", "empty": b"V", "busy": b"B"}
 
 
-def client(ready, name, backing, phase):
+def offer(conn, document, credentials):
+    rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [document.fileno()]))]
+    assert conn.sendmsg([credentials], rights) == len(credentials)
+    return conn.recvmsg(1, socket.CMSG_SPACE(4))
+
+
+def client(control, name, backing, phase):
     # The app can open its selected document. Only a mounted directory may
     # return over SCM_RIGHTS. Never inspect the mounted Home with UID 0.
     os.setgroups([])
@@ -29,87 +36,114 @@ def client(ready, name, backing, phase):
         listener.settimeout(20)
         listener.bind("\0luminux-" + name)
         listener.listen(1)
-        os.write(ready, b"R")
-        os.close(ready)
+        control.sendall(b"R")
         conn, _ = listener.accept()
         with conn:
             conn.settimeout(40)
             pid, user, group = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             assert pid > 0 and user == 0
+            credentials = bytes([phase == "create"]) + (os.urandom(32) if phase == "wrong-key" else key)
+            if phase == "retry":
+                # Simulate a previous session still closing. Release the
+                # lock and re-open through a fresh descriptor on the *same*
+                # authenticated channel before the desktop starts.
+                with backing.open("r+b") as held, backing.open("r+b") as first:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    data, ancillary, flags, _ = offer(conn, first, credentials)
+                    assert data == b"B" and not flags and not ancillary
             with backing.open("x+b" if phase == "create" else "r+b") as document:
-                credentials = b"\x01" + key if phase == "create" else b"\x00" + key
-                rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [document.fileno()]))]
-                try:
-                    assert conn.sendmsg([credentials], rights) == len(credentials)
-                    data, ancillary, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4))
-                except (ConnectionResetError, BrokenPipeError):
-                    assert phase == "blocked"
-                    return
-            if phase == "blocked":
-                assert not data and not ancillary
-                return
-            assert data == b"H" and not flags and len(ancillary) == 1, (phase, data, flags)
-            level, kind, payload = ancillary[0]
-            assert level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS
-            directory, = struct.unpack("i", payload)
-            try:
-                assert os.fstat(directory).st_uid == uid
-                if phase == "create":
-                    descriptor = os.open("profile", os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                                         0o600, dir_fd=directory)
-                    with os.fdopen(descriptor, "wb") as out:
-                        out.write(b"from-android\n")
-                        out.flush()
-                        os.fsync(out.fileno())
-                    os.symlink("/", "pending-link", dir_fd=directory)
-                    os.rename("pending-link", "z:", src_dir_fd=directory, dst_dir_fd=directory)
-                else:
-                    assert os.readlink("z:", dir_fd=directory) == "/"
-                    if phase == "verify":
-                        with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=directory), "rb") as f:
-                            with mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE,
-                                           prot=mmap.PROT_READ | mmap.PROT_EXEC) as pages:
-                                assert pages[:] == b"from-android\n"
-                        # Read the last checkpoint from the mounted directory, even though
-                        # the Android-side client cannot resolve the guest's mount path.
-                        with os.fdopen(os.open("apps.db", os.O_RDONLY, dir_fd=directory), "rb") as f:
-                            header = f.read(20)
-                            assert header[:16] == b"SQLite format 3\x00" and header[18:] == b"\x02\x02"
-                        for entry, expected in [("profile", "from-android"), ("shell-result", str(uid)),
-                                                ("desktop-result", "from-desktop")]:
-                            with os.fdopen(os.open(entry, os.O_RDONLY, dir_fd=directory)) as f:
-                                assert f.read().strip() == expected
-            finally:
-                os.close(directory)
-            if phase in ("create", "verify"):
-                conn.sendall(b"Q")
-                assert conn.recv(1) == b"D"
+                mounted(control, conn, document, phase, credentials)
+
+
+def mounted(control, conn, document, phase, credentials):
+    try:
+        data, ancillary, flags, _ = offer(conn, document, credentials)
+    except (ConnectionResetError, BrokenPipeError):
+        assert phase == "blocked"
+        return
+    if phase in refusals:
+        assert data == refusals[phase] and not flags and not ancillary, (phase, data, flags)
+        return
+    if phase == "blocked":
+        assert not data and not ancillary
+        return
+    assert data == b"H" and not flags and len(ancillary) == 1, (phase, data, flags)
+    level, kind, payload = ancillary[0]
+    assert level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS
+    directory, = struct.unpack("i", payload)
+    try:
+        assert os.fstat(directory).st_uid == uid
+        if phase == "create":
+            descriptor = os.open("profile", os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                                 0o600, dir_fd=directory)
+            with os.fdopen(descriptor, "wb") as out:
+                out.write(b"from-android\n")
+                out.flush()
+                os.fsync(out.fileno())
+            os.symlink("/", "pending-link", dir_fd=directory)
+            os.rename("pending-link", "z:", src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            if phase in ("desktop", "shell", "retry"):
+                # Android retains both descriptors through guest shutdown.
+                # Keep the mount pinned for one last Android-side lookup.
+                control.settimeout(40)
+                assert control.recv(1) == b""
+            assert os.readlink("z:", dir_fd=directory) == "/"
+            if phase == "verify":
+                with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                    with mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE,
+                                   prot=mmap.PROT_READ | mmap.PROT_EXEC) as pages:
+                        assert pages[:] == b"from-android\n"
+                # Read the last checkpoint from the mounted directory, even though
+                # the Android-side client cannot resolve the guest's mount path.
+                with os.fdopen(os.open("apps.db", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                    header = f.read(20)
+                    assert header[:16] == b"SQLite format 3\x00" and header[18:] == b"\x02\x02"
+                for entry, expected in [("profile", "from-android"), ("shell-result", str(uid)),
+                                        ("desktop-result", "from-desktop")]:
+                    with os.fdopen(os.open(entry, os.O_RDONLY, dir_fd=directory)) as f:
+                        assert f.read().strip() == expected
+    finally:
+        os.close(directory)
+    if phase in ("create", "verify"):
+        conn.sendall(b"Q")
+    # Live sessions must acknowledge sync and close without Q, even
+    # though the mount namespace and the guest have already exited.
+    assert conn.recv(1) == b"D", phase
 
 
 def run(binary, root, backing, phase, *arguments):
     name = "home-" + str(uuid.uuid4())
-    read_fd, write_fd = os.pipe()
+    runner, android = socket.socketpair()
     child = os.fork()
     if child == 0:
-        os.close(read_fd)
+        runner.close()
         try:
-            client(write_fd, name, backing, phase)
+            client(android, name, backing, phase)
         except BaseException:
             traceback.print_exc()
             os._exit(1)
         os._exit(0)
-    os.close(write_fd)
-    assert os.read(read_fd, 1) == b"R"
-    os.close(read_fd)
-    command = "home" if phase in ("create", "verify") else "desktop" if phase == "desktop" else "shell"
+    android.close()
+    runner.settimeout(20)
+    assert runner.recv(1) == b"R"
+    command = "home" if phase in ("create", "verify") else "desktop" if arguments else "shell"
     commands = """[ "$(/bin/busybox cat profile)" = from-android ] || exit 35
 /bin/busybox id -u > shell-result
 [ "$(/bin/sqlite3 -batch -bail apps.db 'PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE apps(id INTEGER); INSERT INTO apps VALUES(42); COMMIT;')" = wal ] || exit 36
 exit 0
 """
-    guest = subprocess.run([binary, command, root, *arguments, name], text=True, input=commands, timeout=60)
+    try:
+        guest = subprocess.run([binary, command, root, *arguments, name], text=True, input=commands,
+                               stderr=subprocess.PIPE, timeout=60)
+    finally:
+        runner.close()
+    print(guest.stderr, end="", flush=True)
     assert os.waitpid(child, 0)[1] == 0, phase
-    assert guest.returncode == (125 if phase == "blocked" else 0), (phase, guest.returncode)
+    assert guest.returncode == (125 if phase in refusals or phase == "blocked" else 0), (phase, guest.returncode)
+    if phase in refusals:
+        assert "Home could not be opened" in guest.stderr
+        assert "Transport endpoint is not connected" not in guest.stderr
     print("Live Home verified:", phase, flush=True)
 
 
@@ -167,6 +201,26 @@ echo from-desktop > desktop-result
         with (display / "lease").open("wb") as lease:
             fcntl.lockf(lease, fcntl.LOCK_EX, 1)
             run(binary, root, backing, "desktop", session)
+            # Disconnect the original, then present a different document at
+            # the same path. No refusal may initialize it or start a guest.
+            removed = work / "removed"
+            backing.rename(removed)
+            backing.touch()
+            os.chown(backing, uid, uid)
+            run(binary, root, backing, "empty", session)
+            assert backing.stat().st_size == 0
+            backing.unlink()
+            removed.rename(backing)
+            original = backing.read_bytes()
+            run(binary, root, backing, "wrong-key", session)
+            with backing.open("r+b") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                run(binary, root, backing, "busy")
+            assert backing.read_bytes() == original
+            assert not list(mountpoint.iterdir())
+            # Recheck the SQLite WAL and row on a reattached drive. A busy
+            # first open should recover without another desktop launch.
+            run(binary, root, backing, "retry", session)
         assert not list(mountpoint.iterdir())
         run(binary, root, backing, "verify")
         assert list(card.iterdir()) == [backing]

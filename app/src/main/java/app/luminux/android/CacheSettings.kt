@@ -283,7 +283,14 @@ internal fun InstanceStorage(item:Installed) {
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(item.name+" · "+item.folder.name.takeLast(6),style=MaterialTheme.typography.titleMedium)
                     BulkPicker(selection,choosingBulk,{ selecting=it },item.mode) { token -> target=token }
-                    if(choice.live) Text("Live encrypted Home · Keep the drive connected until the session ends.")
+                    if(choice.live || isPortable(choice.token)) {
+                        Text((if(choice.live) "Live encrypted Home. " else "")+
+                            "End the session and wait for Home to close, then eject the drive in Android before unplugging.")
+                        if(session?.externalHome==true && session.exit==null) OutlinedButton({
+                            open=false
+                            session.confirmEnd=true
+                        },enabled=!choosingBulk && !session.ending) { Text("End session and release Home") }
+                    }
                     if(choice.legacy) Text(if(item.mode==Mode.CHROOT)
                         "Your first chroot launch will convert the old archive directly on the drive. Allow space for the conversion."
                         else LEGACY_PORTABLE)

@@ -276,8 +276,8 @@ internal object Homes {
 
     // Entry points run on the main dispatcher. Reserve the instance before
     // suspension and finish transactions even if Android recreates the dialog.
-    suspend fun release(item:Installed) {
-        gate(item).withLock { withContext(Dispatchers.IO) { MountedHomes.close(item) } }
+    suspend fun release(item:Installed):HomeRelease = gate(item).withLock {
+        withContext(Dispatchers.IO) { MountedHomes.finish(item) }
     }
 
     fun interrupted(app:Context,item:Installed) {

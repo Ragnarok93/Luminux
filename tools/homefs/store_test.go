@@ -8,8 +8,10 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 )
 
 func testVolume(t *testing.T, file string, create bool) *Store {
@@ -100,6 +102,8 @@ func TestHomeVolumeDescriptorAndConfidentiality(t *testing.T) {
 		if bad, err := NewStore(f, make([]byte, 32), create); err == nil {
 			bad.Close()
 			t.Fatal("wrong key or destructive reinitialization accepted")
+		} else if openStatus(err) != 'V' {
+			t.Fatal("unsafe volume was treated as retryable", err)
 		}
 	}
 	s = testVolume(t, path, false)
@@ -119,6 +123,126 @@ func TestHomeVolumeDescriptorAndConfidentiality(t *testing.T) {
 	if bad, err := NewStore(empty, make([]byte, 32), false); err == nil {
 		bad.Close()
 		t.Fatal("silently initialized a truncated Home")
+	} else if openStatus(err) != 'V' {
+		t.Fatal("truncated Home was treated as retryable", err)
+	}
+}
+
+func TestHomeReopenWaitsForPreviousOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "drive")
+	s := testVolume(t, path, true)
+	id := testCreate(t, s, 1, "profile", syscall.S_IFREG)
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := lockHome(file, 30*time.Millisecond); err == nil || openStatus(err) != 'B' {
+		t.Fatal("competing open did not report busy", err)
+	}
+	testWrite(t, s, id, 0, []byte("saved"))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewStore(file, bytes.Repeat([]byte{42}, 32), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testRead(t, reopened, id, 0, []byte("saved"))
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHomeMediaFailureRequiresFreshOpen(t *testing.T) {
+	for _, operation := range []string{"commit", "sync"} {
+		t.Run(operation, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "drive")
+			s := testVolume(t, path, true)
+			id := testCreate(t, s, 1, "document", syscall.S_IFREG)
+			testWrite(t, s, id, 0, []byte("original"))
+			expectOK(t, s.Sync())
+			// Simulate descriptor loss while bbolt still has a cached mapping.
+			if err := s.file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if operation == "commit" {
+				if n, e := s.Write(id, 0, []byte("changed")); n != 0 || e == 0 {
+					t.Fatal("acknowledged write after disconnect", n, e)
+				}
+			} else if s.Sync() == 0 {
+				t.Fatal("acknowledged sync after disconnect")
+			}
+			if _, e := s.Lookup(1, "document"); e == 0 {
+				t.Fatal("continued reading a stale mapping")
+			}
+			if s.Sync() == 0 || s.Close() == nil {
+				t.Fatal("claimed a clean release after failed I/O")
+			}
+			reopened := testVolume(t, path, false)
+			testRead(t, reopened, id, 0, []byte("original"))
+			testWrite(t, reopened, id, 0, []byte("restored"))
+		})
+	}
+}
+
+func TestHomeRetryUsesOneFreshDescriptorAndSameIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "drive")
+	s := testVolume(t, path, true)
+	id := testCreate(t, s, 1, "file", syscall.S_IFREG)
+	testWrite(t, s, id, 0, []byte("saved"))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, retry := range []string{"same", "wrong-key", "create", "stale-again"} {
+		t.Run(retry, func(t *testing.T) {
+			pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(pair[0])
+			defer unix.Close(pair[1])
+			send := func(flags int, create byte, key byte) {
+				t.Helper()
+				fd, err := unix.Open(path, flags, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer unix.Close(fd)
+				msg := append([]byte{create}, bytes.Repeat([]byte{key}, 32)...)
+				if err := unix.Sendmsg(pair[0], msg, unix.UnixRights(fd), nil, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// O_PATH permits a stat but cannot be locked or used for I/O.
+			send(unix.O_PATH, 0, 42)
+			switch retry {
+			case "same":
+				send(unix.O_RDWR, 0, 42)
+			case "wrong-key":
+				send(unix.O_RDWR, 0, 43)
+			case "create":
+				send(unix.O_RDWR, 1, 42)
+			case "stale-again":
+				send(unix.O_PATH, 0, 42)
+			}
+			fresh, err := openVolume(pair[1], true)
+			var status [2]byte
+			if n, _, e := unix.Recvfrom(pair[0], status[:], unix.MSG_DONTWAIT); e != nil || n != 1 || status[0] != 'I' {
+				t.Fatal("expected exactly one I/O retry", status, e)
+			}
+			if retry == "same" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				testRead(t, fresh, id, 0, []byte("saved"))
+				if err := fresh.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || (retry != "stale-again" && openStatus(err) != 'V') {
+				t.Fatal("invalid re-open accepted", err)
+			}
+		})
 	}
 }
 

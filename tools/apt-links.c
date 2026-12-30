@@ -3,12 +3,39 @@
 // Package aliases and rollback files must survive moving from PRoot into
 // chroot, where symlinks containing Android host paths would be broken.
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+// systemd-hwdb first tries O_TMPFILE, then publishes the completed database
+// with linkat(). Android may permit the first step and deny the second.
+// Advertise that limitation at creation time so systemd uses its own
+// same-directory temporary file, sync and atomic rename instead.
+int openat(int dirfd, const char *path, int flags, ...) {
+    int temporary = (flags & O_TMPFILE) == O_TMPFILE;
+    if (temporary && program_invocation_short_name &&
+        !strcmp(program_invocation_short_name, "systemd-hwdb")) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    static _Thread_local int (*next_openat)(int, const char *, int, ...);
+    if (!next_openat) next_openat = dlsym(RTLD_NEXT, "openat");
+    if (!next_openat) { errno = ENOSYS; return -1; }
+    if (!temporary && !(flags & O_CREAT)) return next_openat(dirfd, path, flags);
+    va_list ap;
+    va_start(ap, flags);
+    mode_t mode = va_arg(ap, mode_t);
+    va_end(ap);
+    return next_openat(dirfd, path, flags, mode);
+}
+
+// openat and openat64 share the same ARM64 glibc ABI.
+extern __typeof__(openat64) openat64 __attribute__((alias("openat")));
 
 // shadow-utils writes its PID to /etc/<database>.<pid>, then links it
 // to <database>.lock and immediately stats the PID file to verify ownership.

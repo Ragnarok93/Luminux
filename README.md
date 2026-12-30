@@ -1208,10 +1208,28 @@ app serves files from one encrypted `.lxhdb` document in
 The drive must support random writes, locking, memory mapping and sync.
 Use a filesystem that supports large files. FAT32 caps a single volume
 at just under 4 GiB. Free pages are reused inside the volume, so deleting
-a file may leave its size on the drive unchanged. Keep the drive connected
-until all sessions and transfers finish. Pulling it during use can lose data.
-If the mount fails, restore access to the drive and root. Luminux refuses
-to hide local files or silently start a second profile in compatibility mode.
+a file may leave its size on the drive unchanged.
+
+**Before unplugging a lapdock or drive**, save open documents. Use the
+session power button or **Storage settings → End session and release Home**.
+Wait for **Home released** or for any pending move to finish. Close every
+other session or transfer using that drive, then eject it in Android and
+wait for Android to finish before disconnecting it. For a live chroot Home,
+Luminux waits for the private mount to drain and the encrypted document to
+sync and close. Android handles the final filesystem eject for both modes.
+
+On reconnect, start the same desktop or terminal. Luminux waits briefly
+for Android to expose the original drive. A busy or stale file handle may
+be retried once before the guest starts. The Home ID and key stay unchanged.
+PRoot resolves its six folders again and checks the installation marker.
+No new Home, internal mirror or automatic switch of runtime is used.
+
+If the storage disappears during use, Luminux stops the affected session
+and skips pending moves. Reconnect the original drive and choose **Retry**
+or **Retry chroot**. Applications need to be opened again. Abrupt removal
+during a write can still lose data or damage the drive. If Android needs
+to repair it, keep the original Home file and Luminux app data. A monitor
+disconnect alone does not stop a session whose storage remains available.
 
 Only a move or the initial conversion needs space for both old and new data.
 The destination is reopened and checked before switching. Normal launches

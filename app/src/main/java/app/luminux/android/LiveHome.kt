@@ -16,6 +16,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -38,12 +39,16 @@ internal class LiveRef(val id:UUID=UUID.randomUUID(),
 // is derived from a provider, and the only argument to su is a random ticket
 // alongside the existing fixed launcher parameters. Keep the provider lease
 // open until the last transfer, even for a provider with close notification.
-private class LiveChannel(val volume:ParcelFileDescriptor,private val ref:LiveRef,
-                          private val create:Boolean):Closeable {
+private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,private val ref:LiveRef,
+                          private val create:Boolean,private val reopen:(()->ParcelFileDescriptor)?=null):Closeable {
     val ticket=UUID.randomUUID()
     private val listener=try { LocalServerSocket("luminux-home-$ticket") }
         catch(e:Exception) { volume.close(); throw e }
     @Volatile private var closed=false
+    @Volatile private var control:LocalSocket?=null
+    @Volatile private var result=HomeRelease.UNAVAILABLE
+    private val connected=CountDownLatch(1)
+    private val finished=CountDownLatch(1)
     @Volatile var directory:ParcelFileDescriptor?=null
         private set
 
@@ -63,10 +68,33 @@ private class LiveChannel(val volume:ParcelFileDescriptor,private val ref:LiveRe
                     continue
                 }
                 listener.close()
-                socket.soTimeout=35000
-                socket.setFileDescriptorsForSend(arrayOf(volume.fileDescriptor))
-                socket.outputStream.write(byteArrayOf(if(create) 1 else 0)+ref.key)
-                val status=socket.inputStream.read()
+                synchronized(this) {
+                    check(!closed)
+                    control=socket
+                }
+                socket.soTimeout=55000
+                fun offer():Int {
+                    socket.setFileDescriptorsForSend(arrayOf(volume.fileDescriptor))
+                    socket.outputStream.write(byteArrayOf(if(create) 1 else 0)+ref.key)
+                    return socket.inputStream.read()
+                }
+                var status=offer()
+                // The same authenticated helper asks for a fresh document only
+                // before serving any files. Never remap a running filesystem.
+                if(reopen!=null && retryLiveOpen(status,create)) {
+                    result=homeOpenFailure(status)
+                    volume.close()
+                    val fresh=reopen.invoke()
+                    synchronized(this) {
+                        if(closed) {
+                            fresh.close()
+                            error(LIVE_UNAVAILABLE)
+                        }
+                        volume=fresh
+                    }
+                    status=offer()
+                }
+                result=homeOpenFailure(status)
                 val rights=socket.ancillaryFileDescriptors ?: error(LIVE_UNAVAILABLE)
                 try {
                     check(status=='H'.code && rights.size==1 && S_ISDIR(Os.fstat(rights[0]).st_mode))
@@ -83,6 +111,43 @@ private class LiveChannel(val volume:ParcelFileDescriptor,private val ref:LiveRe
         }
     }
 
+    // The last reference held by Android pins the private FUSE mount. Drop
+    // it before waiting for the server to fsync, unlock and close the file.
+    fun serveSession() {
+        try {
+            connect().use { socket ->
+                result=HomeRelease.UNCONFIRMED
+                val poll=StructPollfd().also {
+                    it.fd=socket.fileDescriptor
+                    it.events=POLLIN.toShort()
+                }
+                connected.countDown()
+                while(!closed && Os.poll(arrayOf(poll),500)==0) Unit
+                if(!closed && socket.inputStream.read()=='D'.code) {
+                    volume.checkError()
+                    result=HomeRelease.RELEASED
+                }
+            }
+        } catch(_:Exception) {
+            // Only the bounded status is exposed outside this channel.
+        } finally {
+            connected.countDown()
+            finished.countDown()
+        }
+    }
+
+    fun finish():HomeRelease {
+        if(!connected.await(2,TimeUnit.SECONDS)) return HomeRelease.UNAVAILABLE
+        releaseDirectory()
+        if(!finished.await(25,TimeUnit.SECONDS)) return HomeRelease.UNCONFIRMED
+        return result
+    }
+
+    fun online():Boolean {
+        if(directory==null) return true
+        return finished.count!=0L && Os.pread(volume.fileDescriptor,ByteArray(1),0,1,0L)==1
+    }
+
     @Synchronized fun releaseDirectory() {
         directory?.close()
         directory=null
@@ -90,6 +155,7 @@ private class LiveChannel(val volume:ParcelFileDescriptor,private val ref:LiveRe
     @Synchronized override fun close() {
         closed=true
         runCatching { listener.close() }
+        runCatching { control?.close() }
         runCatching { releaseDirectory() }
         volume.close()
     }
@@ -145,23 +211,25 @@ internal object MountedHomes {
         check(mode==Mode.CHROOT && item.mode==Mode.CHROOT) { LIVE_REQUIRES_ROOT }
         try {
             val ref=checkNotNull(storagePreferences(app,item).liveRef())
-            val source=ExternalBulk(app.contentResolver,choice.token,item)
-            val channel=LiveChannel(source.openLive(ref,false),ref,false)
+            fun open()=ExternalBulk(app.contentResolver,choice.token,item).openLive(ref,false)
+            val channel=LiveChannel(retryHomeOpen { open() },ref,false) {
+                // The helper bounds this second descriptor exchange at four seconds.
+                Thread.sleep(200)
+                retryHomeOpen(longArrayOf(250,500,750)) { open() }
+            }
             if(channels.putIfAbsent(item.folder,channel)!=null) {
                 channel.close()
                 error(LIVE_UNAVAILABLE)
             }
-            thread(name="Home mount handshake",isDaemon=true) {
-                try { channel.connect().close() }
-                catch(_:Exception) {
-                    if(channels[item.folder]===channel)
-                        android.os.Handler(app.mainLooper).post { Sessions.failure=LIVE_UNAVAILABLE }
-                }
-            }
+            thread(name="Home mount handshake",isDaemon=true) { channel.serveSession() }
             return channel.ticket
         } catch(_:Exception) { error(LIVE_UNAVAILABLE) }
     }
-    fun failed(item:Installed)=channels[item.folder]?.let { it.directory==null }==true
+    fun online(item:Installed)=channels[item.folder]?.online()==true
+    fun finish(item:Installed):HomeRelease {
+        val channel=channels.remove(item.folder) ?: return HomeRelease.NONE
+        return channel.use { it.finish() }
+    }
     fun root(item:Installed):File? {
         val channel=channels[item.folder] ?: return null
         val descriptor=channel.directory ?: throw TransferError(LIVE_UNAVAILABLE)

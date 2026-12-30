@@ -43,6 +43,7 @@ object Sessions {
     var opening by mutableStateOf(false)
     internal var openingHome by mutableStateOf<String?>(null)
     var failure by mutableStateOf<String?>(null)
+    internal val homeNotices=mutableStateListOf<HomeNotice>()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     fun resume() {
         fun Console.running()=exit==null && !ending
@@ -77,11 +78,13 @@ object Sessions {
                     }
                     openingHome=null
                 }
+                if(interactive && (isPortable(choice.token) || choice.live))
+                    openingHome="Connecting to Home…"
                 val cmd=withContext(Dispatchers.IO) {
                     val ticket=MountedHomes.reserve(app,item,task,mode)
                     plan(app,item,task,names,options,homeTicket=ticket)
                 }
-                val console=try { Console(app,item,task,cmd) } catch(e:Exception) {
+                val console=try { Console(app,item,task,cmd,options) } catch(e:Exception) {
                     cmd.lease?.close()
                     cmd.aptStage?.let { withContext(Dispatchers.IO) { removeTree(it) } }
                     cmd.downloads?.let { withContext(Dispatchers.IO) { removeTree(it.directory()) } }
@@ -103,7 +106,14 @@ object Sessions {
                 }
             } catch(e: Exception) {
                 withContext(Dispatchers.IO) { runCatching { MountedHomes.close(item) } }
-                failure=if(e is IllegalArgumentException || e is IllegalStateException) e.message ?: "Invalid setup."
+                val homeProblem=when(e.message) {
+                    LIVE_UNAVAILABLE -> HomeRelease.UNAVAILABLE
+                    PORTABLE_UNAVAILABLE -> HomeRelease.PORTABLE
+                    else -> null
+                }
+                if(homeProblem!=null && (task==Task.SHELL || task==Task.DESKTOP))
+                    homeNotices.add(HomeNotice(item,task,options,homeProblem))
+                else failure=if(e is IllegalArgumentException || e is IllegalStateException) e.message ?: "Invalid setup."
                     else "Could not start this session (${e.javaClass.simpleName}). Check the installation."
             } finally { openingHome=null; opening=false }
         }
@@ -113,7 +123,8 @@ object Sessions {
     }
 }
 
-class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command):
+class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command,
+              private val options:LaunchOptions?=null):
     TerminalSessionClient,TerminalViewClient {
     private val aptCache=cmd.aptStage?.takeIf {
         item.catalogProfile!=null && (task==Task.SETUP || task==Task.INSTALL)
@@ -140,6 +151,19 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         private set
     private var watcher:FileObserver?=null
     private var transfer:Thread?=null
+    private val homeChoice=if(task==Task.SHELL || task==Task.DESKTOP) homeSelection(app,item) else null
+    private val portable=cmd.portableRoot?.let { portableSession(app,item) }
+    internal val externalHome=homeChoice?.live==true || portable!=null
+    private var driveLost=false
+    private fun portablePresent()=cmd.portableRoot?.let { portable?.connected(it.toPath()) }==true
+    private val homeWatch=if(!externalHome) null else HomeMediaWatch(app,homeChoice?.driveId(),{
+        if(portable!=null) portablePresent() else MountedHomes.online(item)
+    }) {
+        if(exit==null && !ending && Sessions.live[item.folder]===this) {
+            driveLost=true
+            stop()
+        }
+    }
 
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
@@ -225,6 +249,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         runCatching { aptCache?.start() }
         cmd.screen?.let(::watchDesktop)
         store?.start { desktop?.ready==true && !ending && exit==null }
+        homeWatch?.start()
         session.updateSize(88,26,9,18)
         media?.start()
         desktop?.start()
@@ -233,6 +258,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         if(exit!=null || ending) return
         confirmEnd=false
         ending=true
+        homeWatch?.close()
         store?.stopScheduling()
         stopWatching()
         cmd.downloads?.stop()
@@ -269,6 +295,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
     fun send(text:String) { if(exit==null) session.write(text) }
     override fun onSessionFinished(finishedSession:TerminalSession) {
+        homeWatch?.close()
         stopWatching()
         cmd.lease?.close()
         releaseDownloads(!ending && finishedSession.exitStatus==0)
@@ -282,11 +309,15 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
             store?.finish()
-            val mountFailed=MountedHomes.failed(item)
-            runCatching { Homes.release(item) }.onFailure { Sessions.failure=LIVE_UNAVAILABLE }
+            val release=runCatching { Homes.release(item) }.getOrDefault(HomeRelease.UNCONFIRMED)
             val home=homeSelection(app,item)
-            if(mountFailed && finishedSession.exitStatus==125) Sessions.failure=LIVE_UNAVAILABLE
-            if(home.pending!=null && mode==Mode.CHROOT && task==Task.SHELL &&
+            val storage=finalHomeState(homeChoice?.live==true,portable!=null,driveLost,release,
+                portable!=null && withContext(Dispatchers.IO) { portablePresent() })
+            val storageFailed=storage.problem!=null
+            if(storageFailed) {
+                // A missing mount or interrupted release cannot authorize a pending move.
+                Sessions.homeNotices.add(HomeNotice(item,task,options,storage))
+            } else if(home.pending!=null && mode==Mode.CHROOT && task==Task.SHELL &&
                 (requested || finishedSession.exitStatus!=0)) {
                 Homes.interrupted(app,item)
                 Sessions.failure=HOME_INTERRUPTED
@@ -294,10 +325,12 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
                 try { Homes.save(app,item,home.destination) }
                 catch(e:Exception) { Sessions.failure=storageError(e) }
             }
+            if(requested && storage==HomeRelease.RELEASED && home.pending==null)
+                Sessions.homeNotices.add(HomeNotice(item,task,options,storage))
             exit=finishedSession.exitStatus
             ending=false
             cmd.screen?.let { dir -> launch(Dispatchers.IO) { runCatching { removeTree(dir) } } }
-            if(requested) {
+            if(requested || storageFailed) {
                 if(Sessions.live[item.folder]===this@Console) Sessions.live.remove(item.folder)
                 if(Sessions.visible===this@Console) Sessions.visible=null
             }

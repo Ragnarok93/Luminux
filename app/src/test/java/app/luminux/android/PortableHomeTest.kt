@@ -64,6 +64,33 @@ class PortableHomeTest {
         assertFalse(folder.toFile().list().orEmpty().any { it.startsWith(".portable-") })
     }
 
+    @Test fun activeDriveLossDoesNotRecreateTheDriveAndRemountBindsTheNewPath() {
+        store().move(usb) {}
+        val session=store()
+        val original=bindPath(session.binds()[1])
+        val document=Files.write(original.resolve("notes"),byteArrayOf(5,7,9))
+        val root=checkNotNull(session.activeRoot)
+        assertTrue(session.connected(root))
+        val remounted=Files.move(drives.getValue(usb),temp.root.toPath().resolve("remounted"))
+        assertFalse(session.connected(root))
+        assertFalse(Files.exists(root))
+        drives[usb]=remounted
+        val fresh=store()
+        val next=bindPath(fresh.binds()[1])
+        assertNotEquals(original,next)
+        assertTrue(fresh.connected(checkNotNull(fresh.activeRoot)))
+        assertFalse(session.connected(root))
+        assertArrayEquals(byteArrayOf(5,7,9),Files.readAllBytes(next.resolve(document.fileName)))
+        assertTrue(Files.notExists(home.resolve("Documents/notes")))
+        val receipt=next.parent.resolve("Luminux-volume")
+        Files.write(receipt,"other generation".toByteArray())
+        assertFalse(fresh.connected(checkNotNull(fresh.activeRoot)))
+        assertThrows(IllegalStateException::class.java) { store().binds() }
+        assertTrue(Files.isRegularFile(next.resolve("notes")))
+    }
+
+    private fun bindPath(bind:String)=Paths.get(bind.substringBefore(':'))
+
     @Test fun disconnectAndWrongCardFailClosedAndExistingInternalFilesCannotBeHidden() {
         store().move(usb) {}
         val original=documents()

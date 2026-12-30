@@ -160,7 +160,8 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val lease:FileOutputStream?=null,val audio:Boolean=false,val gpu:Boolean=false,
                    val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
                    val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null,
-                   val profile:DesktopProfile?=null,val nativeCutefish:Boolean=false,val zink:Boolean=true)
+                   val profile:DesktopProfile?=null,val nativeCutefish:Boolean=false,val zink:Boolean=true,
+                   val portableRoot:File?=null)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -285,7 +286,12 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val storage=homeSelection(context,item)
     val liveHome=storage.live || storage.legacy
     if(shell || desktop) check(!liveHome || (mode==Mode.CHROOT && homeTicket!=null)) { LIVE_REQUIRES_ROOT }
-    val mediaBinds=portableBinds(context,item)
+    val portable=if(shell || desktop) portableSession(context,item) else null
+    val mediaBinds=when {
+        portable==null -> emptyList()
+        isPortable(storage.token) -> retryHomeOpen { portable.binds() }
+        else -> portable.binds()
+    }
     prepareHome(root)
     val network=context.getSystemService(ConnectivityManager::class.java)
     val servers=network.activeNetwork?.let {network.getLinkProperties(it)}?.dnsServers.orEmpty()
@@ -488,7 +494,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     // Package maintenance runs in PRoot, including while chroot is live.
     // It never writes to the internal mount point, nor does it need root.
     fun packageHome(dir:File) {
-        if(liveHome) {
+        if(liveHome || isPortable(storage.token)) {
             val isolated=File(dir,"package-home")
             check(isolated.mkdir())
             argv.addAll(listOf("-b",isolated.path+":/home/luminux"))
@@ -541,12 +547,14 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             throw e
         }
     } else null
-    argv.addAll(if(run==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",run))
+    val launch=if(mediaBinds.isEmpty()) run else portableStart(run)
+    argv.addAll(if(launch==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",launch))
     if(storeOp!=null) argv.addAll(listOf("luminux-store",storeOp))
     return Command(argv,listOf("PROOT_LOADER=${libs.path}/$proot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
         "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
-        environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
+        environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish,zink=zink,
+        portableRoot=portable?.activeRoot?.toFile())
 }
 
 

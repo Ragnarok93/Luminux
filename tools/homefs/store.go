@@ -19,6 +19,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	bolterr "go.etcd.io/bbolt/errors"
 )
 
 // The only data file is the seekable Android document. Each transaction
@@ -36,6 +37,7 @@ type Store struct {
 	index    []byte
 	refs     map[uint64]uint64
 	trimDue  bool
+	failed   error // a failed commit or sync is sticky until a fresh open
 }
 
 type Attr struct {
@@ -73,7 +75,28 @@ var (
 	bucketName = []byte("Luminux-Home-1")
 	nextKey    = []byte("next")
 	order      = binary.BigEndian
+	errInvalidHome = errors.New("invalid Home volume")
 )
+
+// A prior detached session can still be draining its mount. Never break
+// its lock. Check for a blank document *after* obtaining the lock. bbolt
+// would otherwise initialize an existing volume truncated while waiting.
+// On Linux, bbolt's flock on this same open file description keeps the
+// lock held continuously, including across its second fstat.
+func lockHome(file *os.File, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			return err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return bolterr.ErrTimeout
+		}
+		time.Sleep(min(left, 50*time.Millisecond))
+	}
+}
 
 // NewStore takes ownership of file on both success and failure. Refuse to
 // initialize a populated volume or silently replace a truncated one.
@@ -81,10 +104,18 @@ func NewStore(file *os.File, key []byte, create bool) (*Store, error) {
 	if file == nil {
 		return nil, syscall.EBADF
 	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || create != (info.Size() == 0) || len(key) != 32 {
+	if err := lockHome(file, 5*time.Second); err != nil {
 		file.Close()
-		return nil, syscall.EINVAL
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && (!info.Mode().IsRegular() || create != (info.Size() == 0) || len(key) != 32) {
+		err = errInvalidHome
+	}
+	if err != nil {
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		file.Close()
+		return nil, err
 	}
 	derive := func(label string) []byte {
 		h := hmac.New(sha256.New, key)
@@ -139,6 +170,9 @@ func NewStore(file *os.File, key []byte, create bool) (*Store, error) {
 			_, e = o.next()
 			return e
 		})
+		if err != nil {
+			err = errors.Join(errInvalidHome, err)
+		}
 	}
 	if err == nil {
 		err = s.reap()
@@ -156,7 +190,9 @@ func (s *Store) Close() error {
 	if s.db == nil {
 		return nil
 	}
-	err := s.db.Close()
+	// fsync includes file size/metadata on removable filesystems. Always
+	// release the lock, even when an earlier write could not be committed.
+	err := errors.Join(s.failed, s.file.Sync(), s.db.Close())
 	s.db = nil
 	return err
 }
@@ -178,14 +214,17 @@ func (s *Store) Sync() syscall.Errno {
 	if s.db == nil {
 		return syscall.EBADF
 	}
-	return errnoOf(s.db.Sync())
+	if s.failed == nil {
+		s.failed = s.db.Sync()
+	}
+	return errnoOf(s.failed)
 }
 
 func (s *Store) Space() (uint64, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var st syscall.Statfs_t
-	if s.db == nil || syscall.Fstatfs(int(s.file.Fd()), &st) != nil {
+	if s.db == nil || s.failed != nil || syscall.Fstatfs(int(s.file.Fd()), &st) != nil {
 		return 0, 0
 	}
 	return uint64(st.Bavail) * uint64(st.Bsize), uint64(st.Blocks) * uint64(st.Bsize)
@@ -197,10 +236,29 @@ type operation struct {
 	trim bool
 }
 
+// Once a transaction fails outside its callback the old mapping can no
+// longer be trusted, even when a later fdatasync would return success.
+// Ordinary guest errors (ENOENT, EEXIST, etc.) only roll back that request.
+func (s *Store) update(fn func(*bolt.Tx) error) error {
+	var rejected bool
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		err := fn(tx)
+		rejected = err != nil
+		return err
+	})
+	if err != nil && !rejected {
+		s.failed = err
+	}
+	return err
+}
+
 // Called under mu or during initialization.
 func (s *Store) run(write bool, fn func(*operation) error) error {
 	if s.db == nil {
 		return syscall.EBADF
+	}
+	if s.failed != nil {
+		return s.failed
 	}
 	exec := s.db.View
 	if write {
@@ -211,7 +269,7 @@ func (s *Store) run(write bool, fn func(*operation) error) error {
 			}
 			s.trimDue = false
 		}
-		exec = s.db.Update
+		exec = s.update
 	}
 	var trim bool
 	err := exec(func(tx *bolt.Tx) error {
@@ -1034,7 +1092,7 @@ func (s *Store) trim() error {
 		if err != nil || ino == 0 {
 			return err
 		}
-		err = s.db.Update(func(tx *bolt.Tx) error {
+		err = s.update(func(tx *bolt.Tx) error {
 			o := operation{Store: s, b: tx.Bucket(bucketName)}
 			k := record('t', ino)
 			v, e := o.get(k)

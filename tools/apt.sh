@@ -447,6 +447,14 @@ HANGOVER
                 libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0
             apt-get -q check
         fi
+        # Older installs could finish successfully despite udev failing to
+        # publish its generated database. Repair that missing file on a
+        # Windows Apps install/update, without reinstalling Wine or udev.
+        if [ -f /tmp/luminux-apt.so ] && [ -x /usr/bin/systemd-hwdb ] &&
+           [ -d /usr/lib/udev/hwdb.d ] && [ ! -e /usr/lib/udev/hwdb.bin ] &&
+           [ ! -L /usr/lib/udev/hwdb.bin ]; then
+            LD_PRELOAD=/tmp/luminux-apt.so /usr/bin/systemd-hwdb --usr update
+        fi
         if [ "$need_mono" = yes ]; then install_wine_mono; fi
         [ -x /usr/bin/wine ] && [ -x /usr/bin/wineboot ] && [ -x /usr/bin/wineserver ] || exit 100
         while read -r pkg old version; do

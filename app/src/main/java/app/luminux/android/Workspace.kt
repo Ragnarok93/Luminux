@@ -653,9 +653,11 @@ internal fun EndSessionDialog(console:Console) {
         Task.SHELL -> "Open programs in this terminal will close. Unsaved work may be lost."
         else -> "Interrupting a package operation may require repair."
     }
-    AlertDialog(onDismissRequest=::cancel,title={Text("End session?")},
-        text={Text(console.item.name+" · "+console.title+"\n\n"+warning)},
-        confirmButton={TextButton(console::stop){Text("End session",color=colors.error)}},
+    val release=console.externalHome
+    val guidance=if(release) " Keep the drive connected until Luminux finishes closing Home. Eject it in Android before unplugging." else ""
+    AlertDialog(onDismissRequest=::cancel,title={Text(if(release) "End session and release Home?" else "End session?")},
+        text={Text(console.item.name+" · "+console.title+"\n\n"+warning+guidance,Modifier.verticalScroll(rememberScrollState()))},
+        confirmButton={TextButton(console::stop){Text(if(release) "End and release Home" else "End session",color=colors.error)}},
         dismissButton={TextButton(::cancel){Text("Cancel")}})
 }
 
@@ -667,7 +669,7 @@ fun Workspace(console:Console) {
         Box(Modifier.fillMaxSize().background(colors.background),contentAlignment=Alignment.Center) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
-                Text(Homes.working[console.item.folder] ?: if(console.store?.busy==true) "Finishing App Store changes…" else "Ending session…",color=colors.onBackground)
+                Text(Homes.working[console.item.folder] ?: if(console.store?.busy==true) "Finishing App Store changes…" else if(console.externalHome) "Closing Home… Keep the drive connected." else "Ending session…",color=colors.onBackground)
                 TextButton({Sessions.visible=null}) { Text("Return to desktops") }
             }
         }
@@ -766,7 +768,8 @@ fun Workspace(console:Console) {
             }
         }
         if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
-            Text("Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start the desktop.",
+            Text(if(console.externalHome) "Native chroot stopped. Check the log below and reconnect the original Home drive before retrying."
+                else "Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start the desktop.",
                 Modifier.padding(12.dp),color=colors.onSurface)
         }
         if(link!=null && console.showDesktop) {

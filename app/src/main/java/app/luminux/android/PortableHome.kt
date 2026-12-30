@@ -53,10 +53,16 @@ private fun portableStore(app:Context,item:Installed,folder:File)=PortableFolder
     { token -> mediaDrives(app)[token]?.path },{ token -> publishPortable(app,item,token) }
 )
 
-internal fun portableBinds(app:Context,item:Installed):List<String> {
-    if(item.mode!=Mode.PROOT) return emptyList()
-    return portableStore(app,item,item.folder).binds()
-}
+internal fun portableSession(app:Context,item:Installed):PortableFolders? =
+    if(item.mode==Mode.PROOT) portableStore(app,item,item.folder) else null
+
+// PRoot can skip a missing bind source. The internal placeholders are
+// read-only. Verify that every writable folder is present before launching.
+internal fun portableStart(script:String?):String =
+    "for folder in "+mediaFolders.joinToString(" ")+"; do\n"+
+    "  [ -d \"/home/luminux/\$folder\" ] && [ -w \"/home/luminux/\$folder\" ] || "+
+    "{ echo 'Reconnect the original Home drive and retry.' >&2; exit 125; }\n"+
+    "done\n"+(script ?: "exec /bin/sh -i")
 
 internal fun movePortable(app:Context,item:Installed,target:String,folder:File,progress:(Long)->Unit) {
     check(item.mode==Mode.PROOT) { PORTABLE_UNAVAILABLE }
@@ -261,7 +267,20 @@ internal class PortableFolders(
         if(after.isEmpty()) Files.deleteIfExists(stage)
     }
 
+    var activeRoot:Path?=null
+        private set
+
+    // Never make new directories or finish a migration in a running
+    // session. Validate the original bind root and its generation marker.
+    fun connected(bound:Path):Boolean = runCatching {
+        val id=read(receipt)
+        bound.fileName.toString()=="Home-$id" && bound.parent.fileName.toString()==instance &&
+            read(real(bound).resolve(marker))==id &&
+            mediaFolders.all { Files.isDirectory(bound.resolve(it),NOFOLLOW_LINKS) }
+    }.getOrDefault(false)
+
     fun binds():List<String> {
+        activeRoot=null
         if(!isPortable(current()) && Files.notExists(journal,NOFOLLOW_LINKS)) return emptyList()
         try {
             ensureHome()
@@ -269,10 +288,14 @@ internal class PortableFolders(
             val token=current()
             if(!isPortable(token)) return emptyList()
             val source=path(token,read(receipt))
-            return mediaFolders.flatMap { name ->
-                empty(home.resolve(name))
+            val result=mediaFolders.flatMap { name ->
+                val placeholder=home.resolve(name)
+                empty(placeholder)
+                check(placeholder.toFile().setWritable(false,false)) { PORTABLE_UNSAFE }
                 listOf("-b",real(source.resolve(name)).toString()+":/home/luminux/"+name)
             }
+            activeRoot=source
+            return result
         } catch(e:Exception) {
             throw IllegalStateException(if(e.message==PORTABLE_UNSAFE) PORTABLE_UNSAFE else PORTABLE_UNAVAILABLE,e)
         }

@@ -65,6 +65,20 @@ class HomeStorageTest {
         File(it.folder,"rootfs/home/luminux").mkdirs()
     }
 
+    @Test fun matchesEjectionOnlyForTheChosenAndroidVolume() {
+        val drive="2356-ABCD"
+        val token=Docs.buildTreeDocumentUri("com.android.externalstorage.documents","$drive:my files").toString()
+        assertEquals(drive,HomeSelection(token,null,null,true).driveId())
+        assertEquals(drive,HomeSelection("portable:$drive",null,null).driveId())
+        assertNull(HomeSelection(token,null,null,false).driveId())
+        assertNull(HomeSelection(token.replace("com.android.externalstorage.documents","example"),null,null,true).driveId())
+        assertTrue(driveMatches(drive,"2356-abcd",null))
+        assertTrue(driveMatches(drive,null,"/storage/$drive/"))
+        assertFalse(driveMatches(drive,"6543-AAAA","/storage/$drive"))
+        assertFalse(driveMatches(drive,null,"/storage/$drive-backup"))
+        assertFalse(driveMatches(null,null,"/storage/$drive"))
+    }
+
     @Test fun movesEntireHomeAndRestoresWithoutFollowingLinuxLinks() {
         val item=installation()
         val source=File(item.folder,"rootfs/home/luminux")

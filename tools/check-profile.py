@@ -836,6 +836,35 @@ TEST_REEF
     shell = ["/usr/bin/env", "-i", "HOME=/home/luminux", "SHELL=/bin/sh",
              "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8",
              "TERM=xterm-256color", "/bin/sh"]
+    if name == "debian-xfce":
+        # Simulate a lapdock reader which returns at a different mount
+        # path. Run the desktop's actual PRoot with app-owned placeholders.
+        folders = "Documents Downloads Music Movies Videos Pictures".split()
+        guard = """for folder in Documents Downloads Music Movies Videos Pictures; do
+  [ -d "/home/luminux/$folder" ] && [ -w "/home/luminux/$folder" ] || exit 125
+done
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            media = Path(scratch) / "first"
+            media.mkdir()
+            for entry in folders:
+                (home / entry).mkdir(mode=0o500)
+                (media / entry).mkdir()
+
+            def portable(path, script):
+                args = [*proot, "-i", "1000:1000"]
+                for entry in folders:
+                    args.extend(["-b", str(path / entry) + ":/home/luminux/" + entry])
+                return subprocess.run([*args, *shell, "-ec", guard + script], timeout=15).returncode
+
+            assert portable(media, "echo saved > /home/luminux/Documents/note") == 0
+            returned = media.rename(Path(scratch) / "reattached")
+            assert portable(media, "exit 33") == 125
+            assert portable(returned, 'test "$(cat /home/luminux/Documents/note)" = saved') == 0
+            for entry in folders:
+                (home / entry).rmdir()
+            print("Verified six PRoot Home binds, refusal during removal and reopen at a changed path", flush=True)
+
     with tempfile.TemporaryDirectory() as stage:
         # A wrong import profile must fail before the package manager or
         # display server can run, even when the guest has valid packages.

@@ -141,7 +141,35 @@ fun Luminux(installer: Installer = viewModel()) {
             AlertDialog(onDismissRequest={}, title={Text(label)},text={ LinearProgressIndicator(Modifier.fillMaxWidth()) },
                 confirmButton={})
         }
-        Sessions.failure?.let { reason ->
+        val notice=Sessions.homeNotices.firstOrNull()
+        if(notice!=null) {
+            val released=notice.result==HomeRelease.RELEASED
+            val otherUses=Sessions.live.values.any { it.exit==null && it.externalHome } ||
+                Homes.working.isNotEmpty() || Sessions.opening || installer.status?.running==true
+            fun dismiss() { Sessions.homeNotices.remove(notice) }
+            AlertDialog(onDismissRequest=::dismiss,
+                title={Text(when(notice.result) {
+                    HomeRelease.RELEASED -> "Home released"
+                    HomeRelease.DISCONNECTED -> "Home disconnected"
+                    HomeRelease.UNCONFIRMED -> "Check Home storage"
+                    else -> "Reconnect Home"
+                })},
+                text={Text(notice.item.name+"\n\n"+(notice.result.problem ?:
+                    if(otherUses) "This session has finished. Wait for other sessions and transfers using the drive to finish, then eject the drive in Android."
+                    else "Luminux has closed this Home. Use Eject in Android and wait for it to finish before unplugging the drive."))},
+                confirmButton={
+                    if(released) TextButton(::dismiss) { Text("Done") }
+                    else TextButton({
+                        dismiss()
+                        Sessions.open(context,notice.item,notice.task,options=notice.options)
+                    },enabled=!Sessions.opening && notice.item.folder !in Homes.working) {
+                        Text(if(notice.item.mode==Mode.CHROOT) "Retry chroot" else "Retry")
+                    }
+                },
+                dismissButton={
+                    if(!released) TextButton(::dismiss) { Text("Close") }
+                })
+        } else Sessions.failure?.let { reason ->
             AlertDialog(onDismissRequest={Sessions.failure=null},title={Text(if(reason==HOME_SAVE_FAILED || reason==HOME_INTERRUPTED) "Home kept on device" else "Unable to start")},
                 text={Text(reason)},confirmButton={TextButton({Sessions.failure=null}){Text("Close")}})
         }

@@ -382,6 +382,9 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
             try {
                 val st=Os.fstat(fd.fileDescriptor)
                 check(S_ISREG(st.st_mode) && (if(create) st.st_size==0L else st.st_size>0L))
+                // A stale document may still answer fstat from cached metadata.
+                // Confirm real random access without advancing the shared offset.
+                if(!create) check(Os.pread(fd.fileDescriptor,ByteArray(1),0,1,0L)==1)
             } catch(e:Exception) { fd.close(); throw e }
         }
     }
