@@ -1,0 +1,236 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+Luminux ARM64, 2026-12-29. Backport of the sendmsg path from
+termux/proot@b8c1f5c5c6730dc9d521d5bd5ce1cfeedecde087 by Sylirre and
+contributors. Original PRoot notices apply. Target 4dba3afb.
+Use the stable tree's FILTER_SYSEXIT to preserve the message copy until
+the kernel returns. Only the direct ARM64 sendmsg syscall is needed.
+
+--- a/src/syscall/enter.c
++++ b/src/syscall/enter.c
+@@ -234,0 +235,10 @@
++	case PR_sendmsg: {
++		word_t message = peek_reg(tracee, CURRENT, SYSARG_2);
++		status = translate_sendmsg_enter(tracee, &message);
++		if (status <= 0)
++			break;
++		poke_reg(tracee, SYSARG_2, message);
++		status = 0;
++		break;
++	}
++
+--- a/src/syscall/seccomp.c
++++ b/src/syscall/seccomp.c
+@@ -397,0 +398 @@
++	{ PR_sendmsg,		FILTER_SYSEXIT },
+--- a/src/syscall/socket.h
++++ b/src/syscall/socket.h
+@@ -28,0 +29 @@
++int translate_sendmsg_enter(Tracee *tracee, word_t *address);
+--- a/src/syscall/socket.c
++++ b/src/syscall/socket.c
+@@ -31,0 +32,3 @@
++#include <sys/stat.h>
++#include <stdint.h>
++#include "tracee/abi.h"
+@@ -216,0 +220,201 @@
++
++/**
++ * Push a copy of @sockaddr whose pathname is replaced with
++ * @host_path to a newly allocated space in the @tracee memory, and put
++ * its address in the @address parameter.  This function returns
++ * -errno if an error occurred, otherwise 1.
++ */
++static int push_sockaddr_un(Tracee *tracee, struct sockaddr_un *sockaddr,
++			const char *host_path, word_t *address)
++{
++	int status;
++
++	strncpy(sockaddr->sun_path, host_path, sizeof_path);
++
++	/* Push the updated sockaddr to a newly allocated space.  */
++	*address = alloc_mem(tracee, sizeof(*sockaddr));
++	if (*address == 0)
++		return -EFAULT;
++
++	status = write_data(tracee, *address, sockaddr, sizeof(*sockaddr));
++	if (status < 0)
++		return status;
++
++	return 1;
++}
++
++/**
++ * Translate the pathname of the struct sockaddr_un currently stored
++ * in the @tracee memory at the given @address (@size bytes long), the
++ * destination of a message sent by sendto(2), sendmsg(2) or
++ * sendmmsg(2).  It is translated like the address connect(2) is
++ * given, except:
++ *
++ *   - when nothing exists at this absolute path in the guest
++ *     namespace, the address is left as is.  Addresses the kernel
++ *     reports, like the source of a datagram given by recvfrom(2),
++ *     name host paths: a reply sent to one of them has to reach it.
++ *
++ *   - a translated path too long to fit the sun_path array is
++ *     refused with -ENAMETOOLONG, or with -ENOENT when nothing exists
++ *     there: unlike bind(2), the socket has to exist already, so it
++ *     can't be bound to a shorter path.  A socket bound by the
++ *     tracees to such a path is found through the binding created by
++ *     bind(2) instead.
++ *
++ * The new address of the translated sockaddr_un is put in the
++ * @address parameter.  This function returns -errno if an error
++ * occurred, 0 if the address was left as is, otherwise 1.
++ */
++static int translate_send_address(Tracee *tracee, word_t *address, int size)
++{
++	struct sockaddr_un sockaddr;
++	char user_path[PATH_MAX];
++	char host_path[PATH_MAX];
++	struct stat statl;
++	int saved_errno;
++	int status;
++
++	if (*address == 0)
++		return 0;
++
++	status = read_sockaddr_un(tracee, &sockaddr, sizeof(sockaddr), user_path, *address, size);
++	if (status <= 0)
++		return status;
++
++	status = translate_path(tracee, host_path, AT_FDCWD, user_path, true);
++
++	/* Only an absolute path can be a host path the kernel reported:
++	 * bind(2) gives it the absolute host path of the sockets the
++	 * tracees bind.  A relative path is always resolved against the
++	 * guest working directory, the kernel tells whether something
++	 * exists there unless the translated path is too long for it.  */
++	if (status == 0 && (user_path[0] == '/' || strlen(host_path) > sizeof_path)) {
++		saved_errno = errno;
++		if (lstat(host_path, &statl) < 0 && (errno == ENOENT || errno == ENOTDIR))
++			status = -errno;
++		errno = saved_errno;
++	}
++
++	if ((status == -ENOENT || status == -ENOTDIR) && user_path[0] == '/')
++		return 0;
++
++	if (status < 0)
++		return status;
++
++	/* Be careful: sun_path doesn't have to be null-terminated.  */
++	if (strlen(host_path) > sizeof_path)
++		return -ENAMETOOLONG;
++
++	return push_sockaddr_un(tracee, &sockaddr, host_path, address);
++}
++
++/* A struct msghdr is seven words long, msg_name being the first one
++ * and msg_namelen the second one, and a struct mmsghdr is a struct
++ * msghdr followed by msg_len, eight words long, on all ABIs.  */
++#define SIZEOF_MSGHDR(tracee)	(7 * sizeof_word(tracee))
++
++/**
++ * Return the word stored in the copy of @tracee memory at @data.
++ */
++static word_t get_word(const Tracee *tracee, const uint8_t *data)
++{
++	uint32_t value32;
++	word_t value;
++
++	if (sizeof_word(tracee) == sizeof(value32)) {
++		memcpy(&value32, data, sizeof(value32));
++		return value32;
++	}
++
++	memcpy(&value, data, sizeof(value));
++	return value;
++}
++
++/**
++ * Store @value as a word in the copy of @tracee memory at @data.
++ */
++static void set_word(const Tracee *tracee, uint8_t *data, word_t value)
++{
++	uint32_t value32 = value;
++
++	if (sizeof_word(tracee) == sizeof(value32))
++		memcpy(data, &value32, sizeof(value32));
++	else
++		memcpy(data, &value, sizeof(value));
++}
++
++/**
++ * Translate the destination of the struct msghdr whose copy is at
++ * @msghdr, see translate_send_address().  This function returns
++ * -errno if an error occurred, 0 if the copy was left as is,
++ * otherwise 1.
++ */
++static int translate_msg_name(Tracee *tracee, uint8_t *msghdr)
++{
++	const size_t offsetof_namelen = sizeof_word(tracee);
++	int32_t namelen;
++	word_t name;
++	int status;
++
++	name = get_word(tracee, msghdr);
++	memcpy(&namelen, msghdr + offsetof_namelen, sizeof(namelen));
++
++	status = translate_send_address(tracee, &name, namelen);
++	if (status <= 0)
++		return status;
++
++	namelen = sizeof(struct sockaddr_un);
++	set_word(tracee, msghdr, name);
++	memcpy(msghdr + offsetof_namelen, &namelen, sizeof(namelen));
++
++	return 1;
++}
++
++/**
++ * Push a copy of the @size bytes at @data to a newly allocated space
++ * in the @tracee memory, and put its address in the @address
++ * parameter.  This function returns -errno if an error occurred,
++ * otherwise 0.
++ */
++static int push_data(Tracee *tracee, const void *data, size_t size, word_t *address)
++{
++	*address = alloc_mem(tracee, size);
++	if (*address == 0)
++		return -EFAULT;
++
++	return write_data(tracee, *address, data, size);
++}
++
++/**
++ * Translate the destination of the struct msghdr currently stored in
++ * the @tracee memory at the given @address, see
++ * translate_send_address().  The tracee might use its structure
++ * again, so it is left untouched: the address of an updated copy is
++ * put in the @address parameter instead.  This function returns
++ * -errno if an error occurred, 0 if nothing was changed, otherwise 1.
++ */
++int translate_sendmsg_enter(Tracee *tracee, word_t *address)
++{
++	uint8_t msghdr[7 * sizeof(word_t)];
++	const size_t size = SIZEOF_MSGHDR(tracee);
++	int status;
++
++	if (*address == 0)
++		return 0;
++
++	/* Let the kernel report a bad address.  */
++	status = read_data(tracee, msghdr, *address, size);
++	if (status < 0)
++		return 0;
++
++	status = translate_msg_name(tracee, msghdr);
++	if (status <= 0)
++		return status;
++
++	status = push_data(tracee, msghdr, size, address);
++	if (status < 0)
++		return status;
++
++	return 1;
++}

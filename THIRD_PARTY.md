@@ -18,10 +18,12 @@ checks each upstream archive against a pinned SHA-256 digest. Each Android run
 publishes a matching native source artifact with both upstream archives and the
 build inputs. Preserve this artifact with any APK that is redistributed.
 
-- [Termux PRoot](https://github.com/termux/proot/tree/2977dee280e8f58643c53b3eb3d93fdf98a668e8)
-  supplies the rootless executable and loader. This revision includes the
+- [Termux PRoot](https://github.com/termux/proot/tree/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f)
+  supplies the rootless executable and loader. Luminux backports the ARM64 sendmsg portion of the
   [Unix socket translation fix](https://github.com/termux/proot/commit/b8c1f5c5c6730dc9d521d5bd5ce1cfeedecde087)
-  needed by Darling’s service messages. See its COPYING file, shipped in
+  for Darling’s service messages. The [patch](tools/proot-sendmsg.patch) is
+  applied to the same pinned code in Android and all Linux tests. It ships
+  with the matching native sources. See its COPYING file, shipped in
   APK assets as licenses/PRoot.txt, for copyright and GPL terms.
 - [Samba talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz)
   is linked into PRoot. See licenses/talloc.txt and upstream file headers for
