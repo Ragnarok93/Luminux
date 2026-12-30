@@ -379,7 +379,7 @@ internal fun runHomeMove(prefs:SharedPreferences,target:String,control:HomeMoveC
             return "Home switched locations. Reconnect the drive and open this system to finish cleanup."
         }
         val reason=when {
-            control.timedOut -> HOME_TIMEOUT
+            control.timedOut -> control.timeoutMessage()
             control.cancelRequested -> HOME_CANCELLED
             else -> storageError(e)
         }
@@ -438,7 +438,7 @@ internal object Homes {
 
     suspend fun save(app:Context,item:Installed,target:String) {
         check(item.folder !in working)
-        val control=HomeMoveControl()
+        val control=HomeMoveControl().apply { step(MoveStep.WAIT) }
         notices.remove(item.folder)
         working[item.folder]=control
         if(working.size==1) runCatching {
@@ -447,7 +447,7 @@ internal object Homes {
         val watchdog=scope.launch(Dispatchers.IO) {
             while(isActive) {
                 delay(250)
-                if(control.stalled()) control.timeout()
+                control.timeoutIfStalled()
                 if(control.cancelRequested) {
                     runCatching { control.cancelProvider() }
                     break
@@ -458,6 +458,7 @@ internal object Homes {
             val problem=gate(item).withLock {
                 withContext(Dispatchers.IO) {
                     runHomeMove(storagePreferences(app,item),target,control) {
+                        control.step(MoveStep.PREPARE)
                         val choice=homeSelection(app,item)
                         if(item.mode==Mode.PROOT && choice.legacy && target.isNotEmpty()) error(LEGACY_PORTABLE)
                         if(isPortable(target) || isPortable(choice.token))

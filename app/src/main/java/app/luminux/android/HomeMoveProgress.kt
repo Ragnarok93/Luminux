@@ -26,9 +26,11 @@ internal fun HomeMoveProgress(item:Installed,control:HomeMoveControl) {
     val p=status
     fun size(bytes:Long)=Formatter.formatShortFileSize(context,bytes)
     val label=when(p.stage) {
-        MoveStage.SCAN -> "Checking files"
-        MoveStage.COPY -> if(p.verifiedEntries>0 || p.verified>0) "Copying and verifying" else "Copying Home"
-        MoveStage.VERIFY -> "Verifying Home"
+        MoveStage.SCAN,MoveStage.COPY,MoveStage.VERIFY -> when {
+            p.step==MoveStep.COPY && p.staged -> "Preparing the encrypted copy"
+            p.step==MoveStep.COPY && (p.verifiedEntries>0 || p.verified>0) -> "Copying and verifying"
+            else -> p.step.label
+        }
         MoveStage.CANCELLING -> if(p.timedOut) "Stopping stalled move" else "Cancelling safely"
         MoveStage.COMMIT -> "Switching Home"
         MoveStage.CLEANUP -> "Finishing cleanup"
@@ -44,15 +46,16 @@ internal fun HomeMoveProgress(item:Installed,control:HomeMoveControl) {
             Text("${p.entries} items found · "+size(p.total))
         } else if(p.entries>0) {
             LinearProgressIndicator(progress={p.fraction},modifier=Modifier.fillMaxWidth())
-            Text("Copied "+size(p.copied)+" of "+size(p.total)+"\n"+
-                "Verified "+size(p.verified)+" of "+size(p.total)+"\n"+
-                "${p.verifiedEntries} of ${p.entries} items verified",
+            val drive=if(p.volumeBytes>0) "Written to drive "+size(p.written)+" of "+size(p.volumeBytes)+"\n" else ""
+            Text("Copied "+size(p.copied)+" of "+size(p.total)+" · ${p.copiedEntries} of ${p.entries} items\n"+
+                drive+"Verified "+size(p.verified)+" of "+size(p.total)+" · ${p.verifiedEntries} of ${p.entries} items",
                 style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
         }
         Text(when {
             p.stage==MoveStage.CANCELLING -> "Keep the drive connected while Luminux closes the temporary files."
             !p.canCancel -> "Keep the drive connected until cleanup finishes."
-            p.idleSeconds>=10 -> "Waiting for storage · ${p.idleSeconds} s. The move will stop after 90 seconds without progress."
+            p.step==MoveStep.WAIT -> "The move will start when the current file transfer finishes."
+            p.idleSeconds>=10 -> "No progress for ${p.idleSeconds} s. The move will stop after $HOME_IDLE_SECONDS seconds without progress."
             else -> "Keep the drive connected. You can cancel until the new Home is verified."
         },style=MaterialTheme.typography.bodyMedium)
         if(p.canCancel) OutlinedButton(onClick={ control.cancel() },

@@ -15,6 +15,7 @@ import java.nio.file.Files
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.util.Random
 import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -47,10 +48,11 @@ class HomeStorageTest {
         })
         assertEquals(HomeSelection("",null,null),homeSelection(app,item))
         val timeout=HomeMoveControl()
-        assertEquals(HOME_TIMEOUT,runHomeMove(prefs,target,timeout) {
+        val reason=runHomeMove(prefs,target,timeout) {
             timeout.timeout()
             timeout.checkpoint()
-        })
+        }
+        assertEquals(timeout.timeoutMessage(),reason)
         assertFalse(homeSelection(app,item).queued)
         assertEquals(target,homeSelection(app,item).pending)
     }
@@ -294,10 +296,14 @@ class HomeStorageTest {
         var failOnClose=0
         var opens=0
         var offline:String?=null
+        var afterCreate:(()->Unit)?=null
         override fun <T> mounted(token:String,ref:LiveRef,create:Boolean,block:(java.nio.file.Path)->T):T {
             opens++
             val id=token+"/"+ref.encode()
-            if(create) check(roots.put(id,temp.newFolder())==null)
+            if(create) {
+                check(roots.put(id,temp.newFolder())==null)
+                afterCreate?.invoke()
+            }
             val root=roots.getValue(id)
             if(corrupt && !create) File(root,"doc").writeText("damaged")
             // Exercise the same directory descriptor path as the Android broker.
@@ -314,6 +320,62 @@ class HomeStorageTest {
             if(token==offline) throw IOException("Drive disconnected during cleanup")
             removeTree(checkNotNull(roots.remove(token+"/"+ref.encode())))
         }
+    }
+
+    @Test fun stalledCopyKeepsOriginalAndRequiresExplicitRetry() =
+        checkStalledMove(stallOnOpen=false)
+
+    @Test fun stalledOpenAfterCreationKeepsOriginalAndRequiresExplicitRetry() =
+        checkStalledMove(stallOnOpen=true)
+
+    private fun checkStalledMove(stallOnOpen:Boolean) {
+        val item=installation(Mode.CHROOT)
+        val prefs=storagePreferences(app,item)
+        val mounts=Mounts()
+        fun storage()=HomeStorage(item.folder,prefs,mounts) { _,_ -> error("no snapshots") }
+        val source=File(item.folder,"rootfs/home/luminux/doc")
+        val data=ByteArray(700_000) { it.toByte() }
+        source.writeBytes(data)
+        var seconds=0L
+        val control=HomeMoveControl { TimeUnit.SECONDS.toNanos(seconds) }
+        fun stall() {
+            seconds+=89
+            assertFalse(control.timeoutIfStalled())
+            seconds++
+            assertTrue(control.timeoutIfStalled())
+        }
+        if(stallOnOpen) mounts.afterCreate={
+            assertTrue(mounts.volume.list()!!.isEmpty())
+            assertEquals(0L,control.snapshot().copied)
+            stall()
+        }
+        val reason=runHomeMove(prefs,"usb",control) {
+            storage().move("usb",control) { bytes ->
+                assertFalse(stallOnOpen)
+                assertTrue(bytes in 1L until data.size.toLong())
+                assertEquals(bytes,File(mounts.volume,"doc").length())
+                stall()
+            }
+        }
+        assertTrue(control.timedOut)
+        assertEquals(control.timeoutMessage(),reason)
+        assertFalse(control.timeoutMessage().contains("drive stopped responding",ignoreCase=true))
+        val paused=homeSelection(app,item)
+        assertEquals(HomeSelection("","usb",reason),paused)
+        assertFalse(paused.queued)
+        assertNull(prefs.liveRef())
+        assertTrue(mounts.roots.isEmpty())
+        assertArrayEquals(data,source.readBytes())
+
+        mounts.afterCreate=null
+        val retry=HomeMoveControl()
+        assertNull(runHomeMove(prefs,checkNotNull(paused.pending),retry) {
+            storage().move("usb",retry)
+        })
+        assertEquals(HomeSelection("usb",null,null,true),homeSelection(app,item))
+        assertEquals(data.size.toLong(),retry.snapshot().verified)
+        assertArrayEquals(data,File(mounts.volume,"doc").readBytes())
+        assertFalse(source.exists())
     }
 
     @Test fun cancelDuringEitherPassKeepsOriginalAndRetryCanCommit() {

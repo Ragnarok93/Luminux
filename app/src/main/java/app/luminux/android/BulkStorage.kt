@@ -373,18 +373,21 @@ internal class ExternalBulk(private val resolver:ContentResolver,token:String,it
     }
 
     fun openLive(ref:LiveRef,create:Boolean):ParcelFileDescriptor {
+        control?.step(MoveStep.FOLDER)
         val parent=homeDirectory(create)
         val existing=children(parent,ref.name).singleOrNull()
         val uri=if(create) {
             check(existing==null)
+            control?.step(MoveStep.CREATE)
             checkNotNull(Docs.createDocument(resolver,parent,MIME,ref.name))
         } else checkNotNull(existing?.takeUnless { it.type==Document.MIME_TYPE_DIR }?.uri)
         // Request a seekable document. Never resolve a provider path on the
         // host, truncate an existing file or accept an auto-renamed document.
         check(children(parent,ref.name).single().uri==uri)
-        control?.checkpoint()
+        control?.step(MoveStep.OPEN)
         return checkNotNull(resolver.openFileDescriptor(uri,"rw",control?.signal)).also { fd ->
             try {
+                control?.checkpoint()
                 val st=Os.fstat(fd.fileDescriptor)
                 check(S_ISREG(st.st_mode) && (if(create) st.st_size==0L else st.st_size>0L))
                 // A stale document may still answer fstat from cached metadata.

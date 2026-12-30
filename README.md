@@ -484,7 +484,9 @@ user, network and PID namespaces. The helper drops privileges before
 probing namespace support or starting Linux software. If preparation fails
 before startup, the usual chroot rules apply. Android’s security settings
 stay unchanged. Shared Android process IDs and PRoot can prevent the browser
-from starting its Linux sandbox.
+from starting its Linux sandbox. PID namespaces are a built-in kernel
+option (`CONFIG_PID_NS`). If omitted, a loadable module cannot add them.
+Root access alone does not supply the missing isolation.
 
 **Graphics.** Enable **Try GPU acceleration** and choose a compatible Linux
 driver. When the guest verifies hardware Vulkan on Xclipse or Adreno,
@@ -1293,10 +1295,21 @@ a file may leave its size on the drive unchanged.
 
 **Moving an existing Home.** Use **Storage settings** to choose a new
 location. If the system is running, the move waits until the session ends.
-Luminux counts files and folders, then shows the bytes copied and verified.
-The progress bar covers both passes. **Cancel move** keeps the original
-location. Leave the drive connected until cleanup finishes. Cancellation
-closes when Luminux starts switching to the verified copy.
+Luminux counts files and folders and shows each step, including root
+authorization, mounting, copying, syncing and verification. For an existing
+internal chroot Home, Luminux can prepare the encrypted volume in a
+temporary file on the phone, then write it sequentially to the drive.
+The transfer shows encrypted bytes written separately from file contents.
+The temporary file has no persistent name and closes before verification.
+When space is tight, Luminux writes directly to the selected drive.
+Both paths close and reopen the external volume and verify the files before
+switching Home.
+
+**Cancel move** keeps the original location until Luminux starts switching
+to the verified copy. Leave the drive connected until cleanup finishes.
+After 90 seconds without progress during a transfer, Luminux reports the
+step that stalled. A timeout alone cannot tell whether a drive disconnected.
+Waiting for another transfer to release Home does not use this timer.
 
 Return to **Desktops** to check a running move. If Android stops the app,
 open it again. The saved location determines which copy is active. Before
