@@ -123,7 +123,14 @@ install_store_package() {
         }')
     test -n "$version" || unavailable
     if [ "${luminux_live:-}" = 1 ]; then echo LUMINUX_STORE_INSTALL; fi
-    install_apt --no-install-recommends "$requested:arm64=$version"
+    set -- "$requested:arm64=$version"
+    # Native Cutefish has no inner X server. Debian's minimal LibreOffice
+    # packages omit the GTK3 Wayland backend with --no-install-recommends.
+    case "$requested" in
+        libreoffice|libreoffice-writer|libreoffice-calc|libreoffice-impress|libreoffice-draw|libreoffice-math|libreoffice-base)
+            set -- "$@" libreoffice-gtk3:arm64 ;;
+    esac
+    install_apt --no-install-recommends "$@"
     installed=$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$requested:arm64")
     if [ "$installed" != "installed arm64 $version" ]; then
         echo "Could not verify the installed ARM64 version of $requested." >&2

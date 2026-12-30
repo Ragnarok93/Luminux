@@ -771,6 +771,31 @@ prepare_cutefish() {
   for client in cutefish-filemanager cutefish-settings; do
     if [ -x "/tmp/$client" ]; then ln -sT "/tmp/$client" "/tmp/luminux-bin/$client"; fi
   done
+  # Debian's oosplash exits on a process-only procfs, although soffice.bin
+  # can run there. Keep the private mount and the packaged files intact.
+  # The private PATH also covers live installs and desktop file launches.
+  if [ -r /proc/self/status ] && [ ! -r /proc/version ]; then
+    cat > /tmp/luminux-bin/libreoffice <<'LIBREOFFICE'
+#!/bin/sh
+program=/usr/lib/libreoffice/program
+if [ ! -x "$program/soffice.bin" ]; then
+  echo "Install LibreOffice in the App Store first." >&2
+  exit 127
+fi
+unset LD_LIBRARY_PATH
+export SAL_ENABLE_FILE_LOCKING=1
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -f "$program/libvclplug_gtk3lo.so" ]; then
+  export SAL_USE_VCLPLUGIN=gtk3
+fi
+# A new user profile asks the launcher for one clean restart (exit 81).
+# Preserve the original working directory, documents and any other status.
+"$program/soffice.bin" "$@"
+result=$?
+if [ "$result" -eq 81 ]; then exec "$program/soffice.bin" "$@"; fi
+exit "$result"
+LIBREOFFICE
+    chmod 700 /tmp/luminux-bin/libreoffice
+  fi
   # The toolkit's own registry and theme loader ignore XDG_DATA_DIRS.
   # Only fill absent paths. Never replace user entries or preferences.
   link_default() {

@@ -137,6 +137,14 @@ Linux LibreOffice in the App Store** to see native Debian applications.
 This opens a search. You choose whether to install Writer, Calc or another
 component. Your Mac app and original disk image stay in place.
 
+The Store installs Debian’s ARM64 GTK 3 integration with LibreOffice so
+it can open windows in the native Wayland shell. For older installations
+that only have the X11 backend, choose **Add Wayland** next to Writer in
+the App Store and confirm the plugin installation. On systems with a
+process-only `/proc`, Cutefish launches Debian’s installed Office binary
+directly and honors its first-run profile restart. No extra Android
+processes or system files need to be exposed.
+
 Cutefish [translates Metal to OpenGL](https://cutefish.org/blog/mac-apps-first-milestone/).
 With **Try GPU acceleration** and **Use Zink for Cutefish and OpenGL**
 enabled, Reef requests Zink over the verified Adreno or Xclipse Vulkan driver.

@@ -300,6 +300,17 @@ assert len(apps) >= 90
 assert all(a.architecture == "arm64" for a in apps)
 assert {a.category for a in apps} == set(api["FEATURED"])
 assert {"chromium", "firefox-esr", "krita", "vlc", "libreoffice-writer"} <= {a.id for a in apps}
+from unittest.mock import patch
+writer = next(item for item in apps if item.id == "libreoffice-writer")
+with patch.dict(os.environ, {"WAYLAND_DISPLAY":"cutefish-0", "DISPLAY":""}):
+    with patch.dict(api["needs_office_backend"].__globals__, installed_packages=lambda: {"libreoffice-writer"}):
+        assert api["needs_office_backend"](writer)
+        os.environ["DISPLAY"] = ":1"
+        assert not api["needs_office_backend"](writer)
+        del os.environ["DISPLAY"]
+    for plugin in ("libreoffice-gtk3", "libreoffice-qt6"):
+        with patch.dict(api["needs_office_backend"].__globals__, installed_packages=lambda: {"libreoffice-writer",plugin}):
+            assert not api["needs_office_backend"](writer)
 print("Verified", len(apps), "featured ARM64 Debian apps across all eight categories", flush=True)
 app = api["repository"]("galculator")[0]
 assert app.id == "galculator" and app.version and app.size > 0 and app.id not in api["PICKS"]
@@ -343,6 +354,21 @@ assert api["package_status"]() is None
 """)
         for rejected in ("chromium:amd64", "debian-archive-keyring", "luminux-no-such-package-001"):
             guest("0:0", install, rejected, code=100)
+        # Stop at the install boundary and check a real signed catalog plan.
+        # No need to install a second office suite on every CI runner.
+        guest("0:0", Path("tools/apt.sh").read_text() + r"""
+install_apt() {
+    test "$#" = 3
+    test "$1" = --no-install-recommends
+    case "$2" in libreoffice-writer:arm64=?*) ;; *) exit 1 ;; esac
+    test "$3" = libreoffice-gtk3:arm64
+    apt-get --simulate --no-remove install "$@" > /tmp/office-plan
+    grep -q '^Inst libreoffice-gtk3 ' /tmp/office-plan || dpkg-query -W -f='${db:Status-Status}' libreoffice-gtk3:arm64 | grep -qx installed
+    echo "Verified LibreOffice Writer includes the Debian ARM64 Wayland plugin"
+    exit 0
+}
+install_store_package libreoffice-writer
+""")
         # Simulate an empty Android cache. Verify the actual downloaded
         # archive against the same SHA-256 acquisition plan Android reads.
         folder = Path(stage)
