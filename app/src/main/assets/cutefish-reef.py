@@ -495,6 +495,36 @@ def missing_framework(output):
     return match.group(1).decode("ascii") if match else None
 
 
+def framework_absent(path, framework, env):
+    # Dismissing Reef's startup error can return zero. Cross-check that
+    # specific loader error with Reef's dependency scan in the worker.
+    # This does not launch the Mac app again or pass any documents.
+    command = ["/usr/bin/timeout", "-k", "1", "12", str(REEF), "--list-missing", path]
+    try:
+        with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as check:
+            report = check.stdout.read(1024 * 1024 + 1)
+            if len(report) > 1024 * 1024 or check.wait() not in (0, 1):
+                return False
+    except OSError:
+        return False
+    header = re.search(rb"(?m)^absent libraries: [1-9][0-9]*\n", report)
+    if not header:
+        return False
+    section = report[header.end():].partition(b"\n\n")[0]
+    pattern = rb"(?m)^[ \t]+/System/Library/(?:Private)?Frameworks/" + re.escape(framework.encode("ascii"))
+    return re.search(pattern + rb"/[^\n]+: not found$", section) is not None
+
+
+def launch_status(result, prefix, args, env, problems):
+    if problems is not None and result >= 0 and (framework := missing_framework(prefix)):
+        if result or (b"\n  referenced from " + os.fsencode(args[1]) + b"/Contents/" in prefix
+                      and framework_absent(args[1], framework, env)):
+            problems.append(framework)
+            return result or 1
+    return result
+
+
 def run_reef(args, env, problems=None):
     from PyQt6.QtCore import QEventLoop, QThread
 
@@ -518,9 +548,7 @@ def run_reef(args, env, problems=None):
                             prefix.extend(data[:65536 - len(prefix)])
                         if proc.poll() is not None:
                             break
-                    self.result = proc.wait()
-                    if problems is not None and (framework := missing_framework(prefix)):
-                        problems.append(framework)
+                    self.result = launch_status(proc.wait(), prefix, args, env, problems)
             except OSError:
                 pass
 
