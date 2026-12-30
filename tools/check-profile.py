@@ -820,6 +820,9 @@ TEST_REEF
             for tool in ("cutefish-settings", "cutefish-filemanager"):
                 shutil.copyfile(Path("bridge") / tool, directory / tool)
                 (directory / tool).chmod(0o700)
+            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py"):
+                shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
+                (directory / module).chmod(0o500)
             for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)

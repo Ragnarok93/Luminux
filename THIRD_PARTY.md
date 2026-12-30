@@ -405,3 +405,42 @@ match the private RADV build and verify a reopened device against its file
 descriptor. The package does not replace libdrm on the installed system.
 The guest installs wl-clipboard, xclip and xrandr through the same Alpine
 package repositories as LXQt. They are not bundled in the APK.
+
+### Cutefish coding applications
+
+These optional applications are downloaded directly into the user's Linux
+Home. Luminux does not bundle or redistribute their executables or modify
+their licenses. The Store reads stable release metadata at installation and
+update time. It records the version and archive digest per installation.
+The ARM64 workflow exercises current releases separately from the offline
+fixtures. A version below identifies a packaging reference, not a pinned
+application or a promise of account access.
+
+| Application | Release and packaging reference | License or terms |
+| --- | --- | --- |
+| T3 Code and T3 Code Web | [v0.1.18](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18), ARM64 Debian package and Linux CLI tarball, GitHub asset SHA-256 | MIT, retain bundled Electron and Chromium notices |
+| Claude Code | [Anthropic native Linux ARM64](https://www.npmjs.com/package/@anthropic-ai/claude-code-linux-arm64) 2.1.358, npm SHA-512 integrity | Anthropic license in LICENSE.md and applicable service terms |
+| Codex | [OpenAI release packaging](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-cli/scripts/build_npm_package.py), @openai/codex 0.180.0 ARM64 platform alias, npm SHA-512 integrity | Apache-2.0 and bundled component licenses |
+| Freebuff | [Codebuff launcher](https://github.com/CodebuffAI/freebuff/blob/627c6f6e6c9dad2fdc6a5f99c0fd6c41ef10f73f/cli/release-core/launcher.js), freebuff 0.2.39 binaryChecksums for the Linux ARM64 archive from codebuff.com | MIT CLI, separate service terms |
+| OpenCode | [OpenCode release build](https://github.com/anomalyco/opencode/blob/610e24a56c81e1058649df8135bb16c667e12ade/packages/cli/script/build.ts), @opencode/cli-linux-arm64 2.7.0, npm SHA-512 integrity | MIT and bundled component licenses |
+
+The desktop account extracts verified data without executing npm lifecycle
+scripts or Debian maintainer scripts from those publishers. The separate
+Debian dependency transaction uses the guest's signed APT index. See
+[the release resolvers](app/src/main/assets/coding_sources.py),
+[T3 package handling](app/src/main/assets/coding_t3.py) and
+[the update worker](app/src/main/assets/coding_tools.py).
+
+### Private chroot command helper
+
+[Bubblewrap 0.13.1](https://github.com/containers/bubblewrap/releases/tag/v0.13.1)
+is LGPL-2.1-or-later. The [build script](ci/coding-bwrap.sh) verifies the
+upstream source tarball against SHA-256
+`0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d`
+and builds it on Debian 13 ARM64 with glibc, libcap and libselinux. The patch
+defers reading overflow IDs until needed for a root mapping and restricts
+the device list to the four standard nodes in the private guest. The binary
+has no setuid bit. Only the managed chroot Codex command selects it on PATH.
+The APK includes the license, notice, upstream source archive, patch and
+rebuild scripts in `assets/licenses/bubblewrap`. The native sources artifact
+also includes those files. The guest's packaged Bubblewrap remains in place.

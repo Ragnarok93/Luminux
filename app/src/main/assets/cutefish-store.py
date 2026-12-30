@@ -48,6 +48,49 @@ BROWSERS = {
     "vivaldi-snapshot": "Vivaldi Snapshot",
 }
 
+# Only the session copy of the Store has the APK's coding manager. Index
+# rebuilds and older installation bundles can operate independently.
+CODING_MANAGER = Path(__file__).resolve().with_name("coding_tools.py")
+CODING_DEPS = "install-luminux-coding-deps"
+CODING = {
+    "t3": ("T3 Tools · GitHub", "Desktop workspace for Codex, Claude Code and other agents.",
+           "Start with a native Wayland window in chroot. PRoot and failed desktop launches use the "
+           "bundled local server. Choose Supervised permissions before starting a thread."),
+    "t3-web": ("T3 Tools · GitHub", "Run T3 locally and open it in a browser.",
+               "The standalone ARM64 server runs without Electron. Keep its window open. "
+               "Choose Supervised permissions before starting a thread."),
+    "claude": ("Anthropic · npm", "Use Claude Code in a Linux terminal.",
+               "Sign in with Anthropic when prompted. Review terminal commands and file changes."),
+    "codex": ("OpenAI · npm", "Run the ChatGPT Codex CLI in a Linux terminal.",
+              "Sign in with your ChatGPT account. Codex needs Linux namespaces for sandboxed commands. "
+              "Sign-in can work even if commands fail."),
+    "freebuff": ("Codebuff", "Start Freebuff in a Linux terminal.",
+                 "Open a project and review the files you want to share with the coding agent."),
+    "opencode": ("OpenCode · npm", "Work with a choice of AI providers in a Linux terminal.",
+                 "Choose a provider and sign in from OpenCode."),
+}
+
+
+@functools.lru_cache(maxsize=1)
+def coding_manager():
+    if not CODING_MANAGER.is_file():
+        return None
+    sys.path.insert(0, str(CODING_MANAGER.parent))
+    try:
+        import coding_tools
+        return coding_tools
+    finally:
+        del sys.path[0]
+
+
+@dataclass(frozen=True)
+class Tool:
+    key: str
+    latest: str
+    automatic: bool
+    busy: bool
+    message: str
+
 
 # Built from the guest's APT lists. Package names never become shell code.
 INDEX = STORE / "debian.sqlite3"
@@ -467,6 +510,8 @@ def operation_message(status):
     name = status.action[8:] if is_install(status.action) else ""
     if name == HANGOVER:
         name = "Windows Apps"
+    elif status.action == CODING_DEPS:
+        name = "coding tool dependencies"
     done = {"reef-update": "Reef update finished.", "windows-update": "Windows Apps update finished.",
             "runtimes-update": "Reef and Windows Apps updates finished.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
             "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
@@ -538,9 +583,12 @@ class App:
     section: str = ""
     details: str = ""
     architecture: str = ""
+    tool: Tool | None = None
 
     @property
     def source(self):
+        if self.tool:
+            return CODING[self.tool.key][0] + " · ARM64"
         if self.id == REEF:
             return "Cutefish Reef · ARM64"
         if self.id == HANGOVER:
@@ -549,8 +597,16 @@ class App:
             return f"{self.id} · {self.architecture.upper()}"
         return f"Debian 13 · {self.architecture.upper()}" if self.repo else ("Cutefish" if self.bundled else "Offline")
 
+    def matches(self, query):
+        keywords = f"{self.name} {self.id} {self.category} {self.description}"
+        if self.tool:
+            keywords += f" {self.source} AI coding tools"
+        return query in keywords.casefold()
+
     @property
     def installed(self):
+        if self.tool:
+            return bool(self.version)
         if self.id == HANGOVER:
             return HANGOVER_INFO.with_name("managed").is_file() and HANGOVER_PACKAGES <= installed_packages() and all(
                 os.access(f"/usr/bin/{tool}", os.X_OK) for tool in ("wine", "wineboot", "wineserver"))
@@ -578,6 +634,8 @@ class App:
 
     @property
     def icon_path(self):
+        if self.tool:
+            return self.icon
         if self.repo:
             icon = STORE / "icons" / (self.id + ".png")
             return str(icon) if icon.is_file() else self.icon
@@ -609,6 +667,31 @@ BUILTINS = (
     App("preview", "Preview", "View images and PDF documents.", "cutefish-preview"),
     App("video-player", "Video Player", "Play local videos.", "multimedia-video-player"),
 )
+
+
+def coding_catalog():
+    # Read only small local receipts. Network checks run in a separate process.
+    manager = coding_manager()
+    result = {}
+    if manager:
+        for key, name in manager.TOOLS.items():
+            state = manager.status(key)
+            _, summary, details = CODING[key]
+            tool = Tool(key, state.get("latest", ""), state.get("automatic", False),
+                        state.get("busy", False), state.get("progress") or state.get("message", ""))
+            # A separate namespace prevents collisions with Debian and offline IDs.
+            ident = "coding:" + key
+            result[ident] = App(ident, name, summary, "utilities-terminal", "Coding", bundled=False,
+                                architecture="arm64", details=details, tool=tool,
+                                version=state.get("version", ""), size=state.get("size", 0))
+    return result
+
+
+def tool_version(app):
+    version = f"Installed {app.version}" if app.version else ""
+    if app.tool.latest and app.tool.latest != app.version:
+        version += (" → " if app.version else "Available ") + app.tool.latest
+    return version
 
 
 def catalog():
@@ -645,6 +728,7 @@ def catalog():
                              "Wine Mono supports some .NET Framework apps. Compatibility varies. Only run "
                              "trusted programs, as they can change Linux files. Allow 3 GiB plus space for apps. "
                              "Luminux verifies both downloads from GitHub. Manage automatic Windows Apps updates in session settings.")
+    apps.update(coding_catalog())
     return apps
 
 
@@ -732,6 +816,10 @@ def remove(app):
 
 
 def launch_args(app):
+    if app.tool:
+        if not app.installed:
+            raise StoreError(f"Install {app.name} from Coding first.")
+        return "/usr/bin/python3", [str(CODING_MANAGER), "open", app.tool.key]
     if app.id in RUNTIMES:
         if app.installed and app.can_open:
             return RUNTIMES[app.id], []
@@ -762,6 +850,8 @@ def perform(app, action):
     if action == "open":
         executable, args = launch_args(app)
         os.execv(executable, [executable, *args])
+    if app.tool:
+        raise StoreError("Manage coding tools in the App Store.")
     if app.repo:
         if action != "install":
             raise StoreError("Use APT to remove Debian packages.")
@@ -784,7 +874,7 @@ def window(apps, updates=False, query=None, reef_office=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
-                                 QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                                 QCheckBox, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                  QVBoxLayout, QWidget)
 
     qt = QApplication(sys.argv[:1])
@@ -800,6 +890,7 @@ def window(apps, updates=False, query=None, reef_office=False):
         "Offline": ("#ee932b", "M12 4V15M7 10L12 15L17 10M5 15V19H19V15"),
         "Cutefish": ("#07b8d6", "M4 6Q15 18 21 12Q15 5 4 18M16 12H16.2"),
         "Updates": ("#356bf7", "M20 10A8 8 0 0 0 6 7L4 10M4 5V10H9M4 14A8 8 0 0 0 18 17L20 14M20 19V14H15"),
+        "Coding": ("#8258df", "M5 7L10 12L5 17M12 17H19M16 4V10M13 7H19"),
         "Internet": ("#1786ff", "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0M4 12H20M12 4Q5 12 12 20Q19 12 12 4"),
         "Productivity": ("#ff9138", "M4 8H20V19H4ZM9 8V5H15V8M4 12H20M12 12V14"),
         "Graphics": ("#cc5cf4", "M4 5H20V19H4ZM5 17L10 11L16 18M13 14L16 11L20 16M15 8H15.5"),
@@ -874,6 +965,8 @@ def window(apps, updates=False, query=None, reef_office=False):
         <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
     """))
     runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
+    for key, color in zip(CODING, ("#ac3e84", "#7951bb", "#c15831", "#2674c3", "#168363", "#505972")):
+        runtime_icons["coding:" + key] = tile(color, sections["Coding"][1])
 
     def icon_for(app, size):
         key = str(app.icon_path)
@@ -961,6 +1054,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 self.error = str(error) if isinstance(error, StoreError) else "App operation failed."
 
     allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
+    tools = coding_manager()
     initial = "Updates" if updates and allow_install else "Discover"
     with package_db() as db:
         index_ready = db is not None
@@ -980,6 +1074,8 @@ def window(apps, updates=False, query=None, reef_office=False):
         def __init__(self):
             super().__init__()
             self.job = None
+            self.tool_job = None
+            self.pending_tool = None
             self.state = package_status() if allow_install else None
             self.awaiting = None
             self.scan = None
@@ -1011,6 +1107,8 @@ def window(apps, updates=False, query=None, reef_office=False):
             for name, icon in tiles.items():
                 if name == "Updates" and not allow_install:
                     continue
+                if name == "Coding" and not tools:
+                    continue
                 if name == "Internet":
                     nav.addSpacing(14)
                     nav.addWidget(label("Categories", "caption"))
@@ -1041,6 +1139,21 @@ def window(apps, updates=False, query=None, reef_office=False):
             top.addWidget(self.count)
             body.addWidget(header)
             self.scroll = self.scroller(body)
+            self.transfer = QWidget()
+            transfer = layout(self.transfer, QHBoxLayout, (22, 8, 22, 8), 10)
+            self.transfer_text = label("")
+            self.transfer_text.setWordWrap(True)
+            transfer.addWidget(self.transfer_text, 1)
+            self.meter = QProgressBar()
+            self.meter.setAccessibleName("Download progress")
+            self.meter.setTextVisible(False)
+            self.meter.setFixedSize(95, 8)
+            transfer.addWidget(self.meter)
+            self.cancel = QPushButton("Cancel")
+            self.cancel.clicked.connect(self.cancel_transfer)
+            transfer.addWidget(self.cancel)
+            body.addWidget(self.transfer)
+            self.transfer.hide()
             self.status = label("", "status", True)
             self.status.setFixedHeight(35)
             body.addWidget(self.status)
@@ -1064,6 +1177,11 @@ def window(apps, updates=False, query=None, reef_office=False):
             elif query:
                 self.search.setText(query)
             self.refresh()
+            if tools:
+                # A daily check or another Store can publish a new version.
+                self.tool_poll = QTimer(self)
+                self.tool_poll.timeout.connect(self.refresh_tools)
+                self.tool_poll.start(2500)
             if allow_install:
                 self.poll = QTimer(self)
                 self.poll.timeout.connect(self.check_status)
@@ -1102,15 +1220,29 @@ def window(apps, updates=False, query=None, reef_office=False):
 
         def check_status(self):
             new = package_status()
+            if self.pending_tool and time.monotonic() > self.tool_deadline:
+                self.pending_tool = None
+                self.redraw()
+                self.hint("Package setup timed out. Retry the coding tool installation when setup finishes.")
+                self.expire.start(9000)
             if not new or (self.state and new.seq <= self.state.seq):
                 if self.awaiting and time.monotonic() > self.awaiting:
                     self.awaiting = None
+                    self.pending_tool = None
                     self.redraw()
                     self.hint("No response from Luminux. Return to the desktop and retry.")
                     self.expire.start(9000)
                 return
             old, self.state = self.state, new
             self.awaiting = None
+            # This signal belongs to the Android APT worker. A different
+            # request, cancellation, error or timeout must never start an app
+            # download, even if a later operation installs the same packages.
+            resume = None
+            if self.pending_tool and (new.action != CODING_DEPS or new.phase not in ACTIVE_PHASES):
+                if new.action == CODING_DEPS and new.phase == "done":
+                    resume = self.pending_tool
+                self.pending_tool = None
             # The chooser shows individual percentages. Avoid rebuilding
             # the Updates page for every step of the same download.
             if (old and old.action == new.action == "darling" and old.phase == new.phase == "refresh"
@@ -1135,9 +1267,15 @@ def window(apps, updates=False, query=None, reef_office=False):
             self.hint(message)
             if new.phase in RESULT_PHASES:
                 self.expire.start(10000)
+            if resume:
+                if tools.needs_dependencies():
+                    self.hint("Some coding packages are still missing. Check Debian packages and retry.")
+                else:
+                    self.run_tool("install", resume)
 
         def manage(self, operation):
             if self.working() or self.job:
+                self.hint("Finish the current request first.")
                 return
             try:
                 send_request(operation)
@@ -1147,6 +1285,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             self.awaiting = time.monotonic() + 12
             # Do not destroy the emitting button inside its click handler.
             QTimer.singleShot(0, self.redraw)
+            return True
 
         def scanned(self):
             scan, self.scan = self.scan, None
@@ -1156,6 +1295,129 @@ def window(apps, updates=False, query=None, reef_office=False):
             scan.deleteLater()
             if self.on_updates():
                 self.redraw()
+
+        def tools_busy(self):
+            return bool(self.tool_job or self.pending_tool)
+
+        def refresh_tools(self):
+            if self.tool_job:
+                return
+            fresh = coding_catalog()
+            if any(apps.get(key) != value for key, value in fresh.items()):
+                apps.update(fresh)
+                if self.search.text() or self.current in {"Installed", "Coding", "Updates"}:
+                    self.redraw()
+
+        def tool_summary(self, rows):
+            header = QHBoxLayout()
+            header.addWidget(label("Coding tools" if self.on_updates() else "AI assistants · ARM64", "groupHeading"), 1)
+            check = QPushButton("Check coding tools")
+            check.setObjectName("action")
+            check.setFixedHeight(30)
+            check.setEnabled(not self.tools_busy())
+            check.clicked.connect(lambda: self.run_tool("check"))
+            header.addWidget(check)
+            rows.addLayout(header)
+            note = ("PRoot can block sandboxed commands. Try T3 Code Web with a supported browser."
+                    if tools.is_proot() else
+                    "Native chroot uses ARM64 builds. Start with T3 Code and install an agent below.")
+            caption = label(note + " Automatic updates run daily while Cutefish is open.", "sub")
+            caption.setWordWrap(True)
+            rows.addWidget(caption)
+            rows.addSpacing(10)
+
+        def cancel_transfer(self):
+            if self.tool_job:
+                self.cancel.setEnabled(False)
+                self.transfer_text.setText("Cancelling safely…")
+                self.tool_job.terminate()
+
+        def run_tool(self, action, app=None, then=None):
+            if self.tools_busy():
+                return
+            name = app.name if app else "coding tools"
+            args = ["-u", str(CODING_MANAGER), action]
+            if app:
+                args.append(app.tool.key)
+            proc = self.tool_job = QProcess(self)
+            # The worker emits public progress lines only on stdout. Do not
+            # display subprocess logs, paths, tokens or terminal output.
+            proc.setStandardErrorFile(QProcess.nullDevice())
+            message = ""
+
+            def progress():
+                nonlocal message
+                while proc.canReadLine():
+                    message = bytes(proc.readLine()).decode("utf-8", "replace").strip()[:400]
+                    if self.cancel.isEnabled():
+                        self.transfer_text.setText(f"{name}  ·  {message}")
+                        percent = re.search(r"\((\d{1,3})%\)", message)
+                        self.meter.setRange(0, 100 if percent else 0)
+                        if percent:
+                            self.meter.setValue(min(100, int(percent[1])))
+
+            def finish(success):
+                if self.tool_job is not proc:
+                    return
+                progress()
+                cancelled = not self.cancel.isEnabled()
+                self.tool_job = None
+                proc.deleteLater()
+                self.transfer.hide()
+                apps.update(coding_catalog())
+                self.redraw()
+                if cancelled and (then or not success):
+                    self.hint(f"Cancelled the request for {name}.")
+                elif success and then:
+                    then(apps[app.id])
+                elif not success:
+                    prompt = QMessageBox(self)
+                    prompt.setWindowTitle(name)
+                    prompt.setTextFormat(Qt.TextFormat.PlainText)
+                    prompt.setText(message or f"Couldn’t complete the request for {name}.")
+                    prompt.setStandardButtons(QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel)
+                    if prompt.exec() == QMessageBox.StandardButton.Retry:
+                        self.run_tool(action, app, then)
+                else:
+                    self.hint(message or f"Request sent for {name}.")
+                self.expire.start(8000)
+
+            proc.readyReadStandardOutput.connect(progress)
+            proc.finished.connect(lambda code, status: finish(code == 0 and status == QProcess.ExitStatus.NormalExit))
+            proc.errorOccurred.connect(lambda e: finish(False) if e == QProcess.ProcessError.FailedToStart else None)
+            self.cancel.setEnabled(True)
+            self.cancel.setVisible(action in ("install", "update", "check"))
+            self.transfer_text.setText(f"Preparing {name}…")
+            self.meter.setRange(0, 0)
+            self.transfer.show()
+            QTimer.singleShot(0, self.redraw)
+            proc.start("/usr/bin/python3", args)
+
+        def confirm_tool(self, app, action):
+            missing = action == "install" and tools.needs_dependencies()
+            if action == "remove":
+                text = "Remove the managed app and launcher? Your projects and account settings will be kept."
+            else:
+                size = f"  ·  {app.size / 1048576:.1f} MiB download" if app.size else ""
+                text = f"{app.source}\n{tool_version(app)}{size}\n\n{app.details}"
+                if tools.is_proot():
+                    text += "\nPRoot can block browser and command sandboxes."
+                if action == "install":
+                    if missing:
+                        text += ("\n\nConfirm the Debian dependencies in Luminux on your phone to continue."
+                                 if allow_install else
+                                 "\n\nSome Debian packages are missing. Install Git, ripgrep, bubblewrap and "
+                                 "any required desktop libraries in this imported system before opening the tool.")
+                    text += "\n\nDaily updates start enabled. You can turn them off for this tool in Coding."
+            choice = QMessageBox.question(self, f"{action.capitalize()} {app.name}?", text,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if choice == QMessageBox.StandardButton.Yes:
+                if missing and allow_install:
+                    if self.manage(CODING_DEPS):
+                        self.pending_tool = app
+                        self.tool_deadline = time.monotonic() + 900
+                else:
+                    self.run_tool(action, app)
 
         def updates(self):
             self.count.setText("Debian 13  ·  ARM64")
@@ -1170,7 +1432,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             head.addWidget(badge)
             head.addSpacing(6)
             description = QVBoxLayout()
-            description.addWidget(label("Software updates", "groupHeading"))
+            description.addWidget(label("System updates", "groupHeading"))
             description.addWidget(label("Debian packages and installed compatibility tools", "sub", True))
             head.addLayout(description, 1)
             summary.addLayout(head)
@@ -1212,6 +1474,11 @@ def window(apps, updates=False, query=None, reef_office=False):
                 rows.addWidget(self.row(apps[REEF], False))
             if windows:
                 rows.addWidget(self.row(apps[HANGOVER], False))
+            installed_tools = [app for app in apps.values() if app.tool and app.installed]
+            if installed_tools:
+                self.tool_summary(rows)
+                for app in installed_tools:
+                    rows.addWidget(self.row(app, False))
             if self.working():
                 title = "Waiting for Luminux…" if self.awaiting else operation_message(self.state)
             elif self.scan_failed:
@@ -1261,6 +1528,8 @@ def window(apps, updates=False, query=None, reef_office=False):
                     message = "Available without a connection. Installs apply only to your Linux account."
                 elif self.current == "Cutefish" and not self.search.text():
                     message = "Apps and optional components for your Cutefish desktop."
+                elif self.current == "Coding" and not self.search.text():
+                    message = "Tools run as your desktop account. Review requests before granting access to files."
                 elif not index_ready:
                     message = INDEX_HINT
                 elif not allow_install:
@@ -1306,8 +1575,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 self.heading.setText("LibreOffice for Linux · ARM64")
                 choices = reef_office_choices(choices)
             elif query:
-                choices = [a for a in choices if query in
-                           f"{a.name} {a.id} {a.category} {a.description}".casefold()]
+                choices = [a for a in choices if a.matches(query)]
                 if len(query) > 1:
                     try:
                         seen = {a.id for a in choices if a.repo}
@@ -1326,13 +1594,15 @@ def window(apps, updates=False, query=None, reef_office=False):
             elif section == "Cutefish":
                 choices = [apps[key] for key in RUNTIMES if key in apps] + [a for a in choices if a.bundled]
             elif section == "Offline":
-                choices = [a for a in choices if not a.repo and not a.bundled]
+                choices = [a for a in choices if not a.repo and not a.bundled and not a.tool]
             elif section == "Discover":
                 choices = [a for a in choices if a.repo and a.version and a.id not in RUNTIMES]
             else:
                 choices = [a for a in choices if a.category == section]
             content = QWidget()
             rows = layout(content, margin=(22, 0, 22, 16))
+            if section == "Coding" and not query and tools:
+                self.tool_summary(rows)
             featured = not query and section == "Discover"
             count = len(choices)
             self.count.setText(("Debian 13  ·  ARM64  ·  " if featured else "") +
@@ -1388,8 +1658,13 @@ def window(apps, updates=False, query=None, reef_office=False):
 
         def row(self, app, compact):
             item = QWidget()
-            item.setFixedHeight(69)
-            line = layout(item, QHBoxLayout, (8, 0, 14, 0), 6)
+            if app.tool:
+                card = layout(item, margin=(8, 4, 14, 10), spacing=4)
+                line = QHBoxLayout()
+                card.addLayout(line)
+            else:
+                item.setFixedHeight(69)
+                line = layout(item, QHBoxLayout, (8, 0, 14, 0), 6)
             info = QPushButton()
             info.setAccessibleName(f"Details for {app.name}")
             info.setToolTip(app.description)
@@ -1408,12 +1683,34 @@ def window(apps, updates=False, query=None, reef_office=False):
             subtitle = app.category if compact else app.description
             if self.search.text() or self.current == "Installed":
                 subtitle = f"{app.source}  ·  {subtitle}"
+            if app.tool:
+                subtitle = tool_version(app) or app.description
             detail.addWidget(label(subtitle, "sub", True))
             detail.addStretch()
             contents.addLayout(detail, 1)
             for widget in info.findChildren(QLabel):
                 widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            if app.installed and not app.bundled and not app.repo:
+            if app.tool:
+                if app.installed:
+                    if app.tool.latest and app.tool.latest != app.version:
+                        line.addWidget(self.action(app, "Update"))
+                    controls = QHBoxLayout()
+                    controls.addSpacing(11)
+                    toggle = QCheckBox("Automatic updates  ·  " + ("On" if app.tool.automatic else "Off"))
+                    toggle.setAccessibleName(f"Automatic updates for {app.name}")
+                    toggle.setChecked(app.tool.automatic)
+                    toggle.setEnabled(not self.tools_busy() and not app.tool.busy)
+                    toggle.clicked.connect(lambda on: self.run_tool("auto-on" if on else "auto-off", app))
+                    controls.addWidget(toggle)
+                    controls.addStretch()
+                    controls.addWidget(self.action(app, "Remove"))
+                    card.addLayout(controls)
+                if app.tool.message:
+                    note = label(app.tool.message, "sub")
+                    note.setWordWrap(True)
+                    note.setContentsMargins(11, 0, 0, 0)
+                    card.addWidget(note)
+            elif app.installed and not app.bundled and not app.repo:
                 line.addWidget(self.action(app, "Remove"))
             line.addWidget(self.action(app))
             return item
@@ -1438,7 +1735,9 @@ def window(apps, updates=False, query=None, reef_office=False):
             button.setAccessibleName(f"{title} {app.name}")
             button.setObjectName("remove" if title == "Remove" else "action")
             button.setFixedHeight(29)
-            if title == "Installed" or (app.repo and title == "Install" and self.working()):
+            if app.tool and (self.tools_busy() or app.tool.busy):
+                button.setEnabled(False)
+            elif title == "Installed" or (app.repo and title == "Install" and self.working()):
                 button.setEnabled(False)
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))
@@ -1463,6 +1762,16 @@ def window(apps, updates=False, query=None, reef_office=False):
             text = label((app.details or app.description)[:520])
             text.setWordWrap(True)
             box.addWidget(text)
+            if app.tool:
+                version = label(tool_version(app) or "Check the latest release when installing.", "sub")
+                version.setWordWrap(True)
+                box.addWidget(version)
+                if app.installed:
+                    check = QPushButton("Check for updates")
+                    check.setEnabled(not self.tools_busy() and not app.tool.busy)
+                    check.clicked.connect(lambda: self.run_tool("check", app))
+                    check.clicked.connect(dialog.accept)
+                    box.addWidget(check)
             if app.repo:
                 size = f"   ·   {app.size / 1048576:.1f} MiB" if app.size else ""
                 base = label(f"{app.id}   {app.version}{size}", "sub")
@@ -1496,6 +1805,14 @@ def window(apps, updates=False, query=None, reef_office=False):
 
         def request(self, app, action):
             if self.job:
+                return
+            if app.tool:
+                if action == "install":
+                    self.run_tool("check", app, then=lambda current: self.confirm_tool(current, action))
+                elif action == "open":
+                    self.run_tool(action, app)
+                else:
+                    self.confirm_tool(app, action)
                 return
             if action == "install" and app.repo:
                 if self.working():
@@ -1535,7 +1852,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             job.deleteLater()
 
         def closeEvent(self, event):
-            if self.job or self.scan:
+            if self.job or self.scan or self.tool_job:
                 event.ignore()
                 self.hint("Finishing the current request…")
             else:

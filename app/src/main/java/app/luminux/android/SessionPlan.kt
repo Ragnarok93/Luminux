@@ -433,6 +433,19 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
+                for(asset in listOf("coding_tools.py","coding_sources.py","coding_t3.py")) {
+                    stageExecutable(asset,asset)
+                    check(File(tmp,asset).setReadOnly())
+                }
+                // T3 may have no system boot ID in a process-only chroot
+                // or under Android's procfs restrictions in PRoot.
+                File(tmp,"luminux-session-id").apply {
+                    writeText("$id\n")
+                    check(setReadOnly())
+                }
+                check(File(tmp,"coding-runtime").mkdir())
+                stageExecutable("guest/coding-identity.so","coding-runtime/coding-identity.so")
+                check(File(tmp,"coding-runtime/coding-identity.so").setReadOnly())
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
@@ -519,6 +532,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
             if(storeOp!=null) stageAsset("cutefish-store.py")
+            if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
                 stageAsset("cutefish-chromium.py")

@@ -196,6 +196,7 @@ internal fun CutefishPrompt(console:Console) {
             is CutefishRequest.Install -> when(request.name) {
                 "cutefish-reef" -> "Install Reef?"
                 "hangover-wine" -> "Install Windows Apps?"
+                "luminux-coding-deps" -> "Install coding dependencies?"
                 else -> "Install ${request.name}?"
             }
             CutefishRequest.Maintenance.DARLING -> "Set up experimental Darling?"
@@ -213,6 +214,8 @@ internal fun CutefishPrompt(console:Console) {
                 "Your desktop will keep running. Luminux won’t send a web address."
             is CutefishRequest.Install -> if(request.name=="cutefish-reef")
                 "Download the closed-source ARM64 Reef runtime, WebKit and Toolkit from Cutefish and dependencies from Debian in ${console.item.name}. Your desktop stays open. Scripts run in PRoot without Android root. Reef updates daily by default while Cutefish runs. Change this in session settings. Only open trusted Mac apps."
+                else if(request.name=="luminux-coding-deps")
+                "Install Git, ripgrep, Bubblewrap and desktop libraries from Debian in ${console.item.name}. Setup uses PRoot without Android root. Cutefish will then download the coding tool you selected into your Linux Home."
                 else if(request.name=="hangover-wine")
                 "Install Hangover and Wine Mono (335 MB from GitHub) plus Debian dependencies in ${console.item.name}. Keep 3 GiB free. Setup runs in PRoot without Android root while you work. Windows Apps updates daily by default. Change this in session settings. Only open trusted Windows programs. They can change your files."
                 else "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."

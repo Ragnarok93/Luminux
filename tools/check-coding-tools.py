@@ -1,0 +1,429 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Offline coding tool lifecycle tests. No network, credentials or live binaries."""
+import hashlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import stat
+import struct
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
+sys.path.insert(0, str(ASSETS))
+
+
+def elf(machine=183):
+    return struct.pack("<4sBBB9xHHI40x", b"\x7fELF", 2, 1, 1, 3, machine, 1)
+
+
+def archive(*entries):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, payload in entries:
+            item = tarfile.TarInfo(name)
+            item.mode = 0o6755  # The installer must not preserve privileged bits.
+            if isinstance(payload, bytes) and payload in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+                item.type, item.linkname = payload, "../outside"
+                tar.addfile(item)
+            else:
+                item.size = len(payload)
+                tar.addfile(item, io.BytesIO(payload))
+    return buffer.getvalue()
+
+
+class CodingTools(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "Linux Home"
+        self.home.mkdir()
+        env = patch.dict(os.environ, HOME=str(self.home), XDG_DATA_HOME=str(self.home / "data"),
+                         XDG_RUNTIME_DIR=str(self.home / "run"), LUMINUX_PIDS="private")
+        env.start()
+        self.addCleanup(env.stop)
+        spec = importlib.util.spec_from_file_location("coding_tools", ASSETS / "coding_tools.py")
+        self.tools = t = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(t)
+        self.commands = self.home / "run/coding-bin"
+        self.folder = t.ROOT / "claude"
+        self.assertTrue(t.ROOT.is_relative_to(self.home))
+        self.messages = []
+        t.manifest = Mock(side_effect=lambda key: self.info.copy())
+        t.fetch = Mock(side_effect=self.response)
+        self.release("1.9.0")
+
+    def release(self, version, data=None, algorithm="sha512"):
+        self.data = data if data is not None else archive(
+            ("package/claude", elf() + version.encode()), ("package/sidecar", b"resource"))
+        self.info = dict(version=version, url="https://registry.npmjs.org/fixture.tgz",
+                         executable="package/claude", digest=hashlib.new(algorithm, self.data).hexdigest())
+
+    def response(self, url):
+        self.assertEqual(url, self.info["url"])
+        body = io.BytesIO(self.data)
+        body.headers = {"Content-Length": str(len(self.data))}
+        return body
+
+    def action(self, action, key="claude"):
+        self.tools.operate(action, key, self.messages.append)
+
+    def active(self):
+        doc = self.tools.state("claude")
+        return self.folder / doc["release"] / doc["exe"]
+
+    def assert_idle(self):
+        self.assertFalse(self.tools.status("claude")["busy"])
+        self.assertFalse((self.folder / "progress").exists())
+        self.assertEqual(list(self.folder.glob("stage-*")), [])
+
+    def test_verified_install_and_update_without_replacing_running_files(self):
+        t = self.tools
+        self.action("install")
+        first = self.active()
+        self.assertEqual(first.read_bytes(), elf() + b"1.9.0")
+        self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o700)
+        self.assertEqual(first.with_name("sidecar").read_bytes(), b"resource")
+        self.assertIn("100%", " ".join(self.messages))
+        self.assertEqual(t.launcher("claude").read_text(), t.launcher_text("claude"))
+        self.release("1.10.0", algorithm="sha256")
+        self.action("check")
+        self.assertEqual(t.status("claude")["latest"], "1.10.0")
+        self.assertEqual(self.active(), first)
+        t.fetch.assert_called_once()
+        self.action("update")
+        second = self.active()
+        self.assertNotEqual(first, second)
+        self.assertEqual(second.read_bytes(), elf() + b"1.10.0")
+        self.assertTrue(first.exists())
+        self.action("clean")
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assert_idle()
+
+    def test_bad_checksum_wrong_cpu_and_low_space_preserve_installed_version(self):
+        t = self.tools
+        self.action("install")
+        first = self.active()
+        self.release("1.10.0")
+        self.info["digest"] = "0" * 128
+        with patch.object(t, "unpack", side_effect=AssertionError("unverified extraction")), self.assertRaises(t.Problem):
+            self.action("update")
+        self.release("1.10.0", archive(("package/claude", elf(62))))
+        with self.assertRaises(t.Problem):
+            self.action("update")
+        self.release("1.10.0")
+        with patch.object(t.shutil, "disk_usage", return_value=SimpleNamespace(free=0)), self.assertRaises(t.Problem):
+            self.action("update")
+        self.assertEqual(self.active(), first)
+        self.assertTrue(first.exists())
+        self.assertTrue(t.status("claude")["message"])
+        self.assert_idle()
+        self.action("update")
+        self.assertNotEqual(self.active(), first)
+        self.assertFalse(t.status("claude")["message"])
+
+    def test_cancel_during_download_and_receipt_switch(self):
+        t = self.tools
+        self.action("install")
+        first = self.active()
+        self.release("2.0.0")
+
+        def cancel(text):
+            if "Downloading" in text:
+                raise t.Cancelled()
+
+        with self.assertRaises(t.Cancelled):
+            t.operate("update", "claude", cancel)
+        self.assert_idle()
+        self.assertEqual(self.active(), first)
+        with patch.object(t, "save", side_effect=t.Cancelled()), self.assertRaises(t.Cancelled):
+            self.action("update")
+        self.action("clean")
+        self.assertEqual(self.active(), first)
+        self.assertEqual(first.read_bytes(), elf() + b"1.9.0")
+        self.assertEqual(len(list(self.folder.glob("release-*"))), 1)
+        self.assert_idle()
+
+    def test_cancel_first_install_recovers_orphaned_shortcut(self):
+        t = self.tools
+        with patch.object(t, "save", side_effect=t.Cancelled()), self.assertRaises(t.Cancelled):
+            self.action("install")
+        self.action("clean")
+        self.assertFalse(t.status("claude")["version"])
+        self.assertFalse(t.launcher("claude").exists())
+        self.assertFalse((self.commands / "claude").exists())
+        self.assert_idle()
+        self.action("install")
+        self.assertTrue(self.active().exists())
+
+    def test_reject_downgrade_without_downloading(self):
+        t = self.tools
+        self.action("install")
+        first = self.active()
+        self.release("1.8.99")
+        for action in ("check", "update", "install"):
+            with self.assertRaises(t.Problem):
+                self.action(action)
+        t.fetch.assert_called_once()
+        self.assertEqual(self.active(), first)
+
+    def test_daily_update_once_per_day_and_independent_opt_out(self):
+        t = self.tools
+        with patch.object(t.time, "time", return_value=1_800_000_000) as clock:
+            self.action("daily")
+            t.manifest.assert_not_called()
+            self.action("install")
+            self.action("install", "codex")
+            self.action("auto-off")
+            self.release("2.0.0")
+            t.manifest.reset_mock()
+            clock.return_value += 86399
+            self.action("daily", "codex")
+            t.manifest.assert_not_called()
+            clock.return_value += 1
+            self.action("daily")
+            self.action("daily", "codex")
+            self.action("daily", "codex")
+            t.manifest.assert_called_once_with("codex")
+            self.assertEqual(t.state("codex")["version"], "2.0.0")
+            self.assertEqual(t.state("claude")["version"], "1.9.0")
+            self.action("update")  # An explicit update should preserve the opt-out.
+            self.assertFalse(t.status("claude")["automatic"])
+            self.action("auto-on")
+            self.assertTrue(t.status("claude")["automatic"])
+
+    def test_wrapper_and_uninstall_leave_user_files_and_other_tools_alone(self):
+        t = self.tools
+        personal = self.home / ".local/bin/claude"
+        personal.parent.mkdir(parents=True)
+        personal.write_text("my command")
+        config = self.home / ".claude.json"
+        config.write_text("my settings")
+        self.action("install")
+        self.action("install", "codex")
+        wrapper = self.commands / "claude"
+        self.assertTrue(os.access(wrapper, os.X_OK))
+        self.assertIn('run claude "$@"', wrapper.read_text())
+        self.action("remove")
+        self.action("clean")
+        self.assertFalse(wrapper.exists())
+        self.assertFalse(t.launcher("claude").exists())
+        self.assertFalse(t.status("claude")["version"])
+        self.assertEqual(personal.read_text(), "my command")
+        self.assertEqual(config.read_text(), "my settings")
+        self.assertTrue((self.commands / "codex").exists())
+        self.assertTrue(t.launcher("codex").exists())
+
+    def test_bad_receipt_does_not_break_other_tools(self):
+        t = self.tools
+        bad = t.directory(t.ROOT / "codex") / "state.json"
+        bad.write_text("{")
+        self.action("install")
+        self.assertTrue(self.active().exists())
+        self.assertTrue((self.commands / "claude").exists())
+        self.assertEqual(bad.read_text(), "{")
+        self.assertTrue(t.status("codex")["message"])
+        self.assertFalse((self.commands / "codex").exists())
+
+    def test_t3_web_supplies_the_shared_command(self):
+        t = self.tools
+        t.directory(t.ROOT / "t3-web")
+        t.save("t3-web", dict(version="0.1.18", release="release-" + "1" * 32, exe="t3"))
+        t.wrappers()
+        self.assertIn('run t3 "$@"', (self.commands / "t3").read_text())
+        self.assertFalse((self.commands / "t3-web").exists())
+        t.save("t3-web", {})
+        t.wrappers()
+        self.assertFalse((self.commands / "t3").exists())
+
+    def test_cleanup_only_collects_staging_and_marked_release_directories(self):
+        t = self.tools
+        self.action("install")
+        stage = self.folder / "stage-abcdefgh"
+        unknown = self.folder / ("release-" + "0" * 32)
+        foreign = self.folder / ("release-" + "a" * 32)
+        for folder in (stage, unknown, foreign):
+            folder.mkdir()
+        (foreign / ".luminux-managed").write_text("codex")
+        linked = self.folder / "stage-12345678"
+        linked.symlink_to(self.home, target_is_directory=True)
+        self.action("clean")
+        self.assertFalse(stage.exists())
+        self.assertTrue(unknown.exists() and foreign.exists() and linked.is_symlink())
+        self.assertTrue(self.active().exists())
+
+    def test_lock_and_progress_visible_to_store(self):
+        t = self.tools
+        t.directory(self.folder)
+        with t.locked(self.folder):
+            (self.folder / "progress").write_text("Downloading 10%")
+            state = t.status("claude")
+            self.assertTrue(state["busy"])
+            self.assertEqual(state["progress"], "Downloading 10%")
+            with self.assertRaises(BlockingIOError):
+                self.action("install")
+            t.manifest.assert_not_called()
+
+    def test_archive_paths_links_and_expanded_size(self):
+        t = self.tools
+        for bad in (("../outside", b"x"), (str(self.home / "outside"), b"x"),
+                    ("link", tarfile.SYMTYPE), ("link", tarfile.LNKTYPE), ("pipe", tarfile.FIFOTYPE)):
+            with self.subTest(bad=bad):
+                self.release("2.0.0", archive(("package/claude", elf()), bad))
+                with self.assertRaises(t.Problem):
+                    self.action("install")
+                self.assertFalse((self.home / "outside").exists())
+                self.assertFalse(t.status("claude")["version"])
+                self.assert_idle()
+        self.release("2.0.0")
+        with patch.object(t, "MAX_EXPANDED", 64), self.assertRaises(t.Problem):
+            self.action("install")
+        self.assert_idle()
+
+    def test_untrusted_downloads_and_size_mismatch(self):
+        t = self.tools
+        for url in ("http://registry.npmjs.org", "https://github.com.attacker.invalid/",
+                    "https://github.com@127.0.0.1/", "file:///tmp/local", "https://localhost/"):
+            with self.assertRaises(t.Problem):
+                t.safe_url(url)
+        t.safe_url("https://release-assets.githubusercontent.com/path")
+        request = t.urllib.request.Request(self.info["url"])
+        with self.assertRaises(t.Problem):
+            t.Redirects().redirect_request(request, None, 302, "", {}, "https://127.0.0.1/")
+        self.info["size"] = len(self.data) + 1
+        with self.assertRaises(t.Problem):
+            self.action("install")
+        self.assert_idle()
+
+    def test_denied_execution_and_receipt_path_escape(self):
+        t = self.tools
+        with patch.object(t.os, "access", return_value=False), self.assertRaises(t.Problem):
+            self.action("install")
+        self.assertFalse(t.status("claude")["version"])
+        self.assert_idle()
+        for release, exe in (("../foreign", "cli"), ("release-" + "0" * 32, "../cli"),
+                             ("release-" + "f" * 32, "/foreign")):
+            t.save("claude", dict(release=release, exe=exe, version="1.0.0"))
+            with self.assertRaises(t.Problem):
+                t.state("claude")
+            self.assertFalse(t.status("claude")["version"])
+
+    def test_runtime_selection_does_not_invoke_privileged_commands(self):
+        t = self.tools
+        with patch.object(t.subprocess, "Popen", side_effect=AssertionError("unexpected launch")):
+            for pids, expected in (("private", False), ("shared", False), ("", True)):
+                with patch.dict(os.environ, LUMINUX_PIDS=pids):
+                    self.assertEqual(t.is_proot(), expected)
+            with patch.dict(os.environ, LUMINUX_PIDS=""):
+                self.action("install")
+                self.assertTrue(self.active().exists())
+
+    def test_cli_rejects_root_unknown_tools_and_open_arguments(self):
+        t = self.tools
+        with patch.object(t.os, "geteuid", return_value=0), self.assertRaises(t.Problem):
+            t.main(["install", "claude"])
+        with patch.object(t.os, "geteuid", return_value=1000):
+            for args in (["install", "../other"], ["open", "codex", "--extra"], ["desktop", "claude"],
+                         ["terminal", "t3"], ["bad", "t3"]):
+                self.assertEqual(t.main(args), 64)
+            with self.assertRaises(t.Problem):
+                t.main(["open", "codex"])
+        t.manifest.assert_not_called()
+
+    def test_open_dispatches_to_cutefish_terminal_or_desktop(self):
+        t = self.tools
+        self.action("install")
+        with patch.object(t.os, "geteuid", return_value=1000), patch("builtins.print"), \
+                patch.object(t.subprocess, "Popen") as spawn:
+            with patch.object(t.os, "access", return_value=False), self.assertRaises(t.Problem):
+                t.main(["open", "claude"])
+            spawn.assert_not_called()
+            with patch.object(t.os, "access", return_value=True):
+                self.assertEqual(t.main(["open", "claude"]), 0)
+            args, kwargs = spawn.call_args
+            self.assertEqual(Path(args[0][0]).name, "cutefish-terminal")
+            self.assertEqual(args[0][1:], ["-e", sys.executable, t.SCRIPT, "terminal", "claude"])
+            self.assertTrue(kwargs["start_new_session"])
+            self.assertEqual(kwargs["cwd"], self.home)
+            self.assertFalse(kwargs.get("shell", False))
+            with patch.object(t, "executable", return_value=Path("/fake/t3")):
+                for key in t.T3:
+                    self.assertEqual(t.main(["open", key]), 0)
+                    self.assertEqual(spawn.call_args.args[0], [sys.executable, t.SCRIPT, "desktop", key])
+
+    def test_noninteractive_commands_preserve_arguments_and_exit_directly(self):
+        t = self.tools
+        self.action("install")
+        args = ["--version", "a b", "$(unchanged)", "", "--", "-e"]
+        dirty = dict(LD_PRELOAD="external", LD_LIBRARY_PATH="other", NODE_OPTIONS="-r extension",
+                     ELECTRON_RUN_AS_NODE="1")
+        with patch.object(t.os, "geteuid", return_value=1000), patch.dict(os.environ, dirty), \
+                patch.object(t.os, "execvpe") as execute, \
+                patch.object(t.subprocess, "run", side_effect=AssertionError("unexpected diagnostic")):
+            t.main(["run", "claude", *args])
+            program, actual, env = execute.call_args.args
+            self.assertEqual(program, str(self.active()))
+            self.assertEqual(actual, [program, *args])
+            self.assertTrue(set(dirty).isdisjoint(env))
+            self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
+            self.assertEqual(t.environment("opencode")["OPENCODE_DISABLE_AUTOUPDATE"], "1")
+            self.assertEqual(t.environment("t3")["OPENCODE_DISABLE_AUTOUPDATE"], "1")
+            self.assertEqual(t.environment("t3-web")["DISABLE_AUTOUPDATER"], "1")
+
+    def test_codex_probe_is_sandboxed_and_never_retried_unrestricted(self):
+        t = self.tools
+        cli = Path("/fake/codex")
+        with patch.object(t.os, "geteuid", return_value=1000), patch.object(t, "executable", return_value=cli), \
+                patch.object(t.sys, "stdin", SimpleNamespace(isatty=lambda: False)), patch.dict(os.environ, LUMINUX_PIDS=""):
+            for result in (0, 1, t.subprocess.TimeoutExpired("sensitive-command", 12)):
+                with self.subTest(result=result), patch("builtins.print") as notify, \
+                        patch.object(t.subprocess, "Popen") as probe, patch.object(t.os, "killpg") as kill, \
+                        patch.object(t.subprocess, "call", return_value=0) as run:
+                    child = probe.return_value.__enter__.return_value
+                    child.wait.side_effect = [result]
+                    self.assertEqual(t.main(["terminal", "codex"]), 0)
+                    probe.assert_called_once()
+                    self.assertEqual(probe.call_args.args[0], [str(cli), "sandbox", "--", "/bin/pwd"])
+                    self.assertEqual(probe.call_args.kwargs["stderr"], t.subprocess.DEVNULL)
+                    self.assertTrue(probe.call_args.kwargs["start_new_session"])
+                    self.assertGreater(child.wait.call_args.kwargs["timeout"], 0)
+                    if isinstance(result, Exception):
+                        kill.assert_called_once_with(child.pid, t.signal.SIGKILL)
+                    else:
+                        kill.assert_not_called()
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[0][0], str(cli))
+                    self.assertNotIn("/bin/pwd", run.call_args.args[0])
+                    self.assertNotIn("danger-full-access", repr(run.call_args.args))
+                    if result:
+                        self.assertIn("sandbox", repr(notify.call_args_list))
+                        self.assertNotIn("sensitive-command", repr(notify.call_args_list))
+                    else:
+                        notify.assert_not_called()
+
+    def test_preserve_custom_launcher_and_redact_network_errors(self):
+        t = self.tools
+        t.directory(t.APPS)
+        entry = t.launcher("claude")
+        entry.write_text("my custom launcher")
+        with self.assertRaises(t.Problem):
+            self.action("install")
+        self.action("clean")
+        self.assertEqual(entry.read_text(), "my custom launcher")
+        t.manifest.side_effect = TimeoutError("sensitive-details")
+        with self.assertRaises(TimeoutError):
+            self.action("install")
+        message = t.status("claude")["message"]
+        self.assertTrue(message)
+        self.assertNotIn("sensitive-details", message)
+
+
+if __name__ == "__main__":
+    unittest.main()
