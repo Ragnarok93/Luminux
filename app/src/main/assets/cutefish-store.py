@@ -465,7 +465,8 @@ def needs_office_backend(app):
 
 def request_install(app):
     if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
-            or (app.id not in RUNTIMES and not any(row.id == app.id for row in repository(app.id)))):
+            or (app.id not in RUNTIMES and app.id != "brave-browser"
+                and not any(row.id == app.id for row in repository(app.id)))):
         raise StoreError("This package must be installed from the terminal.")
     send_request("install-" + app.id)
 
@@ -589,6 +590,7 @@ def update_plan():
         else:
             items.append((name, previous, version))
     for runtime, info, allowed in (
+        ("brave-browser", Path("/var/lib/luminux-brave/versions"), {"brave-browser"}),
         (REEF, REEF_INFO, {REEF, "cutefish-webkit", "cutefish-toolkit"}),
         (HANGOVER, HANGOVER_INFO, HANGOVER_PACKAGES | {"wine-mono"}),
     ):
@@ -754,6 +756,12 @@ def catalog():
         if key not in apps and key in installed_packages() and launcher_for(key):
             apps[key] = App(key, name, "Installed ARM64 web browser.", key, "Internet",
                             bundled=False, repo=True, architecture="arm64")
+    if os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" and "brave-browser" not in apps:
+        apps["brave-browser"] = App("brave-browser", "Brave", "Browse with Brave Stable for Linux ARM64.",
+                                    "brave-browser", "Internet", bundled=False, repo=True, architecture="arm64",
+                                    details="Install from Brave’s signed stable repository. Keep 2 GiB free. "
+                                    "Brave uses the Chromium sandbox. If the kernel blocks it, try Firefox ESR. "
+                                    "Select your default browser in AI after installation.")
     reserved = {app.id for app in BUILTINS}
     for item in entries:
         key, name = item["id"], item["name"]
@@ -1357,9 +1365,20 @@ def window(apps, updates=False, query=None, reef_office=False):
                 if self.search.text() or self.current in {"Installed", "AI", "Updates"}:
                     self.redraw()
 
+        def browser_picker(self):
+            started, _ = QProcess.startDetached("/tmp/luminux-browser", ["--choose"])
+            if not started:
+                self.hint("Restart Cutefish to refresh the browser launcher.")
+
         def tool_summary(self, rows):
             header = QHBoxLayout()
             header.addWidget(label("AI apps" if self.on_updates() else "Chat and coding", "groupHeading"), 1)
+            choose = QPushButton("Browser…")
+            choose.setAccessibleName("Default browser")
+            choose.setObjectName("action")
+            choose.setFixedHeight(30)
+            choose.clicked.connect(self.browser_picker)
+            header.addWidget(choose)
             check = QPushButton("Check AI apps")
             check.setObjectName("action")
             check.setFixedHeight(30)
@@ -1368,10 +1387,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             header.addWidget(check)
             rows.addLayout(header)
             note = "PRoot" if tools.is_proot() else "Native chroot"
-            if tools.browser_ready():
-                note += " · Web opens a separate Chromium window."
-            else:
-                note += " · Choose Web to open on Android if a desktop app cannot start its sandbox."
+            note += " · Web apps and sign-ins use your default Cutefish browser."
             caption = label(note + " Installed packages can update daily while Cutefish is open.", "sub")
             caption.setWordWrap(True)
             rows.addWidget(caption)
@@ -1447,8 +1463,7 @@ def window(apps, updates=False, query=None, reef_office=False):
         def confirm_tool(self, app, action):
             missing = action == "install" and not app.tool.web and tools.needs_dependencies()
             if app.tool.web:
-                destination = ("Opens in a Chromium window." if tools.browser_ready() else
-                               "Luminux will ask before opening the site on Android.")
+                destination = "Opens in your default Cutefish browser."
                 text = (f"{app.details} {destination} No package download is needed." if action == "install"
                         else "Remove the desktop shortcut? Your browser data and account will stay unchanged.")
             elif action == "remove":
@@ -1458,7 +1473,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 text = f"{app.source}\n{tool_version(app)}{size}\n\n{app.details}"
                 if app.tool.chat and (tools.is_proot() or os.getenv("LUMINUX_BROWSER_NS") != "ready"):
                     text += ("\n\nThis desktop app may fail to start on this kernel. "
-                             "Choose Web in AI to open the provider on Android without installing.")
+                             "Choose Web in AI to open the provider in your Cutefish browser.")
                 elif tools.is_proot():
                     text += "\nPRoot can block browser and command sandboxes."
                 if action == "install":
@@ -1822,7 +1837,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 button.setToolTip("Open " + app.tool.opens)
             if title == "Web":
                 button.setToolTip("Open " + tools.CHAT_URLS[app.tool.key] +
-                                  (" in Chromium" if tools.browser_ready() else " on Android"))
+                                  " in your default Cutefish browser")
             if title == "Terminal":
                 button.setToolTip(f"Run {app.name} directly in Cutefish Terminal")
             button.setObjectName("remove" if title == "Remove" else "action")
@@ -1870,7 +1885,12 @@ def window(apps, updates=False, query=None, reef_office=False):
                 base.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 base.setWordWrap(True)
                 box.addWidget(base)
-                if app.id in OFFICE:
+                if app.installed and (app.id in BROWSERS or app.id in {"firefox-esr", "epiphany-browser", "falkon"}):
+                    choose = QPushButton("Default browser…")
+                    choose.clicked.connect(self.browser_picker)
+                    choose.clicked.connect(dialog.accept)
+                    box.addWidget(choose)
+                elif app.id in OFFICE:
                     box.addWidget(label("Wayland support requires libreoffice-gtk3.", "sub"))
                 elif app.id not in RUNTIMES:
                     box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))

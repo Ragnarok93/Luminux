@@ -202,12 +202,12 @@ class CutefishRequestsTest {
 
     @Test fun requireASingleConcreteDebianNameFromAKnownSystem() {
         fun parse(name:String,catalog:Boolean=true)=CutefishRequest.parse("luminux-install-$name.request",catalog)
-        for(valid in listOf("libstdc++6","kate","qt6-base-dev","python3.13","7zip","fd")) {
+        for(valid in listOf("libstdc++6","kate","qt6-base-dev","python3.13","7zip","fd","brave-browser")) {
             assertEquals(CutefishRequest.Install(valid),parse(valid))
             assertNull(parse(valid,false))
         }
         for(invalid in listOf("","z","Apt","--force-yes","pkg-","pkg+","../nano","nano git",
-            "nano:amd64","kate=2","vim*","lib.*","git\n","pkg_1","nano;id","a".repeat(81)))
+            "nano:amd64","kate=2","vim*","lib.*","git\n","pkg_1","nano;id","brave-browser --allow-unauthenticated","a".repeat(81)))
             assertNull(invalid,parse(invalid))
     }
 

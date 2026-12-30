@@ -435,9 +435,10 @@ def native_preview():
             assert marker.is_file() and marker.stat().st_size==0
             print("Verified keyboard hints",family,runtime,flush=True)
 
-        def check_launch(family,binary,surface):
+        def check_launch(family,binary,surface,callback=None):
             if private:
-                wait_for(surface+"-sandbox",lambda im: renderer(binary))
+                wait_for(surface+"-sandbox",lambda im: renderer(binary) and
+                         (callback is None or callback.is_set()))
                 assert status()==[family,"normal","software","private"],status()
                 assert not profiles()
                 print("Verified",family,"renderer with seccomp and nested private PIDs",runtime,flush=True)
@@ -464,15 +465,78 @@ def native_preview():
                 time.sleep(.15)
             assert not profiles(),"Temporary profile survived browser close"
 
-        (tmp/"brave").write_text("/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
-        type_command("sh /tmp/brave")
-        check_launch("brave","/opt/brave.com/brave/brave","brave")
+        brave=("brave","/opt/brave.com/brave/brave","brave")
+        from contextlib import contextmanager
+
+        @contextmanager
+        def callback_server():
+            # Require the real navigation, including escaped and repeated parameters.
+            import threading
+            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+            path="/callback?code=synthetic%2Btest&state=x%26y&item=one&item=two"
+            received=threading.Event()
+            class Login(BaseHTTPRequestHandler):
+                def log_message(self,*args):
+                    pass
+                def do_GET(self):
+                    if self.path==path:
+                        received.set()
+                    self.send_response(200 if self.path==path else 404)
+                    self.send_header("Content-Type","text/plain")
+                    self.end_headers()
+                    self.wfile.write(b"Local login check")
+            with ThreadingHTTPServer(("127.0.0.1",0),Login) as server:
+                threading.Thread(target=server.serve_forever,daemon=True).start()
+                try:
+                    yield f"http://127.0.0.1:{server.server_port}{path}", received
+                finally:
+                    server.shutdown()
+
+        def login_script(browser_id,url):
+            # Drive the real provider opener in a disposable user configuration.
+            # The browser must resolve the desktop default after leaving that environment.
+            (tmp/"test-config").mkdir(mode=0o700)
+            return (f"""import os, subprocess
+import coding_tools
+os.environ["XDG_CONFIG_HOME"] = "/tmp/test-config"
+for scheme in ("http", "https"):
+    subprocess.run(["gio", "mime", "x-scheme-handler/"+scheme, "{browser_id}.desktop"], check=True)
+env = coding_tools.environment("opencode-desktop")
+subprocess.run(["xdg-open", "{url}"], env=env, timeout=8, check=True)
+open("/tmp/login-returned", "w").close()
+""")
+
+        shared_chroot=not private and runtime=="chroot"
+        if private:
+            with callback_server() as (url,received):
+                (tmp/"login.py").write_text(login_script("brave-browser",url))
+                type_command("python3 /tmp/login.py")
+                check_launch(*brave,callback=received)
+                assert (tmp/"login-returned").exists()
+                print("Verified local AI login in default Brave",runtime,flush=True)
+        else:
+            script="/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n"
+            if shared_chroot:
+                # Wait in this terminal until the Store finishes testing Chromium.
+                script+=("while [ ! -f /tmp/login.py ]; do sleep .2; done\n"
+                         "exec python3 /tmp/login.py\n")
+            (tmp/"brave").write_text(script)
+            type_command("sh /tmp/brave")
+            check_launch(*brave)
         time.sleep(1.5)
         click(26,16)
         click(85,108)
         wait_for("store",lambda im: im.getpixel((525,214))[2]>im.getpixel((525,214))[0]+65)
         click(1052,494)  # Open Chromium on Discover.
         check_launch("chromium","/usr/lib/chromium/chromium","browser")
+        if shared_chroot:
+            with callback_server() as (url,received):
+                pending=tmp/"login.tmp"
+                pending.write_text(login_script("firefox-esr",url))
+                pending.rename(tmp/"login.py")
+                wait_for("firefox-login",lambda im: received.is_set() and (tmp/"login-returned").exists())
+                assert not profiles() and not (tmp/"luminux-browser.request").exists()
+                print("Verified local AI login in default Firefox ESR under shared-PID chroot",flush=True)
         return
 
     def final_pointer(previous,x,y):

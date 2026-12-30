@@ -6,11 +6,14 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -379,7 +382,7 @@ class CodingTools(unittest.TestCase):
                          ["web", "https://example.org"], ["console", "gemini"], ["run", "grok"],
                          ["check", "deepseek"], ["update", "perplexity"]):
                 self.assertEqual(t.main(args), 64)
-            with patch.dict(os.environ, LUMINUX_PIDS="shared", LUMINUX_BROWSER_NS="ready"):
+            with patch.object(t, "browser_ready", return_value=False):
                 for key in t.CHAT_URLS:
                     self.assertEqual(t.main(["web", key]), 0)
                     marker = self.home / ("luminux-ai-" + key + ".request")
@@ -393,10 +396,91 @@ class CodingTools(unittest.TestCase):
                     with self.assertRaises(OSError):
                         t.request_chat(key)
                 launch.assert_not_called()
-            with patch.object(t, "browser_ready", return_value=True):
-                self.assertEqual(t.main(["web", "chatgpt"]), 0)
-                self.assertEqual(launch.call_args.args[0][1:], ["/tmp/luminux-browser", "--ai", "chatgpt"])
+            with patch.object(t.os, "access", side_effect=lambda path, mode: path == "/tmp/luminux-browser"), \
+                    patch.object(t, "request_chat") as android:
+                for pids in ("private", "shared", ""):
+                    with patch.dict(os.environ, LUMINUX_PIDS=pids, LUMINUX_BROWSER_NS="unavailable"):
+                        for key in t.CHAT_URLS:
+                            self.assertEqual(t.main(["web", key]), 0)
+                            self.assertEqual(launch.call_args.args[0][1:], ["/tmp/luminux-browser", "--ai", key])
+                android.assert_not_called()
         t.manifest.assert_not_called()
+
+    def test_login_handlers_are_scoped_to_providers(self):
+        t = self.tools
+        t.wrappers()
+        self.assertFalse((self.commands / "xdg-open").exists())
+        original = dict(XDG_CURRENT_DESKTOP="Cutefish", BROWSER="old-browser",
+                        PATH="/usr/bin:/bin", XDG_CONFIG_DIRS="/etc/xdg", XDG_DATA_DIRS="/usr/share")
+        with patch.dict(os.environ, original):
+            for key in (*t.DESKTOPS, *t.AGENTS, *t.T3):
+                env = t.environment(key)
+                self.assertEqual(env["BROWSER"], str(t.browser_dir() / "xdg-open"))
+                self.assertEqual(shutil.which("xdg-open", path=env["PATH"]), env["BROWSER"])
+                self.assertEqual(env["XDG_CURRENT_DESKTOP"], "LuminuxAI:Cutefish")
+                self.assertEqual(os.environ["BROWSER"], "old-browser")
+            # A managed T3 session can start the same wrapper a second time.
+            with patch.dict(os.environ, env):
+                self.assertEqual(t.environment("opencode-desktop")["PATH"], env["PATH"])
+        with patch.dict(os.environ, env), patch.object(t.os, "geteuid", return_value=1000), \
+                patch.object(t.os, "execve") as execute, patch.object(t, "request_chat") as android:
+            for target in ("https://example.invalid/oauth?state=a%2Fb%3D&redirect_uri=http%3A%2F%2Flocalhost#next",
+                           "http://localhost/callback?code=a+b", "http://[::1]:1234/", "http://127.0.0.1:3773/",
+                           "https://example.invalid/?data=$(uname)&a='x'", "http://remote.invalid/"):
+                t.main(["xdg-open", target])
+                program, argv, child = execute.call_args.args
+                self.assertEqual(program, "/tmp/luminux-browser")
+                self.assertEqual(argv, [program, "--login", target])
+                self.assertNotIn("BROWSER", child)
+                for name in original.keys() - {"BROWSER"}:
+                    self.assertEqual(child[name], original[name])
+            for target in ("/home/luminux/My Project", "file:///home/luminux", "mailto:test@example.invalid"):
+                t.main(["xdg-open", "--", target])
+                program, argv, child = execute.call_args.args
+                self.assertEqual(program, "/usr/bin/xdg-open")
+                self.assertEqual(argv, [program, target])
+                self.assertNotIn("BROWSER", child)
+                self.assertEqual(child["PATH"], original["PATH"])
+            execute.reset_mock()
+            for args in ([], [""], ["--no-sandbox"], ["--", "--ai"], [" https://example.invalid"],
+                         ["javascript:void(0)"], ["//example.invalid"], ["https ://example.invalid"],
+                         ["https://example.invalid", "--no-sandbox"], ["http://localhost/\n--other"]):
+                self.assertEqual(t.main(["xdg-open", *args]), 64)
+            execute.assert_not_called()
+            android.assert_not_called()
+
+    def test_guest_xdg_and_gio_resolve_private_handler(self):
+        # Exercise the actual guest utilities without a display, network or
+        # browser. Replace only the two /tmp entry points with an argv recorder.
+        t = self.tools
+        root = self.home.parent
+        capture = root / "capture"
+        capture.write_text("#!/usr/bin/python3\nimport os, sys\nfrom pathlib import Path\n"
+                           "Path(os.environ['RECORD']).write_bytes(b'\\0'.join(map(os.fsencode, sys.argv[1:])))\n")
+        capture.chmod(0o700)
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"), XDG_CURRENT_DESKTOP="Cutefish",
+                        XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
+                        XDG_CONFIG_DIRS="/etc/xdg", XDG_DATA_DIRS="/usr/share", WAYLAND_DISPLAY="fixture"):
+            t.wrappers()
+            env = t.environment("opencode-desktop")
+            opener = Path(env["BROWSER"])
+            entry = t.browser_dir() / "applications/luminux-ai-browser.desktop"
+            opener.write_text(opener.read_text().replace("/tmp/coding_tools.py", str(capture)))
+            entry.write_text(entry.read_text().replace("/tmp/luminux-browser", str(capture)))
+        for scheme in ("http", "https"):
+            mime = subprocess.check_output(["/usr/bin/gio", "mime", "x-scheme-handler/" + scheme],
+                                           env=env, text=True, timeout=8)
+            self.assertIn(entry.name, mime.splitlines()[0])
+        url = "https://example.invalid/oauth?state=a%2Fb&prompt=consent#next"
+        for i, command in enumerate(([str(opener)], ["xdg-open"], ["/usr/bin/xdg-open"], ["/usr/bin/gio", "open"])):
+            record = root / str(i)
+            subprocess.run([*command, url], env=dict(env, RECORD=str(record)), check=True, timeout=8,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if record.exists() and record.stat().st_size:
+                    break
+                time.sleep(0.02)
+            self.assertIn(record.read_bytes(), [prefix + url.encode() for prefix in (b"xdg-open\0", b"--login\0")])
 
     def test_cli_rejects_root_unknown_tools_and_open_arguments(self):
         t = self.tools

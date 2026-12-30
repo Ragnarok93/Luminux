@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cutefish Wayland launcher for installed ARM64 Chromium-family browsers."""
+"""Cutefish Wayland browser launcher and desktop web link routing."""
 import os
 from pathlib import Path
 import resource
@@ -353,38 +353,251 @@ def protected_launch(browser, args):
     return reason, failure, route
 
 
-def open_chat(key):
-    # The session launcher is staged alongside the Store. Never import a
-    # guest module as root or accept a URL or browser options from a shortcut.
-    if os.geteuid() == 0:
-        return 64
+# Use the desktop's MIME association, including the user's existing choice.
+# Chromium-based packages must still pass through our protected launcher.
+OTHER_BROWSERS = {"firefox-esr": ("Firefox ESR", "firefox-esr"), "firefox": ("Firefox", "firefox"),
+                  "org.gnome.Epiphany": ("GNOME Web", "epiphany"), "org.kde.falkon": ("Falkon", "falkon")}
+ALIASES = {"brave-browser-stable": "brave-browser", "vivaldi": "vivaldi-stable",
+           "chromium-browser": "chromium", "epiphany": "org.gnome.Epiphany", "falkon": "org.kde.falkon"}
+APPLICATIONS = Path("/usr/share/applications")
+WEB_TYPES = ("x-scheme-handler/https", "x-scheme-handler/http", "text/html")
+
+
+def installed_browsers():
+    # Only accept system browser entries, never an AI shim, URL handler or
+    # shell command provided in $BROWSER. GIO handles other Debian browsers.
+    import configparser
+    result = {}
+    for path in sorted(APPLICATIONS.glob("*.desktop")):
+        name = path.stem
+        key = ALIASES.get(name, name)
+        if key in BROWSERS:
+            if arm64(BROWSERS[key].path):
+                result[name] = BROWSERS[key].label
+        elif key in OTHER_BROWSERS:
+            label, executable = OTHER_BROWSERS[key]
+            if os.access("/usr/bin/" + executable, os.X_OK):
+                result[name] = label
+        else:
+            try:
+                entry = configparser.ConfigParser(interpolation=None, strict=False)
+                entry.read(path, encoding="utf-8")
+                app = entry["Desktop Entry"]
+                if ("WebBrowser" in app["Categories"].split(";") and
+                        WEB_TYPES[0] in app["MimeType"].split(";") and
+                        "luminux-browser" not in app["Exec"] and "--no-sandbox" not in app["Exec"]):
+                    result[name] = app["Name"]
+            except (OSError, UnicodeError, KeyError, configparser.Error):
+                continue
+    return result
+
+
+def mime(kind, name=None):
+    args = ["/usr/bin/gio", "mime", kind]
+    if name:
+        args.append(name + ".desktop")
     try:
-        from coding_tools import CHAT_URLS, Problem, request_chat
-    except ImportError:
-        return 1
-    if key not in CHAT_URLS:
-        return 64
-    browser = BROWSERS["chromium"]
-    if os.getenv("LUMINUX_PIDS") == "private" and os.getenv("LUMINUX_BROWSER_NS") == "ready":
-        reason, failure, route = protected_launch(browser, [
-            "--app=" + CHAT_URLS[key], "--class=luminux-coding-" + key])
+        output = subprocess.check_output(args, timeout=5, env=dict(os.environ, LC_ALL="C"),
+                                         stderr=subprocess.DEVNULL, text=True)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return ""
+    if name:
+        return name
+    first = output.partition("\n")[0]
+    return first.partition(": ")[2].removesuffix(".desktop")
+
+
+def default_browser(installed):
+    for kind in WEB_TYPES:
+        name = mime(kind)
+        if name in installed:
+            return name
+        if ALIASES.get(name) in installed:
+            return ALIASES[name]
+    for name in ("firefox-esr", "firefox", "chromium", "brave-browser", *OTHER_BROWSERS, *BROWSERS):
+        if name in installed:
+            return name
+    return ""
+
+
+def select_browser(installed, selected, reason="", android=False):
+    from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+    from PyQt6.QtCore import Qt
+    qt = QApplication.instance() or QApplication(["luminux-browser"])
+    qt.setDesktopFileName("luminux-store")
+    dialog = QDialog()
+    dialog.setWindowTitle("Cutefish browser")
+    dialog.setMinimumWidth(456)
+    box = QVBoxLayout(dialog)
+    box.setContentsMargins(20, 18, 20, 18)
+    box.setSpacing(12)
+    title = QLabel("Open in another browser" if reason else "Default web browser")
+    title.setStyleSheet("font-size: 20px; font-weight: 600")
+    box.addWidget(title)
+    info = QLabel(reason or "Use this browser for web apps, sign-ins and links in Cutefish.")
+    info.setTextFormat(Qt.TextFormat.PlainText)
+    info.setWordWrap(True)
+    box.addWidget(info)
+    choices = QComboBox()
+    for name, label in installed.items():
+        choices.addItem(label, name)
+    if selected in installed:
+        choices.setCurrentIndex(choices.findData(selected))
+    if installed:
+        box.addWidget(choices)
+    if not installed or reason or os.getenv("LUMINUX_PIDS") != "private":
+        hint = QLabel("If this kernel blocks Chromium or Brave, try Firefox ESR from the App Store.")
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+    buttons = QHBoxLayout()
+    box.addLayout(buttons)
+
+    def action(text, code):
+        button = QPushButton(text)
+        button.setAutoDefault(False)
+        button.clicked.connect(lambda: dialog.done(code))
+        buttons.addWidget(button)
+
+    action("Cancel", 0)
+    if "firefox-esr" not in installed:
+        action("Find Firefox ESR", 2)
+    buttons.addStretch()
+    if android:
+        action("Use Android", 3)
+    if installed:
+        action("Open" if reason else "Set default", 1)
+    while True:
+        result = dialog.exec()
+        if result == 2:
+            try:
+                subprocess.Popen(["/tmp/luminux-store", "--search", "firefox-esr"], start_new_session=True)
+            except OSError:
+                info.setText("Search for Firefox ESR in App Store → Internet.")
+                continue
+        if result == 3 and android:
+            return ":android"
+        if result != 1:
+            return ""
+        selected = choices.currentData()
+        if reason or (all(mime(kind, selected) for kind in WEB_TYPES) and mime(WEB_TYPES[0]) == selected):
+            return selected
+        info.setText("Couldn’t save all browser settings. Check your Home folder and try again.")
+
+
+def launch_link(name, target):
+    key = ALIASES.get(name, name)
+    if key in BROWSERS:
+        browser = BROWSERS[key]
+        reason, failure, route = protected_launch(browser, [target])
+        if reason:
+            report(browser, "blocked" if failure == "sandbox" else "failed", route)
+        return reason
+    if key in OTHER_BROWSERS:
+        command = ["/usr/bin/" + OTHER_BROWSERS[key][1], target]
+    else:
+        command = ["/usr/bin/gio", "launch", str(APPLICATIONS / (name + ".desktop")), target]
+    env = environment(BROWSERS["chromium"], False)
+    if env.get("WAYLAND_DISPLAY"):
+        env["MOZ_ENABLE_WAYLAND"] = "1"
+    try:
+        result = subprocess.run(command, cwd=Path.home(), env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return ""
+    except OSError:
+        pass
+    return "The browser could not start. Check its installation or select another browser."
+
+
+def valid_login(target):
+    from urllib.parse import urlsplit
+    if len(target) > 32768 or "\\" in target or any(c.isspace() or not c.isprintable() for c in target):
+        return False
+    try:
+        url = urlsplit(target)
+        return bool(url.hostname and url.username is None and url.port != 0 and not url.netloc.endswith(":")
+                    and (url.scheme == "https" or
+                         (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"})))
+    except ValueError:
+        return False
+
+
+def route_link(target, chat=""):
+    installed = installed_browsers()
+    selected = default_browser(installed)
+    while True:
+        reason = launch_link(selected, target) if selected else "Choose an installed Linux browser to continue."
         if not reason:
             return 0
-        report(browser, "blocked" if failure == "sandbox" else "failed", route)
-    # Account sign-in must never enter the temporary browser flow. Android
-    # confirms the fixed service independently and receives no guest URL.
+        # Never retry a sign-in in a temporary session. Only a known public
+        # service may offer an explicit, independently confirmed Android action.
+        alternate = next((n for n in ("firefox-esr", "firefox", *installed)
+                          if n in installed and n != selected), selected)
+        selected = select_browser(installed, alternate, reason, bool(chat))
+        if not selected:
+            return 1
+        if selected == ":android":
+            if not chat:
+                return 1
+            from coding_tools import Problem, request_chat
+            try:
+                request_chat(chat)
+                return 0
+            except (OSError, Problem):
+                return 1
+
+
+def login(target):
+    # A provider may be waiting for xdg-open to return before handling the
+    # callback. Detach before opening any window and release its output pipes.
     try:
-        request_chat(key)
-    except (OSError, Problem):
+        if os.fork():
+            return 0
+        os.setsid()
+        with open(os.devnull, "r+b") as stream:
+            for fd in range(3):
+                os.dup2(stream.fileno(), fd)
+        os.chdir(Path.home())
+    except OSError:
         return 1
-    return 0
+    os._exit(route_link(target))
+
+
+def ai_action(args):
+    if os.geteuid() == 0:
+        return 64
+    if os.environ.get("XDG_RUNTIME_DIR") and "LuminuxAI" in os.getenv("XDG_CURRENT_DESKTOP", "").split(":"):
+        from coding_tools import browser_environment
+        browser_environment(os.environ, enable=False)
+    for key in list(os.environ):
+        if key in ("BROWSER", "LD_PRELOAD", "LD_LIBRARY_PATH", "QTWEBENGINE_DISABLE_SANDBOX",
+                   "QTWEBENGINE_CHROMIUM_FLAGS") or (key.startswith("MOZ_DISABLE_") and "SANDBOX" in key):
+            os.environ.pop(key)
+    if args == ["--choose"]:
+        installed = installed_browsers()
+        select_browser(installed, default_browser(installed))
+        return 0
+    if len(args) != 2:
+        return 64
+    action, target = args
+    if action == "--login" and valid_login(target):
+        return login(target)
+    if action == "--t3":
+        from coding_t3 import valid_browser_target
+        if valid_browser_target(target):
+            return route_link(target)
+    if action == "--ai":
+        from coding_tools import CHAT_URLS
+        if target in CHAT_URLS:
+            return route_link(CHAT_URLS[target], target)
+    return 64
 
 
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args = sys.argv[1:]
-    if any(arg == "--ai" or arg.startswith("--ai=") for arg in args):
-        return open_chat(args[1]) if len(args) == 2 and args[0] == "--ai" else 64
+    if any(arg.partition("=")[0] in ("--choose", "--login", "--t3", "--ai") for arg in args):
+        return ai_action(args)
     browser_id = "chromium"
     if args and args[0].startswith("--browser="):
         browser_id = args.pop(0).partition("=")[2]
