@@ -48,8 +48,8 @@ jobs:
       matrix:
         profile: [debian]
         desktop: [cutefish-chromium]
-        proot: [stable, updated]
-        account: [simulated]
+        proot: [stable, november, updated]
+        account: [direct]
     env:
       VERSION: ${{ matrix.proot }}
       ACCOUNT: ${{ matrix.account }}
@@ -104,6 +104,9 @@ jobs:
           if [[ $VERSION = updated ]]; then
             curl -fsSL --retry 3 https://github.com/termux/proot/archive/2977dee280e8f58643c53b3eb3d93fdf98a668e8.tar.gz -o proot.tar.gz
             echo 'd6c52a2301069ff40546ed061f55d5a8c5a434aeb92e8a11e695a2464572abc0  proot.tar.gz' | sha256sum -c -
+          elif [[ $VERSION = november ]]; then
+            curl -fsSL --retry 3 https://github.com/termux/proot/archive/0055b1fac65554398715dbbe6ffb3b5c2db5a402.tar.gz -o proot.tar.gz
+            echo 'b7564b7b29354b51ab390da01bfb44e11e72dc4b9654c196390878a2ec190b3c  proot.tar.gz' | sha256sum -c -
           else
             curl -fsSL --retry 3 https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz -o proot.tar.gz
             echo 'de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e  proot.tar.gz' | sha256sum -c -
@@ -141,9 +144,7 @@ jobs:
           # Diagnostic copy for the disposable browser fixture only.
           sed -i '/^    log = tail.lower()/i\    Path("/tmp/startup-ci").write_bytes(tail[:2048])' app/src/main/assets/cutefish-chromium.py
           sed -i '/^            raise AssertionError(("Missing browser surface"/i\            if (tmp/"startup-ci").is_file(): print((tmp/"startup-ci").read_text(errors="replace"))' tools/check-wayland.py
-          if [[ $ACCOUNT = simulated ]]; then
-            sed -i '1043s/^        if environment == "cutefish":$/        if False and environment == "cutefish":/' tools/check-profile.py
-          fi
+          sed -i 's/user = \["-i", f"{uid}:{uid}", "-b"/user = ["-b"/' tools/check-profile.py
           python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
