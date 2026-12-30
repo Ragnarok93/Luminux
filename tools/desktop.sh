@@ -778,6 +778,12 @@ prepare_cutefish() {
   for client in cutefish-filemanager cutefish-settings; do
     if [ -x "/tmp/$client" ]; then ln -sT "/tmp/$client" "/tmp/luminux-bin/$client"; fi
   done
+  if [ -x /tmp/luminux-store ]; then
+    # The Store uses its script path to find the APK's coding tools and
+    # select the session browser, Files and Settings. Preserve that path.
+    printf '%s\n' '#!/bin/sh' 'exec /tmp/luminux-store "$@"' > /tmp/luminux-bin/luminux-store
+    chmod 700 /tmp/luminux-bin/luminux-store
+  fi
   # Debian's oosplash exits on a process-only procfs, although soffice.bin
   # can run there. Keep the private mount and the packaged files intact.
   # The private PATH also covers live installs and desktop file launches.
@@ -849,16 +855,20 @@ WINDOWS
   fi
   for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
     entry="$XDG_DATA_HOME/applications/${source##*/}"
+    client=/tmp/luminux-share/applications/${source##*/}
     if [ "${source##*/}" = cutefish-filemanager.desktop ] ||
-       { [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; }; then
+       { [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; } ||
+       { [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; }; then
       # Keep URI field codes and translations. Replace only the exact
       # symlink older sessions created, leaving custom entries untouched.
-      client=/tmp/luminux-share/applications/${source##*/}
-      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?(cutefish-filemanager|cutefish-settings)([[:space:]]|$)@\1=/tmp/\3\4@' "$source" > "$client"
+      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?(cutefish-filemanager|cutefish-settings|luminux-store)([[:space:]]|$)@\1=/tmp/\3\4@' "$source" > "$client"
       if [ -L "$entry" ] && [ "$(readlink "$entry")" = "$source" ]; then
         ln -sfT "$client" "$entry"
       fi
       source=$client
+    elif [ "${source##*/}" = luminux-store.desktop ] && [ -L "$entry" ] && [ "$(readlink "$entry")" = "$client" ]; then
+      # A legacy session without an APK Store can still use its own catalog.
+      ln -sfT "$source" "$entry"
     fi
     link_default "$source" "$entry"
   done
@@ -1290,7 +1300,7 @@ PANEL_BACKGROUND
     for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
       [ -f "$source" ] || continue
       if [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; then
-        sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/luminux-store|' "$source" > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
+        sed '/^OnlyShowIn=/d' /tmp/luminux-share/applications/luminux-store.desktop > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
       elif [ "${source##*/}" = cutefish-filemanager.desktop ]; then
         sed '/^OnlyShowIn=/d' /tmp/luminux-share/applications/cutefish-filemanager.desktop > /tmp/luminux-share/applications/luminux-panel-cutefish-filemanager.desktop
       elif [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; then
