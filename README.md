@@ -347,6 +347,12 @@ opening or removing a local copy. To update an offline app, repeat
 
 Update Luminux in place, end the previous desktop session and start Cutefish
 again. On a Debian 13 system with the ARM64 Store, open **App Store → Coding**.
+The standard desktop shortcut and the `luminux-store` command use the Store
+from the current APK. Custom shortcuts are preserved. If an old shortcut
+opens a Store without **Coding**, use the standard launcher. If Luminux
+reports an outdated catalog at startup, run **Install Cutefish preview**
+again on the same installation to refresh it.
+
 Choose **Install** and review the publisher. The first installation may also
 ask for confirmation in Luminux to install Git, ripgrep, Bubblewrap and desktop
 libraries from Debian. Keep the Store open through that step. For an imported

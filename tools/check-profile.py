@@ -702,6 +702,25 @@ def check_profile(profile, environment):
         desktop = "wayland=on\n" + desktop
     if environment == "cutefish":
         desktop = "export LUMINUX_CATALOG_INSTALL=1\n" + desktop
+        # Exercise the real desktop session in both shells and both runtimes.
+        # The package maintenance copy lacks the adjacent coding modules.
+        services = "start_cutefish_services() {"
+        assert desktop.count(services) == 1
+        desktop = desktop.replace(services, services + """
+  entry="$XDG_DATA_HOME/applications/luminux-store.desktop"
+  store=$(sed -n 's/^Exec=//p' "$entry")
+  test "$store" = /tmp/luminux-store
+  python3 - "$store" <<'CHECK_CODING'
+import runpy, sys
+apps = runpy.run_path(sys.argv[1])["coding_catalog"]()
+assert {app.tool.key for app in apps.values()} == {"t3", "t3-web", "codex", "claude", "freebuff", "opencode"}
+CHECK_CODING
+  # No tool is installed on this fixture. Check CLI routing and forwarding
+  # without opening a window, running a provider or making any downloads.
+  message=$(luminux-store --open coding:codex 2>&1) && exit 1
+  test "$message" = "App Store: Install OpenAI Codex from Coding first."
+  echo "Verified the desktop and terminal Store launchers and six Coding entries"
+""")
         if not native or browser or windows:
             provision = "include_reef=off\ninclude_windows=off\n" + provision
         else:
@@ -1032,6 +1051,12 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
     assert alias.is_file() and tool.is_file() and not alias.is_symlink()
     assert not alias.samefile(tool) and alias.read_bytes() == tool.read_bytes()
     assert os.access(alias, os.X_OK)
+    if environment == "cutefish" and not native:
+        # Upgrade the managed link left by the previous APK. The native
+        # shell fixture covers a fresh Home and chroot reuses each result.
+        entry = home / ".local/share/applications/luminux-store.desktop"
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.symlink_to("/opt/luminux-cutefish/current/launchers/luminux-store.desktop")
     if browser:
         # Model an APK upgrade. Store and browser tests must use the session
         # copies even if the disposable guest still has an older launcher.
