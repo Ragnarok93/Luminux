@@ -13,7 +13,6 @@ import time
 
 sys.path.insert(0, "/tmp")
 import coding_tools as manager
-import coding_t3
 
 assert os.getuid() != 0 and platform.machine() == "aarch64"
 assert not manager.needs_dependencies(), "Live Debian dependency installation incomplete"
@@ -22,10 +21,10 @@ print("Testing", mode, "under", os.getuid())
 failed = []
 
 
-def sandbox(command, env, title):
+def sandbox(command, env, title, cwd=Path.home()):
     # Keep restricted execution enabled. A missing namespace is a separate
     # capability from installation or startup and should be reported as such.
-    with subprocess.Popen(command, env=env, cwd=Path.home(), start_new_session=True,
+    with subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
             stdout, stderr = proc.communicate(timeout=15)
@@ -35,7 +34,7 @@ def sandbox(command, env, title):
             proc.wait(timeout=8)
             return False
         print(mode, title, "sandbox", proc.returncode, stderr[:220])
-        return proc.returncode == 0 and stdout.strip() == os.fsencode(Path.home())
+        return proc.returncode == 0 and stdout.strip() == os.fsencode(cwd)
 
 
 def wayland():
@@ -86,6 +85,7 @@ for key in manager.TOOLS:
         print(key, mode, result.returncode, result.stdout[:180], result.stderr[:360])
         result.check_returncode()
         if key in manager.T3:
+            assert "LD_PRELOAD" in manager.environment(key), "Expected private identity fallback"
             runpy.run_path("tools/check-coding-t3.py")["live_pair"](cmd)
         if key == "codex":
             command = ["codex", "sandbox", "--", "/bin/pwd"]
@@ -94,8 +94,13 @@ for key in manager.TOOLS:
             if mode == "chroot":
                 probe = ["bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--", "/bin/pwd"]
                 print("Private bwrap", subprocess.check_output(["bwrap", "--version"], env=manager.environment(key)))
-                sandbox(probe, manager.environment(key), "Bubblewrap")
+                assert sandbox(probe, manager.environment(key), "Bubblewrap")
                 assert ok, "Restricted Codex command did not complete in native chroot"
+                with tempfile.TemporaryDirectory(dir=Path.home()) as project:
+                    command = ["codex", "sandbox", "--permission-profile", ":workspace", "--include-managed-config",
+                               "--", "/bin/sh", "-ec", "echo verified > check.txt && pwd"]
+                    assert sandbox(command, os.environ, "Codex workspace", Path(project))
+                    assert (Path(project) / "check.txt").read_text() == "verified\n"
     except Exception:
         traceback.print_exc()
         failed.append((key, mode))

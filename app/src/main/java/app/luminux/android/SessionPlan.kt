@@ -437,16 +437,15 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
-                if(mode==Mode.CHROOT) {
-                    // A stable identity for this private PID namespace only.
-                    File(tmp,"luminux-session-id").apply {
-                        writeText("$id\n")
-                        check(setReadOnly())
-                    }
-                    check(File(tmp,"coding-runtime").mkdir())
-                    stageExecutable("guest/coding-identity.so","coding-runtime/coding-identity.so")
-                    check(File(tmp,"coding-runtime/coding-identity.so").setReadOnly())
+                // T3 may have no system boot ID in a process-only chroot
+                // or under Android's procfs restrictions in PRoot.
+                File(tmp,"luminux-session-id").apply {
+                    writeText("$id\n")
+                    check(setReadOnly())
                 }
+                check(File(tmp,"coding-runtime").mkdir())
+                stageExecutable("guest/coding-identity.so","coding-runtime/coding-identity.so")
+                check(File(tmp,"coding-runtime/coding-identity.so").setReadOnly())
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }

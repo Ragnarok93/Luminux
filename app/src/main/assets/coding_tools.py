@@ -459,13 +459,13 @@ def environment(key):
     # with the Debian dynamic loader's ordinary search path.
     for var in ("LD_LIBRARY_PATH", "LD_PRELOAD", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"):
         env.pop(var, None)
-    if env.get("LUMINUX_PIDS") == "private":
-        helpers = Path("/tmp/coding-runtime")
-        if key in T3 and not Path("/proc/sys/kernel/random/boot_id").exists() and (helpers / "coding-identity.so").is_file():
-            env["LD_PRELOAD"] = str(helpers / "coding-identity.so")
-        # Codex rejects helpers in its writable workspace and temp trees.
-        if key == "codex" and os.access(RUNTIME / "bwrap", os.X_OK):
-            env["PATH"] = str(RUNTIME) + ":" + env.get("PATH", os.defpath)
+    if key in T3 and not os.access("/proc/sys/kernel/random/boot_id", os.R_OK):
+        identity = Path("/tmp/coding-runtime/coding-identity.so")
+        if identity.is_file():
+            env["LD_PRELOAD"] = str(identity)
+    # Codex rejects helpers in its writable workspace and temp trees.
+    if key == "codex" and env.get("LUMINUX_PIDS") == "private" and os.access(RUNTIME / "bwrap", os.X_OK):
+        env["PATH"] = str(RUNTIME) + ":" + env.get("PATH", os.defpath)
     if key in T3 or key == "claude":
         env["DISABLE_AUTOUPDATER"] = "1"
     if key in T3 or key == "opencode":

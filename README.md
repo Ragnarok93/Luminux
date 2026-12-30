@@ -383,7 +383,16 @@ same ARM64 executables. Linux namespace support depends on the Android kernel
 and runtime. Opening Codex from the Store tests a restricted command before
 the interactive session. Sign-in alone does not establish that commands can
 run. If a sandbox check fails, keep the protections enabled and try a supported
-runtime. Avoid using temporary unsandboxed browser profiles for sign-in.
+runtime. On the ARM64 test runner the PRoot command probe timed out with
+both the system and the bundled Bubblewrap. Use chroot for local Codex
+commands when that happens. Avoid temporary unsandboxed browser profiles
+for sign-in.
+
+When Linux cannot read the host boot identifier, the two T3 launchers use
+a private UUID for the lifetime of the desktop to distinguish old process
+IDs from current ones. The private chroot also selects a non-setuid
+[Bubblewrap build](THIRD_PARTY.md#private-chroot-command-helper) for Codex.
+These measures leave Android's procfs and security settings unchanged.
 
 **Updates and removal.** The Store checks each installed tool daily while
 Cutefish is running. Turn off **Automatic updates** independently in **Coding**
@@ -1365,8 +1374,10 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
-13 guests. It checks the native and PRoot commands, T3 loopback pairing and
-the Codex sandbox probe separately. It uses no provider credentials. Sign-in,
+13 guests. It checks T3 loopback pairing, a native Wayland surface, the
+restricted command probe and a disposable Codex workspace write in chroot.
+The PRoot run hides the host boot ID, tests both T3 servers and reports
+sandbox capability separately. It uses no provider credentials. Sign-in,
 agent responses, actual phone GPU acceleration and Android namespace behavior
 still require device tests.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published

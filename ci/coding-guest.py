@@ -33,6 +33,9 @@ live_store install-luminux-coding-deps
     subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", prepare], check=True, timeout=420)
 
 def session(folder):
+    (folder / "luminux-session-id").write_text(str(uuid.uuid4()) + "\n")
+    (folder / "coding-runtime").mkdir()
+    shutil.copy("build/coding/coding-identity.so", folder / "coding-runtime")
     for path in [*assets.glob("coding_*.py"), assets / "cutefish-store.py", *Path("tools").glob("check-coding-*.py")]:
         dest = folder / path
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -64,9 +67,6 @@ display = base / "files" / f"display-{token}"
 display.mkdir(parents=True, mode=0o700)
 subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
 session(display)
-(display / "luminux-session-id").write_text(token + "\n")
-(display / "coding-runtime").mkdir()
-shutil.copy("build/coding/coding-identity.so", display / "coding-runtime")
 (display / "passwd").write_bytes((root / "etc/passwd").read_bytes() +
                               b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh\n")
 with (display / "lease").open("wb") as lease:
@@ -76,6 +76,10 @@ with (display / "lease").open("wb") as lease:
                              "desktop-browser", root, token], timeout=480)
 with tempfile.TemporaryDirectory() as tmp:
     session(Path(tmp))
-    compat = subprocess.run([*proot, "-i", "1000:1000", "-b", tmp + ":/tmp", *shell, "/tmp/desktop.sh"],
+    # Simulate an Android host that withholds its system-wide boot ID.
+    hidden = Path(tmp) / "private-boot-id"
+    hidden.touch(mode=0)
+    compat = subprocess.run([*proot, "-i", "1000:1000", "-b", tmp + ":/tmp",
+                             "-b", str(hidden) + ":/proc/sys/kernel/random/boot_id", *shell, "/tmp/desktop.sh"],
                             timeout=480)
 assert native.returncode == compat.returncode == 0, (native.returncode, compat.returncode)

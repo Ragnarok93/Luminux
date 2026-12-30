@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Debian ARM64 guest only. T3 uses the boot UUID together with PID and
 // process start time to distinguish provider processes across restarts.
-// Private sessions have their own PID namespace and no global /proc/sys.
+// The launcher only selects the helper when the guest cannot read a
+// system-wide boot ID. Use the desktop session lifetime in that case.
 #define _GNU_SOURCE
 // Supply both symbol names even when a build sets _FILE_OFFSET_BITS=64.
 #undef _FILE_OFFSET_BITS
@@ -18,8 +19,8 @@ static int enabled;
 
 __attribute__((constructor))
 static void identify_session(void) {
-    const char *pids = getenv("LUMINUX_PIDS");
-    if (!pids || strcmp(pids, "private") || !geteuid()) return;
+    const char *preload = getenv("LD_PRELOAD");
+    if (!geteuid() || !preload || strcmp(preload, "/tmp/coding-runtime/coding-identity.so")) return;
     char exe[PATH_MAX];
     ssize_t length = readlink("/proc/self/exe", exe, sizeof(exe));
     if (length <= 0 || (size_t)length >= sizeof(exe)) return;
@@ -33,8 +34,7 @@ static void identify_session(void) {
     // /usr/bin/env may be the CLI trampoline. Do not propagate the
     // dedicated preload from the server to provider shells or programs.
     if (strcmp(name, "env") && (!desktop || getenv("ELECTRON_RUN_AS_NODE"))) {
-        const char *preload = getenv("LD_PRELOAD");
-        if (preload && !strcmp(preload, "/tmp/coding-runtime/coding-identity.so")) unsetenv("LD_PRELOAD");
+        unsetenv("LD_PRELOAD");
     }
 }
 
@@ -63,12 +63,10 @@ int open(const char *path, int flags, ...) {
         mode = va_arg(args, mode_t);
         va_end(args);
     }
-    int fd = openat(AT_FDCWD, path, flags, mode);
-    if (fd >= 0 || !enabled || errno != ENOENT ||
-        (flags & ~(O_CLOEXEC | O_NOCTTY | O_NONBLOCK | O_LARGEFILE | O_NOFOLLOW)) ||
-        strcmp(path, "/proc/sys/kernel/random/boot_id")) return fd;
-    // Never redirect denied reads, writes, O_PATH or any other pathname.
-    fd = openat(AT_FDCWD, "/tmp/luminux-session-id", flags | O_NOFOLLOW | O_NONBLOCK);
+    if (!enabled || (flags & ~(O_CLOEXEC | O_NOCTTY | O_NONBLOCK | O_LARGEFILE | O_NOFOLLOW)) ||
+        strcmp(path, "/proc/sys/kernel/random/boot_id")) return openat(AT_FDCWD, path, flags, mode);
+    // This read is entirely session-local. Never open the host identifier.
+    int fd = openat(AT_FDCWD, "/tmp/luminux-session-id", flags | O_NOFOLLOW | O_NONBLOCK);
     if (fd >= 0) {
         if (valid_identity(fd)) return fd;
         close(fd);
