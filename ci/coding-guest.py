@@ -63,6 +63,10 @@ display = base / "files" / f"display-{token}"
 display.mkdir(parents=True, mode=0o700)
 subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
 session(display)
+(display / "luminux-session-id").write_text(token + "\n")
+(display / "coding-runtime").mkdir()
+for helper in ["bwrap", "coding-identity.so"]:
+    shutil.copy(Path("build/coding") / helper, display / "coding-runtime")
 (display / "passwd").write_bytes((root / "etc/passwd").read_bytes() +
                               b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh\n")
 with (display / "lease").open("wb") as lease:

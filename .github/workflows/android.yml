@@ -20,17 +20,19 @@ jobs:
     uses: ./.github/workflows/cutefish-native.yml
   apt:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Build private chroot compatibility helpers
+        run: bash ci/coding-helpers.sh
       - name: Build the guest dpkg file copy fallback
-        run: gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+        run: gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o build/coding/luminux-apt.so
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Guest-apt
-          path: luminux-apt.so
+          path: build/coding/
           if-no-files-found: error
   preview:
     needs: [display, wayland, vulkan, glibc, apt, cutefish]
@@ -43,7 +45,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: Guest-apt
-          path: app/src/main/assets/guest
+          path: build/coding
+      - name: Stage Linux helper binaries, license and corresponding source
+        run: |
+          mkdir -p app/src/main/assets/{guest,licenses/bubblewrap} build/sources/bubblewrap
+          cp build/coding/{luminux-apt.so,coding-identity.so,bwrap} app/src/main/assets/guest/
+          cp -r build/coding/{NOTICE.txt,COPYING,src} app/src/main/assets/licenses/bubblewrap/
+          cp -r build/coding/{NOTICE.txt,COPYING,src} build/sources/bubblewrap/
+          cp tools/coding-identity.c ci/coding-helpers.sh build/sources/
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: Alpine-Xvnc
@@ -159,7 +168,8 @@ jobs:
           unzip -p "$apk" assets/cutefish-reef.py | cmp - app/src/main/assets/cutefish-reef.py
           unzip -p "$apk" assets/cutefish-windows.py | cmp - app/src/main/assets/cutefish-windows.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
-          for tool in coding_tools.py coding_sources.py coding_t3.py; do
+          for tool in coding_tools.py coding_sources.py coding_t3.py guest/bwrap guest/coding-identity.so \
+              licenses/bubblewrap/{COPYING,NOTICE.txt,src/{coding-bwrap.sh,process-only-proc.patch,bubblewrap-0.13.1.tar.xz,build.sh}}; do
             unzip -p "$apk" "assets/$tool" | cmp - "app/src/main/assets/$tool"
           done
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc

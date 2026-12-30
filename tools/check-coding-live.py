@@ -85,33 +85,20 @@ for key in manager.TOOLS:
                                 cwd=Path.home(), stdin=subprocess.DEVNULL)
         print(key, mode, result.returncode, result.stdout[:180], result.stderr[:360])
         result.check_returncode()
-        if key == "t3":
-            health = """const os = require("os");
-                for(const k of ["cpus","availableParallelism","uptime","totalmem","networkInterfaces","userInfo"]) {
-                   try { let r=os[k](); console.log(k,Array.isArray(r)?r.length:typeof r); }
-                   catch(e) { console.log(k,e.code||e.name); }
-                }"""
-            subprocess.run([manager.executable(key), "-e", health], timeout=12,
-                           env=dict(os.environ, ELECTRON_RUN_AS_NODE="1"))
         if key in manager.T3:
             runpy.run_path("tools/check-coding-t3.py")["live_pair"](cmd)
         if key == "codex":
-            exe = manager.executable(key)
-            helpers = list(exe.parent.parent.rglob("bwrap"))
-            print("Codex helper(s)", [str(path.relative_to(exe.parent.parent)) for path in helpers])
             command = ["codex", "sandbox", "linux", "--", "/bin/pwd"]
-            ok = sandbox(command, os.environ, "Codex system")
-            for helper in helpers:
-                if not ok:
-                    env = dict(os.environ, PATH=str(helper.parent) + ":" + os.environ["PATH"])
-                    ok = sandbox(command, env, "Codex bundled")
+            ok = sandbox(command, os.environ, "Codex")
             print(mode, "sandbox available", ok)
-            if mode == "PRoot":
+            if mode == "chroot":
                 probe = ["bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "/bin/pwd"]
-                sandbox(probe, os.environ, "Debian bubblewrap")
+                print("Private bwrap", subprocess.check_output(["bwrap", "--version"], env=manager.environment(key)))
+                sandbox(probe, manager.environment(key), "Bubblewrap")
+                assert ok, "Restricted Codex command did not complete in native chroot"
     except Exception:
         traceback.print_exc()
         failed.append((key, mode))
 if mode == "chroot" and manager.available_tool("t3"):
-    wayland()
+    assert wayland()
 assert not failed, failed

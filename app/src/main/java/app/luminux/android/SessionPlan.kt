@@ -437,6 +437,18 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
+                if(mode==Mode.CHROOT) {
+                    // A stable identity for this private PID namespace only.
+                    File(tmp,"luminux-session-id").apply {
+                        writeText("$id\n")
+                        check(setReadOnly())
+                    }
+                    check(File(tmp,"coding-runtime").mkdir())
+                    for(asset in listOf("bwrap","coding-identity.so")) {
+                        stageExecutable("guest/$asset","coding-runtime/$asset")
+                        check(File(tmp,"coding-runtime/$asset").setReadOnly())
+                    }
+                }
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }

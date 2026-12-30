@@ -6,7 +6,10 @@ on:
       - 'app/src/main/assets/coding_*.py'
       - 'app/src/main/assets/cutefish-store.py'
       - 'tools/check-coding-*.py'
-      - 'ci/coding-guest.py'
+      - 'ci/coding-*'
+      - 'tools/coding-identity.c'
+      - 'tools/desktop.h'
+      - 'tools/apt.sh'
       - '.github/workflows/coding.yml'
 permissions:
   contents: read
@@ -26,5 +29,6 @@ jobs:
           bash ci/build-proot.sh proot
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           bash tools/fixtures.sh 9ecb
+          bash ci/coding-helpers.sh
       - name: Check Store, publisher archives and launchers in both Debian 13 runtimes
         run: python3 -u ci/coding-guest.py
