@@ -6,6 +6,8 @@ from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import plistlib
+import re
+import select
 import shutil
 import stat
 import struct
@@ -28,6 +30,19 @@ class AlreadyInstalled(BundleError):
     def __init__(self, app):
         super().__init__(f"{app.name} is already in Applications. Open the existing copy or move it aside to import this one.")
         self.app = app
+
+
+def check_destination(path):
+    if not os.path.lexists(path):
+        return
+    if not path.is_symlink():
+        try:
+            validate(path)
+        except (BundleError, OSError):
+            pass
+        else:
+            raise AlreadyInstalled(path)
+    raise BundleError("A file or invalid app already has this name in Applications. Move it aside in Files and retry.")
 
 
 def report(state, route="none"):
@@ -222,8 +237,7 @@ def unpack(records, stage, source, stream=None, progress=None):
         raise BundleError("No Mac app found. Try a ZIP or an extracted .app.")
     app = stage / Path(bundle).name
     destination = stage.parent / app.name
-    if os.path.lexists(destination):
-        raise AlreadyInstalled(destination)
+    check_destination(destination)
     if shutil.disk_usage(stage).free < byte_count + 512 * 1024**2:
         raise BundleError("Free up storage before importing this Mac app.")
     completed = 0
@@ -283,8 +297,7 @@ def import_bundle(path, progress=None):
                          lambda folder: seven_zip("x", path, "-so", "-i!" + folder),
                          progress=progress)
         dest = APPS / app.name
-        if os.path.lexists(dest):
-            raise AlreadyInstalled(dest)
+        check_destination(dest)
         app.rename(dest)
         return dest
 
@@ -338,6 +351,11 @@ def chooser(self_test=False, archive=None):
     status.setWordWrap(True)
     status.setMinimumHeight(35)
     box.addWidget(status)
+    native = QPushButton("Find Linux LibreOffice in the App Store")
+    native.setAutoDefault(False)
+    native.setMinimumHeight(32)
+    native.hide()
+    box.addWidget(native)
     meter = QProgressBar()
     meter.setAccessibleName("Mac app import progress")
     meter.hide()
@@ -366,13 +384,27 @@ def chooser(self_test=False, archive=None):
     worker = Import(dialog)
     dialog.chosen = None
 
+    def selected_app(index):
+        ok = index >= 0 and not worker.isRunning()
+        run.setEnabled(ok)
+        native.setVisible(ok and apps.item(index).text() == "LibreOffice.app"
+                          and os.access("/tmp/luminux-store", os.X_OK))
+
+    def find_native():
+        from PyQt6.QtCore import QProcess
+        # A fixed search only. Never use an archive-supplied command or
+        # pass documents to the Linux app without user consent.
+        started, _ = QProcess.startDetached("/tmp/luminux-store", ["--search", "LibreOffice"])
+        if not started:
+            status.setText("Open App Store and search for LibreOffice to see the Linux versions.")
+
     def refresh(selected=None):
         apps.clear()
         paths = sorted((p for p in APPS.glob("*.app") if p.is_dir()), key=lambda p: p.name.casefold())
         apps.addItems([p.name for p in paths])
-        if paths:
-            apps.setCurrentRow(paths.index(selected) if selected in paths else 0)
-        run.setEnabled(bool(paths))
+        if paths and (not selected or selected in paths):
+            apps.setCurrentRow(paths.index(selected) if selected else 0)
+        run.setEnabled(apps.currentRow() >= 0)
         if not paths:
             status.setText("Choose an extracted .app folder or import a Mac app from a ZIP or supported disk image.")
         elif selected:
@@ -410,6 +442,7 @@ def chooser(self_test=False, archive=None):
         for button in buttons:
             button.setEnabled(False)
         apps.setEnabled(False)
+        native.hide()
         report("importing")
         status.setText(f"Checking and importing {path.name} into Applications…")
         meter.setRange(0, 0)
@@ -434,7 +467,8 @@ def chooser(self_test=False, archive=None):
             dialog.chosen = Path(folder)
             dialog.accept()
 
-    apps.currentRowChanged.connect(lambda index: run.setEnabled(index >= 0 and not worker.isRunning()))
+    apps.currentRowChanged.connect(selected_app)
+    native.clicked.connect(find_native)
     refresh()
     worker.progress.connect(show_progress)
     worker.finished.connect(done)
@@ -471,7 +505,13 @@ def reef_command(path, documents):
     return args
 
 
-def run_reef(args, env):
+def missing_framework(output):
+    match = re.search(rb"(?m)^reef: library not loaded: /System/Library/(?:Private)?Frameworks/"
+                      rb"([A-Za-z0-9_+-]{1,72}\.framework)/", output)
+    return match.group(1).decode("ascii") if match else None
+
+
+def run_reef(args, env, problems=None):
     from PyQt6.QtCore import QEventLoop, QThread
 
     class Run(QThread):
@@ -479,8 +519,24 @@ def run_reef(args, env):
 
         def run(self):
             try:
-                self.result = subprocess.run(args, executable=str(REEF), env=env, stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+                with subprocess.Popen(args, executable=str(REEF), env=env, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as proc:
+                    # Drain diagnostics without retaining application logs or
+                    # waiting on a detached child's inherited descriptor.
+                    prefix = bytearray()
+                    poll = select.poll()
+                    poll.register(proc.stderr, select.POLLIN)
+                    while True:
+                        if poll.poll(200):
+                            data = os.read(proc.stderr.fileno(), 16384)
+                            if not data:
+                                break
+                            prefix.extend(data[:65536 - len(prefix)])
+                        if proc.poll() is not None:
+                            break
+                    self.result = proc.wait()
+                    if problems is not None and (framework := missing_framework(prefix)):
+                        problems.append(framework)
             except OSError:
                 pass
 
@@ -506,7 +562,17 @@ def launch(path, documents, force_cpu):
     while True:
         route, env = graphics(force_cpu)
         report("launching", route)
-        if run_reef(args, env) == 0:
+        problems = []
+        result = run_reef(args, env, problems)
+        if problems:
+            report("framework")
+            message = (f"This Mac app needs {problems[0]}, which this version of Reef could not load. "
+                       "Changing graphics settings won’t provide the missing macOS framework.")
+            if path.name == "LibreOffice.app":
+                message += "\n\nFor Linux, search for LibreOffice in the App Store or use the shortcut in Reef."
+            QMessageBox.information(None, "Reef compatibility", message)
+            return 1
+        if result == 0:
             report("closed", route)
             return 0
         report("failed", route)

@@ -114,6 +114,28 @@ class Reef(unittest.TestCase):
             reef.import_bundle(self.archive())
         self.assertEqual(err.exception.app, app)
 
+    def test_destination_collision(self):
+        reef.APPS.mkdir()
+        other = reef.APPS / "Test App.app"
+        other.write_text("Keep me")
+        with self.assertRaises(reef.BundleError) as conflict:
+            reef.import_bundle(self.archive())
+        self.assertNotIsInstance(conflict.exception, reef.AlreadyInstalled)
+        self.assertEqual(other.read_text(), "Keep me")
+        other.unlink()
+        other.symlink_to("/missing")
+        with self.assertRaises(reef.BundleError) as conflict:
+            reef.import_bundle(self.archive())
+        self.assertNotIsInstance(conflict.exception, reef.AlreadyInstalled)
+        self.assertTrue(other.is_symlink())
+
+    def test_runtime_diagnostics(self):
+        line = b"reef: library not loaded: /System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos"
+        self.assertEqual(reef.missing_framework(b"prefix\n" + line), "Kerberos.framework")
+        self.assertIsNone(reef.missing_framework(line.replace(b"Kerberos", b"<x>")))
+        self.assertIsNone(reef.missing_framework(line.replace(b"/System", b"/home/user")))
+        self.assertIsNone(reef.missing_framework(b"unrelated application log"))
+
     def test_link_chains_cannot_escape(self):
         for first, second in (("Loop", "Current"), ("../..", "Current/../outside"),
                               ("/tmp", "Current"), ("Versions/A", "../../..")):

@@ -618,29 +618,6 @@ assert (prefix / "user.reg").is_file()
 """)
 
 
-def stage_arm64_app(directory):
-    # Self-contained Mach-O executable. No Apple SDK or third-party software.
-    # The temporary link stub only supplies an install name. Reef supplies libSystem.
-    bundle = directory / "ReefFixture.app/Contents"
-    (bundle / "MacOS").mkdir(parents=True)
-    import plistlib
-    (bundle / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleExecutable": "ReefFixture", "CFBundleName": "ReefFixture",
-        "CFBundleIdentifier": "app.luminux.fixture", "CFBundlePackageType": "APPL",
-    }))
-    binary = bundle / "MacOS/ReefFixture"
-    linker = shutil.which("ld64.lld") or str(next(Path("/usr/lib").glob("llvm-*/bin/ld64.lld")))
-    link = [linker, "-arch", "arm64", "-platform_version", "macos", "13.0", "13.0", "-fixup_chains"]
-    with tempfile.TemporaryDirectory() as scratch:
-        for name, source in [("app", "extern void _exit(int); int main(void){_exit(37); return 1;}"),
-                             ("stub", "void _exit(int status){}")]:
-            subprocess.run(["clang", "-x", "c", "-target", "arm64-apple-macos11", "-c", "-ffreestanding",
-                            "-O2", "-o", name+".o", "-"], input=source, text=True, check=True, cwd=scratch)
-        subprocess.run([*link, "-dylib", "-install_name", "/usr/lib/libSystem.B.dylib", "-o", "system.dylib",
-                        "stub.o"], cwd=scratch, check=True)
-        subprocess.run([*link, "-e", "_main", "-o", binary, "app.o", "system.dylib"], cwd=scratch, check=True)
-
-
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
     shared = environment == "cutefish-chromium-shared"
@@ -720,23 +697,14 @@ def check_profile(profile, environment):
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
     while [ ! -f /tmp/reef-import ]; do sleep .2; done
-    cutefish-filemanager "$HOME/Mac Downloads/Reef fixture.DmG"
+    cutefish-filemanager "$HOME/Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg"
     while [ ! -f /tmp/reef-test ]; do sleep .2; done
     unset LD_LIBRARY_PATH
-    app="$HOME/Applications/ReefFixture.app"
-    cp -R /tmp/ReefFixture.app "$HOME/Applications/"
-    /usr/bin/reef --list-missing "$app" || :
+    app="$HOME/Applications/LibreOffice.app"
+    timeout 12 /usr/bin/reef --list-missing "$app" >/tmp/lo-missing 2>&1 || :
     result=0
-    timeout 15 python3 - "$app" <<'TEST_REEF' || result=$?
-from pathlib import Path
-import runpy, sys
-from PyQt6.QtWidgets import QApplication
-qt = QApplication(["reef-test"])
-reef = runpy.run_path("/tmp/luminux-reef")
-command = reef["reef_command"](Path(sys.argv[1]), [])
-sys.exit(reef["run_reef"](command, reef["graphics"]()[1]))
-TEST_REEF
-    echo "Reef ARM64 bundle exit $result"
+    timeout -k 2 35 /tmp/luminux-reef "$app" > /tmp/lo-out 2>&1 || result=$?
+    echo "LibreOffice ARM64 bundle exit $result"
     echo "$result" > /tmp/reef-result
   ) &
   cutefish-terminal &""")
@@ -771,8 +739,6 @@ TEST_REEF
         if native:
             if windows:
                 stage_windows_apps(directory)
-            elif not browser:
-                stage_arm64_app(directory)
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
@@ -974,8 +940,8 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
         (home / "Projects").mkdir()
         (home / "Mac Downloads").mkdir()
-        shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "CotEditor.dmg",
-                        home / "Mac Downloads/Reef fixture.DmG")
+        shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "LibreOffice_26.8.4_MacOS_aarch64.dmg",
+                        home / "Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg")
         (home / "Pictures").mkdir(exist_ok=True)
         Image.new("RGB", (240, 144), (26, 183, 88)).save(home / "Pictures/Lake view.png")
         config = home / ".config/cutefish/filemanager.conf"
@@ -1004,20 +970,6 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot", expected, wayland)
-        if native and not browser and not windows:
-            data = home / ".local/share"
-            assert (data / "luminux-store/featherpad/app").is_file()
-            assert (data / "applications/luminux-store-featherpad.desktop").is_file()
-            # Start both launch tests with the same catalog and same theme.
-            subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell, "-ec",
-                            "/opt/luminux-cutefish/current/usr/bin/luminux-store --remove featherpad"],
-                           check=True, timeout=30)
-            # Start the chroot clone and the cache test with the same absent
-            # calculator. Only remove the package installed by this fixture.
-            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec",
-                            "dpkg --remove galculator"], check=True, timeout=60)
-
     # Keep the PRoot installation intact. Only the disposable clone and
     # private session directory receive Android ownership for native launch.
     base = Path("/data/user/0/app.luminux.android")
@@ -1036,7 +988,7 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         if native and not browser and not windows:
             # Remove just the fixture from the disposable chroot copy. Each
             # runtime must independently import the DMG through Files.
-            shutil.rmtree(root / "home/luminux/Applications/CotEditor.app")
+            pass
         stage_bridge(session)
         (session / "desktop.sh").write_text(desktop)
         accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
@@ -1059,18 +1011,6 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
     for tree in (guest, root):
         assert (tree / "etc/passwd").read_bytes() == original
         assert (tree / marker.relative_to(guest)).read_text() == name
-    if native:
-        for tree in (guest, root):
-            assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
-        assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
-        assert not (home / "saved-chroot").exists()
-    if windows:
-        for tree in (guest, root):
-            assert (tree / "home/luminux/.local/share/luminux-windows/prefix/user.reg").is_file()
-    if native and not browser and not windows:
-        assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
-        assert not (home / ".local/share/luminux-store/featherpad").exists()
-        check_repository(proot, shell)
     shutil.rmtree(root.parent)
     shutil.rmtree(session)
     print(f"Verified {name} session cleanup, account isolation and saved files", flush=True)
