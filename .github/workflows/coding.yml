@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'app/src/main/assets/coding_*.py'
+      - 'app/src/main/assets/coding-icons/**'
       - 'app/src/main/assets/cutefish-store.py'
       - 'tools/check-coding-*.py'
       - 'ci/coding-*'

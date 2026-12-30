@@ -134,6 +134,66 @@ class CutefishRequestsTest {
         assertTrue(brave.intents { throw SecurityException() }.single().filterEquals(fallback))
     }
 
+    @Test fun aiShortcutsRequestOnlyTheFixedPublicLandingPages() {
+        val targets=mapOf(
+            "chatgpt" to "https://chatgpt.com/",
+            "claude-desktop" to "https://claude.ai/",
+            "antigravity" to "https://antigravity.google.com/",
+            "deepseek" to "https://chat.deepseek.com/",
+            "gemini" to "https://gemini.google.com/app",
+            "grok" to "https://grok.com/",
+            "perplexity" to "https://www.perplexity.ai/"
+        )
+        assertEquals(targets,CutefishRequest.Chat.entries.associate { it.token to it.url })
+        val dir=temp.newFolder()
+        for((token,url) in targets) {
+            val name="luminux-ai-$token.request"
+            assertTrue(File(dir,name).createNewFile())
+            for(catalog in listOf(false,true)) {
+                val request=CutefishInbox(dir,catalog).readMarker(name) as CutefishRequest.Chat
+                assertEquals(token,request.token)
+                val intent=request.intent()
+                assertEquals(Intent.ACTION_VIEW,intent.action)
+                assertEquals(setOf(Intent.CATEGORY_BROWSABLE),intent.categories)
+                assertEquals(url,intent.dataString)
+                assertNull(intent.extras)
+                assertNull(intent.selector)
+                assertNull(intent.clipData)
+                assertNull(intent.component)
+                assertNull(intent.getPackage())
+                assertEquals(0,intent.flags)
+            }
+        }
+    }
+
+    @Test fun aiShortcutsRejectGuestAddressesAndStaleRequests() {
+        val dir=temp.newFolder()
+        val inbox=CutefishInbox(dir,true)
+        val name="luminux-ai-chatgpt.request"
+        for(bad in listOf("../$name","$name.extra","$name\n","luminux-ai-ChatGPT.request",
+            "luminux-ai-claude.request","luminux-ai-chatgpt?prompt=42.request",
+            "luminux-ai-chatgpt.evil.example.request","luminux-ai-https://chatgpt.com/.request"))
+            assertNull(CutefishRequest.parse(bad,true))
+        val file=File(dir,name)
+        file.writeText("https://chatgpt.com/?prompt=42")
+        assertNull(inbox.readMarker(name))
+        assertTrue(file.delete())
+        Files.createSymbolicLink(file.toPath(),temp.newFile().toPath())
+        assertNull(inbox.readMarker(name))
+        assertTrue(file.delete())
+        assertTrue(file.createNewFile())
+        val main=Handler(Looper.getMainLooper())
+        inbox.arm()
+        inbox.offer(name,main)
+        inbox.clear()
+        inbox.arm()
+        shadowOf(main.looper).idle()
+        assertNull(inbox.pending)
+        inbox.offer(name,main)
+        shadowOf(main.looper).idle()
+        assertSame(CutefishRequest.Chat.CHATGPT,inbox.pending)
+    }
+
     @Test fun requireASingleConcreteDebianNameFromAKnownSystem() {
         fun parse(name:String,catalog:Boolean=true)=CutefishRequest.parse("luminux-install-$name.request",catalog)
         for(valid in listOf("libstdc++6","kate","qt6-base-dev","python3.13","7zip","fd")) {

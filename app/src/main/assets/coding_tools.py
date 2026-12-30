@@ -25,12 +25,22 @@ import uuid
 
 import coding_sources
 
-TOOLS = {"t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
-         "antigravity": "Antigravity", "claude-desktop": "Claude Desktop",
+# These IDs also identify existing receipts and desktop shortcuts. Keep them
+# stable across the Store category rename.
+TOOLS = {"chatgpt": "ChatGPT", "claude-desktop": "Claude Desktop", "antigravity": "Antigravity",
+         "deepseek": "DeepSeek", "gemini": "Gemini", "grok": "Grok", "perplexity": "Perplexity",
+         "t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
          "opencode-desktop": "OpenCode Desktop", "agy": "Antigravity CLI",
          "claude": "Claude Code", "opencode": "OpenCode", "freebuff": "Freebuff"}
 COMPANIONS = {"claude": "claude-desktop", "opencode": "opencode-desktop", "agy": "antigravity"}
-DESKTOPS = tuple(COMPANIONS.values())
+DESKTOPS = ("chatgpt", *COMPANIONS.values())
+WEB_APPS = ("deepseek", "gemini", "grok", "perplexity")
+# The Android side independently maps an empty marker to a fixed URL.
+CHAT_URLS = {"chatgpt": "https://chatgpt.com/", "claude-desktop": "https://claude.ai/",
+             "antigravity": "https://antigravity.google.com/", "deepseek": "https://chat.deepseek.com/",
+             "gemini": "https://gemini.google.com/app", "grok": "https://grok.com/",
+             "perplexity": "https://www.perplexity.ai/"}
+REQUEST_DIR = Path("/tmp")
 AGENTS = (*COMPANIONS, "codex", "freebuff")
 T3 = ("t3", "t3-web")
 DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -109,7 +119,7 @@ def manifest(key):
     if key in T3:
         import coding_t3
         return coding_t3.resolve(key, get_json)
-    if key in ("antigravity", "claude-desktop"):
+    if key in ("antigravity", "claude-desktop", "chatgpt"):
         import coding_desktop
         return coding_desktop.resolve(key, fetch)
     return coding_sources.resolve(key, get_json)
@@ -118,7 +128,7 @@ def manifest(key):
 def directory(path):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not stat.S_ISDIR(path.lstat().st_mode):
-        raise Problem("The coding tools folder is not a private directory.")
+        raise Problem("The AI apps folder is not a private directory.")
     return path
 
 
@@ -130,7 +140,7 @@ def read(path):
                 return f.read(8192).decode()
     except FileNotFoundError:
         return ""
-    raise Problem("Unexpected file in the coding tools folder.")
+    raise Problem("Unexpected file in the AI apps folder.")
 
 
 def atomic(path, text, mode=0o600):
@@ -181,6 +191,11 @@ def locked(folder):
 def status(key):
     result = dict(version="", latest="", automatic=True, message="", busy=False, progress="", size=0)
     try:
+        if key in WEB_APPS:
+            result["automatic"] = False
+            if not launcher(key).is_symlink() and read(launcher(key)) == launcher_text(key):
+                result["version"] = "web"
+            return result
         folder = ROOT / key
         if not folder.is_dir():
             return result
@@ -288,10 +303,13 @@ def identify_window(qt, key):
 def launcher_text(key, *, legacy=False):
     icon = "applications-development" if legacy else str(icon_path(key))
     classes = {"opencode-desktop": "ai.opencode.desktop", "claude-desktop": "com.anthropic.Claude",
-               "antigravity": "antigravity-app", "t3": "t3code"}
+               "antigravity": "antigravity-app", "t3": "t3code", "chatgpt": "ChatGPT"}
+    if key in WEB_APPS:
+        classes[key] = "luminux-coding-" + key
+    category = "Network" if key in WEB_APPS or key == "chatgpt" else "Development"
     startup = "" if legacy or key not in classes else f"StartupWMClass={classes[key]}\n"
     return ("[Desktop Entry]\nType=Application\n" + f"Name={TOOLS[key]}\n"
-            f"Categories=Development;\nIcon={icon}\n{startup}Terminal=false\n"
+            f"Categories={category};\nIcon={icon}\n{startup}Terminal=false\n"
             "TryExec=/tmp/coding_tools.py\n" + f"Exec=/tmp/coding_tools.py open {key}\n")
 
 
@@ -324,7 +342,7 @@ def wrappers():
     # A user's ~/.local/bin and settings are never overwritten.
     target = directory(Path(os.environ["XDG_RUNTIME_DIR"]) / "coding-bin")
     for key in TOOLS:
-        if key == "t3-web" or key in DESKTOPS:
+        if key == "t3-web" or key in DESKTOPS or key in WEB_APPS:
             continue
         path = target / key
         available = available_tool(key)
@@ -408,6 +426,14 @@ def operate(action, key, progress, *, measure=False):
     directory(ROOT)
     folder = directory(ROOT / key)
     with locked(folder):
+        if key in WEB_APPS:
+            if action == "install":
+                publish(key)
+            elif action == "remove":
+                unpublish(key)
+            else:
+                raise Problem("Web shortcuts have no packages to update.")
+            return
         doc = state(key)
 
         def report(message):
@@ -522,7 +548,7 @@ def environment(key):
 def executable(key):
     record = state(key)
     if not record.get("version"):
-        raise Problem("Install this coding tool in the App Store first.")
+        raise Problem("Install this AI app in the App Store first.")
     return binary(ROOT / key / record["release"], record["exe"])
 
 
@@ -576,7 +602,44 @@ def preferred(key):
     return key
 
 
+def request_chat(key):
+    if key not in CHAT_URLS:
+        raise Problem("Unknown AI destination.")
+    # No URLs, credentials or user data cross the guest boundary. Publish an
+    # empty regular file and let the host prompt on CLOSE_WRITE.
+    path = REQUEST_DIR / ("luminux-ai-" + key + ".request")
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size:
+            raise Problem("Cannot open the Android request. Restart Cutefish.")
+    finally:
+        os.close(fd)
+
+
+def browser_ready():
+    return (os.getenv("LUMINUX_PIDS") == "private" and os.getenv("LUMINUX_BROWSER_NS") == "ready"
+            and os.access("/usr/lib/chromium/chromium", os.X_OK)
+            and os.access("/tmp/luminux-browser", os.X_OK))
+
+
+def open_web(key):
+    if key not in CHAT_URLS:
+        raise Problem("Unknown AI destination.")
+    if not browser_ready():
+        request_chat(key)
+        print("Confirm opening " + TOOLS[key] + " in Android.")
+        return
+    subprocess.Popen([sys.executable, "/tmp/luminux-browser", "--ai", key],
+                     start_new_session=True, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def open_tool(key, *, terminal=False):
+    if key in WEB_APPS:
+        if terminal or not status(key)["version"]:
+            raise Problem("Install the web shortcut in the App Store first.")
+        return open_web(key)
     executable(key)
     if not terminal:
         key = preferred(key)
@@ -645,10 +708,16 @@ def desktop(key):
                 alternative[dialog.addButton("Open " + TOOLS[workspace], QMessageBox.ButtonRole.ActionRole)] = workspace
             alternative[dialog.addButton("Terminal", QMessageBox.ButtonRole.ActionRole)] = companion
         else:
-            message += " For a local alternative, install " + TOOLS[companion] + " and T3 Code Web in Coding."
+            message += " For a local alternative, install " + TOOLS[companion] + " and T3 Code Web in AI."
+    web = None
+    if key in CHAT_URLS:
+        web = dialog.addButton("Open web app", QMessageBox.ButtonRole.ActionRole)
     dialog.setInformativeText(message)
     dialog.addButton(QMessageBox.StandardButton.Close)
     dialog.exec()
+    if web and dialog.clickedButton() == web:
+        open_web(key)
+        return 0
     chosen = alternative.get(dialog.clickedButton())
     if chosen:
         open_tool(chosen, terminal=chosen in AGENTS)
@@ -658,7 +727,7 @@ def desktop(key):
 def batch(action):
     errors = 0
     for key in TOOLS:
-        if action != "check" and not (ROOT / key).is_dir():
+        if key in WEB_APPS or (action != "check" and not (ROOT / key).is_dir()):
             continue
         try:
             operate(action, key, print if action == "check" else lambda _: None, measure=action == "check")
@@ -667,8 +736,8 @@ def batch(action):
                 print(f"{TOOLS[key]} · {describe(exc)}")
             errors += 1
     if action == "check":
-        print("Some releases could not be checked. See Coding for details." if errors
-              else "Checked coding tools.")
+        print("Some releases could not be checked. See AI for details." if errors
+              else "Checked AI apps.")
     return int(bool(errors))
 
 
@@ -689,6 +758,11 @@ def main(args):
     if len(args) < 2 or args[1] not in TOOLS:
         return 64
     action, key, *extra = args
+    if action == "web" and key in CHAT_URLS and not extra:
+        open_web(key)
+        return 0
+    if key in WEB_APPS and action not in ("install", "remove", "open"):
+        return 64
     if action == "run":
         return run_command(key, extra)
     if extra:
@@ -699,11 +773,16 @@ def main(args):
         return run_command(key, [], interactive=True)
     if action == "open" or (action == "console" and key in AGENTS):
         open_tool(key, terminal=action == "console")
+        if key in WEB_APPS:
+            return 0
         print("Starting " + TOOLS[key if action == "console" else preferred(key)] + "…")
         return 0
     if action not in ("check", "install", "update", "auto-on", "auto-off", "remove"):
         return 64
     operate(action, key, print, measure=action == "check")
+    if key in WEB_APPS:
+        print(TOOLS[key] + (" · Shortcut installed" if action == "install" else " · Shortcut removed"))
+        return 0
     print(TOOLS[key] + " · " + {"check": "Checked", "install": "Installed", "update": "Up to date",
           "auto-on": "Daily updates on", "auto-off": "Daily updates off",
           "remove": "Removed. Storage is reclaimed next session."}[action])

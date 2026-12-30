@@ -12,6 +12,10 @@ from coding_sources import STABLE
 # Download a bare Packages index over HTTPS. Nothing is added to APT's
 # keyrings, source lists, package database or automatic update policy.
 REPOSITORIES = {
+    "chatgpt": (
+        "https://persistent.oaistatic.com/codex-app-prod/linux/deb/",
+        "stable",
+        re.compile(rf"pool/main/c/chatgpt/chatgpt_({STABLE.pattern})_arm64\.deb")),
     "claude-desktop": (
         "https://downloads.claude.ai/claude-desktop/apt/stable/",
         "stable",
@@ -21,8 +25,10 @@ REPOSITORIES = {
         "antigravity-app-debian",
         re.compile(rf"pool/antigravity-app-debian/antigravity-app_({STABLE.pattern})_arm64_[0-9a-f]{{32}}\.deb")),
 }
-PACKAGES = {"claude-desktop": "claude-desktop", "antigravity": "antigravity-app", "opencode-desktop": "opencode"}
+PACKAGES = {"chatgpt": "chatgpt", "claude-desktop": "claude-desktop",
+            "antigravity": "antigravity-app", "opencode-desktop": "opencode"}
 EXECUTABLES = {
+    "chatgpt": "usr/lib/chatgpt/ChatGPT",
     "claude-desktop": "usr/lib/claude-desktop/claude-desktop",
     "antigravity": "opt/Antigravity/antigravity-app",
     "opencode-desktop": "usr/bin/opencode",
@@ -36,7 +42,7 @@ def _index(base, suite):
 
 
 def valid_url(url):
-    """Allow only the two exact indexes and their versioned ARM64 payloads."""
+    """Allow only the exact indexes and their versioned ARM64 payloads."""
     for base, suite, pattern in REPOSITORIES.values():
         if url == _index(base, suite) or (url.startswith(base) and pattern.fullmatch(url[len(base):])):
             return True
@@ -165,4 +171,6 @@ def extract(key, archive, dest, info):
             raise ValueError("Missing desktop application resources.")
         if key == "antigravity":
             binary(resources, "bin/language_server")
+        elif key == "chatgpt":
+            binary(resources, "codex")
     return exe

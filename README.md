@@ -343,23 +343,44 @@ by default. The store checks both against the installation receipt before
 opening or removing a local copy. To update an offline app, repeat
 **Install Cutefish preview**, then remove and reinstall the app in the store.
 
-#### AI coding tools
+The Cutefish terminal runs as the desktop user. The managed image does
+not require `sudo`. Native chroot also sets `no_new_privs`, so installing a
+setuid program cannot elevate this session. Use the Store for packages.
+The S25 FE uses Debian ARM64 packages. Files ending in `_amd64.deb` target
+x86-64 computers.
+
+#### AI apps and coding tools
 
 Update Luminux in place, end the previous desktop session and start Cutefish
-again. On a Debian 13 system with the ARM64 Store, open **App Store → Coding**.
+again. On a Debian 13 system with the ARM64 Store, open **App Store → AI**.
 The standard desktop shortcut and the `luminux-store` command use the Store
 from the current APK. Custom shortcuts are preserved. If an old shortcut
-opens a Store without **Coding**, use the standard launcher. If Luminux
+opens a Store without **AI**, use the standard launcher. If Luminux
 reports an outdated catalog at startup, run **Install Cutefish preview**
 again on the same installation to refresh it.
 
-Choose **Install** and review the publisher. The first installation may also
+The former **Coding** category is now part of **AI**. Installed tools,
+shortcuts and automatic update preferences carry over. **Desktop apps**,
+**Web apps**, **Coding workspaces** and **Terminal tools** share this page.
+
+Choose **Web** to open a provider without downloading a desktop client.
+On a supported native chroot, Luminux uses a separate app window in
+sandboxed Chromium. With shared process IDs, PRoot, missing Chromium or a
+browser startup failure, confirm the named destination on Android. A
+fixed service identifier selects the site. This route passes no chat
+content, file paths or session tokens. It never offers an unsandboxed
+sign-in window. A provider may require a separate account or subscription.
+
+For a desktop package, choose **Install** and review the publisher.
+The first installation may also
 ask for confirmation in Luminux to install Git, ripgrep, Bubblewrap and desktop
 libraries from Debian. Keep the Store open through that step. For an imported
 system, install those dependencies with its package manager.
 
 | Tool | How it opens |
 | --- | --- |
+| ChatGPT | The official [Linux ARM64 desktop app](https://learn.chatgpt.com/docs/linux/linux-app) from OpenAI. Codex has a separate installation. |
+| DeepSeek, Gemini, Grok and Perplexity | **Install** adds a desktop shortcut to the provider’s web app. Removing the shortcut leaves browser data untouched. There is no Linux package to update. |
 | T3 Code | Tries native Wayland in chroot. On a startup failure or in PRoot, it prefers the separately installed T3 Code Web server. Without that package it tries the bundled server. |
 | T3 Code Web | Standalone Linux ARM64 server with a graphical workspace inside Luminux. Install this alongside T3 Code on phones where Electron cannot start. |
 | OpenAI Codex | The Luminux chat window uses the installed Codex CLI. **Sign in** opens Terminal. Choose a Git project and press Ctrl+Enter to send a message. Edit permission applies to one message. |
@@ -372,10 +393,11 @@ system, install those dependencies with its package manager.
 The native Cutefish menu uses the white Luminux L and star with the original
 rounded highlight. The desktop clients and terminal tools have independent
 receipts. Installing the APK alone does not download third-party clients.
-If an Electron application cannot start, its recovery dialog offers the
-installed agent in T3 or Terminal when available.
+If an Electron app cannot start, its recovery dialog offers the web
+destination or an installed agent in T3 or Terminal when available.
+The Antigravity web option opens [Google’s cloud workspace](https://antigravity.google.com/).
 
-For T3, install at least one coding agent from **Coding**, then open T3 and
+For T3, install at least one coding agent from **AI**, then open T3 and
 select it under **Settings → Providers**. Check that new threads use
 **Supervised** permissions before opening a project. Agents can read and
 change Linux files and use external services. Account requirements, data
@@ -414,8 +436,8 @@ IDs from current ones. The private chroot also selects a non-setuid
 These measures leave Android's procfs and security settings unchanged.
 
 **Updates and removal.** The Store checks each installed tool daily while
-Cutefish is running. Turn off **Automatic updates** independently in **Coding**
-or **Updates**. Use **Check coding tools** and **Update** for manual control.
+Cutefish is running. Turn off **Automatic updates** independently in **AI**
+or **Updates**. Use **Check AI apps** and **Update** for manual control.
 Downloads use the current network and can be hundreds of MiB. Allow space in
 Home for the download, extracted files and the existing release. The installer
 checks the publisher’s hash and ARM64 binary before switching versions. Cancel
@@ -1408,7 +1430,7 @@ with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
 13 guests. It checks T3 loopback pairing, icon migration, the native Wayland
-windows of T3 Code, Codex, Claude Desktop, OpenCode Desktop and Antigravity, the
+windows of T3 Code, Codex, ChatGPT, Claude Desktop, OpenCode Desktop and Antigravity, the
 restricted command probe and a disposable Codex workspace write in chroot.
 The PRoot run hides the host boot ID, tests both T3 servers and reports
 window and sandbox availability separately. It uses no provider credentials. Sign-in,

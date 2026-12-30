@@ -406,7 +406,7 @@ descriptor. The package does not replace libdrm on the installed system.
 The guest installs wl-clipboard, xclip and xrandr through the same Alpine
 package repositories as LXQt. They are not bundled in the APK.
 
-### Cutefish coding applications
+### Cutefish AI applications
 
 These optional applications are downloaded directly into the user's Linux
 Home. Luminux does not bundle or redistribute their executables or modify
@@ -418,6 +418,7 @@ application or a promise of account access.
 
 | Application | Release and packaging reference | License or terms |
 | --- | --- | --- |
+| ChatGPT | [OpenAI ARM64 APT index](https://persistent.oaistatic.com/codex-app-prod/linux/deb/dists/stable/main/binary-arm64/Packages), stable package SHA-256 | OpenAI desktop and service terms |
 | T3 Code and T3 Code Web | [v0.1.18](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18), ARM64 Debian package and Linux CLI tarball, GitHub asset SHA-256 | MIT, retain bundled Electron and Chromium notices |
 | Claude Desktop | [Anthropic ARM64 APT index](https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-arm64/Packages), 20.10192.1, package SHA-256 | Anthropic's proprietary desktop and service terms |
 | Antigravity | [Google ARM64 APT index](https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/dists/antigravity-app-debian/main/binary-arm64/Packages), 2.43.1, package SHA-256 | Google Antigravity terms and included notices |
@@ -428,6 +429,9 @@ application or a promise of account access.
 | Freebuff | [Codebuff launcher](https://github.com/CodebuffAI/freebuff/blob/627c6f6e6c9dad2fdc6a5f99c0fd6c41ef10f73f/cli/release-core/launcher.js), freebuff 0.2.39 binaryChecksums for the Linux ARM64 archive from codebuff.com | MIT CLI, separate service terms |
 | OpenCode | [OpenCode release build](https://github.com/anomalyco/opencode/blob/610e24a56c81e1058649df8135bb16c667e12ade/packages/cli/script/build.ts), @opencode/cli-linux-arm64 2.7.0, npm SHA-512 integrity | MIT and bundled component licenses |
 
+Web shortcuts open the providers’ own sites. DeepSeek, Gemini, Grok and
+Perplexity ship no client code in Luminux. Provider terms apply.
+
 The Store and desktop launchers use the following [offline icons](app/src/main/assets/coding-icons)
 to identify the corresponding applications. Trademarks belong to their
 owners. No publisher endorsement is implied.
@@ -436,6 +440,9 @@ owners. No publisher endorsement is implied.
 - [OpenCode](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/desktop/apps/desktop/assets/icon-prod/linux/128.png) uses the upstream Linux icon from v2.7.0.
 - [Claude Desktop](https://claude.com/apple-touch-icon.png) uses Anthropic’s Claude icon.
 - [Antigravity](https://antigravity.google/assets/image/antigravity-logo.png) is a trademark of Google LLC.
+- [ChatGPT, DeepSeek, Gemini, Grok and Perplexity](https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-png/light)
+  use the OpenAI, DeepSeek Color, Gemini Color, Grok and Perplexity Color icons
+  from LobeHub, © 2023 LobeHub, [MIT](app/src/main/assets/coding-icons/LICENSE-LobeHub.txt).
 - [Codex](https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@latest/dark/codex-color.png)
   and [Claude Code](https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@latest/light/claudecode-color.png)
   use LobeHub’s artwork, © 2023 LobeHub, [MIT](app/src/main/assets/coding-icons/LICENSE-LobeHub.txt).

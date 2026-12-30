@@ -159,7 +159,8 @@ def _clean_env(env, *, identity):
 
 def _desktop(executable, env):
     """Launch a verified Electron app under Wayland without weakening its sandbox."""
-    app_id = {"antigravity-app": "antigravity", "claude-desktop": "claude-desktop"}.get(Path(executable).name, "t3")
+    app_id = {"ChatGPT": "chatgpt", "antigravity-app": "antigravity",
+               "claude-desktop": "claude-desktop"}.get(Path(executable).name, "t3")
     flags = ["--class=luminux-coding-" + app_id, "--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
              "--disable-dev-shm-usage", "--gpu-sandbox-failures-fatal"]
     # A verified guest Vulkan device can accelerate ANGLE. Keep Wayland
@@ -423,7 +424,7 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
 
     def find_web():
         if not detached("/tmp/luminux-store", ["--search", "T3 Code Web"]):
-            hint.setText("Open the App Store and choose Coding → T3 Code Web.")
+            hint.setText("Open the App Store and choose AI → T3 Code Web.")
 
     def open_browser():
         nonlocal expires
@@ -540,11 +541,11 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
         pending.clear()
         instructions.hide()
         if bundled and not link:
-            hint.setText("The bundled server uses Electron too. Install T3 Code Web from Coding for an "
+            hint.setText("The bundled server uses Electron too. Install T3 Code Web from AI for an "
                          "independent ARM64 server, then reopen T3 Code.")
             store.setVisible(os.access("/tmp/luminux-store", os.X_OK))
         else:
-            hint.setText("Check for updates in App Store → Coding and reopen T3 Code.")
+            hint.setText("Check for updates in App Store → AI and reopen T3 Code.")
 
     def server_error(error):
         # A crash also emits finished with the signal number. Handle it
