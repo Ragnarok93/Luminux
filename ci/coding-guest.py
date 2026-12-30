@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as stage:
     prepare = Path("tools/apt.sh").read_text() + """
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
-install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus
+install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps
 """
@@ -49,7 +49,7 @@ export XDG_RUNTIME_DIR=/tmp/w PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscree
 mkdir -m700 "$XDG_RUNTIME_DIR"
 export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
 if [ -n "${LUMINUX_PIDS:-}" ]; then
-  for name in sources tools t3 ui; do python3 "tools/check-coding-$name.py"; done
+  for name in sources tools t3 desktop chat ui; do python3 "tools/check-coding-$name.py"; done
 fi
 python3 /tmp/coding_tools.py prepare
 python3 -u tools/check-coding-live.py

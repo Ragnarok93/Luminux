@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.Handler
 import android.provider.Settings as AndroidSettings
 import android.widget.Toast
+import android.system.Os
+import android.system.OsConstants
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 // Linux never supplies Android actions, extras or a command line. The only
-// variable input is one literal Debian binary package name.
+// variable inputs are a Debian package name or a private T3 loopback capability.
 internal sealed interface CutefishRequest {
     enum class Panel(val token:String,val label:String,val settings:String):CutefishRequest {
         WIFI("wifi","Wi-Fi",AndroidSettings.ACTION_WIFI_SETTINGS),
@@ -88,6 +90,19 @@ internal sealed interface CutefishRequest {
         }
     }
 
+    // Deliberately no data-class toString, Parcelable, saved state or external intent.
+    class T3 private constructor(val url:String, private val origin:String):CutefishRequest {
+        fun allows(url:String)=url.startsWith("$origin/")
+        companion object {
+            private val pattern=Regex("""http://127[.]0[.]0[.]1:([1-9][0-9]{3,4})/pair#token=[A-Za-z0-9._~-]{8,1024}""")
+            fun parse(url:String):T3? {
+                val match=pattern.matchEntire(url) ?: return null
+                val port=match.groupValues[1].toInt()
+                return if(port in 1024..65535) T3(url,"http://127.0.0.1:$port") else null
+            }
+        }
+    }
+
     sealed interface PackageAction:CutefishRequest { val operation:String }
     data class Install(val name:String):PackageAction { override val operation="install-$name" }
     enum class Maintenance(override val operation:String):PackageAction {
@@ -122,7 +137,29 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
     fun arm() { if(pending==null) token=AtomicBoolean(false) }
     fun clear() { token=null; pending=null }
 
+    // The sole nonempty marker is consumed once from this session's private /tmp.
+    // Check the open descriptor, including owner, before reading even one byte.
+    private fun pairing(file:File):CutefishRequest.T3? = runCatching {
+        val fd=Os.open(file.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or
+            OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC,0)
+        try {
+            val stat=Os.fstat(fd)
+            if(!OsConstants.S_ISREG(stat.st_mode) || stat.st_uid!=android.os.Process.myUid() ||
+                stat.st_nlink!=1L || (stat.st_mode and 511)!=384 || stat.st_size !in 1L..1100L)
+                return@runCatching null
+            val bytes=ByteArray(stat.st_size.toInt()+1)
+            if(Os.read(fd,bytes,0,bytes.size)!=bytes.size-1) return@runCatching null
+            val current=Os.lstat(file.path)
+            if(current.st_dev!=stat.st_dev || current.st_ino!=stat.st_ino) return@runCatching null
+            Os.unlink(file.path)
+            CutefishRequest.T3.parse(String(bytes,0,bytes.size-1,Charsets.US_ASCII))
+        } finally {
+            Os.close(fd)
+        }
+    }.getOrNull()
+
     internal fun readMarker(filename:String):CutefishRequest? {
+        if(filename=="luminux-t3.request") return pairing(File(directory,filename))
         val request=CutefishRequest.parse(filename,catalog) ?: return null
         val attributes=runCatching {
             Files.readAttributes(File(directory,filename).toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)
@@ -130,7 +167,7 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
         return request.takeIf { attributes.isRegularFile && attributes.size()==0L }
     }
 
-    // FileObserver thread. No guest file is read or followed.
+    // FileObserver thread. No symlinks are followed.
     fun offer(filename:String,main:Handler) {
         val current=token ?: return
         if(current.get()) return
@@ -160,8 +197,14 @@ internal fun CutefishDeviceControls() {
 internal fun CutefishPrompt(console:Console) {
     val inbox=console.cutefishInbox ?: return
     val activity=LocalActivity.current as? MainActivity ?: return
-    if(!activity.resumed || Sessions.visible!==console || console.desktop?.ready!=true ||
+    if(Sessions.visible!==console || console.desktop?.ready!=true ||
         console.exit!=null || console.ending || console.confirmEnd) return
+    var active by remember(inbox) { mutableStateOf<CutefishRequest.T3?>(null) }
+    active?.let {
+        T3Window(it) { active=null }
+        return
+    }
+    if(!activity.resumed) return
     // A quick trip through a Settings panel may pause and resume between
     // Compose frames. Re-arm even if no frame observed resumed=false.
     DisposableEffect(inbox,activity.resumeEpoch) {
@@ -191,6 +234,7 @@ internal fun CutefishPrompt(console:Console) {
     AlertDialog(
         onDismissRequest=::dismiss,
         title={Text(when(request) {
+            is CutefishRequest.T3 -> "Open T3 Code in Luminux?"
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
             is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
             is CutefishRequest.Install -> when(request.name) {
@@ -206,6 +250,8 @@ internal fun CutefishPrompt(console:Console) {
             CutefishRequest.Maintenance.CHECK -> "Check for updates"
         })},
         text={Text(when(request) {
+            is CutefishRequest.T3 ->
+                "Connect to the local server requested by ${console.item.name}. Only open it if you just started T3 Code. Keep the Linux server running and choose Supervised permissions before working on a project."
             is CutefishRequest.Panel ->
                 "Cutefish asked to open ${request.label} on this device. Your desktop will keep running."
             is CutefishRequest.Browser ->
@@ -233,6 +279,10 @@ internal fun CutefishPrompt(console:Console) {
             if(activity.resumed && Sessions.visible===console && inbox.pending===request &&
                 !console.ending && console.exit==null && !console.confirmEnd) {
                 when(request) {
+                    is CutefishRequest.T3 -> {
+                        inbox.clear()
+                        active=request
+                    }
                     is CutefishRequest.Panel -> {
                         dismiss()
                         request.open(activity)
@@ -249,6 +299,7 @@ internal fun CutefishPrompt(console:Console) {
             }
         },enabled=canConfirm && !Sessions.opening) {
             Text(when(request) {
+                is CutefishRequest.T3 -> "Open T3 Code"
                 is CutefishRequest.Panel -> "Open settings"
                 is CutefishRequest.Browser -> "Open browser"
                 is CutefishRequest.Install -> "Install"

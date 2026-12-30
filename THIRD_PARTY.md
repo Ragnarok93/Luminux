@@ -419,11 +419,22 @@ application or a promise of account access.
 | Application | Release and packaging reference | License or terms |
 | --- | --- | --- |
 | T3 Code and T3 Code Web | [v0.1.18](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18), ARM64 Debian package and Linux CLI tarball, GitHub asset SHA-256 | MIT, retain bundled Electron and Chromium notices |
+| Claude Desktop | [Anthropic ARM64 APT index](https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-arm64/Packages), 20.10192.1, package SHA-256 | Anthropic's proprietary desktop and service terms |
+| Antigravity | [Google ARM64 APT index](https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/dists/antigravity-app-debian/main/binary-arm64/Packages), 2.43.1, package SHA-256 | Google Antigravity terms and included notices |
+| Antigravity CLI | [Google ARM64 manifest](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json), 1.6.6, archive SHA-512 | Google Antigravity terms and included notices |
+| OpenCode Desktop | [OpenCode Linux ARM64 release](https://github.com/anomalyco/opencode/releases), 2.7.0, GitHub asset SHA-256 | MIT and bundled component licenses |
 | Claude Code | [Anthropic native Linux ARM64](https://www.npmjs.com/package/@anthropic-ai/claude-code-linux-arm64) 2.1.358, npm SHA-512 integrity | Anthropic license in LICENSE.md and applicable service terms |
 | Codex | [OpenAI release packaging](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-cli/scripts/build_npm_package.py), @openai/codex 0.180.0 ARM64 platform alias, npm SHA-512 integrity | Apache-2.0 and bundled component licenses |
 | Freebuff | [Codebuff launcher](https://github.com/CodebuffAI/freebuff/blob/627c6f6e6c9dad2fdc6a5f99c0fd6c41ef10f73f/cli/release-core/launcher.js), freebuff 0.2.39 binaryChecksums for the Linux ARM64 archive from codebuff.com | MIT CLI, separate service terms |
 | OpenCode | [OpenCode release build](https://github.com/anomalyco/opencode/blob/610e24a56c81e1058649df8135bb16c667e12ade/packages/cli/script/build.ts), @opencode/cli-linux-arm64 2.7.0, npm SHA-512 integrity | MIT and bundled component licenses |
 
+The Android T3 window uses [AndroidX WebKit 1.14.0](https://developer.android.com/jetpack/androidx/releases/webkit)
+(Apache-2.0) with the device's WebView implementation. The Luminux Codex
+window uses Debian's PyQt6 and invokes the separately installed CLI.
+
+[Desktop packages](app/src/main/assets/coding_desktop.py) use SHA-256 from
+the publisher's HTTPS index or release API. Luminux does not independently
+verify third-party APT signatures, import keys or add package sources.
 The desktop account extracts verified data without executing npm lifecycle
 scripts or Debian maintainer scripts from those publishers. The separate
 Debian dependency transaction uses the guest's signed APT index. See

@@ -358,6 +358,36 @@ class CodingTools(unittest.TestCase):
                     self.assertEqual(t.main(["open", key]), 0)
                     self.assertEqual(spawn.call_args.args[0], [sys.executable, t.SCRIPT, "desktop", key])
 
+    def test_desktop_preference_and_explicit_terminal(self):
+        t = self.tools
+        with patch.object(t.os, "geteuid", return_value=1000), patch("builtins.print"), \
+                patch.object(t.os, "access", return_value=True), patch.object(t, "executable"), \
+                patch.object(t.subprocess, "Popen") as spawn:
+            for cli, gui in t.COMPANIONS.items():
+                for installed, expected in (({gui, "t3"}, gui), ({"t3"}, "t3"), ({"t3-web"}, "t3-web")):
+                    with patch.object(t, "available_tool", side_effect=installed.__contains__):
+                        self.assertEqual(t.main(["open", cli]), 0)
+                        self.assertEqual(spawn.call_args.args[0], [sys.executable, t.SCRIPT, "desktop", expected])
+                        self.assertEqual(t.main(["console", cli]), 0)
+                        self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", cli])
+                self.assertEqual(t.main(["console", gui]), 64)
+            self.assertEqual(t.main(["open", "codex"]), 0)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "codex"])
+            self.assertEqual(t.main(["console", "codex"]), 0)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", "codex"])
+            self.assertEqual(t.main(["console", "t3-web"]), 64)
+
+    def test_managed_agents_only_on_command_path(self):
+        t = self.tools
+        with patch.object(t, "available_tool", return_value=True):
+            t.wrappers()
+        self.assertEqual({p.name for p in self.commands.iterdir()}, {*t.AGENTS, "t3"})
+        self.assertIn('run agy "$@"', (self.commands / "agy").read_text())
+        with patch.dict(os.environ, ELECTRON_DISABLE_SANDBOX="1", CHROME_DEVEL_SANDBOX="not-a-helper"):
+            for key in (*t.T3, *t.DESKTOPS):
+                for var in ("ELECTRON_DISABLE_SANDBOX", "CHROME_DEVEL_SANDBOX"):
+                    self.assertNotIn(var, t.environment(key))
+
     def test_noninteractive_commands_preserve_arguments_and_exit_directly(self):
         t = self.tools
         self.action("install")

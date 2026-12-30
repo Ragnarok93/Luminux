@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native T3 Code packages and local session control for Debian ARM64."""
 import errno
+import fcntl
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -139,15 +141,32 @@ def command(app, executable):
     return ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", str(executable), str(entry)]
 
 
+class DesktopUnavailable(RuntimeError):
+    """A sanitized early startup failure, safe to show in the server window."""
+
+
+def _clean_env(env, *, identity):
+    result = env.copy()
+    for key in ("LD_LIBRARY_PATH", "ELECTRON_RUN_AS_NODE", "ELECTRON_DISABLE_SANDBOX", "ELECTRON_NO_ASAR",
+                "CHROME_DEVEL_SANDBOX", "NODE_OPTIONS", "NODE_PATH", "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE",
+                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "LIBGL_ALWAYS_SOFTWARE",
+                "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "LIBGL_KOPPER_DRI2", "MESA_VK_WSI_DEBUG", "NODEVICE_SELECT"):
+        result.pop(key, None)
+    if not identity or result.get("LD_PRELOAD") != "/tmp/coding-runtime/coding-identity.so":
+        result.pop("LD_PRELOAD", None)
+    return result
+
+
 def _desktop(executable, env):
-    flags = ["--ozone-platform=wayland", "--enable-wayland-ime", "--disable-dev-shm-usage",
-             "--gpu-sandbox-failures-fatal"]
+    """Launch a verified Electron app under Wayland without weakening its sandbox."""
+    flags = ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
+             "--disable-dev-shm-usage", "--gpu-sandbox-failures-fatal"]
     # A verified guest Vulkan device can accelerate ANGLE. Keep Wayland
     # presentation on shared memory as in the Luminux web browser.
     accelerated = (env.get("LUMINUX_BROWSER_GPU") in ("xclipse", "adreno")
                    and Path("/tmp/guest-vk.json").is_file() and Path("/tmp/guest-vk.so").is_file())
     for gpu in ([True, False] if accelerated else [False]):
-        run_env = env.copy()
+        run_env = _clean_env(env, identity=Path(executable).name == "t3code")
         if gpu:
             run_env.update(NODEVICE_SELECT="1", VK_DRIVER_FILES="/tmp/guest-vk.json",
                            VK_ICD_FILENAMES="/tmp/guest-vk.json")
@@ -163,7 +182,8 @@ def _desktop(executable, env):
                 tail = b""
                 while chunk := proc.stderr.read1(8192):
                     tail = (tail + chunk)[-16384:]
-                if proc.wait() == 0:
+                code = proc.wait()
+                if code == 0:
                     return True
             finally:
                 # Stop only this launcher's child if the session is cancelled.
@@ -174,10 +194,12 @@ def _desktop(executable, env):
                     except subprocess.TimeoutExpired:
                         proc.kill()
         if time.monotonic() - started > 45:
-            raise RuntimeError("T3 Code closed unexpectedly. Reopen it from the App Store.")
-        if not any(key in tail.lower() for key in (b"gpu process", b"egl_not_initialized", b"initialize egl")):
-            break
-    return False
+            raise RuntimeError("The app closed unexpectedly. Reopen it from the App Store.")
+        # Retry only a failed accelerated launch. Sandbox restrictions
+        # must never select a less protected Electron process.
+        log = tail.lower()
+        if any(key in log for key in SANDBOX_ERRORS) or not gpu or not any(key in log for key in GPU_ERRORS):
+            raise DesktopUnavailable(_failure(tail, code))
 
 
 # T3's headless 'serve' and 'pair' enumerate network interfaces even for
@@ -197,34 +219,139 @@ def _pairing(data):
     return None
 
 
-def _failure(output):
+SANDBOX_ERRORS = (b"no usable sandbox", b"suid sandbox", b"setuid sandbox", b"namespace sandbox",
+                  b"failed to move to new namespace", b"failed to create a user namespace",
+                  b"failed to unshare credentials", b"credentials::movetonewusernamespace")
+GPU_ERRORS = (b"gpu process", b"egl_not_initialized", b"initialize egl", b"egl initialization failed",
+              b"current process is not mono-threaded")
+
+
+def _failure(output, code=None):
     """Only static messages may reach the user. Output can contain tokens."""
     data = output.lower()
+    if any(key in data for key in SANDBOX_ERRORS):
+        return "This Linux session could not start the browser sandbox."
+    if b"wayland" in data and (b"failed to connect" in data or b"platform failed" in data):
+        return "The app could not connect to the Wayland desktop."
+    if any(key in data for key in GPU_ERRORS):
+        return "The protected graphics process could not start."
     if b"uv_interface_addresses" in data:
-        return "Android blocked network discovery. Try the other desktop runtime or update T3 Code."
-    if b"server already owns" in data or b"server already running" in data:
-        return "A T3 Code session is already open. Return to that window or close it and retry."
+        return "Android blocked network discovery. Try the other desktop runtime or update the app."
+    if (b"server already owns" in data or b"server already running" in data or
+            b"server is already running" in data or b"serveralreadyrunningerror" in data):
+        return "A session is already open. Return to that window or close it and retry."
+    if b"eaddrinuse" in data:
+        return "The local server port is in use. Close other sessions and retry."
     if b"error while loading shared libraries" in data or b"err_dlopen_failed" in data:
-        return "A native library could not load. Update the desktop dependencies or install T3 Code Web."
-    if b"enospc" in data or b"sqlite_full" in data:
-        return "Home is out of space. Free some storage and reopen T3 Code."
+        return "A native library could not load. Update the desktop dependencies in the App Store."
+    if b"err_module_not_found" in data or b"cannot find module" in data:
+        return "An app component is missing. Check for a newer release in the App Store."
+    if b"enospc" in data or b"edquot" in data or b"sqlite_full" in data:
+        return "Home is out of space. Free some storage and reopen the app."
+    if b"sqlite" in data or b"serverownershiperror" in data or b"migration history" in data:
+        return "The app could not open its database. Check that Home is writable and the app is up to date."
+    if b"boot_id" in data or b"/proc/self/" in data:
+        return "The app could not read Linux process information. End the desktop session and start it again."
     if b"eacces" in data or b"eperm" in data:
-        return "The Linux runtime denied a required operation. Check Home permissions and try native chroot."
-    return ("T3 Code stopped. Close any other T3 Code session and check available storage. "
-            "If the desktop runtime failed, try the standalone T3 Code server.")
+        return "Linux denied a required operation. Check Home permissions and the selected desktop runtime."
+    if code == -signal.SIGSYS:
+        return "This runtime blocked a system call. Try the other desktop runtime."
+    if code == -signal.SIGKILL or b"out of memory" in data or b"enomem" in data:
+        return "The app was stopped. Close unused applications to free memory and retry."
+    if code is not None:
+        return f"The app stopped with signal {-code}." if code < 0 else f"The app exited with status {code}."
+    return "T3 Code stopped. Close other T3 Code sessions and check available storage."
 
 
 def _handoff(folder, url):
     """An owner-only redirect page keeps one-time credentials off argv."""
     if _pairing(("Pair URL: " + url).encode()) != url:
         raise ValueError("Invalid local T3 Code link.")
+    info = Path(folder).lstat()
+    if (not Path(folder).is_absolute() or not stat.S_ISDIR(info.st_mode)
+            or info.st_mode & 0o077 or info.st_uid != os.geteuid()):
+        raise ValueError("A private session directory is required.")
     with tempfile.NamedTemporaryFile(mode="w", dir=folder, suffix=".html", delete=False) as page:
         page.write('<!doctype html><meta name="referrer" content="no-referrer">'
                    '<meta http-equiv="refresh" content="0;url=' + url + '">')
     return Path(page.name)
 
 
-def _web(cli, env, reason):
+WINDOW_REQUEST = Path("/tmp/luminux-t3.request")
+WINDOW_URL = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})/pair#token=[A-Za-z0-9._~-]{8,1024}")
+_requests = {}
+
+
+def _request_lock():
+    # Serialize publishers and expiry in the same session. Lock the
+    # private session directory so we don't need a second marker file.
+    directory = os.open(WINDOW_REQUEST.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return directory
+    except OSError:
+        os.close(directory)
+        raise
+
+
+def _expire_requests(force=False):
+    if not _requests:
+        return
+    try:
+        directory = _request_lock()
+    except OSError:
+        return
+    try:
+        for fd, deadline in list(_requests.items()):
+            try:
+                # An O_PATH handle pins the inode even after Android
+                # consumes it, without delaying its CLOSE_WRITE event.
+                if os.path.samestat(WINDOW_REQUEST.lstat(), os.fstat(fd)):
+                    if not force and time.monotonic() < deadline:
+                        continue
+                    WINDOW_REQUEST.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                if not force:
+                    continue
+            del _requests[fd]
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def request_window(url):
+    """Queue one protected, session-local URL for confirmation by Luminux."""
+    match = WINDOW_URL.fullmatch(url)
+    if not match or not 1024 <= int(match[1]) <= 65535:
+        return False
+    _expire_requests()
+    try:
+        directory = _request_lock()
+    except OSError:
+        return False
+    try:
+        fd = os.open(WINDOW_REQUEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "wb") as marker:
+            info = os.fstat(fd)
+            ref = os.open(WINDOW_REQUEST, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+            if not os.path.samestat(info, os.fstat(ref)):
+                os.close(ref)
+                return False
+            _requests[ref] = time.monotonic() + 60
+            if stat.S_IMODE(info.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+            marker.write(url.encode("ascii"))
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(directory)
+
+
+def _web(cli, env, reason, *, on_ready=None, bundled=False):
     from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
     from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -245,15 +372,21 @@ def _web(cli, env, reason):
     if reason:
         label(reason)
     state = label("Starting the local T3 Code server…")
-    label("Keep this window open while working. Closing it stops the server. "
-          "Choose Supervised permissions in T3 Code before starting a thread.")
+    instructions = label("Keep this window open while working. Closing it stops the server. "
+                         "Choose Supervised permissions in T3 Code before starting a thread.")
     hint = label("Use a sandboxed browser. A pairing link gives access to your projects. Keep it private.")
+    android = QPushButton("Open in Luminux", window)
+    layout.addWidget(android)
+    if on_ready is None:
+        android.hide()
     row = QHBoxLayout()
     layout.addLayout(row)
     browse = QPushButton("Open Chromium")
     copy = QPushButton("Copy pairing link")
+    store = QPushButton("Find T3 Code Web")
+    store.hide()
     stop = QPushButton("Stop")
-    for button in (browse, copy, stop):
+    for button in (browse, copy, store, stop):
         row.addWidget(button)
     window.resize(500, window.sizeHint().height())
     server = QProcess(window)
@@ -261,23 +394,38 @@ def _web(cli, env, reason):
     for key, value in env.items():
         runtime.insert(key, value)
     server.setProcessEnvironment(runtime)
+    server.setStandardInputFile(QProcess.nullDevice())
     server.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
     browser = "/tmp/luminux-browser"
     can_browse = os.access(browser, os.X_OK) and os.access("/usr/lib/chromium/chromium", os.X_OK)
     pending = bytearray()
     link = None
     expires = 0
+    closing = False
+    retry_window = False
     pages = set()
     pairing = QProcess(window)
     pairing.setProcessEnvironment(runtime)
+    pairing.setStandardInputFile(QProcess.nullDevice())
     pairing.setStandardErrorFile(QProcess.nullDevice())
 
     def controls(ready):
+        android.setEnabled(ready and on_ready is not None)
         browse.setEnabled(ready and can_browse)
         copy.setEnabled(ready)
 
+    def detached(program, arguments):
+        result = QProcess.startDetached(program, arguments)
+        return result[0] if isinstance(result, tuple) else result
+
+    def find_web():
+        if not detached("/tmp/luminux-store", ["--search", "T3 Code Web"]):
+            hint.setText("Open the App Store and choose Coding → T3 Code Web.")
+
     def open_browser():
         nonlocal expires
+        if not link or server.state() != QProcess.ProcessState.Running:
+            return
         target = link.partition("/pair")[0]
         if time.monotonic() < expires:
             try:
@@ -285,7 +433,6 @@ def _web(cli, env, reason):
                 page = _handoff(env["XDG_RUNTIME_DIR"], link)
                 pages.add(page)
                 target = page.as_uri()
-                expires = 0
 
                 def clear():
                     page.unlink(missing_ok=True)
@@ -294,8 +441,11 @@ def _web(cli, env, reason):
                 QTimer.singleShot(20000, clear)
             except (KeyError, OSError, ValueError):
                 pass  # Keep the explicit Copy action if the page is unavailable.
-        result = QProcess.startDetached(browser, [target])
-        opened = result[0] if isinstance(result, tuple) else result
+        # The managed launcher passes the private page only to the normal
+        # sandboxed browser. Its one-off temporary profile ignores all URLs.
+        opened = detached(browser, ["--new-window", target])
+        if opened and target.startswith("file:"):
+            expires = 0
         hint.setText("If prompted to pair, copy the private link and paste it into the address bar "
                      "of a sandboxed browser." if opened else
                      "Chromium could not start. Copy a pairing link for the Android browser.")
@@ -305,30 +455,53 @@ def _web(cli, env, reason):
         hint.setText("Private link copied in Linux. Paste it into your browser’s address bar. To use "
                      "Android, transfer it through Clipboard and files first.")
 
-    def fresh():
+    def open_window(url):
         nonlocal expires
-        if time.monotonic() < expires:
+        expires = 0
+        try:
+            accepted = on_ready(url)
+        except Exception:
+            # The callback can hold a credential. Never log its error.
+            accepted = False
+        if accepted:
+            hint.setText("Confirm the T3 Code window in Luminux. Choose Open in Luminux to request a fresh link.")
+        else:
+            hint.setText("Check Luminux for a pending request. Try again in a minute or copy a private pairing link.")
+
+    def fresh(for_window=False):
+        nonlocal expires, retry_window
+        if not for_window and time.monotonic() < expires:
             expires = 0
             copy_link(link)
             return
+        retry_window = for_window
         controls(False)
         hint.setText("Creating a fresh one-time link…")
         pairing.start(cli[0], [*cli[1:], "auth", "pairing", "create", "--base-url", link.partition("/pair")[0]])
 
-    def paired(*_):
+    def paired(code, status):
+        if closing or server.state() != QProcess.ProcessState.Running:
+            return
         value = _pairing(bytes(pairing.readAllStandardOutput()))
-        if value and link and value.partition("/pair")[0] == link.partition("/pair")[0]:
-            copy_link(value)
+        if (code == 0 and status == QProcess.ExitStatus.NormalExit and value and link
+                and value.partition("/pair")[0] == link.partition("/pair")[0]):
+            if retry_window:
+                open_window(value)
+            else:
+                copy_link(value)
         else:
             hint.setText("Could not create a local pairing link. Stop the server and reopen T3 Code.")
         controls(server.state() == QProcess.ProcessState.Running)
 
     def receive():
         nonlocal link, expires
-        chunk = bytes(server.readAllStandardOutput())
-        if link:
+        if closing:
             return
+        chunk = bytes(server.readAllStandardOutput())
         pending.extend(chunk)
+        if link:
+            del pending[:-16384]
+            return
         # A token split across reads is incomplete until the newline.
         end = pending.rfind(b"\n")
         if end >= 0:
@@ -336,19 +509,50 @@ def _web(cli, env, reason):
         del pending[:-16384]
         if link:
             pending.clear()
+            if server.state() != QProcess.ProcessState.Running:
+                return
             expires = time.monotonic() + 60
             state.setText("Running on this phone at " + link.partition("/pair")[0])
             controls(True)
-            if can_browse and env.get("LUMINUX_PIDS") == "private":
+            if on_ready is not None:
+                open_window(link)
+            elif can_browse and env.get("LUMINUX_PIDS") == "private":
                 open_browser()
             else:
                 hint.setText("Copy a private pairing link for your Android browser, or use sandboxed Chromium.")
 
-    def finished(*_):
+    def finished(code, status):
+        _expire_requests(force=True)
+        if closing:
+            return
         controls(False)
+        android.hide()
+        browse.hide()
+        copy.hide()
         stop.setText("Close")
-        state.setText(_failure(pending))
+        pending.extend(bytes(server.readAllStandardOutput()))
+        if status == QProcess.ExitStatus.CrashExit:
+            code = -abs(code)
+        state.setText(_failure(pending[-16384:], code))
         pending.clear()
+        instructions.hide()
+        if bundled and not link:
+            hint.setText("The bundled server uses Electron too. Install T3 Code Web from Coding for an "
+                         "independent ARM64 server, then reopen T3 Code.")
+            store.setVisible(os.access("/tmp/luminux-store", os.X_OK))
+        else:
+            hint.setText("Check for updates in App Store → Coding and reopen T3 Code.")
+
+    def server_error(error):
+        # A crash also emits finished with the signal number. Handle it
+        # there to avoid discarding the diagnostic tail on the first event.
+        if error == QProcess.ProcessError.FailedToStart:
+            finished(None, QProcess.ExitStatus.NormalExit)
+            state.setText("Linux could not launch the T3 Code server. Check execution permissions in Home.")
+
+    def pairing_error(error):
+        if error == QProcess.ProcessError.FailedToStart:
+            paired(-1, QProcess.ExitStatus.NormalExit)
 
     def timeout():
         if not link and server.state() == QProcess.ProcessState.Running:
@@ -357,17 +561,19 @@ def _web(cli, env, reason):
     # An idle Qt event loop otherwise defers Python signal delivery until
     # new output or a click. Never let cancellation escape a Qt callback.
     pulse = QTimer(window)
-    pulse.timeout.connect(lambda: None)
+    pulse.timeout.connect(_expire_requests)
     pulse.start(500)
     controls(False)
     browse.clicked.connect(open_browser)
-    copy.clicked.connect(fresh)
+    copy.clicked.connect(lambda: fresh())
+    android.clicked.connect(lambda: fresh(True))
+    store.clicked.connect(find_web)
     stop.clicked.connect(window.close)
     pairing.finished.connect(paired)
-    pairing.errorOccurred.connect(paired)
+    pairing.errorOccurred.connect(pairing_error)
     server.readyReadStandardOutput.connect(receive)
     server.finished.connect(finished)
-    server.errorOccurred.connect(finished)
+    server.errorOccurred.connect(server_error)
     window.show()
     server.start(cli[0], [*cli[1:], *START])
     QTimer.singleShot(60000, timeout)
@@ -375,6 +581,10 @@ def _web(cli, env, reason):
     try:
         qt.exec()
     finally:
+        closing = True
+        window.hide()
+        pulse.stop()
+        _expire_requests(force=True)
         signal.signal(signal.SIGTERM, previous)
         for proc in (pairing, server):
             if proc.state() != QProcess.ProcessState.NotRunning:
@@ -386,14 +596,15 @@ def _web(cli, env, reason):
             page.unlink(missing_ok=True)
 
 
-def launch(app, executable, env):
+def launch(app, executable, env, *, standalone=None, on_ready=None):
+    """Run T3 or its local web UI. on_ready may accept a private loopback URL."""
     if os.geteuid() == 0:
         raise RuntimeError("Start T3 Code as your regular desktop user.")
-    env = env.copy()
-    for key in ("LD_LIBRARY_PATH", "ELECTRON_RUN_AS_NODE", "ELECTRON_DISABLE_SANDBOX",
-                "CHROME_DEVEL_SANDBOX", "NODE_OPTIONS", "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE",
-                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "LIBGL_ALWAYS_SOFTWARE",
-                "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "T3CODE_BOOTSTRAP_FD", "T3CODE_DEV_AUTH_TOKEN",
+    if app not in TARGETS:
+        raise ValueError("Unknown T3 Code edition.")
+    env = _clean_env(env, identity=True)
+    for key in ("T3CODE_BOOTSTRAP_FD", "T3CODE_DEV_AUTH_TOKEN",
+                "T3CODE_HOST", "T3CODE_DEV_ALLOWED_ORIGINS", "T3CODE_TAILSCALE_SERVE_PORT",
                 "T3CODE_PORT", "T3CODE_MODE", "T3CODE_SERVER_BROWSER_SANDBOX", "VITE_DEV_SERVER_URL"):
         env.pop(key, None)
     # The Store owns the extracted desktop. Its launcher must not prompt
@@ -402,9 +613,21 @@ def launch(app, executable, env):
     reason = ""
     if app == "t3":
         if env.get("LUMINUX_PIDS") in ("private", "shared"):
-            if _desktop(executable, env):
-                return
-            reason = "The desktop app could not start. Trying its bundled local server with protections intact."
+            try:
+                if _desktop(executable, env):
+                    return
+                reason = "The desktop app could not start."
+            except DesktopUnavailable as exc:
+                reason = str(exc)
+            except OSError:
+                reason = "Linux could not launch the T3 Code desktop executable."
         else:
-            reason = "PRoot uses the bundled server because the desktop sandbox may be unavailable."
-    _web(command(app, executable), env, reason)
+            reason = "PRoot uses a local server because the desktop sandbox may be unavailable."
+        # The desktop CLI runs under the very same Electron executable.
+        # Prefer the separately verified ARM64 server whenever available.
+        if standalone is not None:
+            app, executable = "t3-web", standalone
+            reason += " Trying T3 Code Web."
+        else:
+            reason += " Trying the bundled server."
+    _web(command(app, executable), env, reason, on_ready=on_ready, bundled=app == "t3")
