@@ -1,0 +1,24 @@
+name: Check ARM64 publisher metadata
+on: push
+permissions: {}
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: |
+          set +e
+          curl -fsSL https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json | head -c 2600; echo
+          curl -fsSL https://antigravity.google/cli/install.sh | grep -Ei 'linux|manifest|url=|version|sha|updater|tar.gz'
+          for pair in https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/ https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/dists/antigravity-app-debian/ ; do
+            curl -fsSL "${pair}main/binary-arm64/Packages" >pkgs
+            wc -c pkgs
+            head -25 pkgs
+            tail -22 pkgs
+            curl -fsSL "${pair}InRelease" | head -30
+          done
+          curl -fsSL 'https://api.github.com/repos/anomalyco/opencode/releases/latest' | jq -r '.tag_name, (.assets[]|select(.name|test("(desktop|linux).*arm64.deb")) | [.name,.size,.browser_download_url,.digest])'
+          curl -fsSL 'https://opencode.ai/update/api/latest/desktop/opencode/opencode-desktop-linux-arm64.deb' -o open.deb -w '%{url_effective}\n' | cut -d'?' -f1
+          dpkg-deb -f open.deb
+          dpkg-deb -c open.deb | grep -E '^l|rwx|/bin/' | head -60
+          true
