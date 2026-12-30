@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory() as stage:
     prepare = Path("tools/apt.sh").read_text() + """
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
-install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
+install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
+dbus-uuidgen --ensure
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps
 """
@@ -36,6 +37,8 @@ def session(folder):
     (folder / "luminux-session-id").write_text(str(uuid.uuid4()) + "\n")
     (folder / "coding-runtime").mkdir()
     shutil.copy("build/coding/coding-identity.so", folder / "coding-runtime")
+    for dest in (folder / "coding-icons", folder / assets / "coding-icons"):
+        shutil.copytree(assets / "coding-icons", dest)
     for path in [*assets.glob("coding_*.py"), assets / "cutefish-store.py", *Path("tools").glob("check-coding-*.py")]:
         dest = folder / path
         dest.parent.mkdir(parents=True, exist_ok=True)

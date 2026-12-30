@@ -232,6 +232,26 @@ class CodingTools(unittest.TestCase):
         self.assertTrue(t.status("codex")["message"])
         self.assertFalse((self.commands / "codex").exists())
 
+    def test_legacy_hammer_is_replaced_only_for_unmodified_launchers(self):
+        t = self.tools
+        self.action("install")
+        entry = t.launcher("claude")
+        old = t.launcher_text("claude", legacy=True)
+        self.assertIn("Icon=applications-development\n", old)
+        entry.write_text(old)
+        self.action("clean")
+        self.assertEqual(entry.read_text(), t.launcher_text("claude"))
+        self.assertIn("Icon=" + str(t.icon_path("claude")) + "\n", entry.read_text())
+        edited = old.replace("Name=Claude Code", "Name=My agent")
+        entry.write_text(edited)
+        with self.assertRaises(t.Problem):
+            self.action("clean")
+        self.assertEqual(entry.read_text(), edited)
+        self.assertEqual(len({t.icon_path(k) for k in t.TOOLS}), 7)
+        for key in t.TOOLS:
+            self.assertTrue(t.icon_path(key).is_file())
+            self.assertNotIn("applications-development", t.launcher_text(key))
+
     def test_t3_web_supplies_the_shared_command(self):
         t = self.tools
         t.directory(t.ROOT / "t3-web")
@@ -349,7 +369,7 @@ class CodingTools(unittest.TestCase):
                 self.assertEqual(t.main(["open", "claude"]), 0)
             args, kwargs = spawn.call_args
             self.assertEqual(Path(args[0][0]).name, "cutefish-terminal")
-            self.assertEqual(args[0][1:], ["-e", sys.executable, t.SCRIPT, "terminal", "claude"])
+            self.assertEqual(args[0][1:], ["-e", "/usr/bin/python3", t.SCRIPT, "terminal", "claude"])
             self.assertTrue(kwargs["start_new_session"])
             self.assertEqual(kwargs["cwd"], self.home)
             self.assertFalse(kwargs.get("shell", False))

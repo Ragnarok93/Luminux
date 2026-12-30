@@ -330,6 +330,8 @@ class Chat(QWidget):
 
 def launch(program: Path, env: dict):
     app = QApplication.instance() or QApplication(["luminux-codex"])
+    from coding_tools import identify_window
+    identify_window(app, "codex")
     window = Chat(program, env)
     window.show()
     return app.exec()

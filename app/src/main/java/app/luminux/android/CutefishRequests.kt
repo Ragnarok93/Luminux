@@ -151,7 +151,7 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
             if(Os.read(fd,bytes,0,bytes.size)!=bytes.size-1) return@runCatching null
             val current=Os.lstat(file.path)
             if(current.st_dev!=stat.st_dev || current.st_ino!=stat.st_ino) return@runCatching null
-            Os.unlink(file.path)
+            Files.delete(file.toPath())
             CutefishRequest.T3.parse(String(bytes,0,bytes.size-1,Charsets.US_ASCII))
         } finally {
             Os.close(fd)

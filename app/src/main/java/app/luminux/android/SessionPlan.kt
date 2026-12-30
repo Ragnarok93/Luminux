@@ -355,7 +355,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run ${Task.SETUP.label(environment)} once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
-            val catalog=if(cutefish) "export LUMINUX_T3_WINDOW=1 LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
+            val catalog=if(cutefish) "export LUMINUX_T3_WINDOW=1\nexport LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
             val darling=if(mode==Mode.PROOT) "export LUMINUX_DARLING_PROOT=${if(prootAccount!=null) 1 else 0}\n" else ""
             target.scriptHeader(environment)+catalog+darling+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
@@ -436,6 +436,13 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 for(asset in listOf("coding_tools.py","coding_sources.py","coding_t3.py","coding_desktop.py","coding_chat.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
+                }
+                val icons=File(tmp,"coding-icons")
+                check(icons.mkdir())
+                for(name in checkNotNull(context.assets.list("coding-icons"))) {
+                    val file=File(icons,name)
+                    val length=context.assets.open("coding-icons/$name").use { Files.copy(it,file.toPath()) }
+                    check(length>0 && file.setReadOnly())
                 }
                 // T3 may have no system boot ID in a process-only chroot
                 // or under Android's procfs restrictions in PRoot.

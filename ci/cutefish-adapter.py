@@ -204,6 +204,53 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
 change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
        'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
 
+# Terminal always advertises "cutefish-terminal". Associate only the exact
+# managed -e invocations with their installed dock entries. Use the command
+# already read by ProcessCommand, without retaining arguments or changing
+# the Wayland client ID, permissions, launch command or ordinary terminals.
+process = "src/shell/common/process_info"
+tasks = "src/shell/common/task_manager"
+change(process + ".h", "    std::string name;", "    std::string name;\n    std::string codingEntry = {};")
+change(process + ".cpp", "#include <optional>", "#include <optional>\n#include <string_view>")
+change(process + ".cpp", "ProcessCommand processCommand(int64_t pid)", r'''static std::string codingTerminalEntry(std::string_view command)
+{
+    using namespace std::string_view_literals;
+    constexpr auto prefix = "/opt/luminux-cutefish/current/usr/bin/cutefish-terminal\0-e\0"
+                            "/usr/bin/python3\0/tmp/coding_tools.py\0"sv;
+    if (!command.starts_with(prefix))
+        return {};
+    command.remove_prefix(prefix.size());
+    if (command == "run\0codex\0login\0"sv)
+        return "luminux-coding-codex";
+    constexpr auto action = "terminal\0"sv;
+    if (!command.starts_with(action) || !command.ends_with('\0'))
+        return {};
+    command.remove_prefix(action.size());
+    if (command.empty())
+        return {};
+    command.remove_suffix(1);
+    for (const auto *key : {"agy", "claude", "codex", "opencode", "freebuff"}) {
+        if (command == key)
+            return std::string("luminux-coding-") + key;
+    }
+    return {};
+}
+
+ProcessCommand processCommand(int64_t pid)''')
+change(process + ".cpp", "    return {program, fileName(program)};",
+       "    return {program, fileName(program), codingTerminalEntry(*cmdline)};")
+change(tasks + ".h", "        std::string programName;", "        std::string programName;\n        std::string codingEntry;")
+change(tasks + ".cpp", "    window.programName = command.name;",
+       "    window.programName = command.name;\n    window.codingEntry = command.codingEntry;")
+change(tasks + ".cpp", """    DesktopEntryPtr entry = window.appId.empty() && window.program.empty()
+            ? nullptr
+            : m_applications.resolveWindow(window.appId, window.appId, window.program, window.programName);""",
+       """    DesktopEntryPtr entry;
+    if (window.appId == "cutefish-terminal" && !window.codingEntry.empty())
+        entry = m_applications.byId(window.codingEntry);
+    if (!entry && (!window.appId.empty() || !window.program.empty()))
+        entry = m_applications.resolveWindow(window.appId, window.appId, window.program, window.programName);""")
+
 # The stock settings shortcut skips the app launcher, leaking compositor
 # renderer overrides into Settings. Use the same guest launch path as the
 # dock for the user menu and for shortcuts to individual settings pages.

@@ -168,7 +168,7 @@ jobs:
           unzip -p "$apk" assets/cutefish-reef.py | cmp - app/src/main/assets/cutefish-reef.py
           unzip -p "$apk" assets/cutefish-windows.py | cmp - app/src/main/assets/cutefish-windows.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
-          for tool in coding_tools.py coding_sources.py coding_t3.py coding_desktop.py coding_chat.py guest/bwrap guest/coding-identity.so \
+          for tool in coding_tools.py coding_sources.py coding_t3.py coding_desktop.py coding_chat.py coding-icons/{t3,claude,claude-desktop,codex,antigravity,opencode,freebuff}.png guest/bwrap guest/coding-identity.so \
               licenses/bubblewrap/{COPYING,NOTICE.txt,src/{coding-bwrap.sh,process-only-proc.patch,bubblewrap-0.13.1.tar.xz,build.sh}}; do
             unzip -p "$apk" "assets/$tool" | cmp - "app/src/main/assets/$tool"
           done

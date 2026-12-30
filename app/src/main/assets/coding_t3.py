@@ -159,7 +159,8 @@ def _clean_env(env, *, identity):
 
 def _desktop(executable, env):
     """Launch a verified Electron app under Wayland without weakening its sandbox."""
-    flags = ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
+    app_id = {"antigravity-app": "antigravity", "claude-desktop": "claude-desktop"}.get(Path(executable).name, "t3")
+    flags = ["--class=luminux-coding-" + app_id, "--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
              "--disable-dev-shm-usage", "--gpu-sandbox-failures-fatal"]
     # A verified guest Vulkan device can accelerate ANGLE. Keep Wayland
     # presentation on shared memory as in the Luminux web browser.
@@ -351,11 +352,13 @@ def request_window(url):
         os.close(directory)
 
 
-def _web(cli, env, reason, *, on_ready=None, bundled=False):
+def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
     from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
     from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
     qt = QApplication.instance() or QApplication(["luminux-t3-web"])
+    from coding_tools import identify_window
+    identify_window(qt, launcher)
     window = QWidget()
     window.setWindowTitle("T3 Code · Local server")
     layout = QVBoxLayout(window)
@@ -611,6 +614,7 @@ def launch(app, executable, env, *, standalone=None, on_ready=None):
     # for a privileged, distro-wide update independent of the Store toggle.
     env.update(LOCAL)
     reason = ""
+    launcher = app
     if app == "t3":
         if env.get("LUMINUX_PIDS") in ("private", "shared"):
             try:
@@ -630,4 +634,4 @@ def launch(app, executable, env, *, standalone=None, on_ready=None):
             reason += " Trying T3 Code Web."
         else:
             reason += " Trying the bundled server."
-    _web(command(app, executable), env, reason, on_ready=on_ready, bundled=app == "t3")
+    _web(command(app, executable), env, reason, on_ready=on_ready, bundled=app == "t3", launcher=launcher)

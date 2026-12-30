@@ -22,6 +22,10 @@ if sys.argv[1:2] == ["--native"]:
     # loopback browser. Neither should count as the app's own window.
     import coding_t3
     key = sys.argv[2]
+    if key == "codex":
+        import coding_chat
+        # The real window, with no sign-in, model invocation or project.
+        sys.exit(coding_chat.launch(manager.executable(key), manager.environment(key)))
     assert key in ("t3", *manager.DESKTOPS)
     env = manager.environment(key)
     if key == "t3":
@@ -132,7 +136,9 @@ def wayland(key):
             print(mode, key, "no stable Wayland window", "launcher", client.poll(), "Weston", compositor.poll(),
                   "toplevel", b".get_toplevel(" in buf, "buffer", b".attach(wl_buffer" in buf)
             diagnostics = os.pread(errors.fileno(), 65536, 0).lower()
-            for hint in (b"dbus-run-session: error", b"permission denied", b"no such file", b"traceback"):
+            for hint in (b"dbus-run-session", b"dbus-daemon", b"permission denied", b"failed to bind", b"machine-id",
+                         b"no such file", b"connection refused", b"operation not permitted", b"traceback", b"importerror",
+                         b"cannot open shared object", b"platform plugin", b"no space left", b"not supported"):
                 if hint in diagnostics:
                     print(mode, key, "launcher reported", hint.decode())
             return False
@@ -185,7 +191,7 @@ for key in manager.TOOLS:
     except Exception:
         traceback.print_exc()
         failed.append((key, mode))
-for key in ("t3", *manager.DESKTOPS):
+for key in ("t3", "codex", *manager.DESKTOPS):
     if not manager.available_tool(key):
         continue
     if mode == "PRoot" and key == "t3":

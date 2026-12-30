@@ -59,7 +59,7 @@ if action == "remove":
         manager = STORE["coding_manager"]()
         self.enterContext(patch.object(manager, "available_tool", lambda key: bool(self.status(key)["version"])))
         self.tools = SimpleNamespace(status=self.status, TOOLS=NAMES, is_proot=lambda: self.proot,
-                                     preferred=manager.preferred, AGENTS=manager.AGENTS,
+                                     preferred=manager.preferred, AGENTS=manager.AGENTS, icon_path=manager.icon_path,
                                      needs_dependencies=lambda: self.missing)
         self.signal = None
         self.requests = []
@@ -86,6 +86,8 @@ if action == "remove":
         for key, app in entries.items():
             self.assertTrue(app.category == "Coding" and app.architecture == "arm64")
             self.assertTrue(app.matches("ai coding"))
+            self.assertEqual(Path(app.icon_path).suffix, ".png")
+            self.assertTrue(Path(app.icon_path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertFalse(app.repo or app.bundled or app.installed or STORE["SAFE_PACKAGE"].fullmatch(key))
             for action in ("install", "remove", "open"):
                 with self.assertRaises(STORE["StoreError"]):

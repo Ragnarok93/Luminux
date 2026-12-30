@@ -706,7 +706,7 @@ def coding_catalog():
                         opens=manager.TOOLS[preferred] if preferred != key else "")
             # A separate namespace prevents collisions with Debian and offline IDs.
             ident = "coding:" + key
-            result[ident] = App(ident, name, summary, "utilities-terminal", "Coding", bundled=False,
+            result[ident] = App(ident, name, summary, str(manager.icon_path(key)), "Coding", bundled=False,
                                 architecture="arm64", details=details, tool=tool,
                                 version=state.get("version", ""), size=state.get("size", 0))
     return result
@@ -990,13 +990,6 @@ def window(apps, updates=False, query=None, reef_office=False):
         <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
     """))
     runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
-    desktop_icon = "M4 5H20V16H4ZM9 20H15M12 16V20M8 9L10 11L8 13M13 13H16"
-    for key, color in {"t3": "#ac3e84", "t3-web": "#7951bb", "codex": "#2674c3",
-                       "antigravity": "#1765ce", "claude-desktop": "#c15831", "opencode-desktop": "#505972",
-                       "agy": "#1765ce", "claude": "#c15831", "opencode": "#505972", "freebuff": "#168363"}.items():
-        app = apps.get("coding:" + key)
-        if app and app.tool:
-            runtime_icons[app.id] = tile(color, desktop_icon if app.tool.desktop else sections["Coding"][1])
 
     def icon_for(app, size):
         key = str(app.icon_path)

@@ -428,6 +428,18 @@ application or a promise of account access.
 | Freebuff | [Codebuff launcher](https://github.com/CodebuffAI/freebuff/blob/627c6f6e6c9dad2fdc6a5f99c0fd6c41ef10f73f/cli/release-core/launcher.js), freebuff 0.2.39 binaryChecksums for the Linux ARM64 archive from codebuff.com | MIT CLI, separate service terms |
 | OpenCode | [OpenCode release build](https://github.com/anomalyco/opencode/blob/610e24a56c81e1058649df8135bb16c667e12ade/packages/cli/script/build.ts), @opencode/cli-linux-arm64 2.7.0, npm SHA-512 integrity | MIT and bundled component licenses |
 
+The Store and desktop launchers use the following [offline icons](app/src/main/assets/coding-icons)
+to identify the corresponding applications. Trademarks belong to their
+owners. No publisher endorsement is implied.
+
+- [T3 Code](https://t3.codes/apple-touch-icon.png) and [Freebuff](https://freebuff.com/favicon/apple-touch-icon.png) use their website icons.
+- [OpenCode](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/desktop/apps/desktop/assets/icon-prod/linux/128.png) uses the upstream Linux icon from v2.7.0.
+- [Claude Desktop](https://claude.com/apple-touch-icon.png) uses Anthropic’s Claude icon.
+- [Antigravity](https://antigravity.google/assets/image/antigravity-logo.png) is a trademark of Google LLC.
+- [Codex](https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@latest/dark/codex-color.png)
+  and [Claude Code](https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@latest/light/claudecode-color.png)
+  use LobeHub’s artwork, © 2023 LobeHub, [MIT](app/src/main/assets/coding-icons/LICENSE-LobeHub.txt).
+
 The Android T3 window uses [AndroidX WebKit 1.14.0](https://developer.android.com/jetpack/androidx/releases/webkit)
 (Apache-2.0) with the device's WebView implementation. The Luminux Codex
 window uses Debian's PyQt6 and invokes the separately installed CLI.
