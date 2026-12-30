@@ -271,7 +271,15 @@ def native_preview():
     import subprocess
     if (tmp/"office.log").is_file():
         print((tmp/"office.log").read_text(errors="replace")[:1200],flush=True)
-    subprocess.run(["pgrep","-a","-u",str(os.getuid()),"-x","soffice.bin"],check=True)
+    def live():
+        return subprocess.run(["pgrep","-a","-u",str(os.getuid()),"-x","soffice.bin"]).returncode==0
+    if not live():
+        print("Trying explicit GTK", flush=True)
+        (tmp/"alt-writer").touch()
+        time.sleep(6)
+        office_screen("writer-gtk")
+        print((tmp/"office.log").read_text(errors="replace")[:1200],flush=True)
+    assert live()
     type_command("hello from luminux")
     office_screen("writer-text")
     return

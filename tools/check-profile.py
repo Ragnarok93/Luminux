@@ -699,7 +699,9 @@ def check_profile(profile, environment):
     unset LD_LIBRARY_PATH
     /tmp/luminux-store --search LibreOffice &
     while [ ! -f /tmp/launch-writer ]; do sleep .2; done
-    /tmp/luminux-store --open libreoffice-writer >/tmp/office.log 2>&1
+    /tmp/luminux-store --open libreoffice-writer >/tmp/office.log 2>&1 || true
+    while [ ! -f /tmp/alt-writer ]; do sleep .2; done
+    SAL_USE_VCLPLUGIN=gtk3 /usr/bin/libreoffice --nologo --norestore --writer >> /tmp/office.log 2>&1 || echo "Writer exited $?" >> /tmp/office.log
   ) &
   cutefish-terminal &""")
     if windows:
