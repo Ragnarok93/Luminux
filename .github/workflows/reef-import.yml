@@ -1,7 +1,6 @@
 name: Reef DMG
 on:
-  push:
-    branches: [fix/reef-dmg-115]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
