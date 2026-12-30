@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read Mac bundle metadata without loading the executable or its libraries."""
 from contextlib import contextmanager
+from collections import deque
 import os
 import plistlib
 import re
@@ -10,6 +11,38 @@ from xml.parsers.expat import ExpatError
 
 class BundleError(Exception):
     pass
+
+
+def restore_links(app, pending):
+    # Frameworks commonly link from MacOS to ../Resources or ../Frameworks.
+    # Check the entire graph before creating *any* links. Resolve each linked
+    # component before a later '..' so a chain cannot escape the bundle.
+    links = {target.relative_to(app).parts: link for target, link in pending}
+    for origin in links:
+        stack = list(origin[:-1])
+        todo = deque([origin[-1]])
+        hops = 0
+        while todo:
+            part = todo.popleft()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    raise BundleError("A link points outside the Mac app.")
+                stack.pop()
+                continue
+            stack.append(part)
+            target = links.get(tuple(stack))
+            if target is not None:
+                hops += 1
+                if hops > 40 or target.startswith("/") or not target or "\0" in target:
+                    raise BundleError("Unsafe or circular framework link.")
+                stack.pop()
+                todo.extendleft(reversed(target.split("/")))
+    # Parents were created while extracting regular files. An archive
+    # cannot replace an existing directory with one of these links.
+    for target, link in pending:
+        target.symlink_to(link)
 
 
 def _arm64_slice(file):

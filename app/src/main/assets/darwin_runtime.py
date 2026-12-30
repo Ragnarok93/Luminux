@@ -13,7 +13,9 @@ import time
 
 from darwin_bundle import BundleError, inspect_bundle, validate
 
-DARLING = Path("/opt/darling/bin/darling")
+LOCAL = Path.home() / ".local/opt/luminux-darling/bin/darling"
+SYSTEM = Path("/opt/darling/bin/darling")
+DARLING = LOCAL if LOCAL.exists() or not SYSTEM.exists() else SYSTEM
 PREFIX = Path.home() / ".luminux-darwin"
 MAX_STATUS = 65536
 
