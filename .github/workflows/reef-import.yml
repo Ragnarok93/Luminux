@@ -26,16 +26,27 @@ jobs:
           apt-get install -y --no-install-recommends python3 7zip >/dev/null
           useradd -m test
           runuser -u test -- /bin/bash -es <<'READ'
-          7z l test.dmg | head -95
-          7z l -slt -ba -sccUTF-8 -spd -- /src/test.dmg >/tmp/list
-          wc -cl /tmp/list
-          head -80 /tmp/list
-          grep -B2 -A10 -m 3 -E '^Mode = l|^Symbolic Link' /tmp/list || true
-          grep -m 10 -E '^Path = .*\.app(/Contents/(Info.plist|MacOS/soffice))?$' /tmp/list || true
           python3 - <<'PY'
-          import runpy,pathlib
-          mod=runpy.run_path('app/src/main/assets/cutefish-reef.py')
-          print(mod['import_bundle'](pathlib.Path('/src/test.dmg')))
+          from pathlib import Path
+          import runpy,os
+          src=Path('app/src/main/assets/cutefish-reef.py').read_text().replace('.strip().split(', '.strip("\\r\\n").split(')
+          scope={'__name__':'reader'}
+          exec(src,scope)
+          path=Path('/src/test.dmg')
+          root='LibreOffice/LibreOffice.app'
+          rec=[r for r in scope['image_records'](path) if r[0].startswith(root+'/')]
+          print('records',len(rec),'bytes',sum(r[1] for r in rec))
+          links=0
+          with scope['seven_zip']('x',path,'-so','-i!'+root) as data:
+            for name,size,link,_ in rec:
+              content=data.read(size)
+              assert len(content)==size,(name,len(content))
+              if link:
+                if links<16 or (b'..' in content and links <35): print('link',name[:145],content[:90])
+                links+=1
+              if name.endswith('MacOS/soffice') or name==root+'/Contents/Info.plist': print(name,content[:38])
+            print('extra',data.read(5),'links',links)
+          print(scope['import_bundle'](path))
           PY
           READ
           SCRIPT
