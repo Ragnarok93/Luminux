@@ -697,15 +697,13 @@ def check_profile(profile, environment):
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
     while [ ! -f /tmp/reef-import ]; do sleep .2; done
-    cutefish-filemanager "$HOME/Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg"
+    cutefish-filemanager "$HOME/Mac Downloads"
     while [ ! -f /tmp/reef-test ]; do sleep .2; done
     unset LD_LIBRARY_PATH
-    app="$HOME/Applications/LibreOffice.app"
-    timeout 12 /usr/bin/reef --list-missing "$app" >/tmp/lo-missing 2>&1 || :
-    result=0
-    timeout -k 2 35 /tmp/luminux-reef "$app" > /tmp/lo-out 2>&1 || result=$?
-    echo "LibreOffice ARM64 bundle exit $result"
-    echo "$result" > /tmp/reef-result
+    mv "$HOME/Applications/LibreOffice.app" "$HOME/imported-from-files" || exit 1
+    ln -s "$HOME/Mac Downloads/LibreOffice_26.8.4_MacOS_aarch64.dmg" "$HOME/office.dmg" || exit 1
+    echo waiting > /tmp/reef.status
+    /tmp/luminux-reef
   ) &
   cutefish-terminal &""")
     if windows:

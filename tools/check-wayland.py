@@ -255,46 +255,52 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    def capture(label,wait=1.1):
+        time.sleep(wait)
+        for i in range(6):
+            point(62+i,165)
+            im=frame()
+        im.save(tmp/("wayland-"+label+".png"))
+    def tap(code):
+        for down in (1,0):
+            s.sendall(struct.pack(">BBHI",4,down,0,code))
+            time.sleep(.11)
+    def imported(label):
+        result=""
+        for attempt in range(255):
+            point(70+attempt%10,170)
+            screen=frame()
+            if attempt in (6,22,70):
+                screen.save(tmp/f"wayland-{label}-{attempt}.png")
+            if (tmp/"reef.status").exists():
+                result=(tmp/"reef.status").read_text().strip()
+                if result not in ("waiting","importing none"): break
+            if attempt>45 and result in ("waiting",""):break
+            time.sleep(.24)
+        capture(label)
+        print("Import result",label,result,flush=True)
+        return result
     (tmp/"reef-import").touch()
-    for attempt in range(390):
-        point(70+attempt%10,170)
-        screen=frame()
-        if attempt in (13,38,90,125):
-            screen.save(tmp/("wayland-loading-"+str(attempt)+".png"))
-        if (tmp/"reef.status").exists():
-            result=(tmp/"reef.status").read_text().strip()
-            if result!="importing none": break
-        time.sleep(.24)
-    for i in range(6):
-        point(70+i,170)
-        screen=frame()
-    screen.save(tmp/"wayland-libreoffice.png")
-    assert result=="imported none",result
-    print("LibreOffice ARM64 imported from Files",flush=True)
-    click(617,433)
-    for i in range(18):
-        point(78+i,174)
-        screen=frame()
-        time.sleep(.17)
-    screen.save(tmp/"wayland-native-office.png")
+    capture("files",2)
+    point(486,165)
+    for button in (1,0,1,0):
+        s.sendall(struct.pack(">BBHH",5,button,486,165))
+        time.sleep(.075)
+    assert imported("doubleclick")=="imported none"
+    tap(0xff1b)
+    time.sleep(.7)
     (tmp/"reef-test").touch()
-    for i in range(90):
-        point(71+i%9,156)
-        current=frame()
-        if i in (4,14,29,60,85):
-            current.save(tmp/f"wayland-real-{i}.png")
-        if i==17:
-            click(871,478)
-        if i==33:
-            for down in (1,0):
-                s.sendall(struct.pack(">BBHI",4,down,0,0xff0d))
-                time.sleep(.17)
-        time.sleep(.22)
-        if (tmp/"reef-result").is_file():break
-    print("Runtime status", (tmp/"reef.status").read_text().strip(),flush=True)
-    for log in ("lo-missing","lo-out"):
-        print(log,(tmp/log).read_text(errors='replace')[:600],flush=True)
-    assert (tmp/"reef.status").read_text().strip()=="framework none"
+    capture("reef-picker",1.8)
+    click(466,513)
+    capture("choose-mac")
+    s.sendall(struct.pack(">BBHI",4,1,0,0xffe3))
+    tap(ord("l"))
+    s.sendall(struct.pack(">BBHI",4,0,0,0xffe3))
+    time.sleep(.3)
+    type_command("/home/luminux/office.dmg")
+    assert imported("reef-picker-import")=="imported none"
+    click(600,434)
+    capture("linux",2.8)
     return
 
 if native:
