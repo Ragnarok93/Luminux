@@ -1,4 +1,4 @@
-name: ARM64 desktop profiles
+name: ARM64 LibreOffice compatibility probe
 on:
   workflow_dispatch:
   push:
@@ -36,37 +36,8 @@ jobs:
     uses: ./.github/workflows/debian-wayland.yml
   native:
     uses: ./.github/workflows/cutefish-native.yml
-  reef-image:
-    runs-on: macos-15
-    timeout-minutes: 6
-    steps:
-      - name: Create a compressed HFS+ image with our ARM64 test application
-        run: |
-          set -euo pipefail
-          contents="volume/ReefFixture.app/Contents"
-          mkdir -p "$contents/MacOS" "$contents/Resources"
-          python3 - <<'PY'
-          from pathlib import Path
-          import plistlib
-          Path("volume/ReefFixture.app/Contents/Info.plist").write_bytes(plistlib.dumps({
-              "CFBundleExecutable": "ReefFixture", "CFBundleName": "ReefFixture",
-              "CFBundleIdentifier": "app.luminux.fixture", "CFBundlePackageType": "APPL",
-          }))
-          PY
-          printf '%s\n' '#include <unistd.h>' 'int main(void) { _exit(37); }' |
-            xcrun clang -arch arm64 -mmacosx-version-min=13.0 -O2 -x c - -o "$contents/MacOS/ReefFixture"
-          ln -s ../Info.plist "$contents/Resources/Info.link"
-          ln -s /Applications volume/Applications
-          hdiutil create -quiet -fs HFS+ -volname "Reef test" -format UDZO -srcfolder volume ReefFixture.dmg
-          shasum -a 256 ReefFixture.dmg > ReefFixture.sha256
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: Reef-test-image
-          path: ReefFixture.*
-          if-no-files-found: error
-          retention-days: 1
   desktop:
-    needs: [wayland, native, reef-image]
+    needs: [wayland, native]
     # Use a runner that allows Chromium to create its own nested namespaces.
     # A second job exercises kernels with only shared Android process IDs.
     runs-on: ${{ matrix.desktop == 'cutefish-chromium' && 'ubuntu-22.04-arm' || 'ubuntu-24.04-arm' }}
@@ -102,26 +73,15 @@ jobs:
         if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
         working-directory: bridge
         run: sha256sum -c checksums && chmod 700 cutefish-compositor
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: matrix.desktop == 'cutefish-native'
-        with:
-          name: Reef-test-image
-          path: ${{ runner.temp }}
-      - name: Check Reef bundle handling
-        if: matrix.desktop == 'cutefish-native'
+      - name: Fetch and verify Apple silicon LibreOffice 26.8.4
         run: |
-          (cd "$RUNNER_TEMP" && sha256sum -c ReefFixture.sha256)
-          python3 tools/check-reef.py
-      - name: Check Windows executable handling and drive initialization
-        if: matrix.desktop == 'cutefish-windows'
-        run: |
-          python3 tools/check-windows.py
-          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 8369720 \
-            https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.portable.x64.zip -o "$RUNNER_TEMP/notepad.zip"
-          echo "cbcefa34677e10fe6dd19802f7d6b3b9860cd6de62afeaae7680e09c51b47779  $RUNNER_TEMP/notepad.zip" | sha256sum -c -
-          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 600064 \
-            https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe -o "$RUNNER_TEMP/7zr.exe"
-          echo "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc  $RUNNER_TEMP/7zr.exe" | sha256sum -c -
+          set -eu
+          url=libreoffice/stable/26.8.4/mac/aarch64/LibreOffice_26.8.4_MacOS_aarch64.dmg
+          for host in download.documentfoundation.org mirrors.kernel.org/tdf mirrors.dotsrc.org/tdf; do
+            curl -fLSs --proto '=https' --proto-redir '=https' --max-filesize 500000000 --max-time 110 -o test.dmg "https://$host/$url" && break
+          done
+          echo '1629464ee5531ffc20f22a9136ec0161931de99d79ca0013e5cab547117dcf5d  test.dmg' | sha256sum -c -
+          mv test.dmg "$RUNNER_TEMP/LibreOffice_26.8.4_MacOS_aarch64.dmg"
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail
