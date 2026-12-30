@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native T3 Code packages and local session control for Debian ARM64."""
+import errno
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -46,14 +47,18 @@ def resolve(app, get_json):
 def _unpack(app, version, stream, dest):
     # Only files from the selected application root. Never install .deb
     # scripts, launchers, package-managed symlinks or setuid helpers.
-    prefix = f"t3-{version}-linux-arm64"
+    # Upstream reuses the Linux tarball for WSL, so its internal folder
+    # can be versionless even when the downloaded archive has a version.
+    prefixes = ("t3-linux-arm64", f"t3-{version}-linux-arm64")
+    archive_root = None
     total = 0
+    budget = 0
     with tarfile.open(fileobj=stream, mode="r|", bufsize=256 * 1024) as payload:
         for count, member in enumerate(payload, 1):
             total += member.size
             source = PurePosixPath(member.name)
             parts = source.parts
-            if (source.is_absolute() or ".." in parts or len(parts) > 80 or member.size < 0
+            if (source.is_absolute() or ".." in parts or len(parts) > 80 or len(member.name) > 1024 or member.size < 0
                     or member.issparse() or count > MAX_FILES or total > MAX_PAYLOAD):
                 raise RuntimeError("Unexpected path or size in the T3 Code package.")
             if member.isdir():
@@ -68,15 +73,25 @@ def _unpack(app, version, stream, dest):
                     target = dest / "copyright"
                 else:
                     continue
-            elif len(parts) >= 2 and parts[0] == prefix:
+            elif len(parts) >= 2 and parts[0] in prefixes and archive_root in (None, parts[0]):
+                archive_root = parts[0]
                 target = dest.joinpath(*parts[1:])
             else:
                 raise RuntimeError("Unexpected T3 Code server package layout.")
             if not member.isfile() or not target.resolve().is_relative_to(dest):
                 raise RuntimeError("Unsafe file in the T3 Code package.")
+            # The release API only reports compressed size. Reserve room
+            # for the active installation as the staged release grows.
+            if total > budget:
+                free = shutil.disk_usage(dest).free - 96 * 1024 * 1024
+                if member.size > free:
+                    raise OSError(errno.ENOSPC, "Insufficient staging space")
+                budget = total + min(free - member.size, 16 * 1024 * 1024)
             target.parent.mkdir(parents=True, exist_ok=True)
             with payload.extractfile(member) as src, target.open("xb") as out:
                 shutil.copyfileobj(src, out, 256 * 1024)
+                if out.tell() != member.size:
+                    raise RuntimeError("Truncated T3 Code archive.")
             target.chmod(0o700 if member.mode & 0o111 else 0o600)
 
 
@@ -208,6 +223,7 @@ def _web(cli, env, reason):
     can_browse = os.access(browser, os.X_OK) and os.access("/usr/lib/chromium/chromium", os.X_OK)
     pending = bytearray()
     link = None
+    unused = False
     pairing = QProcess(window)
     pairing.setProcessEnvironment(runtime)
     pairing.setStandardErrorFile(QProcess.nullDevice())
@@ -219,7 +235,8 @@ def _web(cli, env, reason):
     def use(url, clipboard):
         if clipboard:
             qt.clipboard().setText(url)
-            hint.setText("Private link copied. Paste it into a trusted browser on this phone.")
+            hint.setText("Private link copied in Linux. To use Android, transfer it through "
+                         "Clipboard and files, then paste it into a trusted browser on this phone.")
         else:
             result = QProcess.startDetached(browser, [url])
             opened = result[0] if isinstance(result, tuple) else result
@@ -227,6 +244,11 @@ def _web(cli, env, reason):
                          "Chromium could not start. Copy a new pairing link for the Android browser.")
 
     def fresh(clipboard):
+        nonlocal unused
+        if unused:
+            unused = False
+            use(link, clipboard)
+            return
         controls(False)
         hint.setText("Creating a fresh one-time link…")
         pairing.setProperty("copy", clipboard)
@@ -241,7 +263,7 @@ def _web(cli, env, reason):
         controls(server.state() == QProcess.ProcessState.Running)
 
     def receive():
-        nonlocal link
+        nonlocal link, unused
         chunk = bytes(server.readAllStandardOutput())
         if link:
             return
@@ -258,6 +280,7 @@ def _web(cli, env, reason):
             if can_browse and env.get("LUMINUX_PIDS") == "private":
                 use(link, False)
             else:
+                unused = True
                 hint.setText("Copy a private pairing link for your Android browser, or use sandboxed Chromium.")
 
     def finished(*_):

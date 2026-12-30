@@ -433,6 +433,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
+                for(asset in listOf("coding_tools.py","coding_sources.py","coding_t3.py")) {
+                    stageExecutable(asset,asset)
+                    check(File(tmp,asset).setReadOnly())
+                }
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }

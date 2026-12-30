@@ -519,6 +519,16 @@ for lock in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
 PY
     case "$1" in
         check) store_refresh; reef_sync check; windows_sync check ;;
+        install-luminux-coding-deps)
+            # A fixed support set only. Publisher binaries are always fetched
+            # separately by the desktop account, never by this package worker.
+            store_refresh
+            echo LUMINUX_STORE_INSTALL
+            install_apt --no-install-recommends git ripgrep bubblewrap xdg-utils \
+                libasound2t64 libatspi2.0-0t64 libgbm1 libgtk-3-0t64 libnotify4 \
+                libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6
+            apt-get -q check
+            ;;
         install-cutefish-reef) store_refresh; reef_sync install ;;
         install-hangover-wine) store_refresh; windows_sync install ;;
         reef-update|windows-update|runtimes-update)

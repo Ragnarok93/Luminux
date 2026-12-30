@@ -159,6 +159,9 @@ jobs:
           unzip -p "$apk" assets/cutefish-reef.py | cmp - app/src/main/assets/cutefish-reef.py
           unzip -p "$apk" assets/cutefish-windows.py | cmp - app/src/main/assets/cutefish-windows.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
+          for tool in coding_tools.py coding_sources.py coding_t3.py; do
+            unzip -p "$apk" "assets/$tool" | cmp - "app/src/main/assets/$tool"
+          done
           unzip -p "$apk" assets/guest/Xvnc | cmp - app/src/main/assets/guest/Xvnc
           unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl
           unzip -p "$apk" assets/guest/glibc/luminux-wl | cmp - app/src/main/assets/guest/glibc/luminux-wl

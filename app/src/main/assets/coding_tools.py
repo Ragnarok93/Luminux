@@ -121,10 +121,15 @@ def atomic(path, text, mode=0o600):
 
 def state(key):
     doc = json.loads(read(ROOT / key / "state.json") or "{}")
-    if not isinstance(doc, dict):
+    if (not isinstance(doc, dict) or type(doc.get("size", 0)) is not int or
+            not 0 <= doc.get("size", 0) <= MAX_DOWNLOAD or
+            type(doc.get("last_auto", 0)) is not int or type(doc.get("automatic", True)) is not bool or
+            not isinstance(doc.get("message", ""), str) or
+            ("latest" in doc and (not isinstance(doc["latest"], str) or not coding_sources.STABLE.fullmatch(doc["latest"])))):
         raise Problem("Unreadable installation record.")
     if "version" in doc:
-        if (not re.fullmatch("release-[0-9a-f]{32}", str(doc.get("release", ""))) or
+        if (not isinstance(doc["version"], str) or not isinstance(doc.get("exe"), str) or
+                not re.fullmatch("release-[0-9a-f]{32}", str(doc.get("release", ""))) or
                 not coding_sources.STABLE.fullmatch(str(doc["version"])) or
                 not re.fullmatch(r"[A-Za-z0-9_+./-]{1,256}", str(doc.get("exe", ""))) or
                 Path(doc["exe"]).is_absolute() or ".." in Path(doc["exe"]).parts):
@@ -255,6 +260,13 @@ def publish(key):
         atomic(entry, launcher_text(key), 0o700)
 
 
+def available_tool(key):
+    try:
+        return bool(state(key).get("version"))
+    except (Problem, OSError, ValueError, TypeError):
+        return False
+
+
 def wrappers():
     # Private, per-session commands surface only installed tools on PATH.
     # A user's ~/.local/bin and settings are never overwritten.
@@ -263,9 +275,9 @@ def wrappers():
         if key == "t3-web":
             continue
         path = target / key
-        available = (ROOT / key / "state.json").is_file() and bool(state(key).get("version"))
+        available = available_tool(key)
         if key == "t3":
-            available = available or bool(state("t3-web").get("version"))
+            available = available or available_tool("t3-web")
         if available:
             line = f'#!/bin/sh\nexec /usr/bin/python3 /tmp/coding_tools.py run {key} "$@"\n'
             if read(path) != line:
@@ -316,10 +328,14 @@ def collect(key, active):
             shutil.rmtree(child)
 
 
-def remove(key, doc):
+def unpublish(key):
     entry = launcher(key)
     if not entry.is_symlink() and read(entry) == launcher_text(key):
         entry.unlink()
+
+
+def remove(key, doc):
+    unpublish(key)
     save(key, {})
     doc.clear()
     wrappers()
@@ -344,6 +360,8 @@ def operate(action, key, progress):
                 collect(key, doc.get("release"))
                 if doc.get("version"):
                     publish(key)
+                else:
+                    unpublish(key)
                 return
             if action == "remove":
                 remove(key, doc)
@@ -396,3 +414,160 @@ def describe(exc):
     if isinstance(exc, (PermissionError, OSError)):
         return "Check write and execution permissions in Home and retry."
     return "Could not verify the publisher’s ARM64 release. Retry or update Luminux."
+
+
+def needs_dependencies():
+    lib = Path("/usr/lib/aarch64-linux-gnu")
+    return (any(not os.access("/usr/bin/" + name, os.X_OK)
+                for name in ("git", "bwrap", "rg", "xdg-open")) or
+            any(not (lib / name).is_file() for name in
+                ("libnotify.so.4", "libsecret-1.so.0", "libnss3.so", "libXss.so.1", "libXtst.so.6")))
+
+
+def environment(key):
+    env = os.environ.copy()
+    # Keep Qt's relocated libraries for the terminal, but launch providers
+    # with the Debian dynamic loader's ordinary search path.
+    for var in ("LD_LIBRARY_PATH", "LD_PRELOAD", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"):
+        env.pop(var, None)
+    if key in T3 or key == "claude":
+        env["DISABLE_AUTOUPDATER"] = "1"
+    if key in T3 or key == "opencode":
+        env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+    return env
+
+
+def executable(key):
+    record = state(key)
+    if not record.get("version"):
+        raise Problem("Install this coding tool in the App Store first.")
+    return binary(ROOT / key / record["release"], record["exe"])
+
+
+def run_command(key, args, interactive=False):
+    if key == "t3" and available_tool("t3-web"):
+        key = "t3-web"
+    program = executable(key)
+    env = environment(key)
+    if key in T3:
+        import coding_t3
+        cmd = coding_t3.command(key, program)
+    else:
+        cmd = [str(program)]
+    if interactive and key == "codex":
+        # Sign-in is independent of filesystem sandbox support. Check a
+        # harmless command without ever retrying outside the sandbox.
+        try:
+            code = subprocess.run([*cmd, "sandbox", "linux", "--", "/bin/pwd"], env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  stdin=subprocess.DEVNULL, timeout=12).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            code = -1
+        if code:
+            print("Codex could not run a sandboxed command. Check bubblewrap and user namespaces. "
+                  "If using PRoot, try native chroot. No security settings were changed.", flush=True)
+            if sys.stdin.isatty():
+                input("Press Enter to continue to Codex…")
+    if interactive:
+        result = subprocess.call([*cmd, *args], env=env)
+        if result and sys.stdin.isatty():
+            input(f"{TOOLS[key]} exited with status {result}. Press Enter to close…")
+        return result
+    os.execvpe(cmd[0], [*cmd, *args], env)
+
+
+def open_tool(key):
+    executable(key)
+    if key in T3:
+        cmd = [sys.executable, SCRIPT, "desktop", key]
+    else:
+        terminal = "/opt/luminux-cutefish/current/usr/bin/cutefish-terminal"
+        if not os.access(terminal, os.X_OK):
+            raise Problem("Install the Cutefish terminal and retry.")
+        cmd = [terminal, "-e", sys.executable, SCRIPT, "terminal", key]
+    subprocess.Popen(cmd, start_new_session=True, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def desktop(key):
+    import coding_t3
+    try:
+        coding_t3.launch(key, executable(key), environment(key))
+    except Exception as exc:
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+        app = QApplication.instance() or QApplication(["luminux-coding"])
+        QMessageBox.warning(None, TOOLS[key], "T3 Code could not start. Check Home and install "
+                            "T3 Code Web for a standalone server. Keep browser protections enabled.")
+        return 1
+    return 0
+
+
+def batch(action):
+    errors = 0
+    for key in TOOLS:
+        if action != "check" and not (ROOT / key).is_dir():
+            continue
+        try:
+            operate(action, key, print if action == "check" else lambda _: None)
+        except Exception as exc:
+            if action == "check":
+                print(f"{TOOLS[key]} · {describe(exc)}")
+            errors += 1
+    if action == "check":
+        print("Some releases could not be checked. See Coding for details." if errors
+              else "Checked coding tools.")
+    return int(bool(errors))
+
+
+def main(args):
+    if os.geteuid() == 0:
+        raise Problem("Use your regular Cutefish desktop account.")
+    if args == ["prepare"]:
+        batch("clean")
+        wrappers()
+        return 0
+    if args == ["schedule"]:
+        time.sleep(45)
+        while True:
+            batch("daily")
+            time.sleep(3600)
+    if args == ["check"]:
+        return batch("check")
+    if len(args) < 2 or args[1] not in TOOLS:
+        return 64
+    action, key, *extra = args
+    if action == "run":
+        return run_command(key, extra)
+    if extra:
+        return 64
+    if action == "desktop" and key in T3:
+        return desktop(key)
+    if action == "terminal" and key not in T3:
+        return run_command(key, [], interactive=True)
+    if action == "open":
+        open_tool(key)
+        print("Starting " + TOOLS[key] + "…")
+        return 0
+    if action not in ("check", "install", "update", "auto-on", "auto-off", "remove"):
+        return 64
+    operate(action, key, print)
+    print(TOOLS[key] + " · " + {"check": "Checked", "install": "Installed", "update": "Up to date",
+          "auto-on": "Daily updates on", "auto-off": "Daily updates off",
+          "remove": "Removed. Storage is reclaimed next session."}[action])
+    return 0
+
+
+def cancel(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Cancelled()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, cancel)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (KeyboardInterrupt, Cancelled):
+        sys.exit(130)
+    except Exception as error:
+        print(describe(error))
+        sys.exit(1)
