@@ -39,3 +39,16 @@ jobs:
         run: bash ci/check-darling-upstream.sh upstream
       - name: Check the Luminux adapter against Darling
         run: UPSTREAM_LAUNCHER="$RUNNER_TEMP/darling-check/bin/darling" python3 ci/check_darwin_runtime.py
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install the existing Mach-O fixture build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld python3-pil
+      - name: Run the Luminux fixture on the pinned Darling ARM64 nightly
+        run: bash ci/check-darling-image.sh
