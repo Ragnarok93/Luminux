@@ -101,7 +101,12 @@ class PortableHomeTest {
         assertEquals(usb,selected)
         drives[usb]=mount
         assertEquals(original,documents())
-        val stray=Files.createFile(home.resolve("Pictures/photo"))
+        val placeholder=home.resolve("Pictures")
+        // Each launch protects the empty mount points against missed binds.
+        assertFalse(Files.getPosixFilePermissions(placeholder).any { it.name.endsWith("_WRITE") })
+        // Simulate a file left by an older version with a writable directory.
+        assertTrue(placeholder.toFile().setWritable(true,true))
+        val stray=Files.createFile(placeholder.resolve("photo"))
         assertThrows(IllegalStateException::class.java) { store().binds() }
         assertThrows(IllegalStateException::class.java) { store().move("") {} }
         assertTrue(Files.exists(stray))
