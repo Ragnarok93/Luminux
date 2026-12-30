@@ -16,18 +16,23 @@ import (
 // The helper mounts a fresh /dev/fuse in the guest namespace and drops
 // privileges before starting the server. Never accept a host mount path or
 // use a guest filename as a host path. All requests use stable Store IDs.
-func newHomeServer(fuseFD int, store *Store) (*fuse.Server, error) {
+func newHomeServer(fuseFD int, store *Store, session bool) (*fuse.Server, error) {
 	if fuseFD < 3 || os.Geteuid() == 0 {
 		return nil, syscall.EPERM
 	}
-	raw, opts := homeFilesystem(store)
+	raw, opts := homeFilesystem(store, session)
 	return fuse.NewServer(raw, fmt.Sprintf("/dev/fd/%d", fuseFD), opts)
 }
 
-func homeFilesystem(store *Store) (fuse.RawFileSystem, *fuse.MountOptions) {
-	// One live mount owns the volume. Keep ordinary page-cache I/O for
-	// executable mappings and browser databases. Let the kernel implement
-	// flock and fcntl locking locally, shared by every process on this mount.
+func homeFilesystem(store *Store, session bool) (fuse.RawFileSystem, *fuse.MountOptions) {
+	// Stream offline copies and readback through the daemon without another
+	// page cache above the Android document. Live guests need cached I/O
+	// for executable mappings and browser databases.
+	var openFlags uint32 = fuse.FOPEN_DIRECT_IO
+	if session {
+		openFlags = fuse.FOPEN_KEEP_CACHE
+	}
+	// Leave flock and fcntl locking to the kernel on this private mount.
 	timeout := time.Second
 	opts := &fs.Options{
 		RootStableAttr:  &fs.StableAttr{Ino: 1},
@@ -42,12 +47,13 @@ func homeFilesystem(store *Store) (fuse.RawFileSystem, *fuse.MountOptions) {
 			DisableReadDirPlus: true,
 		},
 	}
-	return fs.NewNodeFS(&homeNode{store: store}, opts), &opts.MountOptions
+	return fs.NewNodeFS(&homeNode{store: store, openFlags: openFlags}, opts), &opts.MountOptions
 }
 
 type homeNode struct {
 	fs.Inode
-	store *Store
+	store     *Store
+	openFlags uint32
 }
 
 func (n *homeNode) ino() uint64 { return n.StableAttr().Ino }
@@ -68,7 +74,7 @@ func homeAttr(a Attr, out *fuse.Attr) {
 func (n *homeNode) entry(ctx context.Context, out *fuse.EntryOut, a Attr) *fs.Inode {
 	homeAttr(a, &out.Attr)
 	id := fs.StableAttr{Ino: a.Ino, Mode: a.Mode & syscall.S_IFMT}
-	return n.NewInode(ctx, &homeNode{store: n.store}, id)
+	return n.NewInode(ctx, &homeNode{store: n.store, openFlags: n.openFlags}, id)
 }
 
 func (n *homeNode) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -230,14 +236,14 @@ func (n *homeNode) Create(ctx context.Context, name string, flags, mode uint32, 
 	if err = n.store.Open(a.Ino); err != 0 {
 		return nil, nil, 0, err
 	}
-	return n.entry(ctx, out, a), &homeHandle{}, fuse.FOPEN_KEEP_CACHE, 0
+	return n.entry(ctx, out, a), &homeHandle{}, n.openFlags, 0
 }
 
 func (n *homeNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	if err := n.store.Open(n.ino()); err != 0 {
 		return nil, 0, err
 	}
-	return &homeHandle{}, fuse.FOPEN_KEEP_CACHE, 0
+	return &homeHandle{}, n.openFlags, 0
 }
 
 func (n *homeNode) Release(ctx context.Context, f fs.FileHandle) syscall.Errno {

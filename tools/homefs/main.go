@@ -139,7 +139,7 @@ func run() error {
     }
     // Opening the encrypted document alone is not enough. NewServer also
     // exchanges FUSE_INIT with the kernel. Do that before the first lookup.
-    server, err := newHomeServer(fuseFD,volume)
+    server, err := newHomeServer(fuseFD,volume,session)
     if err != nil {
         // No further descriptor will be read. Do not ask for an I/O retry.
         _ = sendStatus(control,'F')

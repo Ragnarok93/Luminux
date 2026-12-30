@@ -53,7 +53,7 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
     @Volatile var directory:ParcelFileDescriptor?=null
         private set
 
-    fun connect(process:Process?=null):LocalSocket {
+    fun connect(process:Process?=null,move:HomeMoveControl?=null):LocalSocket {
         val poll=StructPollfd().also {
             it.fd=listener.fileDescriptor
             it.events=POLLIN.toShort()
@@ -73,6 +73,9 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
                     check(!closed && !aborted)
                     control=socket
                 }
+                // Authentication completes the root wait. The independent
+                // mount handshake starts here, never on listener polling.
+                move?.step(MoveStep.MOUNT)
                 socket.soTimeout=55000
                 fun offer():Int {
                     socket.setFileDescriptorsForSend(arrayOf(volume.fileDescriptor))
@@ -198,8 +201,35 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
         check(item.mode==Mode.CHROOT)
         control?.checkpoint()
         val disk=ExternalBulk(app.contentResolver,token,item,control)
-        LiveChannel(disk.openLive(ref,create),ref,create).use { channel ->
-            control?.checkpoint()
+        val move=control
+        if(create && move!=null && canStageHome(move.snapshot(),app.cacheDir.usableSpace)) {
+            // Keep random database growth and syncs off removable media.
+            // Only the final sequential write touches the new document.
+            disk.checkLiveFolder()
+            move.stageLocally()
+            return withHomeScratch(app.cacheDir) { scratch ->
+                val result=mount(ParcelFileDescriptor.dup(scratch.fd),ref,true,block)
+                move.checkpoint()
+                disk.openLive(ref,true).use { target ->
+                    move.step(MoveStep.SPACE)
+                    val space=Os.fstatvfs(target.fileDescriptor)
+                    if(space.f_frsize>0) check(space.f_bavail>=
+                        1+(scratch.length()-1)/space.f_frsize) { HOME_NO_SPACE }
+                    ParcelFileDescriptor.AutoCloseOutputStream(target).use { output ->
+                        writeHomeVolume(scratch.channel,output.channel,move)
+                        target.checkError()
+                    }
+                }
+                move.checkpoint()
+                result
+            }
+        }
+        return mount(disk.openLive(ref,create),ref,create,block)
+    }
+
+    private fun <T> mount(file:ParcelFileDescriptor,ref:LiveRef,create:Boolean,block:(Path)->T):T {
+        LiveChannel(file,ref,create).use { channel ->
+            control?.step(MoveStep.ROOT)
             val manager=GuestRuntime(File(app.applicationInfo.nativeLibraryDir),app.cacheDir)
             val args=manager.chroot(File(folder,"rootfs"),"home",home=channel.ticket)
             val process=ProcessBuilder(args).redirectErrorStream(true).start()
@@ -214,7 +244,7 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
             val move=control
             if(move!=null) thread(name="Home move monitor",isDaemon=true) {
                 while(!draining.await(250,TimeUnit.MILLISECONDS)) {
-                    if(move.stalled()) move.timeout()
+                    move.timeoutIfStalled()
                     if(move.cancelRequested) {
                         // Usually the copy stops at its next chunk and drains
                         // normally. Interrupt only a blocked channel, never a
@@ -225,7 +255,7 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
                 }
             }
             try {
-                channel.connect(process).use { socket ->
+                channel.connect(process,move).use { socket ->
                     // .use preserves the original exception on cancellation
                     // while still waiting for the broker to release its lock.
                     val release=Closeable {
@@ -235,6 +265,7 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
                     val result=release.use {
                         move?.checkpoint()
                         block(File("/proc/self/fd/"+checkNotNull(channel.directory).fd+"/.").toPath())
+                            .also { move?.releasing() }
                     }
                     move?.checkpoint()
                     return result

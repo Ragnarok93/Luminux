@@ -13,7 +13,7 @@ import (
 
 // Exercise the same go-fuse dispatch table as the kernel. This also runs
 // on builders that cannot mount FUSE or enter a private mount namespace.
-func testHomeFS(t *testing.T) fuse.RawFileSystem {
+func testHomeFS(t *testing.T, session bool) fuse.RawFileSystem {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "Home")
 	if err != nil {
@@ -29,7 +29,7 @@ func testHomeFS(t *testing.T) fuse.RawFileSystem {
 			t.Error(err)
 		}
 	})
-	raw, _ := homeFilesystem(s)
+	raw, _ := homeFilesystem(s, session)
 	return raw
 }
 
@@ -40,8 +40,37 @@ func posixOK(t *testing.T, status fuse.Status) {
 	}
 }
 
+func TestFuseFileCachePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session bool
+		want    uint32
+	}{
+		{"move", false, fuse.FOPEN_DIRECT_IO},
+		{"session", true, fuse.FOPEN_KEEP_CACHE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := testHomeFS(t, tc.session)
+			root := fuse.InHeader{NodeId: 1}
+			var folder fuse.EntryOut
+			posixOK(t, raw.Mkdir(nil, &fuse.MkdirIn{InHeader: root, Mode: 0700}, "files", &folder))
+			dir := fuse.InHeader{NodeId: folder.NodeId}
+			var created fuse.CreateOut
+			posixOK(t, raw.Create(nil, &fuse.CreateIn{InHeader: dir, Mode: 0600, Flags: syscall.O_WRONLY}, "copy", &created))
+			file := fuse.InHeader{NodeId: created.NodeId}
+			raw.Release(nil, &fuse.ReleaseIn{InHeader: file, Fh: created.Fh})
+			var opened fuse.OpenOut
+			posixOK(t, raw.Open(nil, &fuse.OpenIn{InHeader: file, Flags: syscall.O_RDONLY}, &opened))
+			raw.Release(nil, &fuse.ReleaseIn{InHeader: file, Fh: opened.Fh})
+			if created.OpenFlags != tc.want || opened.OpenFlags != tc.want {
+				t.Fatalf("create flags %#x, open flags %#x, want %#x", created.OpenFlags, opened.OpenFlags, tc.want)
+			}
+		})
+	}
+}
+
 func TestFuseOpenLinksAndAtomicReplace(t *testing.T) {
-	raw := testHomeFS(t)
+	raw := testHomeFS(t, true)
 	root := fuse.InHeader{NodeId: 1}
 	create := func(name string, data []byte) fuse.CreateOut {
 		t.Helper()
@@ -98,7 +127,7 @@ func TestFuseOpenLinksAndAtomicReplace(t *testing.T) {
 }
 
 func TestFuseModesTimesLinksAndListing(t *testing.T) {
-	raw := testHomeFS(t)
+	raw := testHomeFS(t, true)
 	root := fuse.InHeader{NodeId: 1}
 	var info fuse.AttrOut
 	posixOK(t, raw.GetAttr(nil, &fuse.GetAttrIn{InHeader: root}, &info))
@@ -147,7 +176,7 @@ func TestFuseModesTimesLinksAndListing(t *testing.T) {
 }
 
 func TestFuseSpecialFilePolicy(t *testing.T) {
-	raw := testHomeFS(t)
+	raw := testHomeFS(t, true)
 	root := fuse.InHeader{NodeId: 1}
 	for _, kind := range []uint32{syscall.S_IFSOCK, syscall.S_IFIFO, syscall.S_IFCHR, syscall.S_IFBLK} {
 		var entry fuse.EntryOut

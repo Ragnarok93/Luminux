@@ -39,6 +39,42 @@ class HomeMoveControlTest {
         assertFalse(control.snapshot().canCancel)
     }
 
+    @Test fun transferLockAndTwoValidHandshakeWaitsDoNotTimeOutTheDrive() {
+        var seconds=0L
+        val move=HomeMoveControl { TimeUnit.SECONDS.toNanos(seconds) }
+        move.step(MoveStep.WAIT)
+        seconds+=150
+        assertFalse(move.timeoutIfStalled())
+        move.step(MoveStep.ROOT)
+        seconds+=59
+        assertFalse(move.timeoutIfStalled())
+        move.step(MoveStep.MOUNT)
+        seconds+=54
+        assertFalse(move.timeoutIfStalled())
+        assertEquals(54L,move.snapshot().idleSeconds)
+        seconds+=36
+        assertTrue(move.timeoutIfStalled())
+        assertTrue(move.timeoutMessage().contains(MoveStep.MOUNT.label))
+        move.releasing()
+        assertFalse(move.timeoutIfStalled())
+        assertTrue(move.timeoutMessage().contains(MoveStep.MOUNT.label))
+    }
+
+    @Test fun freshProgressWinsAgainstAnOldWatchdogSample() {
+        var seconds=0L
+        val move=HomeMoveControl { TimeUnit.SECONDS.toNanos(seconds) }
+        move.scan(2048)
+        move.begin()
+        seconds+=90
+        assertTrue(move.stalled())
+        move.copied(1024)
+        assertFalse(move.timeoutIfStalled())
+        assertFalse(move.timedOut)
+        assertTrue(move.cancel())
+        move.releasing()
+        assertFalse(move.timedOut)
+    }
+
     @Test fun timeoutIsForInactivityAndNeverInterruptsPublication() {
         var clock=0L
         val control=HomeMoveControl { TimeUnit.SECONDS.toNanos(clock) }

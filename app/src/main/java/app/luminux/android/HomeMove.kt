@@ -17,6 +17,7 @@ internal fun requireEmptyHome(path:Path) {
 // Count logical bytes without following links, reading payloads, or
 // building another manifest. The second pass hashes each destination.
 internal fun scanHome(source:Path,control:HomeMoveControl) {
+    control.step(MoveStep.SCAN)
     check(Files.isDirectory(source,NOFOLLOW_LINKS))
     Files.walkFileTree(source,object:SimpleFileVisitor<Path>() {
         override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
@@ -38,7 +39,10 @@ internal fun scanHome(source:Path,control:HomeMoveControl) {
 internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit,
                       control:HomeMoveControl?=null,stagedVolume:Boolean=false):Map<String,String> {
     check(Files.isDirectory(source,NOFOLLOW_LINKS))
-    if(destination!=null) requireEmptyHome(destination)
+    if(destination!=null) {
+        control?.step(MoveStep.SPACE)
+        requireEmptyHome(destination)
+    }
     if(destination!=null && control!=null) {
         // statvfs follows the private mount descriptor to its backing drive.
         val free=destination.toFile().usableSpace
@@ -48,7 +52,7 @@ internal fun copyHome(source:Path,destination:Path?,progress:(Long)->Unit,
     fun advance(delta:Long=0,entry:Boolean=false) {
         if(destination==null) control?.verified(delta,entry) else control?.copied(delta,entry)
     }
-    control?.checkpoint()
+    control?.step(if(destination==null) MoveStep.VERIFY else MoveStep.COPY)
     val manifest=mutableMapOf<String,String>()
     val links=mutableMapOf<Any,Pair<Path,String>>()
     val buffer=ByteArray(256*1024)
