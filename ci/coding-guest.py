@@ -51,6 +51,9 @@ cd /tmp
 export XDG_RUNTIME_DIR=/tmp/w PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen
 mkdir -m700 "$XDG_RUNTIME_DIR"
 export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
+export USER=$(id -un)
+export LOGNAME="$USER"
+dbus-run-session -- /usr/bin/true
 if [ -n "${LUMINUX_PIDS:-}" ]; then
   for name in sources tools t3 desktop chat ui; do python3 "tools/check-coding-$name.py"; done
 fi
@@ -79,6 +82,15 @@ with (display / "lease").open("wb") as lease:
                              "desktop-browser", root, token], timeout=480)
 with tempfile.TemporaryDirectory() as tmp:
     session(Path(tmp))
+    # Match provision.sh. The base tarball has no desktop user, so a
+    # private session bus otherwise exits before starting any GUI client.
+    (guest / "dev/shm").mkdir(exist_ok=True)
+    for database, entry in (("passwd", b"luminux:x:1000:1000:Luminux:/home/luminux:/bin/sh"),
+                            ("group", b"luminux:x:1000:")):
+        table = guest / "etc" / database
+        if not any(row.split(b":")[2:3] == [b"1000"] for row in table.read_bytes().splitlines()):
+            with table.open("ab") as stream:
+                stream.write(entry + b"\n")
     # Simulate an Android host that withholds its system-wide boot ID.
     hidden = Path(tmp) / "private-boot-id"
     hidden.touch(mode=0)

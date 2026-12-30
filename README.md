@@ -1393,10 +1393,11 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
-13 guests. It checks T3 loopback pairing, a native Wayland surface, the
+13 guests. It checks T3 loopback pairing, icon migration, the native Wayland
+windows of T3 Code, Codex, Claude Desktop, OpenCode Desktop and Antigravity, the
 restricted command probe and a disposable Codex workspace write in chroot.
 The PRoot run hides the host boot ID, tests both T3 servers and reports
-sandbox capability separately. It uses no provider credentials. Sign-in,
+window and sandbox availability separately. It uses no provider credentials. Sign-in,
 agent responses, actual phone GPU acceleration and Android namespace behavior
 still require device tests.
 The [driver compatibility job](.github/workflows/drivers.yml) tests published

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
+    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel, QMessageBox, QPushButton
 except ImportError:
     QApplication = None
@@ -147,6 +148,16 @@ if action == "remove":
             buttons = [w.accessibleName() for w in window.scroll.findChildren(QPushButton)
                        if w.accessibleName().startswith("Install ")]
             self.assertEqual(buttons, ["Install " + name for name in NAMES.values()])
+            # Compare the actual row images with the packaged logos, including
+            # duplicate editions. A readable PNG alone could still show a hammer.
+            details = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
+            for key, name in NAMES.items():
+                icon = QIcon(apps["coding:" + key].icon_path).pixmap(44, 44).toImage()
+                self.assertFalse(icon.isNull(), name)
+                row = details["Details for " + name]
+                images = [w.pixmap().toImage() for w in row.findChildren(QLabel)
+                          if w.pixmap() and not w.pixmap().isNull()]
+                self.assertIn(icon, images, name)
             self.installed.update(("claude", "freebuff", "t3-web"))
             window.refresh_tools()
             self.assertEqual(apps["coding:claude"].tool.opens, "T3 Code Web")
