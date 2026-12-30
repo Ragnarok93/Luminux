@@ -120,6 +120,9 @@ if action == "remove":
     def test_companions_do_not_implicitly_install_the_cli(self):
         self.installed.update(("antigravity", "claude-desktop", "opencode-desktop", "t3"))
         apps = STORE["coding_catalog"]()
+        self.assertFalse(any(apps["coding:" + key].matches("coding") for key in (*WEB_APPS, "chatgpt")))
+        self.assertTrue(apps["coding:codex"].matches("coding:codex"))
+        self.assertTrue(apps["coding:t3"].matches("coding"))
         self.assertEqual([a.tool.key for a in apps.values() if a.matches("chatgpt")], ["chatgpt", "codex"])
         self.assertEqual([a.tool.key for a in apps.values() if a.tool.desktop], list(NAMES)[:11])
         self.assertEqual({a.tool.key for a in apps.values() if a.tool.terminal}, set(self.tools.AGENTS))

@@ -395,8 +395,7 @@ rounded highlight. The desktop clients and terminal tools have independent
 receipts. Installing the APK alone does not download third-party clients.
 If an Electron app cannot start, its recovery dialog offers the web
 destination or an installed agent in T3 or Terminal when available.
-The Antigravity web option opens Google’s product site. The installed
-desktop app provides the workspace.
+The Antigravity web option opens [Google’s cloud workspace](https://antigravity.google.com/).
 
 For T3, install at least one coding agent from **AI**, then open T3 and
 select it under **Settings → Providers**. Check that new threads use

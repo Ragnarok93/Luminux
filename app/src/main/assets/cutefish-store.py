@@ -76,12 +76,12 @@ CODING = {
               "Choose Terminal to use the Codex CLI directly."),
     "antigravity": ("Google · Debian package", "Open the Antigravity desktop app.",
                     "Install Google’s ARM64 desktop package in your Linux account. The agy terminal command "
-                    "is a separate download under Terminal."),
+                    "is a separate download under Terminal tools. Web opens Antigravity’s cloud workspace."),
     "claude-desktop": ("Anthropic · Debian package", "Chat and work in the Claude desktop app.",
                        "Sign in with Anthropic in the desktop app. Install Claude Code separately "
                        "to use the claude command or connect a coding workspace."),
     "opencode-desktop": ("OpenCode · GitHub", "Use OpenCode in a desktop window.",
-                         "Choose a provider in the OpenCode desktop app. Install OpenCode under Terminal "
+                         "Choose a provider in the OpenCode desktop app. Install OpenCode under Terminal tools "
                          "if you also want the opencode command on your path."),
     "agy": ("Google", "Run Antigravity from Terminal with agy.",
             "Install Google’s ARM64 command-line agent. Choose Terminal to launch agy directly."),
@@ -626,10 +626,15 @@ class App:
         return f"Debian 13 · {self.architecture.upper()}" if self.repo else ("Cutefish" if self.bundled else "Offline")
 
     def matches(self, query):
-        keywords = f"{self.name} {self.id} {self.category} {self.description}"
+        # Receipt IDs retain their legacy prefix, but a search for coding
+        # should not turn up every chat shortcut.
+        key = self.tool.key if self.tool and not query.startswith("coding:") else self.id
+        keywords = f"{self.name} {key} {self.category} {self.description}"
         if self.tool:
             keywords += f" {self.source} AI"
             keywords += " chat web" if self.tool.chat else " coding tools"
+            if self.tool.key == "antigravity":
+                keywords += " coding"
             if self.tool.desktop:
                 keywords += " desktop GUI"
             if self.tool.terminal:
@@ -1362,7 +1367,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             if tools.browser_ready():
                 note += " · Web opens a separate Chromium window."
             else:
-                note += " · Some desktop apps need a browser sandbox unavailable here. Choose Web to open on Android."
+                note += " · Choose Web to open on Android if a desktop app cannot start its sandbox."
             caption = label(note + " Installed packages can update daily while Cutefish is open.", "sub")
             caption.setWordWrap(True)
             rows.addWidget(caption)
@@ -1447,7 +1452,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             else:
                 size = f"  ·  {app.size / 1048576:.1f} MiB download" if app.size else ""
                 text = f"{app.source}\n{tool_version(app)}{size}\n\n{app.details}"
-                if app.tool.chat and not tools.browser_ready():
+                if app.tool.chat and (tools.is_proot() or os.getenv("LUMINUX_BROWSER_NS") != "ready"):
                     text += ("\n\nThis desktop app may fail to start on this kernel. "
                              "Choose Web in AI to open the provider on Android without installing.")
                 elif tools.is_proot():
@@ -1679,10 +1684,11 @@ def window(apps, updates=False, query=None, reef_office=False):
                 stride = 6 if featured else 12
                 if coding:
                     groups = [
-                        ("Desktop apps", [a for a in choices if a.tool.chat and not a.tool.web]),
-                        ("Web apps", [a for a in choices if a.tool.web]),
-                        ("Coding workspaces", [a for a in choices if a.tool.desktop and not a.tool.chat]),
-                        ("Terminal tools", [a for a in choices if not a.tool.desktop]),
+                        ("Desktop apps", [a for a in choices if a.tool and a.tool.chat and not a.tool.web]),
+                        ("Web apps", [a for a in choices if a.tool and a.tool.web]),
+                        ("Coding workspaces", [a for a in choices if a.tool and a.tool.desktop and not a.tool.chat]),
+                        ("Terminal tools", [a for a in choices if a.tool and not a.tool.desktop]),
+                        ("", [a for a in choices if not a.tool]),
                     ]
                 else:
                     groups = [("More from Debian" if featured and start == stride else "", choices[start:start + stride])
