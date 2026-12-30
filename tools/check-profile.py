@@ -701,7 +701,7 @@ def check_profile(profile, environment):
     while [ ! -f /tmp/reef-test ]; do sleep .2; done
     unset LD_LIBRARY_PATH
     app="$HOME/Applications/LibreOffice.app"
-    timeout 12 /usr/bin/reef --list-missing "$app" >/tmp/lo-missing 2>&1 || :
+    timeout 12 /usr/bin/reef --list-missing "$app" >/tmp/lo-missing 2>&1 || echo "Missing list status $?"
     result=0
     timeout -k 2 40 python3 -u - "$app" >/tmp/lo-out 2>&1 <<'OFFICE' || result=$?
 import runpy, sys
@@ -712,6 +712,10 @@ api = runpy.run_path("/tmp/luminux-reef")
 app = QApplication(["luminux-reef"])
 app.setQuitOnLastWindowClosed(False)
 print("Bundle",api['validate'](Path(sys.argv[1])))
+def inspect(output):
+    print("Loader stderr",repr(output[:2500]))
+    return api["missing_framework"](output)
+api["run_reef"].__globals__["missing_framework"] = inspect
 def run(*args):
     result=api["run_reef"](*args)
     print("RAW Reef status",result,args[2])
