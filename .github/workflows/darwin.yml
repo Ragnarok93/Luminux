@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [proot, proot-user]
+        mode: [linux, chroot, proot]
     env:
       GUEST_MODE: ${{ matrix.mode }}
     runs-on: ubuntu-24.04-arm

@@ -22,8 +22,8 @@ fetch() {
   mkdir "$project"
   tar xzf "$sources/$project.tar.gz" -C "$project" --strip-components=1
 }
-fetch proot de94f648547d1b62431073b82dc99d56ef0ddcef6da022e0dfffe2bf661cc34e \
-  https://github.com/termux/proot/archive/4dba3afbf3a63af89b4d9c1a59bf2bda10f4d10f.tar.gz
+fetch proot d6c52a2301069ff40546ed061f55d5a8c5a434aeb92e8a11e695a2464572abc0 \
+  https://github.com/termux/proot/archive/2977dee280e8f58643c53b3eb3d93fdf98a668e8.tar.gz
 fetch talloc dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd \
   https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz https://distfiles.macports.org/talloc/talloc-2.4.3.tar.gz
 cp proot/COPYING "$notices/PRoot.txt"

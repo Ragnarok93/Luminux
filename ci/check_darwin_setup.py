@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the Cutefish setup dialog without a desktop, downloads or an installed runtime."""
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -13,6 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app/src/main/asset
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 import darwin_setup as ui
+
+spec = importlib.util.spec_from_file_location("store", Path(ui.__file__).with_name("cutefish-store.py"))
+store = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(store)
 
 
 class DarwinSetup(unittest.TestCase):
@@ -46,6 +51,30 @@ class DarwinSetup(unittest.TestCase):
         self.files.mkdir()
         for name in ui.ARCHIVES:
             (self.files / name).write_bytes(b"fixture")
+
+    def test_store_observes_darling_without_enabling_download_requests(self):
+        with patch.object(store, "read_file") as read:
+            for phase in ("confirm", "refresh", "download0", "download42", "download100"):
+                read.return_value = f"1 darling {phase} on\n".encode()
+                state = store.package_status()
+                self.assertTrue(state.automatic)
+                self.assertIn(state.phase, store.ACTIVE_PHASES)
+                self.assertIn("Darling", store.operation_message(state))
+            for phase in ("done", *ui.FAILURES):
+                read.return_value = f"2 darling {phase} off\n".encode()
+                state = store.package_status()
+                self.assertFalse(state.automatic)
+                self.assertIn(state.phase, store.RESULT_PHASES)
+                self.assertIn("Darling", store.operation_message(state))
+            read.return_value = b"3 darling done on\n"
+            self.assertEqual(store.package_status(), store.PackageStatus(3, "darling", "done", True))
+            for invalid in ("darling download101", "darling install", "update download50"):
+                read.return_value = f"3 {invalid} on\n".encode()
+                self.assertIsNone(store.package_status())
+        with patch.dict(os.environ, {"LUMINUX_CATALOG_INSTALL": "1"}), \
+             patch.object(store.os, "open") as create, self.assertRaises(store.StoreError):
+            store.send_request("darling")
+        create.assert_not_called()
 
     def test_confirm_progress_and_install(self):
         self.publish("4 darling done on")

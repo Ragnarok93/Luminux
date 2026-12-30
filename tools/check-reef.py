@@ -138,6 +138,35 @@ class Reef(unittest.TestCase):
         self.assertIsNone(reef.missing_framework(line.replace(b"/System", b"/home/user")))
         self.assertIsNone(reef.missing_framework(b"unrelated application log"))
 
+    def test_error_dialog_returns_zero(self):
+        lib = b"/System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos"
+        diagnostic = b"reef: library not loaded: " + lib
+        report = b"absent libraries: 1\n    " + lib + b": not found\n\nsymbols: 0 strong, 0 weak\n"
+        args = ["reef", "/Applications/Office.app", "/private/document.odt"]
+        problems = []
+        with patch.object(reef.subprocess, "Popen") as scan:
+            check = scan.return_value.__enter__.return_value
+            check.wait.return_value = 0
+            check.stdout.read.return_value = report
+            self.assertEqual(reef.launch_status(0, b"", args, {}, problems), 0)
+            self.assertEqual(reef.launch_status(0, diagnostic, args, {}, problems), 0)
+            diagnostic += b"\n  referenced from /Applications/Office.app/Contents/Frameworks/libmergedlo.dylib\n"
+            self.assertEqual(reef.launch_status(-9, diagnostic, args, {}, problems), -9)
+            scan.assert_not_called()
+            self.assertFalse(problems)
+            self.assertEqual(reef.launch_status(0, diagnostic, args, {}, problems), 1)
+            self.assertEqual(problems, ["Kerberos.framework"])
+            self.assertEqual(scan.call_args.args[0][-3:], [str(reef.REEF), "--list-missing", args[1]])
+            problems.clear()
+            for other in (b"", report.replace(b"Kerberos", b"Other"),
+                          b"absent libraries: 0\n\nsymbols: 1\n    " + lib + b"\n"):
+                check.stdout.read.return_value = other
+                self.assertEqual(reef.launch_status(0, diagnostic, args, {}, problems), 0)
+            check.stdout.read.return_value = report
+            check.wait.return_value = 124
+            self.assertEqual(reef.launch_status(0, diagnostic, args, {}, problems), 0)
+            self.assertFalse(problems)
+
     def test_mac_first_and_one_time_fallback(self):
         app = reef.import_bundle(self.archive()).rename(self.root / "LibreOffice.app")
         doc = self.root / "notes.odt"

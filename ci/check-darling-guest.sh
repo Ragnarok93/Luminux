@@ -4,7 +4,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && $(uname -m) == aarch64 && $EUID != 0 ]]
 case "$GUEST_MODE" in
-    chroot|proot|proot-user) ;;
+    chroot|proot) ;;
     *) echo "Expected GUEST_MODE=chroot or proot" >&2; exit 64 ;;
 esac
 work=$(mktemp -d /tmp/darwin.XXXXXXXX)
@@ -85,7 +85,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
         client.sendmsg([b"ping"], [], 0, address)
         message, anc, flags, path = server.recvmsg(4, 128)
         assert message == b"ping"
-        print("Guest service message delivered. UID matches the local user:", struct.unpack("3i",anc[0][2])[1] == os.getuid())
+        assert struct.unpack("3i", anc[0][2])[1] == os.getuid()
+        print("Guest service message delivered with the desktop user's identity.")
 SOCKET
 python3 /tmp/darwin_install.py
 test -x "$HOME/.local/opt/luminux-darling/bin/darling"
@@ -113,24 +114,6 @@ if [ "$result" != 37 ]; then
     done
     exit 1
 fi
-python3 - <<'CHECK'
-import os, sys
-sys.path.insert(0, '/tmp')
-import darwin_runtime as runtime
-info = runtime.read_status(runtime.environment())["container"]
-print("Service status", info["mode"], info["running"], flush=True)
-proc = runtime.Path("/proc") / str(info["pid"])
-for test in (lambda: proc.stat().st_uid == os.getuid(),
-             lambda: (proc / "exe").samefile(runtime.DARLING.with_name("darlingserver")),
-             lambda: os.readlink(proc / "exe"),
-             lambda: runtime.same_namespaces(proc),
-             lambda: os.readlink(proc / "ns/mnt"),
-             lambda: os.readlink("/proc/self/ns/mnt")):
-    try:
-        print("Service identity", test(), flush=True)
-    except OSError as e:
-        print("Service identity", e, flush=True)
-CHECK
 expect_session running
 runtime shutdown
 expect_session stopped
@@ -140,14 +123,13 @@ trap - EXIT
 touch /tmp/darwin-ok
 GUEST
 
-if [[ $GUEST_MODE == proot* ]]; then
-    identity=1000:1000
-    if [[ $GUEST_MODE == proot-user ]]; then
-        identity="$(id -u):$(id -g)"
-        sed -i "s/^luminux:x:1000:1000:/luminux:x:$identity:/" "$guest/etc/passwd"
-        sed -i "s/^luminux:x:1000:/luminux:x:$(id -g):/" "$guest/etc/group"
-    fi
-    "${proot[@]}" -i "$identity" -b "$session:/tmp" -b "$session/shm:/dev/shm" "${shell[@]}" /tmp/desktop.sh
+if [[ $GUEST_MODE == proot ]]; then
+    uid=$(id -u)
+    sed "s/^luminux:x:1000:1000:/luminux:x:$uid:$uid:/" "$guest/etc/passwd" > "$session/passwd"
+    chmod 400 "$session/passwd"
+    "${proot[@]}" -i "$uid:$uid" -b "$session:/tmp" -b "$session/passwd:/etc/passwd" \
+        -b "$session/shm:/dev/shm" "${shell[@]}" /tmp/desktop.sh
+    grep -q '^luminux:x:1000:1000:' "$guest/etc/passwd"
 else
     # Reproduce check-profile.py's Android app layout and session lock.
     # Only the fixed helper enters the namespace. It drops to the Android

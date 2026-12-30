@@ -1039,7 +1039,15 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
             (session / "guest-vk.json").write_text("{}")
             (session / "guest-vk.so").write_bytes(b"invalid")
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
-        command = [*proot, "-i", "1000:1000", "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
+        user = ["-i", "1000:1000"]
+        if environment == "cutefish":
+            uid = os.getuid()
+            accounts = [line for line in original.splitlines() if not line.startswith(b"luminux:")]
+            accounts.append(f"luminux:x:{uid}:{uid}:Luminux:/home/luminux:/bin/sh".encode())
+            (session / "passwd").write_bytes(b"\n".join(accounts) + b"\n")
+            (session / "passwd").chmod(0o400)
+            user = ["-i", f"{uid}:{uid}", "-b", stage + "/passwd:/etc/passwd"]
+        command = [*proot, *user, "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
         check_desktop(command, panel, session, name + "-proot", expected, wayland)
         if native and not browser and not windows:

@@ -164,6 +164,15 @@ internal fun mappedAccount(passwd:String,uid:Int):String {
     return (entries+"luminux:x:$uid:$uid:Luminux:/home/luminux:/bin/sh").joinToString("\n",postfix="\n")
 }
 
+private fun sessionAccount(root:File,uid:Int):String {
+    val passwd=File(root,"etc/passwd").toPath()
+    check(Files.isDirectory(File(root,"etc").toPath(),NOFOLLOW_LINKS) &&
+        Files.isRegularFile(passwd,NOFOLLOW_LINKS) && Files.size(passwd)<1024*1024-128) {
+        "Invalid guest account file. Choose PRoot."
+    }
+    return mappedAccount(passwd.toFile().readText(),uid)
+}
+
 internal fun holdSession(dir:File):FileOutputStream {
     val handle=FileOutputStream(File(dir,"lease"))
     try {
@@ -425,10 +434,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=checkNotNull(tmp)
         try {
             val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
-            val passwd=File(root,"etc/passwd").toPath()
-            check(Files.isRegularFile(passwd,NOFOLLOW_LINKS) && Files.size(passwd)<1024*1024-128) { "Invalid guest account file. Choose PRoot." }
-            val account=mappedAccount(passwd.toFile().readText(),android.os.Process.myUid())
-            File(dir,"passwd").writeText(account)
+            File(dir,"passwd").writeText(sessionAccount(root,android.os.Process.myUid()))
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             val action=if(cutefish && profile==DesktopProfile.DEBIAN) "desktop-browser" else "desktop"
             return Command(manager.chroot(root,action,id,node,homeTicket), listOf("PATH=$path","TERM=xterm-256color"),
@@ -442,8 +448,24 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     val argv=mutableListOf(File(libs,"libproot.so").path,"--kill-on-exit","-r",root.path,"-w",if(shell) "/home/luminux" else "/")
     argv.addAll(mediaBinds)
     if(!shell && !desktop) argv.add("-0")
-    if(desktop) argv.addAll(listOf("-i","1000:1000","-b","${tmp!!.path}:/tmp"))
     if(desktop) {
+        val dir=checkNotNull(tmp)
+        // Darling checks the kernel-supplied sender UID on its Unix sockets.
+        // Match the app UID only on catalog Cutefish desktops with the chooser.
+        // Never rewrite /etc/passwd or alter the package manager's fake root.
+        val uid=android.os.Process.myUid()
+        val account=if(cutefish && item.catalogProfile==DesktopProfile.DEBIAN && item.hasCutefishStore())
+            runCatching { sessionAccount(root,uid) }.getOrNull() else null
+        val identity=if(account==null) "1000:1000" else "$uid:$uid"
+        argv.addAll(listOf("-i",identity,"-b","${dir.path}:/tmp"))
+        if(account!=null) {
+            val passwd=File(dir,"passwd")
+            try {
+                passwd.writeText(account)
+                check(passwd.setReadOnly())
+            } catch(e:Exception) { removeTree(dir); throw e }
+            argv.addAll(listOf("-b","${passwd.path}:/etc/passwd"))
+        }
         // Give both X11 and Wayland applications /dev/shm. Share only
         // this session's private directory, matching chroot's private tmpfs.
         val shm=File(checkNotNull(tmp),"shm")

@@ -139,6 +139,14 @@ class AptPlanTest {
                 val dir=checkNotNull(command.screen)
                 verifyDarwinTools(dir)
                 assertEquals(item.hasCutefishStore(),File(dir,"ReefFixture.app/Contents/MacOS/ReefFixture").canExecute())
+                val uid=android.os.Process.myUid()
+                val mapped=item.hasCutefishStore() && File(root,"etc/passwd").isFile
+                assertEquals(if(mapped) "$uid:$uid" else "1000:1000",command.args[command.args.indexOf("-i")+1])
+                assertEquals(mapped,"${dir.path}/passwd:/etc/passwd" in command.args)
+                if(mapped) {
+                    assertTrue("luminux:x:$uid:$uid:" in File(dir,"passwd").readText())
+                    assertTrue("luminux:x:1000:1000:" in File(root,"etc/passwd").readText())
+                }
                 for(client in listOf("cutefish-filemanager","cutefish-settings")) {
                     val staged=File(dir,client)
                     assertTrue(staged.canExecute())
@@ -198,6 +206,7 @@ class AptPlanTest {
             Files.delete(launcher.toPath())
             assertFalse(item.hasCutefishStore())
             check(launcher.createNewFile())
+            File(root,"etc/passwd").writeText("root:x:0:0:root:/root:/bin/sh\nluminux:x:1000:1000::/home/luminux:/bin/sh\n")
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")
             verify(defaults.copy(nativeCutefish=true,cutefishDirect=false,direct=true),"on")
             verify(defaults,"off")

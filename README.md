@@ -185,12 +185,19 @@ can still keep an app from working.
 3. After a pass, select **Darling (experimental)** in the runtime menu.
    Import a trusted ZIP or DMG, select its app and choose **Open**. The
    existing Reef installation remains the default when both are present.
-   Files uses Reef when installed. With only Darling installed, Files asks for confirmation before opening an app. No automatic retry with another
-   runtime occurs. Reef graphics options only affect Reef.
+   Files uses Reef when installed. With only Darling installed, Files asks for confirmation
+   before opening an app. No automatic retry with another runtime occurs. Reef graphics options only affect Reef.
 4. For a useful comparison, open the same app in both runtimes, edit a throwaway
    document, save, close and reopen it. Report the Android build, runtime,
    Home location, Mac app version, failing step and exact message. A successful
    test program does not establish GUI, Metal or application compatibility.
+
+The Debian catalog’s Cutefish PRoot session uses the Android app’s own
+unprivileged UID for local Darling messages. The session overlays a temporary
+account file. The original Linux accounts and package installation identity
+remain unchanged. If the UID is already in use, the desktop keeps its
+usual simulated account and Darling explains the mismatch before download.
+PRoot does not request root. Chroot uses its existing Android root grant.
 
 Each installation has its own runtime at `~/.local/opt/luminux-darling` and
 writable state in `~/.luminux-darwin`. The Android download cache can reuse

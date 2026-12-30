@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import re
 import selectors
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -156,9 +158,23 @@ def check_status(data):
         raise RuntimeUnavailable("Darling returned an incomplete status report.") from None
 
 
-def probe(env):
+def check_identity():
     if os.geteuid() == 0 or os.getuid() == 0:
         raise RuntimeUnavailable("Run Darling from the unprivileged Linux desktop.")
+    # PRoot can report a simulated uid to getuid(). Darling rejects any
+    # service request whose kernel credentials disagree with that uid.
+    try:
+        first, second = socket.socketpair()
+        with first, second:
+            peer = first.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
+            if struct.unpack("iII", peer)[1] != os.getuid():
+                raise RuntimeUnavailable("Darling needs a matching desktop account. Use Reef or try another installation.")
+    except OSError:
+        raise RuntimeUnavailable("Could not verify Darling service credentials in this desktop.") from None
+
+
+def probe(env):
+    check_identity()
     if PREFIX.is_symlink() or (PREFIX.exists() and not PREFIX.is_dir()):
         raise RuntimeUnavailable("The Luminux Darling prefix must be a local directory.")
     check_executable(DARLING)

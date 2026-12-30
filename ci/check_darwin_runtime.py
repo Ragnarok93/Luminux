@@ -59,6 +59,12 @@ class DarwinRuntime(unittest.TestCase):
             for key in ("DARLING_PROFILE", "DARLING_ROOTLESS", "LD_LIBRARY_PATH", "LD_PRELOAD"):
                 self.assertNotIn(key, env)
 
+    def test_refuses_mismatched_service_credentials(self):
+        runtime.check_identity()
+        with patch.object(runtime.os, "getuid", return_value=os.getuid()+1):
+            with self.assertRaisesRegex(runtime.RuntimeUnavailable, "matching desktop account"):
+                runtime.check_identity()
+
     def test_closed_on_wrong_status(self):
         self.assertFalse(runtime.check_status(self.facts))
         for data in (None, [], {}, {**self.facts, "schema": True}, {**self.facts, "schema": 2},
