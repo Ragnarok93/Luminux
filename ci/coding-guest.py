@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as stage:
     prepare = Path("tools/apt.sh").read_text() + """
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
-install_apt --no-install-recommends ca-certificates python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
+install_apt --no-install-recommends ca-certificates libglib2.0-bin python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
 dbus-uuidgen --ensure
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps

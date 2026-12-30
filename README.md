@@ -364,12 +364,20 @@ shortcuts and automatic update preferences carry over. **Desktop apps**,
 **Web apps**, **Coding workspaces** and **Terminal tools** share this page.
 
 Choose **Web** to open a provider without downloading a desktop client.
-On a supported native chroot, Luminux uses a separate app window in
-sandboxed Chromium. With shared process IDs, PRoot, missing Chromium or a
-browser startup failure, confirm the named destination on Android. A
-fixed service identifier selects the site. This route passes no chat
-content, file paths or session tokens. It never offers an unsandboxed
-sign-in window. A provider may require a separate account or subscription.
+Use **AI → Browser…** to choose an installed Cutefish browser for HTTPS,
+HTTP and HTML. The setting persists in your Linux Home. Try **Firefox ESR**
+from **Internet** if Chromium or Brave cannot start on your phone. Restart
+any running AI tools after updating Luminux. In OpenCode, choose a provider,
+click **Open browser**, finish signing in and return to the desktop app.
+
+Managed AI tools use the guest desktop for external sign-ins. The launcher
+passes HTTPS and local HTTP login links intact, including the callback port
+and state. Keep the provider running while you sign in. Luminux never sends
+such links to a temporary profile or the Android browser. When a public web
+app fails to open, you can retry with another installed browser or choose
+**Use Android** and confirm the named site on your phone. Only the fixed
+service identifier crosses that boundary. In-app sign-in screens, copyable
+codes and provider-specific redirects remain under the app’s control.
 
 For a desktop package, choose **Install** and review the publisher.
 The first installation may also
@@ -411,14 +419,10 @@ terminal you can also enter a project directory and run `codex`, `claude`,
 `t3` command uses the standalone server. The desktop launchers stay separate.
 Close one T3 session before starting another. Keep the local server window
 open while you work. **Stop** or closing the window ends that server.
-Confirm **Open T3 Code** in Android when starting the local workspace.
-The in-app view uses an isolated WebView profile and a one-time pairing link
-on this phone. **Back to desktop** closes the view. Choose **Open in Luminux**
-on the server window to reconnect. External sign-in pages may need a separate
-browser. If Android System WebView lacks multiple profiles, update it,
-use **Open Chromium** with a sandboxed browser or **Copy pairing link** and
-transfer it through the clipboard controls to a trusted Android browser on
-this phone. Keep pairing links private.
+T3 Code Web opens in the default Cutefish browser. Choose **Open browser**
+to reconnect. For a separate view, choose **Open in Luminux** and confirm
+**Open T3 Code** on Android. That view uses an isolated System WebView
+profile on this phone. Keep pairing links private.
 
 **Compatibility.** Try native chroot first on a rooted phone. PRoot uses the
 same ARM64 executables. Linux namespace support depends on the Android kernel
@@ -492,12 +496,19 @@ install have their own update policies.
 
 #### Chromium, Brave and Vivaldi
 
-After updating the preview, use **Open** in the Store, the dock or Launchpad.
-The launcher supports Debian Chromium and recognizes separately installed
-ARM64 Brave (stable, beta, nightly) and Vivaldi (stable, snapshot). It checks
-the executable and runs it as the desktop user on Wayland. It adds no vendor
-repositories. Running a vendor script yourself from a terminal may use
-different options.
+On a managed Debian 13 desktop choose **App Store → Internet → Brave** and
+confirm the installation in Luminux. Keep 2 GiB free. The package worker
+uses Brave’s signed ARM64 stable index without requiring sudo, run0 or
+a running systemd. It installs the browser and icons without adding a
+permanent repository, scheduled jobs or a setuid helper. **Updates** checks
+managed Brave alongside Debian packages and respects holds. An unavailable
+Brave repository can delay its updates. Existing independent installations
+remain under their original package manager.
+
+Use **Open** in the Store, the dock or Launchpad. The launcher also supports
+Debian Chromium and recognizes separately installed ARM64 Brave (stable,
+beta, nightly) and Vivaldi (stable, snapshot). It checks the executable
+and runs it as the desktop user on Wayland.
 
 **Browser sandbox.** Each launch starts with the browser’s own protections.
 On supported native chroot systems, Luminux prepares a private filesystem

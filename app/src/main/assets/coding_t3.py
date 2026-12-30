@@ -216,7 +216,7 @@ PAIR = re.compile(rb"^ *(?:pairingUrl|Pairing URL|Pair URL): "
 
 def _pairing(data):
     match = PAIR.search(data)
-    if match and int(match[2]) <= 65535:
+    if match and 1024 <= int(match[2]) <= 65535:
         return match[1].decode("ascii")
     return None
 
@@ -265,18 +265,56 @@ def _failure(output, code=None):
     return "T3 Code stopped. Close other T3 Code sessions and check available storage."
 
 
-def _handoff(folder, url):
-    """An owner-only redirect page keeps one-time credentials off argv."""
+BROWSER = "/tmp/luminux-browser"
+PAGE_HEADER = ('<!doctype html><meta name="referrer" content="no-referrer">'
+               '<meta http-equiv="refresh" content="0;url=')
+
+
+def _page_contents(url):
     if _pairing(("Pair URL: " + url).encode()) != url:
         raise ValueError("Invalid local T3 Code link.")
+    return (PAGE_HEADER + url + '">').encode("ascii")
+
+
+def _private_session(folder):
     info = Path(folder).lstat()
     if (not Path(folder).is_absolute() or not stat.S_ISDIR(info.st_mode)
             or info.st_mode & 0o077 or info.st_uid != os.geteuid()):
         raise ValueError("A private session directory is required.")
-    with tempfile.NamedTemporaryFile(mode="w", dir=folder, suffix=".html", delete=False) as page:
-        page.write('<!doctype html><meta name="referrer" content="no-referrer">'
-                   '<meta http-equiv="refresh" content="0;url=' + url + '">')
+    return Path(folder)
+
+
+def _handoff(folder, url):
+    """An owner-only redirect page keeps one-time credentials off argv."""
+    data = _page_contents(url)
+    with tempfile.NamedTemporaryFile(dir=_private_session(folder), prefix="luminux-t3-",
+                                     suffix=".html", delete=False) as page:
+        page.write(data)
     return Path(page.name)
+
+
+def valid_browser_target(target):
+    """Accept only a token-free T3 origin or our private redirect page."""
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})", target)
+    if match:
+        return 1024 <= int(match[1]) <= 65535
+    name = target.rsplit("/", 1)[-1]
+    if not re.fullmatch(r"luminux-t3-[a-z0-9_]{8}\.html", name):
+        return False
+    try:
+        path = _private_session(os.environ["XDG_RUNTIME_DIR"]) / name
+        if path.as_uri() != target:
+            return False
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or
+                    info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > 2048):
+                return False
+            data = stream.read(2049)
+        url = data.decode("ascii").removeprefix(PAGE_HEADER).removesuffix('">')
+        return data == _page_contents(url)
+    except (KeyError, OSError, ValueError):
+        return False
 
 
 WINDOW_REQUEST = Path("/tmp/luminux-t3.request")
@@ -385,7 +423,8 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
         android.hide()
     row = QHBoxLayout()
     layout.addLayout(row)
-    browse = QPushButton("Open Chromium")
+    browse = QPushButton("Open browser")
+    browse.setToolTip("Use the default browser in Cutefish")
     copy = QPushButton("Copy pairing link")
     store = QPushButton("Find T3 Code Web")
     store.hide()
@@ -400,13 +439,12 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
     server.setProcessEnvironment(runtime)
     server.setStandardInputFile(QProcess.nullDevice())
     server.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-    browser = "/tmp/luminux-browser"
-    can_browse = os.access(browser, os.X_OK) and os.access("/usr/lib/chromium/chromium", os.X_OK)
+    can_browse = os.access(BROWSER, os.X_OK)
     pending = bytearray()
     link = None
     expires = 0
     closing = False
-    retry_window = False
+    pairing_action = None
     pages = set()
     pairing = QProcess(window)
     pairing.setProcessEnvironment(runtime)
@@ -426,33 +464,29 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
         if not detached("/tmp/luminux-store", ["--search", "T3 Code Web"]):
             hint.setText("Open the App Store and choose AI → T3 Code Web.")
 
-    def open_browser():
+    def open_browser(url):
         nonlocal expires
-        if not link or server.state() != QProcess.ProcessState.Running:
+        if not url or server.state() != QProcess.ProcessState.Running:
             return
-        target = link.partition("/pair")[0]
-        if time.monotonic() < expires:
-            try:
-                # This directory is private to the running Linux session.
-                page = _handoff(env["XDG_RUNTIME_DIR"], link)
-                pages.add(page)
-                target = page.as_uri()
+        target = url.partition("/pair")[0]
+        try:
+            page = _handoff(env["XDG_RUNTIME_DIR"], url)
+            pages.add(page)
+            target = page.as_uri()
 
-                def clear():
-                    page.unlink(missing_ok=True)
-                    pages.discard(page)
+            def clear():
+                page.unlink(missing_ok=True)
+                pages.discard(page)
 
-                QTimer.singleShot(20000, clear)
-            except (KeyError, OSError, ValueError):
-                pass  # Keep the explicit Copy action if the page is unavailable.
-        # The managed launcher passes the private page only to the normal
-        # sandboxed browser. Its one-off temporary profile ignores all URLs.
-        opened = detached(browser, ["--new-window", target])
+            QTimer.singleShot(20000, clear)
+        except (KeyError, OSError, ValueError):
+            pass  # Leave the origin available for an already-paired browser.
+        opened = detached(BROWSER, ["--t3", target])
         if opened and target.startswith("file:"):
             expires = 0
-        hint.setText("If prompted to pair, copy the private link and paste it into the address bar "
-                     "of a sandboxed browser." if opened else
-                     "Chromium could not start. Copy a pairing link for the Android browser.")
+        status = ("Opening your default Cutefish browser." if opened else "Couldn’t start the browser.")
+        hint.setText(status + (" If the workspace stays closed, choose Open in Luminux."
+                               if on_ready else " Copy a private pairing link if prompted."))
 
     def copy_link(url):
         qt.clipboard().setText(url)
@@ -472,13 +506,13 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
         else:
             hint.setText("Check Luminux for a pending request. Try again in a minute or copy a private pairing link.")
 
-    def fresh(for_window=False):
-        nonlocal expires, retry_window
-        if not for_window and time.monotonic() < expires:
+    def fresh(action):
+        nonlocal expires, pairing_action
+        if time.monotonic() < expires:
             expires = 0
-            copy_link(link)
+            action(link)
             return
-        retry_window = for_window
+        pairing_action = action
         controls(False)
         hint.setText("Creating a fresh one-time link…")
         pairing.start(cli[0], [*cli[1:], "auth", "pairing", "create", "--base-url", link.partition("/pair")[0]])
@@ -489,10 +523,7 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
         value = _pairing(bytes(pairing.readAllStandardOutput()))
         if (code == 0 and status == QProcess.ExitStatus.NormalExit and value and link
                 and value.partition("/pair")[0] == link.partition("/pair")[0]):
-            if retry_window:
-                open_window(value)
-            else:
-                copy_link(value)
+            pairing_action(value)
         else:
             hint.setText("Could not create a local pairing link. Stop the server and reopen T3 Code.")
         controls(server.state() == QProcess.ProcessState.Running)
@@ -518,12 +549,11 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
             expires = time.monotonic() + 60
             state.setText("Running on this phone at " + link.partition("/pair")[0])
             controls(True)
-            if on_ready is not None:
-                open_window(link)
-            elif can_browse and env.get("LUMINUX_PIDS") == "private":
-                open_browser()
+            if can_browse:
+                open_browser(link)
             else:
-                hint.setText("Copy a private pairing link for your Android browser, or use sandboxed Chromium.")
+                hint.setText("Choose Open in Luminux or copy a private pairing link." if on_ready else
+                             "Copy a private pairing link for a trusted browser.")
 
     def finished(code, status):
         _expire_requests(force=True)
@@ -568,9 +598,9 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
     pulse.timeout.connect(_expire_requests)
     pulse.start(500)
     controls(False)
-    browse.clicked.connect(open_browser)
-    copy.clicked.connect(lambda: fresh())
-    android.clicked.connect(lambda: fresh(True))
+    browse.clicked.connect(lambda: fresh(open_browser))
+    copy.clicked.connect(lambda: fresh(copy_link))
+    android.clicked.connect(lambda: fresh(open_window))
     store.clicked.connect(find_web)
     stop.clicked.connect(window.close)
     pairing.finished.connect(paired)

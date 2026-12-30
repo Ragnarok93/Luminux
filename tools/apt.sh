@@ -139,6 +139,174 @@ install_store_package() {
     echo "Verified $requested $version (ARM64)."
 }
 
+# Resolve an external feed in its own directory, without Debian's packages,
+# other third-party sources, or the user's installed versions in the plan.
+isolated_index() {
+    cmd=$1
+    shift
+    "$cmd" -o Dir::Etc::SourceList="$work/$feed.list" -o Dir::Etc::SourceParts=- \
+        -o Dir::State::Lists="$work/$feed" -o Dir::State::status=/dev/null \
+        -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
+        -o Dir::Etc::preferences=/dev/null -o Dir::Etc::preferencesparts=- \
+        -o Acquire::Languages=none -o Acquire::Retries=2 -o APT::Update::Error-Mode=any \
+        -o Acquire::Check-Valid-Until=true -o Acquire::AllowInsecureRepositories=false \
+        -o APT::Get::AllowUnauthenticated=false "$@"
+}
+
+# Build a local package containing just the browser, desktop entry and icons.
+# Do not run Brave's repo setup scripts, register jobs, install setuid helpers
+# or modify the user's browser choice. APT still owns dependencies and files.
+brave_package() {
+    mkdir -p payload/DEBIAN payload/usr/bin payload/usr/share/applications
+    python3 - "$1" <<'BRAVE'
+from email.parser import Parser
+from pathlib import Path
+import os, re, shutil, subprocess, sys, tarfile
+
+root = Path("payload")
+# The upstream brave-keyring package registers a persistent APT source.
+# Our worker verifies that feed independently on each operation. Preserve
+# all runtime dependencies and version constraints, excluding only that keyring.
+info = Parser().parsestr(subprocess.check_output(["dpkg-deb", "-f", sys.argv[1]], text=True))
+with (root / "DEBIAN/control").open("x") as control:
+    for field in ("Package", "Version", "Architecture", "Maintainer", "Installed-Size", "Description"):
+        if field in info:
+            print(f"{field}: {info[field]}", file=control)
+    for field in ("Pre-Depends", "Depends"):
+        deps = [item.strip() for item in info.get(field, "").split(",")]
+        deps = [item for item in deps if item and not re.fullmatch(r"brave-keyring\s*(\([^()]+\))?", item)]
+        if deps:
+            print(f"{field}: {', '.join(deps)}", file=control)
+base = Path("opt/brave.com/brave")
+budget = 768 * 1024**2
+with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", sys.argv[1]], stdout=subprocess.PIPE) as proc:
+    with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+        for entry in archive:
+            path = Path(entry.name)
+            if path.is_absolute() or ".." in path.parts:
+                sys.exit(100)
+            if not entry.isfile():
+                continue
+            if path.is_relative_to(base):
+                if path.name == "chrome-sandbox" or "cron" in path.parts:
+                    continue
+            elif not (path.is_relative_to("usr/share/doc/brave-browser") or
+                      re.fullmatch(r"usr/share/icons/hicolor/\d+x\d+/apps/brave-browser\.png", str(path))):
+                continue
+            if entry.issparse() or not 0 <= entry.size <= budget:
+                sys.exit(100)
+            budget -= entry.size
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(entry) as src, target.open("xb") as out:
+                shutil.copyfileobj(src, out, 1024**2)
+                os.fchmod(out.fileno(), 0o755 if entry.mode & 0o111 else 0o644)
+    while proc.stdout.read(65536):
+        pass
+    if proc.wait():
+        sys.exit(100)
+with (root / base / "brave").open("rb") as exe:
+    header = exe.read(20)
+    if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\0":
+        sys.exit(100)
+for logo in (root / base).glob("product_logo_*.png"):
+    size = logo.stem.split("_")[-1]
+    if size.isdecimal():
+        icon = root / f"usr/share/icons/hicolor/{size}x{size}/apps/brave-browser.png"
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        if not icon.exists():
+            shutil.copyfile(logo, icon)
+BRAVE
+    cat > payload/usr/bin/brave-browser <<'LAUNCH'
+#!/bin/sh
+[ "$(id -u)" != 0 ] || exit 64
+launcher=/opt/luminux-cutefish/current/usr/bin/luminux-browser
+if [ -x /tmp/luminux-browser ]; then launcher=/tmp/luminux-browser; fi
+exec "$launcher" --browser=brave-browser "$@"
+LAUNCH
+    chmod 755 payload/usr/bin/brave-browser
+    cat > payload/usr/share/applications/brave-browser.desktop <<'DESKTOP'
+[Desktop Entry]
+Name=Brave
+Type=Application
+Exec=/usr/bin/brave-browser %U
+Icon=brave-browser
+StartupWMClass=Brave-browser
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+DESKTOP
+    dpkg-deb --root-owner-group -Znone --build payload managed.deb
+    rm -rf -- payload "$1"
+}
+
+brave_sync() (
+    set -eu
+    mode=$1
+    state=/var/lib/luminux-brave
+    installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' brave-browser:arm64 2>/dev/null || true)
+    case "$installed" in
+        "installed "*)
+            # Don't replace a separately installed browser or run its maintainer scripts.
+            [ -f "$state/managed" ] || exit 0
+            old=${installed#installed }
+            if apt-mark showhold | grep -Fxq -e brave-browser -e brave-browser:arm64; then
+                : > "$state/versions"
+                exit 0
+            fi ;;
+        *) [ "$mode" = install ] || exit 0; old=- ;;
+    esac
+    work=$(mktemp -d /tmp/brave.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    cd "$work"
+    feed=brave
+    mkdir -p brave/partial
+    # Brave Linux Release fingerprints published at https://brave.com/signing-keys/
+    pins=DBF1A116C220B8C7164F98230686B78420038257,47D32A74E9A9E013A4B4926C68D513D36A73CD96,B2A3DCA350E67256740DF904DE4EC67BE4B0DCA0
+    repo=https://brave-browser-apt-release.s3.brave.com
+    unavailable() {
+        echo "Could not verify or fetch Brave Stable. No browser changes were made." >&2
+        # An unavailable optional feed must not break Debian updates or indexing.
+        if [ "$mode" = install ]; then exit 101; fi
+        exit 0
+    }
+    curl --proto '=https' -fsS --max-time 20 --max-filesize 1048576 \
+        "$repo/brave-browser-archive-keyring.gpg" -o brave.gpg || unavailable
+    echo "deb [arch=arm64 signed-by=$work/brave.gpg,$pins] $repo stable main" > brave.list
+    isolated_index apt-get -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update || unavailable
+    isolated_index apt-cache --no-all-versions show brave-browser:arm64 > metadata || unavailable
+    version=$(awk '/^Version: / {print $2; exit}' metadata)
+    hash=$(awk '/^SHA256: / {print $2; exit}' metadata)
+    dpkg --validate-version "$version" && [ "${#hash}" = 64 ] || unavailable
+    : > candidates
+    if [ "$old" = - ] || dpkg --compare-versions "$old" lt "$version"; then
+        if [ "$mode" = check ]; then
+            printf 'brave-browser %s %s\n' "$old" "$version" > candidates
+        else
+            python3 -c 'import shutil,sys; sys.exit(0 if shutil.disk_usage("/").free >= 2 * 1024**3 else 102)'
+            isolated_index apt-get -o Acquire::https::Timeout=30 -o Acquire::Retries=1 \
+                download "brave-browser:arm64=$version" || unavailable
+            set -- "$work"/brave-browser_*_arm64.deb
+            [ "$#" = 1 ] && [ -f "$1" ] && [ ! -L "$1" ] &&
+                printf '%s  %s\n' "$hash" "$1" | sha256sum --check --status - &&
+                [ "$(dpkg-deb -f "$1" Package)" = brave-browser ] &&
+                [ "$(dpkg-deb -f "$1" Architecture)" = arm64 ] &&
+                [ "$(dpkg-deb -f "$1" Version)" = "$version" ] || unavailable
+            brave_package "$1"
+            install_apt --no-install-recommends "$work/managed.deb"
+            apt-get -q check
+            [ "$(dpkg-query -W -f='${db:Status-Status} ${Version}' brave-browser:arm64)" = "installed $version" ] &&
+                [ -x /opt/brave.com/brave/brave ] && [ -x /usr/bin/brave-browser ] || exit 100
+            mkdir -p "$state"
+            touch "$state/managed"
+            echo "Verified Brave Stable $version (ARM64)."
+        fi
+    fi
+    stage=$(mktemp "$state/.versions.XXXXXXXX")
+    cat candidates > "$stage"
+    chmod 644 "$stage"
+    mv -Tf "$stage" "$state/versions"
+)
+
 # Keep both nightly repositories outside Debian's configured sources.
 # Read each signed index separately so one feed cannot replace the other's
 # packages. Resolve dependencies against the user's ordinary Debian lists.
@@ -172,25 +340,14 @@ cqsg4pWqw0RnhI6rOFYP
 REEF_KEY
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 45 --max-filesize 1048576 \
         https://download.cutefish.org/debian/cutefish.asc -o debian.asc
-    index() {
-        cmd=$1
-        shift
-        "$cmd" -o Dir::Etc::SourceList="$work/$feed.list" -o Dir::Etc::SourceParts=- \
-            -o Dir::State::Lists="$work/$feed" -o Dir::State::status=/dev/null \
-            -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
-            -o Dir::Etc::preferences=/dev/null -o Dir::Etc::preferencesparts=- \
-            -o Acquire::Languages=none -o Acquire::Retries=2 -o APT::Update::Error-Mode=any \
-            -o Acquire::Check-Valid-Until=true -o Acquire::AllowInsecureRepositories=false \
-            -o APT::Get::AllowUnauthenticated=false "$@"
-    }
-    reef_fetch() { index apt-get "$@"; }
+    reef_fetch() { isolated_index apt-get "$@"; }
     for feed in reef debian; do
         if [ "$feed" = reef ]; then pin=2C1130F70FA55D9313D5B1FC2079923F227AD01E
         else pin=5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7; fi
         gpg --batch --no-options --with-colons --show-keys "$feed.asc" > keys
         [ "$(awk -F: '$1=="pub" {p=1} $1=="fpr" && p {print $10;p=0}' keys)" = "$pin" ] || exit 100
         echo "deb [arch=arm64 signed-by=$work/$feed.asc,$pin] https://download.cutefish.org/$feed trixie-nightly main" > "$feed.list"
-        index apt-get update
+        isolated_index apt-get update
         grep -Fx 'Origin: Cutefish' "$feed"/*_InRelease
         grep -Fx 'Codename: trixie-nightly' "$feed"/*_InRelease
     done
@@ -199,7 +356,7 @@ REEF_KEY
     set --
     for pkg in cutefish-reef cutefish-webkit cutefish-toolkit; do
         if [ "$pkg" = cutefish-reef ]; then feed=reef; else feed=debian; fi
-        index apt-cache show "$pkg:arm64" > metadata
+        isolated_index apt-cache show "$pkg:arm64" > metadata
         version=$(awk '/^Version: / {print $2; exit}' metadata)
         dpkg --validate-version "$version"
         installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg:arm64" 2>/dev/null || true)
@@ -518,7 +675,8 @@ for lock in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
         os.close(fd)
 PY
     case "$1" in
-        check) store_refresh; reef_sync check; windows_sync check ;;
+        check) store_refresh; reef_sync check; windows_sync check; brave_sync check ;;
+        install-brave-browser) store_refresh; echo LUMINUX_STORE_INSTALL; brave_sync install ;;
         install-luminux-coding-deps)
             # A fixed support set only. Publisher binaries are always fetched
             # separately by the desktop account, never by this package worker.
@@ -563,6 +721,7 @@ PY
             apt-get -q check
             case "$requested" in update|debian-windows-update) windows_sync update ;; esac
             case "$requested" in update|debian-reef-update) reef_sync update ;; esac
+            brave_sync update
             ;;
     esac
     # The Store writes a complete SQLite database and atomically replaces

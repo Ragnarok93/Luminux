@@ -435,9 +435,10 @@ def native_preview():
             assert marker.is_file() and marker.stat().st_size==0
             print("Verified keyboard hints",family,runtime,flush=True)
 
-        def check_launch(family,binary,surface):
+        def check_launch(family,binary,surface,callback=None):
             if private:
-                wait_for(surface+"-sandbox",lambda im: renderer(binary))
+                wait_for(surface+"-sandbox",lambda im: renderer(binary) and
+                         (callback is None or callback.is_set()))
                 assert status()==[family,"normal","software","private"],status()
                 assert not profiles()
                 print("Verified",family,"renderer with seccomp and nested private PIDs",runtime,flush=True)
@@ -464,9 +465,42 @@ def native_preview():
                 time.sleep(.15)
             assert not profiles(),"Temporary profile survived browser close"
 
-        (tmp/"brave").write_text("/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
-        type_command("sh /tmp/brave")
-        check_launch("brave","/opt/brave.com/brave/brave","brave")
+        brave=("brave","/opt/brave.com/brave/brave","brave")
+        if private:
+            # A disposable MIME preference must win over installed Chromium.
+            # Require the real navigation, including escaped and repeated parameters.
+            import threading
+            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+            path="/callback?code=synthetic%2Btest&state=x%26y&item=one&item=two"
+            received=threading.Event()
+            class Login(BaseHTTPRequestHandler):
+                def log_message(self,*args):
+                    pass
+                def do_GET(self):
+                    if self.path==path:
+                        received.set()
+                    self.send_response(200 if self.path==path else 404)
+                    self.send_header("Content-Type","text/plain")
+                    self.end_headers()
+                    self.wfile.write(b"Local login check")
+            with ThreadingHTTPServer(("127.0.0.1",0),Login) as server:
+                (tmp/"brave-default").mkdir(mode=0o700)
+                (tmp/"brave").write_text(
+                    "set -e\nexport XDG_CONFIG_HOME=/tmp/brave-default\n"
+                    "gio mime x-scheme-handler/http brave-browser.desktop\n"
+                    "gio mime x-scheme-handler/https brave-browser.desktop\n"
+                    f"exec /tmp/luminux-browser --login 'http://127.0.0.1:{server.server_port}{path}'\n")
+                threading.Thread(target=server.serve_forever,daemon=True).start()
+                try:
+                    type_command("sh /tmp/brave")
+                    check_launch(*brave,callback=received)
+                    print("Verified local AI login in default Brave",runtime,flush=True)
+                finally:
+                    server.shutdown()
+        else:
+            (tmp/"brave").write_text("/tmp/luminux-browser --browser=brave-browser about:blank >/dev/null 2>&1\n")
+            type_command("sh /tmp/brave")
+            check_launch(*brave)
         time.sleep(1.5)
         click(26,16)
         click(85,108)

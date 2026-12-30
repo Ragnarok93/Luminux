@@ -330,6 +330,11 @@ else:
     raise AssertionError("Requested install without catalog access")
 assert not marker.exists()
 os.environ["LUMINUX_CATALOG_INSTALL"] = "1"
+brave = api["catalog"]()["brave-browser"]
+assert brave.architecture == "arm64" and brave.category == "Internet"
+if not brave.installed:
+    api["perform"](brave, "install")
+    assert Path("/tmp/luminux-install-brave-browser.request").read_bytes() == b""
 reef = api["catalog"]()["cutefish-reef"]
 assert reef.architecture == "arm64" and reef.repo
 if reef.installed:
@@ -931,9 +936,36 @@ done
             assert (guest / "usr/bin/reef").is_file()
             assert (guest / "var/lib/luminux-reef/managed").is_file()
     if browser:
-        subprocess.run(["bash", "tools/check-brave.sh"], check=True)
+        if shared:
+            # Keep a reproducible, independently pinned binary in the shared-PID job.
+            subprocess.run(["bash", "tools/check-brave.sh"], check=True)
         with tempfile.TemporaryDirectory() as stage:
             shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
+            if not shared:
+                shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
+                brave = Path("tools/apt.sh").read_text() + r"""
+live_store install-brave-browser
+test -x /usr/bin/brave-browser
+test -f /var/lib/luminux-brave/managed
+test ! -s /var/lib/luminux-brave/versions
+test ! -e /opt/brave.com/brave/chrome-sandbox
+test ! -e /var/lib/dpkg/info/brave-browser.postinst
+if grep -r 's3.brave.com' /etc/apt/sources.list.d; then exit 1; fi
+if dpkg-query -W -f='${Depends}' brave-browser | grep -w brave-keyring; then exit 1; fi
+# Held packages should not contact the vendor. A vendor outage leaves the
+# installed browser intact and permits the ordinary job to finish indexing.
+curl() { touch /tmp/tried-brave; return 22; }
+apt-mark hold brave-browser
+brave_sync check
+test ! -e /tmp/tried-brave
+apt-mark unhold brave-browser
+brave_sync update
+test -f /tmp/tried-brave
+test -x /opt/brave.com/brave/brave
+apt-get -q check
+"""
+                subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", brave],
+                               check=True, timeout=600)
             install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
             subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install,
                             "luminux-install", "chromium"], check=True, timeout=420)
@@ -952,6 +984,11 @@ assert app.id == "chromium" and app.architecture == "arm64" and app.installed
 assert store["launch_args"](app) == (launcher, [])
 browser = runpy.run_path(launcher)
 assert browser["arm64"](browser["BROWSERS"]["chromium"].path)
+assert browser["arm64"](browser["BROWSERS"]["brave-browser"].path)
+if Path("/var/lib/luminux-brave/managed").is_file():
+    app = store["catalog"]()["brave-browser"]
+    assert app.category == "Internet" and app.installed and app.can_open
+    assert store["launch_args"](app) == (str(bin_dir / "luminux-browser"), ["--browser=brave-browser"])
 assert browser["standard_args"](["--no-sandbox", "--disable-gpu-sandbox", "--disable-seccomp-filter-sandbox",
                                  "--user-data-dir=/home/luminux", "javascript:bad",
                                  "https://example.org", "--incognito"]) == ["https://example.org", "--incognito"]
@@ -1012,34 +1049,56 @@ from types import SimpleNamespace
 handoffs = []
 service = SimpleNamespace(CHAT_URLS={"deepseek": "https://chat.deepseek.com/"},
                           Problem=ValueError, request_chat=handoffs.append)
-with patch.dict(sys.modules, coding_tools=service), patch.dict(
-        os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready"):
+sample = "https://example.org/login?code=a%2Bz&state=x%26y#intact"
+local = "http://127.0.0.1:3773"
+t3 = SimpleNamespace(valid_browser_target=lambda url: url == local)
+with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
+        os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready", BROWSER="ignored"), patch.dict(
+        api, installed_browsers=lambda: {"chromium": "Chromium", "brave-browser": "Brave"},
+        mime=lambda kind: "chromium", select_browser=unexpected,
+        login=lambda target: api["route_link"](target)):
     calls.clear()
     for bad in (["--ai"], ["--ai=deepseek"], ["--ai", "https://example.org/"], ["--ai", "unknown"],
-                ["--ai", "deepseek", "--no-sandbox"], ["--browser=brave-browser", "--ai", "deepseek"]):
+                ["--ai", "deepseek", "--no-sandbox"], ["--browser=brave-browser", "--ai", "deepseek"],
+                ["--login"], ["--login", sample, "--incognito"], ["--t3", "file:///etc/passwd"],
+                ["--login", "--no-sandbox"], ["--choose", "anything"], ["--browser=chromium","--login",sample]):
         sys.argv = [launcher, *bad]
+        assert browser["main"]() == 64, bad
+    for bad in ("http://site.test", "http://localhost.site.test", "javascript:alert(1)", "file:///etc/passwd",
+                "https://name:pass@site.test", "https://site.test:99999", "https://x\@site.test",
+                "https://site.test/\n", "https://", "https://site.test/ --no-sandbox", "https://x/"+"a"*33000):
+        sys.argv = [launcher, "--login", bad]
         assert browser["main"]() == 64
     assert not calls and not handoffs
     sys.argv = [launcher, "--ai", "deepseek"]
     with patch.object(os, "geteuid", return_value=0):
         assert browser["main"]() == 64 and not calls and not handoffs
     assert browser["main"]() == 0 and [c[2] for c in calls] == ["vulkan", "retry"]
-    assert all(c[0] == "chromium" and c[1] == ["--app=https://chat.deepseek.com/",
-                                              "--class=luminux-coding-deepseek"] for c in calls)
-    assert not handoffs
-    with patch.dict(api, run=unexpected):
-        for pids, ns in (("shared", "ready"), ("private", "unavailable"), ("", "")):
-            with patch.dict(os.environ, LUMINUX_PIDS=pids, LUMINUX_BROWSER_NS=ns):
-                assert browser["main"]() == 0
-        with patch.dict(api, arm64=lambda path: False):
+    assert all(c[0] == "chromium" and c[1] == [service.CHAT_URLS["deepseek"]] and "BROWSER" not in c[3]
+               for c in calls)
+    os.environ["LUMINUX_PIDS"] = "shared"
+    with patch.dict(api, mime=lambda kind: "brave-browser"):
+        for operation,target in (("--login",sample), ("--t3",local), ("--login","http://[::1]:8080/")):
+            sys.argv = [launcher, operation, target]
             assert browser["main"]() == 0
-    with patch.dict(api, run=lambda *args: ("sandbox failure", "sandbox")):
+            assert calls[-1][:2] == ("brave",[target])
+    sys.argv = [launcher, "--login", sample]
+    with patch.dict(api, installed_browsers=lambda: {"firefox-esr":"Firefox ESR"},
+                    mime=lambda kind: "firefox-esr"), patch.object(api["subprocess"], "run") as firefox:
+        firefox.return_value.returncode = 0
         assert browser["main"]() == 0
-        assert handoffs == ["deepseek"] * 5
-
+        assert firefox.call_args.args[0] == ["/usr/bin/firefox-esr", sample]
+    def cancel(installed, selected, reason, android):
+        assert reason == "sandbox failure" and not android
+        return ""
+    with patch.dict(api, run=lambda *args: ("sandbox failure", "sandbox"), select_browser=cancel):
+        assert browser["main"]() == 1
+        assert not handoffs
+        sys.argv = [launcher, "--ai", "deepseek"]
+        api["select_browser"] = lambda *args: ":android"
+        assert browser["main"]() == 0 and handoffs == ["deepseek"]
         def unavailable(key):
             raise ValueError("No Android marker")
-
         service.request_chat = unavailable
         assert browser["main"]() == 1
 sys.argv = [launcher]

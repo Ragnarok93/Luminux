@@ -343,9 +343,77 @@ def available_tool(key):
         return False
 
 
+def browser_dir():
+    return Path(os.environ["XDG_RUNTIME_DIR"]) / "ai-browser"
+
+
+def prepare_browser():
+    # Keep URL handlers private to providers. No default application, shell
+    # command or MIME setting in the user's Home is created or changed.
+    folder = directory(browser_dir())
+    apps = directory(folder / "applications")
+    handlers = ("x-scheme-handler/http=luminux-ai-browser.desktop;\n"
+                "x-scheme-handler/https=luminux-ai-browser.desktop;\n")
+    files = {
+        folder / "xdg-open": '#!/bin/sh\nexec /usr/bin/python3 /tmp/coding_tools.py xdg-open "$@"\n',
+        folder / "luminuxai-mimeapps.list": "[Default Applications]\n" + handlers,
+        apps / "mimeinfo.cache": "[MIME Cache]\n" + handlers,
+        apps / "luminux-ai-browser.desktop": (
+            "[Desktop Entry]\nType=Application\nName=Cutefish browser\nNoDisplay=true\n"
+            "Exec=/tmp/luminux-browser --login %u\nTerminal=false\n"
+            "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n"),
+    }
+    for path, content in files.items():
+        if read(path) != content:
+            atomic(path, content, 0o700 if path.name == "xdg-open" else 0o600)
+
+
+def browser_environment(env, *, enable):
+    # T3 can start a managed CLI, so repeated launches must not accumulate
+    # prefixes. Strip all of them before handing a link back to the desktop.
+    folder = str(browser_dir())
+    for key, prefix, default in (("PATH", folder, os.defpath),
+                                 ("XDG_DATA_DIRS", folder, "/usr/local/share:/usr/share"),
+                                 ("XDG_CONFIG_DIRS", folder, "/etc/xdg"),
+                                 ("XDG_CURRENT_DESKTOP", "LuminuxAI", "")):
+        entries = [p for p in (env.get(key) or default).split(":") if p and p != prefix]
+        if enable:
+            entries.insert(0, prefix)
+        env[key] = ":".join(entries)
+    if enable:
+        env["BROWSER"] = str(browser_dir() / "xdg-open")
+    else:
+        env.pop("BROWSER", None)
+
+
+def provider_open(args):
+    # The browser launcher validates the host, port and scheme. Never parse
+    # or rebuild an authorization URL here: the provider owns the exact bytes.
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if len(args) != 1 or not args[0] or args[0].startswith("-"):
+        return 64
+    target = args[0]
+    if target != target.strip() or any(ord(c) < 32 or ord(c) == 127 for c in target):
+        return 64
+    # Don't let browser pseudo-URLs, scheme-relative links or malformed
+    # HTTP schemes reach the generic opener as file or protocol requests.
+    if re.match(r"(?i)(?:javascript:|data:|blob:|about:|//|https?[\\/\s])", target):
+        return 64
+    env = os.environ.copy()
+    browser_environment(env, enable=False)
+    if target.lower().startswith(("http:", "https:")):
+        cmd = ["/tmp/luminux-browser", "--login", target]
+    else:
+        # Project files, folders and non-web protocols belong to the guest.
+        cmd = ["/usr/bin/xdg-open", target]
+    os.execve(cmd[0], cmd, env)
+
+
 def wrappers():
     # Private, per-session commands surface only installed tools on PATH.
     # A user's ~/.local/bin and settings are never overwritten.
+    prepare_browser()
     target = directory(Path(os.environ["XDG_RUNTIME_DIR"]) / "coding-bin")
     for key in TOOLS:
         if key == "t3-web" or key in DESKTOPS or key in WEB_APPS:
@@ -526,6 +594,7 @@ def needs_dependencies():
 
 def environment(key):
     env = os.environ.copy()
+    browser_environment(env, enable=True)
     # Keep Qt's relocated libraries for the terminal, but launch providers
     # with the Debian dynamic loader's ordinary search path.
     for var in ("LD_LIBRARY_PATH", "LD_PRELOAD", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"):
@@ -626,9 +695,9 @@ def request_chat(key):
 
 
 def browser_ready():
-    return (os.getenv("LUMINUX_PIDS") == "private" and os.getenv("LUMINUX_BROWSER_NS") == "ready"
-            and os.access("/usr/lib/chromium/chromium", os.X_OK)
-            and os.access("/tmp/luminux-browser", os.X_OK))
+    # The session launcher resolves the selected guest browser, including
+    # browsers that don't share Chromium's kernel requirements.
+    return os.access("/tmp/luminux-browser", os.X_OK)
 
 
 def open_web(key):
@@ -752,6 +821,8 @@ def batch(action):
 def main(args):
     if os.geteuid() == 0:
         raise Problem("Use your regular Cutefish desktop account.")
+    if args[:1] == ["xdg-open"]:
+        return provider_open(args[1:])
     if args == ["prepare"]:
         batch("clean")
         wrappers()

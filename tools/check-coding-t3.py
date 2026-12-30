@@ -268,7 +268,8 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         deadline = QTimer()
         deadline.timeout.connect(qt.quit)
         deadline.start(5000)
-        t3._web([sys.executable, "-c", fixture], {}, "")
+        with patch.object(t3, "BROWSER", "/missing/linux/browser"):
+            t3._web([sys.executable, "-c", fixture], {}, "")
         poll.stop()
         deadline.stop()
         self.assertEqual(history, ["", url + "startup", url + "fresh"])
@@ -308,9 +309,9 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
             self.assertFalse(t3._requests)
 
     @unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Requires the Cutefish Qt packages")
-    def test_private_handoff_only_after_valid_complete_url_and_retry(self):
+    def test_cutefish_browser_first_and_explicit_luminux_retry(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-        from PyQt6.QtCore import QTimer
+        from PyQt6.QtCore import QProcess, QTimer
         from PyQt6.QtWidgets import QApplication, QPushButton
         qt = QApplication.instance() or QApplication(["handoff-test"])
         ready = Mock(return_value=True)
@@ -326,10 +327,15 @@ if sys.argv[1] == "start":
 elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0.1:3344"]:
     print("Pair URL: http://127.0.0.1:3344/pair#token=freshlink")
 """
+        launches = []
+        def opened(program, args):
+            launches.append((program, args, ready.call_count, t3.valid_browser_target(args[1])))
+            return True
+
         def retry():
-            if ready.call_count >= 2:
+            if ready.called:
                 qt.quit()
-            elif ready.called:
+            elif launches:
                 for window in qt.topLevelWidgets():
                     if window.isVisible() and window.windowTitle() == "T3 Code · Local server":
                         for button in window.findChildren(QPushButton):
@@ -343,12 +349,23 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         deadline.timeout.connect(qt.quit)
         deadline.start(5000)
         qt.clipboard().clear()
-        t3._web([sys.executable, "-c", fixture], {}, "", on_ready=ready)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_RUNTIME_DIR=tmp), \
+                patch.object(t3, "BROWSER", sys.executable), patch.object(QProcess, "startDetached", opened):
+            t3._web([sys.executable, "-c", fixture], dict(XDG_RUNTIME_DIR=tmp, LUMINUX_PIDS="shared"),
+                    "", on_ready=ready)
+            self.assertFalse(list(Path(tmp).glob("luminux-t3-*.html")))
         poll.stop()
         deadline.stop()
+        self.assertEqual(len(launches), 1)
+        program, args, queued, valid = launches[0]
+        self.assertEqual(program, sys.executable)
+        self.assertEqual(queued, 0)
+        self.assertTrue(valid)
+        self.assertEqual(args[0], "--t3")
+        self.assertTrue(args[1].startswith("file:"))
+        self.assertNotIn("startuplink", str(args))
         self.assertEqual([call.args[0] for call in ready.call_args_list],
-                         ["http://127.0.0.1:3344/pair#token=startuplink",
-                          "http://127.0.0.1:3344/pair#token=freshlink"])
+                         ["http://127.0.0.1:3344/pair#token=freshlink"])
         self.assertEqual(qt.clipboard().text(), "")
 
     @unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Requires the Cutefish Qt packages")
@@ -387,8 +404,34 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         url = b"http://127.0.0.1:3773/pair#token=abc_45"
         self.assertEqual(t3._pairing(b"server ready\nPairing URL: " + url + b"\r\n"), url.decode())
         for other in (url.replace(b"127.0.0.1", b"192.168.0.1"), url.replace(b"3773", b"99999"),
+                      url.replace(b"3773", b"80"),
                       url + b" extra", url.replace(b"127.0.0.1", b"127.0.0.1@other.invalid")):
             self.assertIsNone(t3._pairing(b"Pairing URL: " + other + b"\n"))
+
+    def test_only_private_t3_browser_targets(self):
+        origin = "http://127.0.0.1:3773"
+        pairing = origin + "/pair#token=privatelink"
+        self.assertTrue(t3.valid_browser_target(origin))
+        for target in (pairing, "file:///etc/passwd", "--no-sandbox", origin + "@host",
+                       origin + "?query", origin.replace("3773", "65536"), origin.replace("3773", "0321")):
+            self.assertFalse(t3.valid_browser_target(target))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_RUNTIME_DIR=tmp):
+            page = t3._handoff(tmp, pairing)
+            uri = page.as_uri()
+            self.assertTrue(t3.valid_browser_target(uri))
+            self.assertFalse(t3.valid_browser_target(uri + "?query"))
+            page.chmod(0o644)
+            self.assertFalse(t3.valid_browser_target(uri))
+            page.chmod(0o600)
+            data = page.read_text()
+            page.write_text(data + "<script></script>")
+            self.assertFalse(t3.valid_browser_target(uri))
+            page.write_text(data.replace("127.0.0.1", "example.org"))
+            self.assertFalse(t3.valid_browser_target(uri))
+            page.write_text(data)
+            target = page.rename(Path(tmp) / "other.html")
+            page.symlink_to(target)
+            self.assertFalse(t3.valid_browser_target(uri))
 
     def test_private_handoff_and_diagnostics(self):
         url = "http://127.0.0.1:3773/pair#token=secret"

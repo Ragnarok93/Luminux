@@ -265,6 +265,7 @@ internal fun CutefishPrompt(console:Console) {
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
             is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
             is CutefishRequest.Install -> when(request.name) {
+                "brave-browser" -> "Install Brave?"
                 "cutefish-reef" -> "Install Reef?"
                 "hangover-wine" -> "Install Windows Apps?"
                 "luminux-coding-deps" -> "Install libraries and tools for AI apps?"
@@ -289,6 +290,8 @@ internal fun CutefishPrompt(console:Console) {
                 "Your desktop will keep running. Luminux won’t send a web address."
             is CutefishRequest.Install -> if(request.name=="cutefish-reef")
                 "Download the closed-source ARM64 Reef runtime, WebKit and Toolkit from Cutefish and dependencies from Debian in ${console.item.name}. Your desktop stays open. Scripts run in PRoot without Android root. Reef updates daily by default while Cutefish runs. Change this in session settings. Only open trusted Mac apps."
+                else if(request.name=="brave-browser")
+                "Install Brave Stable from Brave’s signed ARM64 repository and dependencies from Debian in ${console.item.name}. Keep 2 GiB free. Setup uses PRoot without Android root. Brave follows Debian’s update schedule. Your kernel must support the browser sandbox for sign-in."
                 else if(request.name=="luminux-coding-deps")
                 "Install Git, ripgrep, Bubblewrap and desktop libraries from Debian in ${console.item.name}. Setup uses PRoot without Android root. Cutefish will then download the AI app you selected into your Linux Home."
                 else if(request.name=="hangover-wine")
@@ -297,11 +300,11 @@ internal fun CutefishPrompt(console:Console) {
             CutefishRequest.Maintenance.DARLING ->
                 "Download 355 MB from Darling’s December 29 ARM64 nightly or reuse verified downloads. Keep 6 GiB free for setup and first launch. The runtime and Mac app data stay in this installation’s Home. No additional root access is requested. Only open apps you trust. They can access your Linux files."
             CutefishRequest.Maintenance.UPDATE ->
-                "Luminux will refresh the package lists and upgrade installed Debian packages and managed Reef and Hangover components in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
+                "Luminux will refresh the package lists and upgrade installed Debian packages and managed Brave, Reef and Hangover components in ${console.item.name}. Your desktop will stay open. Reopen updated apps to use new versions."
             CutefishRequest.Maintenance.ENABLE ->
-                "Luminux will update installed Debian packages in ${console.item.name} now and daily while Cutefish runs. This can use mobile data. Package scripts run in PRoot without Android root. Manage Reef and Windows Apps updates separately in session settings."
+                "Luminux will update installed Debian packages and managed Brave in ${console.item.name} now and daily while Cutefish runs. This can use mobile data. Package scripts run in PRoot without Android root. Manage Reef and Windows Apps updates separately in session settings."
             CutefishRequest.Maintenance.DISABLE ->
-                "Luminux will stop scheduling Debian updates for ${console.item.name}. Reef and Windows Apps keep their own schedules in session settings. You can still check for updates in the App Store."
+                "Luminux will stop scheduling Debian and managed Brave updates for ${console.item.name}. Reef and Windows Apps keep their own schedules in session settings. You can still check for updates in the App Store."
             CutefishRequest.Maintenance.CHECK -> ""
         },Modifier.verticalScroll(rememberScrollState()))},
         confirmButton={Button({
