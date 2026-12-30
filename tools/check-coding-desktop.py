@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ARM64 desktop repository and private Debian extraction regression fixtures."""
+import base64
 import io
 from pathlib import Path
 import stat
@@ -35,6 +36,28 @@ def index(text):
 
 
 class Repositories(unittest.TestCase):
+    def test_freebuff_takes_only_matching_official_arm64_deb_metadata(self):
+        filename = "Freebuff-0.0.213-linux-arm64.deb"
+        digest = base64.b64encode(bytes(range(64))).decode()
+        data = (f"version: 0.0.213\nfiles:\n  - url: {filename}\n    sha512: {digest}\n    size: 161859956\n"
+                f"path: {filename}\nsha512: {digest}\nreleaseNotes: |\n  New features\n")
+        fetch = index(data)
+        result = desktop.resolve("freebuff-desktop", fetch)
+        fetch.assert_called_once_with("https://freebuff.com/api/desktop/updates/linux-arm64-deb/latest-linux-arm64.yml")
+        self.assertEqual(result, dict(version="0.0.213", digest=bytes(range(64)).hex(), size=161859956,
+                         executable="opt/Freebuff/freebuff", format="deb",
+                         url="https://github.com/CodebuffAI/codebuff-community/releases/download/"
+                             "freebuff-desktop-v0.0.213/" + filename))
+        for old, new in (("arm64", "x86_64"), (".deb", ".AppImage"), ("version: 0.0.213", "version: 0.0.214"),
+                         (filename, "../" + filename), ("path: F", "path: X"), ("161859956", "0"),
+                         ("161859956", "671088641"), (digest, digest[:-4]), (digest, "!" * len(digest)),
+                         ("files:", "files: []"), ("files:", "version: 1.2.3\nfiles:")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                desktop.resolve("freebuff-desktop", index(data.replace(old, new)))
+        for invalid in (data.replace(digest, "A" * 86 + "==", 1), data + " " * 65536, ""):
+            with self.assertRaises(ValueError):
+                desktop.resolve("freebuff-desktop", index(invalid))
+
     def test_chatgpt_uses_the_versioned_arm64_package_and_checksum(self):
         doc = stanza("26.1215.41732").replace("claude-desktop", "chatgpt")
         fetch = index(stanza() + doc + doc.replace("arm64", "amd64"))
@@ -137,6 +160,13 @@ class Packages(unittest.TestCase):
             put(app + "/resources/app.asar", b"application data")
             if key == "antigravity":
                 put(app + "/resources/bin/language_server", ELF, 0o755)
+            elif key == "freebuff-desktop":
+                put(app + "/resources/bun/bun", ELF, 0o755)
+                put(app + "/resources/git/bin/git", ELF, 0o755)
+                put(str(desktop.FREEBUFF_GIT / "git"), ELF, 0o755)
+                put(str(desktop.FREEBUFF_GIT / "git-remote-http"), ELF, 0o755)
+                (tree / desktop.FREEBUFF_GIT / "git-fsck").symlink_to("git")
+                (tree / desktop.FREEBUFF_GIT / "git-remote-https").symlink_to("git-remote-http")
             elif key == "chatgpt":
                 put(app + "/resources/codex", ELF, 0o755)
                 put("usr/lib/chatgpt-backup/other", b"ignored")
@@ -165,6 +195,31 @@ class Packages(unittest.TestCase):
                     self.assertEqual((dest / "usr/lib/chatgpt/resources/codex").read_bytes(), ELF)
                     self.assertFalse((dest / "usr/lib/chatgpt-backup").exists())
                     self.assertFalse((dest / "usr/bin").exists())
+
+    def test_freebuff_preserves_only_local_git_aliases(self):
+        deb, info = self.package("freebuff-desktop")
+        self.assertEqual(desktop.extract("freebuff-desktop", deb, self.stage, info), "opt/Freebuff/freebuff")
+        core = self.stage / desktop.FREEBUFF_GIT
+        self.assertTrue((core / "git-fsck").samefile(core / "git"))
+        self.assertTrue((core / "git-remote-https").samefile(core / "git-remote-http"))
+        self.assertFalse((self.stage / "opt/Freebuff/chrome-sandbox").exists())
+        self.assertFalse((self.root / "ran-script").exists())
+        self.assertFalse((self.stage / "usr").exists())
+
+    def test_freebuff_rejects_unsafe_aliases_and_missing_helpers(self):
+        for link, target in (("git-exec", "../git"), ("git-exec", "/usr/bin/git"),
+                             ("git-exec", "git-fetch"), ("other", "git"), ("../git-fetch", "git")):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w") as archive:
+                item = tarfile.TarInfo(str(desktop.FREEBUFF_GIT / link))
+                item.type, item.linkname = tarfile.SYMTYPE, target
+                archive.addfile(item)
+            stream.seek(0)
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                desktop._unpack("freebuff-desktop", stream, self.stage)
+        deb, info = self.package("freebuff-desktop", omit="opt/Freebuff/resources/bun/bun")
+        with self.assertRaises((OSError, Problem)):
+            desktop.extract("freebuff-desktop", deb, self.stage, info)
 
     def test_chatgpt_requires_its_bundled_helper(self):
         deb, info = self.package("chatgpt", omit="usr/lib/chatgpt/resources/codex")

@@ -437,13 +437,19 @@ class CodingTools(unittest.TestCase):
                 patch.object(t.os, "access", return_value=True), patch.object(t, "executable"), \
                 patch.object(t.subprocess, "Popen") as spawn:
             for cli, gui in t.COMPANIONS.items():
-                for installed, expected in (({gui, "t3"}, gui), ({"t3"}, "t3"), ({"t3-web"}, "t3-web")):
+                cases = [({gui, "t3"}, gui)]
+                if cli != "freebuff":
+                    cases.extend([({"t3"}, "t3"), ({"t3-web"}, "t3-web")])
+                for installed, expected in cases:
                     with patch.object(t, "available_tool", side_effect=installed.__contains__):
                         self.assertEqual(t.main(["open", cli]), 0)
                         self.assertEqual(spawn.call_args.args[0], [sys.executable, t.SCRIPT, "desktop", expected])
                         self.assertEqual(t.main(["console", cli]), 0)
                         self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", cli])
                 self.assertEqual(t.main(["console", gui]), 64)
+            with patch.object(t, "available_tool", side_effect={"t3", "t3-web"}.__contains__):
+                self.assertEqual(t.main(["open", "freebuff"]), 0)
+                self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", "freebuff"])
             self.assertEqual(t.main(["open", "codex"]), 0)
             self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "codex"])
             self.assertEqual(t.main(["console", "codex"]), 0)

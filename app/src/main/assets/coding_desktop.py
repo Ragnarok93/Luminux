@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Resolve ARM64 desktop apps and stage their private files without installing packages."""
+import base64
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -25,9 +26,13 @@ REPOSITORIES = {
         "antigravity-app-debian",
         re.compile(rf"pool/antigravity-app-debian/antigravity-app_({STABLE.pattern})_arm64_[0-9a-f]{{32}}\.deb")),
 }
-PACKAGES = {"chatgpt": "chatgpt", "claude-desktop": "claude-desktop",
+FREEBUFF_FEED = "https://freebuff.com/api/desktop/updates/linux-arm64-deb/latest-linux-arm64.yml"
+FREEBUFF_RELEASES = "https://github.com/CodebuffAI/codebuff-community/releases/download"
+FREEBUFF_GIT = PurePosixPath("opt/Freebuff/resources/git/libexec/git-core")
+PACKAGES = {"freebuff-desktop": "freebuff", "chatgpt": "chatgpt", "claude-desktop": "claude-desktop",
             "antigravity": "antigravity-app", "opencode-desktop": "opencode"}
 EXECUTABLES = {
+    "freebuff-desktop": "opt/Freebuff/freebuff",
     "chatgpt": "usr/lib/chatgpt/ChatGPT",
     "claude-desktop": "usr/lib/claude-desktop/claude-desktop",
     "antigravity": "opt/Antigravity/antigravity-app",
@@ -82,8 +87,35 @@ def _size(fields, name, limit):
     return int(value)
 
 
+def _freebuff(fetch, limit):
+    # Freebuff's Debian updater publishes one ARM64 file. Consume only
+    # its fixed metadata header, never a YAML object, URL or release notes.
+    with fetch(FREEBUFF_FEED) as source:
+        data = source.read(65537)
+    if len(data) > 65536:
+        raise ValueError("Freebuff update metadata exceeded its size limit.")
+    lines = data.decode("utf-8").splitlines()
+    fields = ("version: ", "files:", "  - url: ", "    sha512: ", "    size: ", "path: ", "sha512: ")
+    if len(lines) < len(fields) or any(not line.startswith(field) for field, line in zip(fields, lines)):
+        raise ValueError("Unexpected Freebuff update format.")
+    version, extra, name, checksum, size, path, digest = (
+        line[len(field):] for field, line in zip(fields, lines))
+    if (not STABLE.fullmatch(version) or extra or name != f"Freebuff-{version}-linux-arm64.deb"
+            or path != name or checksum != digest or not re.fullmatch(r"[A-Za-z0-9+/]{86}==", digest)
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", size) or int(size) > limit):
+        raise ValueError("Invalid Freebuff Linux ARM64 release.")
+    sha512 = base64.b64decode(digest, validate=True)
+    if len(sha512) != 64 or base64.b64encode(sha512).decode() != digest:
+        raise ValueError("Invalid Freebuff SHA-512 checksum.")
+    url = f"{FREEBUFF_RELEASES}/freebuff-desktop-v{version}/{name}"
+    return dict(version=version, url=url, digest=sha512.hex(), size=int(size),
+                executable=EXECUTABLES["freebuff-desktop"], format="deb")
+
+
 def resolve(key, fetch):
     from coding_tools import MAX_DOWNLOAD, MAX_EXPANDED
+    if key == "freebuff-desktop":
+        return _freebuff(fetch, MAX_DOWNLOAD)
     if key not in REPOSITORIES:
         raise ValueError("Unknown desktop repository.")
     base, suite, pattern = REPOSITORIES[key]
@@ -114,6 +146,7 @@ def _selected(key, path):
 def _unpack(key, stream, dest):
     from coding_tools import MAX_EXPANDED, space
     expanded = 0
+    aliases = []
     with tarfile.open(fileobj=stream, mode="r|", bufsize=256 * 1024) as payload:
         for index, member in enumerate(payload):
             path = PurePosixPath(member.name)
@@ -122,6 +155,14 @@ def _unpack(key, stream, dest):
                     or path.is_absolute() or ".." in path.parts or len(path.parts) > 80 or len(member.name) > 1024):
                 raise ValueError("Invalid path or size in desktop package.")
             if member.isdir() or not _selected(key, path):
+                continue
+            # Git ships local command aliases. Create none until the
+            # last regular file is written, so extraction cannot follow one.
+            if key == "freebuff-desktop" and member.issym() and path.parent == FREEBUFF_GIT:
+                if (member.size or len(aliases) >= 256 or not re.fullmatch(r"git-[a-z0-9-]{1,96}", path.name)
+                        or member.linkname not in ("git", "git-remote-http")):
+                    raise ValueError("Unexpected bundled Git alias.")
+                aliases.append((path, member.linkname))
                 continue
             target = dest / path
             if not member.isfile() or not target.resolve().is_relative_to(dest):
@@ -133,6 +174,11 @@ def _unpack(key, stream, dest):
                 if out.tell() != member.size:
                     raise ValueError("Incomplete desktop package.")
             target.chmod(0o700 if member.mode & 0o111 else 0o600)
+    for path, name in aliases:
+        alias = dest / path
+        if not alias.with_name(name).is_file() or alias.with_name(name).is_symlink():
+            raise ValueError("Missing bundled Git alias target.")
+        alias.symlink_to(name)
 
 
 def extract(key, archive, dest, info):
@@ -173,4 +219,7 @@ def extract(key, archive, dest, info):
             binary(resources, "bin/language_server")
         elif key == "chatgpt":
             binary(resources, "codex")
+        elif key == "freebuff-desktop":
+            binary(resources, "bun/bun")
+            binary(resources, "git/bin/git")
     return exe

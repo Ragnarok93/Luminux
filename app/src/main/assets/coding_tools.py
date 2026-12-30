@@ -28,20 +28,24 @@ import coding_sources
 # These IDs also identify existing receipts and desktop shortcuts. Keep them
 # stable across the Store category rename.
 TOOLS = {"chatgpt": "ChatGPT", "claude-desktop": "Claude Desktop", "antigravity": "Antigravity",
+         "freebuff-desktop": "Freebuff Desktop",
          "deepseek": "DeepSeek", "gemini": "Gemini", "grok": "Grok", "perplexity": "Perplexity",
          "t3": "T3 Code", "t3-web": "T3 Code Web", "codex": "OpenAI Codex",
          "opencode-desktop": "OpenCode Desktop", "agy": "Antigravity CLI",
          "claude": "Claude Code", "opencode": "OpenCode", "freebuff": "Freebuff"}
-COMPANIONS = {"claude": "claude-desktop", "opencode": "opencode-desktop", "agy": "antigravity"}
+COMPANIONS = {"claude": "claude-desktop", "opencode": "opencode-desktop", "agy": "antigravity",
+              "freebuff": "freebuff-desktop"}
+T3_AGENTS = ("claude", "opencode", "agy")
 DESKTOPS = ("chatgpt", *COMPANIONS.values())
 WEB_APPS = ("deepseek", "gemini", "grok", "perplexity")
 # The Android side independently maps an empty marker to a fixed URL.
 CHAT_URLS = {"chatgpt": "https://chatgpt.com/", "claude-desktop": "https://claude.ai/",
-             "antigravity": "https://antigravity.google.com/", "deepseek": "https://chat.deepseek.com/",
+             "antigravity": "https://antigravity.google.com/", "freebuff-desktop": "https://freebuff.com/app",
+             "deepseek": "https://chat.deepseek.com/",
              "gemini": "https://gemini.google.com/app", "grok": "https://grok.com/",
              "perplexity": "https://www.perplexity.ai/"}
 REQUEST_DIR = Path("/tmp")
-AGENTS = (*COMPANIONS, "codex", "freebuff")
+AGENTS = (*COMPANIONS, "codex")
 T3 = ("t3", "t3-web")
 DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 ROOT = DATA / "luminux-coding"
@@ -119,7 +123,7 @@ def manifest(key):
     if key in T3:
         import coding_t3
         return coding_t3.resolve(key, get_json)
-    if key in ("antigravity", "claude-desktop", "chatgpt"):
+    if key in ("antigravity", "claude-desktop", "chatgpt", "freebuff-desktop"):
         import coding_desktop
         return coding_desktop.resolve(key, fetch)
     return coding_sources.resolve(key, get_json)
@@ -290,7 +294,8 @@ def launcher(key):
 def icon_path(key):
     # These assets are staged with the Store at every desktop start. The
     # desktop files remain valid when users update their tools or the APK.
-    icon = {"t3-web": "t3", "agy": "antigravity", "opencode-desktop": "opencode"}.get(key, key)
+    icon = {"t3-web": "t3", "agy": "antigravity", "opencode-desktop": "opencode",
+            "freebuff-desktop": "freebuff"}.get(key, key)
     return SCRIPT.parent / "coding-icons" / (icon + ".png")
 
 
@@ -303,7 +308,8 @@ def identify_window(qt, key):
 def launcher_text(key, *, legacy=False):
     icon = "applications-development" if legacy else str(icon_path(key))
     classes = {"opencode-desktop": "ai.opencode.desktop", "claude-desktop": "com.anthropic.Claude",
-               "antigravity": "antigravity-app", "t3": "t3code", "chatgpt": "ChatGPT"}
+               "antigravity": "antigravity-app", "t3": "t3code", "chatgpt": "ChatGPT",
+               "freebuff-desktop": "freebuff"}
     if key in WEB_APPS:
         classes[key] = "luminux-coding-" + key
     category = "Network" if key in WEB_APPS or key == "chatgpt" else "Development"
@@ -542,6 +548,8 @@ def environment(key):
         env["DISABLE_AUTOUPDATER"] = "1"
     if key in T3 or key in ("opencode", "opencode-desktop"):
         env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+    if key == "freebuff-desktop":
+        env["FREEBUFF_DISABLE_UPDATE_CHECK"] = "1"
     return env
 
 
@@ -593,9 +601,9 @@ def run_command(key, args, interactive=False):
 
 
 def preferred(key):
-    if key in COMPANIONS:
-        if available_tool(COMPANIONS[key]):
-            return COMPANIONS[key]
+    if key in COMPANIONS and available_tool(COMPANIONS[key]):
+        return COMPANIONS[key]
+    if key in T3_AGENTS:
         for workspace in T3:
             if available_tool(workspace):
                 return workspace
@@ -703,11 +711,11 @@ def desktop(key):
     if companion:
         if available_tool(companion):
             workspace = next((app for app in T3 if available_tool(app)), None)
-            if workspace:
+            if companion in T3_AGENTS and workspace:
                 message += " Select " + TOOLS[companion] + " in T3 Code’s provider settings."
                 alternative[dialog.addButton("Open " + TOOLS[workspace], QMessageBox.ButtonRole.ActionRole)] = workspace
             alternative[dialog.addButton("Terminal", QMessageBox.ButtonRole.ActionRole)] = companion
-        else:
+        elif companion in T3_AGENTS:
             message += " For a local alternative, install " + TOOLS[companion] + " and T3 Code Web in AI."
     web = None
     if key in CHAT_URLS:

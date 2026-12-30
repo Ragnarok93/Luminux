@@ -97,6 +97,7 @@ internal sealed interface CutefishRequest {
         CHATGPT("chatgpt","ChatGPT","https://chatgpt.com/"),
         CLAUDE("claude-desktop","Claude","https://claude.ai/"),
         ANTIGRAVITY("antigravity","Antigravity","https://antigravity.google.com/"),
+        FREEBUFF("freebuff-desktop","Freebuff Desktop","https://freebuff.com/app"),
         DEEPSEEK("deepseek","DeepSeek","https://chat.deepseek.com/"),
         GEMINI("gemini","Gemini","https://gemini.google.com/app"),
         GROK("grok","Grok","https://grok.com/"),

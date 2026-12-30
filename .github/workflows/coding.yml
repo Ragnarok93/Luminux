@@ -15,22 +15,21 @@ on:
 permissions:
   contents: read
 jobs:
-  desktop-package:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
+  packages:
+    # The same user-namespace capable runner as the Cutefish Chromium job.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 18
     steps:
-      - name: Check Freebuff ARM64 package metadata and layout without installing
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the pinned PRoot and native chroot helper
         run: |
-          set -euo pipefail
-          for path in linux-arm64-deb/latest-linux-arm64.yml linux-arm64/latest-linux-arm64-deb.yml linux-arm64-deb/latest-linux.yml; do
-            echo "$path"
-            curl -fsSL --max-filesize 16384 --proto '=https' "https://freebuff.com/api/desktop/updates/$path" | head -c 900 || true
-          done
-          curl -fsSL --max-filesize 16384 --proto '=https' "https://github.com/CodebuffAI/codebuff-community/releases/download/freebuff-desktop-v0.0.213/Freebuff-0.0.213-linux-arm64-deb.yml" | head -c 900 || true
-          curl -fsSL --max-filesize 640M --proto '=https' "https://github.com/CodebuffAI/codebuff-community/releases/download/freebuff-desktop-v0.0.213/Freebuff-0.0.213-linux-arm64.deb" -o Freebuff.deb
-          echo '9223c2d6f867ddc20b336a1ecb05495add5f9528c550abe4c8b2d215aa416ddc  Freebuff.deb' | sha256sum -c -
-          dpkg-deb -c Freebuff.deb > list
-          awk '$6 ~ /\.desktop$|\/app.asar$|\/bun$|chrome-sandbox$|\/freebuff$|\/Freebuff$|\.yml$|\/git$|\/rg$/ || (($1 ~ /^l/ || $1 ~ /^h/) && $8!="git") { if(n++<40) print substr($0,1,220) }' list
-          awk '$1 ~ /^l/ {print $8}' list | sort | uniq -c | head -40 
-          dpkg-deb --fsys-tarfile Freebuff.deb | tar -xOf - ./usr/share/applications/freebuff.desktop
-          
+          sudo apt-get update -qq
+          sudo apt-get install -y libtalloc-dev gawk clang lld
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+          bash ci/coding-helpers.sh
+      - name: Check Store, publisher archives and launchers in both Debian 13 runtimes
+        run: python3 -u ci/coding-guest.py
