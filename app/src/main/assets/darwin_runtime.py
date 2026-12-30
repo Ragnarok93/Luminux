@@ -1,0 +1,177 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Guest-side Mac app tools. Run only as the ordinary Linux desktop user."""
+import argparse
+import json
+import os
+from pathlib import Path
+import selectors
+import stat
+import subprocess
+import sys
+import time
+
+from darwin_bundle import BundleError, inspect_bundle, validate
+
+DARLING = Path("/opt/darling/bin/darling")
+PREFIX = Path.home() / ".luminux-darwin"
+MAX_STATUS = 65536
+
+
+class RuntimeUnavailable(Exception):
+    pass
+
+
+def environment():
+    # Keep the session's display, sound and driver choices. Never inherit a
+    # desktop toolkit's library path or a caller's Darling mode / prefix.
+    keys = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR",
+            "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+            "PULSE_SERVER", "PULSE_RUNTIME_PATH", "PIPEWIRE_REMOTE",
+            "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "LIBGL_ALWAYS_SOFTWARE",
+            "PROOT_LOADER", "PROOT_TMP_DIR")
+    return dict({key: os.environ[key] for key in keys if key in os.environ},
+                PATH="/usr/local/bin:/usr/bin:/bin", DARLING_NONROOT="1", DPREFIX=str(PREFIX))
+
+
+def check_executable(path):
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        raise RuntimeUnavailable("Darling is missing or incomplete in this Linux installation.") from None
+    if (not stat.S_ISREG(mode) or mode & (stat.S_ISUID | stat.S_ISGID)
+            or not os.access(path, os.X_OK)):
+        raise RuntimeUnavailable("Darling needs ordinary executable files without setuid or setgid.")
+
+
+def read_status(env):
+    # Bound both elapsed time and output, including a process that never
+    # closes stdout. Never put guest JSON, paths or stderr into diagnostics.
+    deadline = time.monotonic() + 5
+    data = bytearray()
+    try:
+        with subprocess.Popen([str(DARLING), "status", "--json"], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as child:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(child.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            raise RuntimeUnavailable("Darling took too long to answer.")
+                        block = os.read(child.stdout.fileno(), 8192)
+                        if not block:
+                            break
+                        data.extend(block)
+                        if len(data) > MAX_STATUS:
+                            raise RuntimeUnavailable("Darling returned an oversized status report.")
+                if child.wait(timeout=max(0, deadline - time.monotonic())):
+                    raise RuntimeUnavailable("Darling could not report its status.")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        return json.loads(data)
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+        raise RuntimeUnavailable("Could not read Darling status. Check the installed ARM64 runtime.") from None
+
+
+def check_status(data):
+    try:
+        if type(data["schema"]) is not int or data["schema"] != 1:
+            raise RuntimeUnavailable("Unsupported Darling status version.")
+        mode, install = data["mode"], data["darling"]
+        if (mode["privilege"] != "unprivileged" or mode["selected"] != "nonroot"
+                or install["setuid"] is not False):
+            raise RuntimeUnavailable("Darling must be running in unprivileged nonroot mode.")
+        root = DARLING.parent.parent
+        if install["install_prefix"] != str(root):
+            raise RuntimeUnavailable("Darling resolved a different installation.")
+        image = data["image"]
+        if (image["exists"] is not True or image["path"] != str(root / "libexec/darling")
+                or not isinstance(image["slices"], list) or "arm64" not in image["slices"]):
+            raise RuntimeUnavailable("Darling needs a matching ARM64 Mach-O system image.")
+        prefix = data["prefix"]
+        if (prefix["path"] != str(PREFIX) or prefix["error"] is not None
+                or prefix["fs_mode"]["selected"] != "copy"
+                or prefix["state"] not in ("absent", "empty", "initialized")
+                or (prefix["state"] != "absent" and
+                    (prefix["owned_by_user"] is not True or prefix["writable"] is not True))):
+            raise RuntimeUnavailable("The Luminux Darling prefix is unavailable. Its files were preserved.")
+        server = data["container"]
+        if type(server["running"]) is not bool or (server["running"] and server["mode"] != "nonroot"):
+            raise RuntimeUnavailable("Could not confirm the mode of the running Darling session.")
+        return server["running"]
+    except (KeyError, TypeError):
+        raise RuntimeUnavailable("Darling returned an incomplete status report.") from None
+
+
+def probe(env):
+    if os.geteuid() == 0 or os.getuid() == 0:
+        raise RuntimeUnavailable("Run Darling from the unprivileged Linux desktop.")
+    if PREFIX.is_symlink() or (PREFIX.exists() and not PREFIX.is_dir()):
+        raise RuntimeUnavailable("The Luminux Darling prefix must be a local directory.")
+    check_executable(DARLING)
+    running = check_status(read_status(env))
+    check_executable(DARLING.with_name("darlingserver"))
+    check_executable(DARLING.parent.parent / "libexec/darling/usr/libexec/darling/mldr")
+    return running
+
+
+def framework_report(path):
+    required, weak = inspect_bundle(path)
+    def group(names):
+        return ", ".join(names) or "None listed"
+    return ("Direct framework links in the ARM64 executable\n\nRequired\n" + group(required)
+            + "\n\nWeakly linked\n" + group(weak)
+            + "\n\nOther libraries can require additional frameworks. This does not verify compatibility.")
+
+
+def run(action, path=None):
+    if action == "inspect":
+        print(framework_report(path))
+        return 0
+    if action == "launch":
+        # Validate before invoking even the guest launcher. Never forward
+        # extra arguments, URLs or documents. 'exec' bypasses Darling's shell.
+        binary = path.absolute() / "Contents/MacOS" / validate(path)
+        if not os.access(binary, os.X_OK):
+            raise BundleError("The Mac executable does not have execute permission.")
+    env = environment()
+    running = probe(env)
+    if action == "check":
+        print("Darling ARM64 image detected · nonroot · " +
+              ("session running" if running else "session stopped"))
+        return 0
+    if action == "shutdown":
+        if not running:
+            return 0
+        args = ["shutdown"]
+    elif action == "launch":
+        args = ["exec", str(binary)]
+    else:
+        raise ValueError("Unknown Darwin action")
+    # Replace this CLI process so exit codes and session teardown reach the
+    # actual launcher. Darling handles prefix creation and first-start locking.
+    os.execve(str(DARLING), [str(DARLING), *args], env)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("check", help="Check an installed Darling without starting it")
+    actions.add_parser("shutdown", help="Stop this desktop user's Luminux Darling session")
+    for action in ("inspect", "launch"):
+        actions.add_parser(action).add_argument("app", type=Path)
+    args = parser.parse_args()
+    try:
+        return run(args.action, getattr(args, "app", None))
+    except (BundleError, RuntimeUnavailable) as error:
+        print(error, file=sys.stderr)
+    except OSError:
+        print("Could not start the selected Darwin action.", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
