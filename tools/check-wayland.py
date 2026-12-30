@@ -285,14 +285,16 @@ def native_preview():
         time.sleep(.22)
         if (tmp/"reef-result").is_file():break
     print("Runtime status", (tmp/"reef.status").read_text().strip(),flush=True)
-    print('Observed', (tmp/"lo-out").read_text(errors='replace')[:3300],flush=True)
-    print('Missing details', [(i,line) for i,line in enumerate((tmp/'lo-missing').read_text(errors='replace').splitlines()) if 'Kerberos' in line or 'absent' in line or 'libraries' in line or 'summary:' in line][:20],flush=True)
+    print('Observed', (tmp/"lo-out").read_text(errors='replace')[:1200],flush=True)
     for i in range(15):
         point(80+i,174)
         screen=frame()
         time.sleep(.12)
     screen.save(tmp/"wayland-native-office.png")
-    assert "RAW Reef status" in (tmp/"lo-out").read_text(errors="replace")
+    output = (tmp/"lo-out").read_text(errors='replace')
+    assert "Linux LibreOffice" in output and "Default button Close" in output and "Kerberos.framework" in output
+    assert "org.libreoffice.script" in output
+    assert (tmp/"reef.status").read_text().strip()=="framework none"
     return
 
 if native:
