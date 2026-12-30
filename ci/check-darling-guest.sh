@@ -90,7 +90,14 @@ trap 'runtime shutdown || true' EXIT
 result=0
 runtime launch /tmp/ReefFixture.app || result=$?
 echo "ARM64 Mach-O exited with $result (expected 37)"
-test "$result" = 37
+if [ "$result" != 37 ]; then
+    # Only the generated executable ran, on a disposable Actions account.
+    # These diagnostics never leave a device or enter the production UI.
+    for file in "$HOME"/.luminux-darwin/private/var/log/dserver.log "$HOME"/.luminux-darwin/private/var/log/launchd.log; do
+        if [ -f "$file" ]; then tail -c 4096 "$file"; fi
+    done
+    exit 1
+fi
 expect_session running
 runtime shutdown
 expect_session stopped

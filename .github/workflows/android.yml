@@ -124,7 +124,7 @@ jobs:
           /usr/bin/python3 - <<'PY'
           import runpy
           from pathlib import Path
-          runpy.run_path("tools/check-profile.py")["stage_arm64_app"](Path("app/src/main/assets/guest"))
+          runpy.run_path("tools/check-profile.py")["stage_arm64_app"](Path("app/src/main/assets/guest").resolve())
           PY
       - name: Save native dependency sources
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
