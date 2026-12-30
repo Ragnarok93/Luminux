@@ -128,14 +128,14 @@ files. Intel-only apps cannot run in this
 ARM64 guest. Consult [Cutefish compatibility](https://cutefish.org/reef/apps/)
 for individual apps. Compatibility with specific frameworks can vary.
 
-If a required macOS framework cannot load, Reef reports a compatibility
-problem in **Session details**. Changing graphics drivers cannot resolve
-a missing framework. For example, the Apple silicon build of LibreOffice
-26.8.4 imports but requires frameworks missing from the tested Reef build,
-including Kerberos. Select **LibreOffice.app** in Reef and choose **Find
-Linux LibreOffice in the App Store** to see native Debian applications.
-This opens a search. You choose whether to install Writer, Calc or another
-component. Your Mac app and original disk image stay in place.
+**Open** always tries the Mac app in Reef, even if you have a Linux
+version installed. If a required macOS framework prevents LibreOffice
+from starting, the compatibility dialog offers **Find Linux LibreOffice**.
+The Apple silicon build of LibreOffice 26.8.4, for example, needs Kerberos,
+which the tested Reef version could not load. The shortcut lists matching
+Debian ARM64 apps in the App Store. You choose whether to install or open
+one. Reef keeps the Mac app and never forwards your documents to Linux.
+Closing the dialog or updating Reef leaves the next Mac launch unchanged.
 
 The Store installs Debian’s ARM64 GTK 3 integration with LibreOffice so
 it can open windows in the native Wayland shell. For older installations

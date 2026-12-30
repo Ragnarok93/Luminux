@@ -115,7 +115,8 @@ def validate(path):
     try:
         if not info.is_file() or info.stat().st_size > 2**20 or not info.resolve().is_relative_to(contents):
             raise BundleError("Missing or invalid Info.plist.")
-        name = plistlib.loads(info.read_bytes())["CFBundleExecutable"]
+        metadata = plistlib.loads(info.read_bytes())
+        name = metadata["CFBundleExecutable"]
         if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
             raise BundleError("Invalid Mac executable name.")
         binary = contents / "MacOS" / name
@@ -124,7 +125,7 @@ def validate(path):
         with binary.open("rb") as file:
             if not mac_arm64(file):
                 raise BundleError("Choose an Apple silicon or Universal Mac application. Intel-only apps cannot run here.")
-        return name
+        return name, metadata.get("CFBundleIdentifier")
     except (plistlib.InvalidFileException, KeyError, TypeError, ValueError, OSError) as exc:
         raise BundleError("Could not read the Mac app. Check its files and try again.") from exc
 
@@ -351,11 +352,6 @@ def chooser(self_test=False, archive=None):
     status.setWordWrap(True)
     status.setMinimumHeight(35)
     box.addWidget(status)
-    native = QPushButton("Find Linux LibreOffice in the App Store")
-    native.setAutoDefault(False)
-    native.setMinimumHeight(32)
-    native.hide()
-    box.addWidget(native)
     meter = QProgressBar()
     meter.setAccessibleName("Mac app import progress")
     meter.hide()
@@ -387,16 +383,6 @@ def chooser(self_test=False, archive=None):
     def selected_app(index):
         ok = index >= 0 and not worker.isRunning()
         run.setEnabled(ok)
-        native.setVisible(ok and apps.item(index).text() == "LibreOffice.app"
-                          and os.access("/tmp/luminux-store", os.X_OK))
-
-    def find_native():
-        from PyQt6.QtCore import QProcess
-        # A fixed search only. Never use an archive-supplied command or
-        # pass documents to the Linux app without user consent.
-        started, _ = QProcess.startDetached("/tmp/luminux-store", ["--search", "LibreOffice"])
-        if not started:
-            status.setText("Open App Store and search for LibreOffice to see the Linux versions.")
 
     def refresh(selected=None):
         apps.clear()
@@ -442,7 +428,6 @@ def chooser(self_test=False, archive=None):
         for button in buttons:
             button.setEnabled(False)
         apps.setEnabled(False)
-        native.hide()
         report("importing")
         status.setText(f"Checking and importing {path.name} into Applications…")
         meter.setRange(0, 0)
@@ -468,7 +453,6 @@ def chooser(self_test=False, archive=None):
             dialog.accept()
 
     apps.currentRowChanged.connect(selected_app)
-    native.clicked.connect(find_native)
     refresh()
     worker.progress.connect(show_progress)
     worker.finished.connect(done)
@@ -493,7 +477,7 @@ def chooser(self_test=False, archive=None):
 
 
 def reef_command(path, documents):
-    name = validate(path)
+    name, identifier = validate(path)
     argv0 = REEF
     if os.environ.get("LUMINUX_PIDS", "proot") == "proot":
         # Linux normally exposes the app-specific launcher path via AT_EXECFN.
@@ -502,7 +486,7 @@ def reef_command(path, documents):
         argv0 = Path.home() / ".local/share/cutefish-reef/bin" / name
     args = [str(argv0), str(path.absolute())]
     args.extend(str(Path(p).absolute()) for p in documents if p.startswith("/") and Path(p).exists())
-    return args
+    return args, identifier
 
 
 def missing_framework(output):
@@ -551,10 +535,37 @@ def run_reef(args, env, problems=None):
     return task.result
 
 
+def framework_error(identifier, framework):
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtWidgets import QMessageBox
+
+    message = (f"This Mac app needs {framework}, which this version of Reef could not load. "
+               "Changing graphics settings won’t provide the missing macOS framework.")
+    # Only this launch can authorize an offer. Never remember an incompatibility
+    # across app, framework or Reef updates, or infer one from a folder name.
+    store = "/tmp/luminux-store"
+    if identifier != "org.libreoffice.script" or not os.access(store, os.X_OK):
+        QMessageBox.information(None, "Reef compatibility", message)
+        return
+    dialog = QMessageBox(QMessageBox.Icon.Information, "Reef compatibility", message)
+    dialog.setInformativeText("You can look for ARM64 Linux versions of LibreOffice in the App Store. "
+                              "Reef will try the Mac app again next time.")
+    find = dialog.addButton("Find Linux LibreOffice", QMessageBox.ButtonRole.ActionRole)
+    close = dialog.addButton(QMessageBox.StandardButton.Close)
+    dialog.setDefaultButton(close)
+    dialog.setEscapeButton(close)
+    dialog.exec()
+    if dialog.clickedButton() == find:
+        # Never pass app-supplied arguments or documents to a different app.
+        started, _ = QProcess.startDetached(store, ["--reef-libreoffice"])
+        if not started:
+            QMessageBox.warning(None, "Reef", "Could not open the App Store. Search for LibreOffice there.")
+
+
 def launch(path, documents, force_cpu):
     from PyQt6.QtWidgets import QMessageBox
     try:
-        args = reef_command(path, documents)
+        args, identifier = reef_command(path, documents)
     except Exception as exc:
         report("unsupported")
         QMessageBox.warning(None, "Reef", str(exc) if isinstance(exc, BundleError) else "Invalid Mac app bundle.")
@@ -564,17 +575,13 @@ def launch(path, documents, force_cpu):
         report("launching", route)
         problems = []
         result = run_reef(args, env, problems)
-        if problems:
-            report("framework")
-            message = (f"This Mac app needs {problems[0]}, which this version of Reef could not load. "
-                       "Changing graphics settings won’t provide the missing macOS framework.")
-            if path.name == "LibreOffice.app":
-                message += "\n\nFor Linux, search for LibreOffice in the App Store or use the shortcut in Reef."
-            QMessageBox.information(None, "Reef compatibility", message)
-            return 1
         if result == 0:
             report("closed", route)
             return 0
+        if result > 0 and problems:
+            report("framework")
+            framework_error(identifier, problems[0])
+            return 1
         report("failed", route)
         if route == "software":
             QMessageBox.warning(None, "Reef", "Reef could not run this Mac app. Check for updates in the App Store. "
