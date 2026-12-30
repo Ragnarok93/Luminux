@@ -87,7 +87,38 @@ with tempfile.TemporaryDirectory() as temp:
                        check=True)
         print("Reproduced dpkg-divert failure with Python dependencies still unpacked")
 
-subprocess.run([*command, provision], check=True)
+if os.environ["DESKTOP"] == "cutefish-native":
+    # Debian's udev postinst ignores a failed database update. Check both
+    # the real package output and the published database, not just exit 0.
+    args = [*command, provision]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        hwdb_error = False
+        for line in proc.stdout:
+            sys.stdout.buffer.write(line)
+            if b"Failed to write database /usr/lib/udev/hwdb.bin" in line:
+                hwdb_error = True
+        assert proc.wait() == 0, "Cutefish provisioning failed"
+        assert not hwdb_error, "udev could not publish the hardware database"
+    database = guest / "usr/lib/udev/hwdb.bin"
+
+    def check_hwdb():
+        assert database.is_file() and not database.is_symlink()
+        with database.open("rb") as source:
+            assert source.read(8) == b"KSLPHHRH"  # systemd HWDB_SIG
+        return database.stat().st_ino
+
+    # Exercise atomic replacement and the upgrade path for older guests
+    # that reported success without creating hwdb.bin. Only this disposable
+    # test root is modified, still under the link-denied seccomp policy.
+    before = check_hwdb()
+    subprocess.run([*command, "LD_PRELOAD=/tmp/luminux-apt.so systemd-hwdb --usr update"], check=True)
+    assert check_hwdb() != before
+    database.unlink()
+    subprocess.run([*command, Path("tools/apt.sh").read_text() + "\nwindows_sync update"], check=True)
+    check_hwdb()
+    print("Verified udev hardware database creation, atomic replacement and repair with hard links denied")
+else:
+    subprocess.run([*command, provision], check=True)
 
 if os.environ["DESKTOP"] == "cutefish":
     # Keep the exact signed index from setup, even if a new nightly is

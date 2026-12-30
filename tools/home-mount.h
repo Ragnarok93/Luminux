@@ -2,6 +2,7 @@
 // Private live Home mounts. No user paths, file keys or root-side file
 // parsing. Only the unprivileged server gets the app's document descriptor.
 #include <stddef.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #ifndef FUSE_SUPER_MAGIC
@@ -101,7 +102,8 @@ static int home_wait(pid_t child, int deadline_ms) {
 }
 
 // Create the server before any guest unshare, so it cannot keep that
-// namespace mounted. The gate delays its first FUSE read until mount(2).
+// namespace mounted. One end of the gate waits for mount(2), then the
+// other waits for the server to open and authenticate the selected volume.
 // The session variant detaches before the guest becomes a child subreaper.
 // The offline migration variant keeps a waitable child for a durable close.
 static void home_server(struct home_port *port, const struct stat *st, int migration) {
@@ -115,7 +117,8 @@ static void home_server(struct home_port *port, const struct stat *st, int migra
     memcpy(slash+1,binary,sizeof(binary));
 
     int gate[2];
-    if (signal(SIGCHLD,SIG_DFL)==SIG_ERR || pipe2(gate,O_CLOEXEC)) fail("Home gate");
+    if (signal(SIGCHLD,SIG_DFL)==SIG_ERR ||
+        socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,gate)) fail("Home gate");
     port->fuse=open("/dev/fuse",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
     if (port->fuse<0) fail("live Home requires /dev/fuse");
     port->control=home_connect(port->name,st->st_uid);
@@ -157,8 +160,9 @@ static void home_server(struct home_port *port, const struct stat *st, int migra
     }
     if (closedir(fds)) _exit(125);
     char ready;
-    if (read(5,&ready,1)!=1 || ready!='R' || close(5)) _exit(125);
-    char *args[]={executable,NULL};
+    if (read(5,&ready,1)!=1 || ready!='R') _exit(125);
+    // Keep fd 5 for the server's readiness byte. Only fd 4 talks to Android.
+    char *args[]={executable,migration ? "move" : "session",NULL};
     char *env[]={NULL};
     execve(executable,args,env);
     _exit(125);
@@ -217,7 +221,16 @@ static void home_mount(struct home_port *port, const struct stat *st, int root, 
     close(mountpoint);
     close(port->fuse);
     port->fuse=-1;
-    if (write(port->gate,"R",1)!=1) fail("start live Home");
+    if (send(port->gate,"R",1,MSG_NOSIGNAL)!=1) fail("start live Home");
+    // A disconnected or busy document can make NewStore fail before it
+    // services any FUSE requests. Preserve the daemon's failure status on
+    // the app socket and never probe a mount without a ready server.
+    struct pollfd gate={.fd=port->gate,.events=POLLIN};
+    char ready;
+    if (poll(&gate,1,20000)<=0 || recv(port->gate,&ready,1,MSG_DONTWAIT)!=1 || ready!='R') {
+        fputs("Home could not be opened. Reconnect the original drive and retry.\n",stderr);
+        _exit(125);
+    }
     close(port->gate);
     port->gate=-1;
     pid_t child=fork();

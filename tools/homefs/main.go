@@ -4,6 +4,7 @@
 package main
 
 import (
+    "crypto/hmac"
     "errors"
     "fmt"
     "io"
@@ -11,14 +12,21 @@ import (
     "runtime/debug"
     "time"
 
+    bolterr "go.etcd.io/bbolt/errors"
     "golang.org/x/sys/unix"
 )
 
-func receive(fd int) (*os.File, []byte, bool, error) {
+func receive(fd int, wait time.Duration) (*os.File, []byte, bool, error) {
     message := make([]byte, 33)
     rights := make([]byte, unix.CmsgSpace(4))
-    timeout := unix.NsecToTimeval(int64(30*time.Second))
-    if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &timeout); err != nil {
+    deadline := time.Now().Add(wait)
+    setDeadline := func() error {
+        left := time.Until(deadline)
+        if left <= 0 { return unix.ETIMEDOUT }
+        timeout := unix.NsecToTimeval(int64(left))
+        return unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &timeout)
+    }
+    if err := setDeadline(); err != nil {
         return nil, nil, false, err
     }
     n, size, flags, _, err := unix.Recvmsg(fd, message, rights, unix.MSG_CMSG_CLOEXEC)
@@ -35,6 +43,10 @@ func receive(fd int) (*os.File, []byte, bool, error) {
     }
     db := os.NewFile(uintptr(files[0]), "Home")
     for n < len(message) {
+        if err := setDeadline(); err != nil {
+            db.Close()
+            return nil, nil, false, err
+        }
         got, err := unix.Read(fd, message[n:])
         if err != nil || got == 0 {
             db.Close()
@@ -50,20 +62,90 @@ func receive(fd int) (*os.File, []byte, bool, error) {
     return db, message[1:], message[0]==1, nil
 }
 
+func sendStatus(fd int, code byte) error {
+    for {
+        n, err := unix.SendmsgN(fd, []byte{code}, nil, nil, unix.MSG_NOSIGNAL)
+        if err == unix.EINTR { continue }
+        if err != nil { return err }
+        if n != 1 { return io.ErrShortWrite }
+        return nil
+    }
+}
+
+// Only bounded status codes leave this process. In particular no document
+// names, keys, mount paths or database diagnostics go to the terminal.
+func openStatus(err error) byte {
+    switch {
+    case errors.Is(err, bolterr.ErrTimeout):
+        return 'B'
+    case errors.Is(err, errInvalidHome), errors.Is(err, bolterr.ErrInvalid),
+         errors.Is(err, bolterr.ErrVersionMismatch), errors.Is(err, bolterr.ErrChecksum):
+        return 'V'
+    default:
+        return 'I'
+    }
+}
+
+func openVolume(control int, session bool) (*Store, error) {
+    db, key, create, err := receive(control,5*time.Second)
+    if err != nil { return nil, err }
+    defer clear(key)
+    volume, err := NewStore(db,key,create)
+    if err == nil || !session || create || openStatus(err) == 'V' {
+        return volume, err
+    }
+    // Android may still be switching USB volumes after a reconnect. Ask
+    // for a new document description only before publishing the mount.
+    // Never replace an active mapping or retry a creation or migration.
+    if sendErr := sendStatus(control,openStatus(err)); sendErr != nil {
+        return nil, err
+    }
+    fresh, again, initialize, err := receive(control,4*time.Second)
+    if err != nil { return nil, err }
+    defer clear(again)
+    if initialize || !hmac.Equal(key,again) {
+        fresh.Close()
+        return nil, errInvalidHome
+    }
+    return NewStore(fresh,key,false)
+}
+
 func run() error {
-    if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() || os.Getgid()!=os.Getegid() {
+    if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() || os.Getgid()!=os.Getegid() ||
+        len(os.Args) != 2 || (os.Args[1] != "session" && os.Args[1] != "move") {
         return errors.New("unprivileged app identity required")
     }
     debug.SetMemoryLimit(96 << 20)
     debug.SetTraceback("none")
     _ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
-    db, key, create, err := receive(4)
-    unix.Close(4)
-    if err != nil { return err }
-    volume, err := NewStore(db,key,create)
-    if err != nil { return err }
-    err = serve(3,volume)
-    return errors.Join(err,volume.Close())
+    const fuseFD, control, gate = 3, 4, 5
+    session := os.Args[1] == "session"
+    volume, err := openVolume(control,session)
+    if err != nil {
+        _ = sendStatus(control,openStatus(err))
+        unix.Close(control)
+        unix.Close(gate)
+        return err
+    }
+    // The broker can now probe FUSE. Before this point a failed open must
+    // not look like a dead FUSE endpoint during the first directory lookup.
+    err = sendStatus(gate,'R')
+    unix.Close(gate)
+    if !session {
+        // For migrations the broker owns the existing Q/D exchange.
+        unix.Close(control)
+    }
+    if err == nil { err = serve(fuseFD,volume) }
+    err = errors.Join(err,volume.Close())
+    if session {
+        // Serve drains FUSE. Close syncs and unlocks the document. Only
+        // then may Android drop its provider lease and offer safe removal.
+        status := byte('D')
+        if err != nil { status = 'I' }
+        err = errors.Join(err,sendStatus(control,status))
+        unix.Close(control)
+    }
+    return err
 }
 
 func main() {
