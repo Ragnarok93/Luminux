@@ -27,13 +27,14 @@ class HomeMediaTest {
     }
 
     @Test fun newDescriptorOnlyBeforeMountForTransientFailures() {
-        for(code in listOf('B','I','V','D','H','Q','?')) {
+        for(code in listOf('B','I','V','F','D','H','Q','?')) {
             assertFalse(retryLiveOpen(code.code,true))
             assertEquals(code=='B' || code=='I',retryLiveOpen(code.code,false))
         }
         assertFalse(retryLiveOpen(-1,false))
         assertEquals(HomeRelease.BUSY,homeOpenFailure('B'.code))
         assertEquals(HomeRelease.INVALID,homeOpenFailure('V'.code))
+        assertEquals(HomeRelease.MOUNT_FAILED,homeOpenFailure('F'.code))
     }
 
     @Test fun noReleaseWhenDriveOrCloseConfirmationIsMissing() {

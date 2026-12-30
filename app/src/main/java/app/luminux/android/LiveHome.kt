@@ -124,7 +124,7 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
                 connected.countDown()
                 while(!closed && Os.poll(arrayOf(poll),500)==0) Unit
                 if(!closed && socket.inputStream.read()=='D'.code) {
-                    volume.checkError()
+                    checkProvider()
                     result=HomeRelease.RELEASED
                 }
             }
@@ -135,6 +135,10 @@ private class LiveChannel(@Volatile private var volume:ParcelFileDescriptor,priv
             finished.countDown()
         }
     }
+
+    // The Android provider can report a late write failure independently
+    // of the FUSE daemon, including on a new installation's offline mount.
+    fun checkProvider() = volume.checkError()
 
     fun finish():HomeRelease {
         if(!connected.await(2,TimeUnit.SECONDS)) return HomeRelease.UNAVAILABLE
@@ -193,6 +197,7 @@ internal class AndroidVolumes(private val app:Context,private val item:Installed
                     socket.outputStream.write('Q'.code)
                     check(socket.inputStream.read()=='D'.code && process.waitFor(10,TimeUnit.SECONDS) &&
                         process.exitValue()==0) { LIVE_UNAVAILABLE }
+                    channel.checkProvider()
                     return result
                 }
             } finally {

@@ -18,6 +18,8 @@ import uuid
 uid = 11001
 key = os.urandom(32)
 refusals = {"wrong-key": b"V", "empty": b"V", "busy": b"B"}
+creating = {"create", "fresh-create"}
+offline = creating | {"verify", "fresh-verify", "first-reopen"}
 
 
 def offer(conn, document, credentials):
@@ -42,7 +44,7 @@ def client(control, name, backing, phase):
             conn.settimeout(40)
             pid, user, group = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             assert pid > 0 and user == 0
-            credentials = bytes([phase == "create"]) + (os.urandom(32) if phase == "wrong-key" else key)
+            credentials = bytes([phase in creating]) + (os.urandom(32) if phase == "wrong-key" else key)
             if phase == "retry":
                 # Simulate a previous session still closing. Release the
                 # lock and re-open through a fresh descriptor on the *same*
@@ -51,7 +53,7 @@ def client(control, name, backing, phase):
                     fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     data, ancillary, flags, _ = offer(conn, first, credentials)
                     assert data == b"B" and not flags and not ancillary
-            with backing.open("x+b" if phase == "create" else "r+b") as document:
+            with backing.open("x+b" if phase in creating else "r+b") as document:
                 mounted(control, conn, document, phase, credentials)
 
 
@@ -73,7 +75,12 @@ def mounted(control, conn, document, phase, credentials):
     directory, = struct.unpack("i", payload)
     try:
         assert os.fstat(directory).st_uid == uid
-        if phase == "create":
+        if phase in ("fresh-create", "fresh-verify"):
+            assert os.listdir(directory) == []
+        elif phase == "first-reopen":
+            with os.fdopen(os.open("first-save", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                assert f.read() == b"saved-on-first-launch\n"
+        elif phase == "create":
             descriptor = os.open("profile", os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                                  0o600, dir_fd=directory)
             with os.fdopen(descriptor, "wb") as out:
@@ -83,12 +90,15 @@ def mounted(control, conn, document, phase, credentials):
             os.symlink("/", "pending-link", dir_fd=directory)
             os.rename("pending-link", "z:", src_dir_fd=directory, dst_dir_fd=directory)
         else:
-            if phase in ("desktop", "shell", "retry"):
+            if phase in ("desktop", "shell", "retry", "first-desktop"):
                 # Android retains both descriptors through guest shutdown.
                 # Keep the mount pinned for one last Android-side lookup.
                 control.settimeout(40)
                 assert control.recv(1) == b""
-            assert os.readlink("z:", dir_fd=directory) == "/"
+            if phase == "first-desktop":
+                assert os.listdir(directory) == ["first-save"]
+            else:
+                assert os.readlink("z:", dir_fd=directory) == "/"
             if phase == "verify":
                 with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=directory), "rb") as f:
                     with mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE,
@@ -105,7 +115,7 @@ def mounted(control, conn, document, phase, credentials):
                         assert f.read().strip() == expected
     finally:
         os.close(directory)
-    if phase in ("create", "verify"):
+    if phase in offline:
         conn.sendall(b"Q")
     # Live sessions must acknowledge sync and close without Q, even
     # though the mount namespace and the guest have already exited.
@@ -127,7 +137,9 @@ def run(binary, root, backing, phase, *arguments):
     android.close()
     runner.settimeout(20)
     assert runner.recv(1) == b"R"
-    command = "home" if phase in ("create", "verify") else "desktop" if arguments else "shell"
+    command = "home" if phase in offline else "desktop" if arguments else "shell"
+    if phase == "first-desktop":
+        command = "desktop-browser"
     commands = """[ "$(/bin/busybox cat profile)" = from-android ] || exit 35
 /bin/busybox id -u > shell-result
 [ "$(/bin/sqlite3 -batch -bail apps.db 'PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE apps(id INTEGER); INSERT INTO apps VALUES(42); COMMIT;')" = wal ] || exit 36
@@ -141,10 +153,62 @@ exit 0
     print(guest.stderr, end="", flush=True)
     assert os.waitpid(child, 0)[1] == 0, phase
     assert guest.returncode == (125 if phase in refusals or phase == "blocked" else 0), (phase, guest.returncode)
+    if phase == "first-desktop":
+        assert "Keeping standard chroot" in guest.stderr
+        assert "shared Android process IDs, private mounts" in guest.stderr
+        assert "Transport endpoint is not connected" not in guest.stderr
     if phase in refusals:
         assert "Home could not be opened" in guest.stderr
         assert "Transport endpoint is not connected" not in guest.stderr
     print("Live Home verified:", phase, flush=True)
+
+
+def first_launch(work, binary, root, display, session):
+    # Use the same PID-only EINVAL wrapper as the Android shared-PID smoke
+    # test. Mount namespaces, FUSE and all credential checks remain real.
+    tools = Path(__file__).resolve().parent
+    shared = work / "helper-EINVAL"
+    subprocess.run(["gcc", "-O2", "-Wall", "-Werror", "-DFORCE_PID_ERROR=EINVAL",
+                    tools / "chroot.c", tools / "test-pid-namespace.c",
+                    "-Wl,--wrap=unshare", "-o", shared], check=True)
+    instance = str(uuid.uuid4())
+    stage = root.parent.parent / (".stage-" + instance)
+    shutil.copytree(root, stage / "rootfs", symlinks=True)
+    subprocess.run(["chown", "-hR", f"{uid}:{uid}", stage], check=True)
+    card = work / "lapdock"
+    card.mkdir()
+    os.chown(card, uid, uid)
+    document = card / "document"
+    run(binary, stage / "rootfs", document, "fresh-create")
+    run(binary, stage / "rootfs", document, "fresh-verify")
+    root = stage.rename(stage.with_name("linux-" + instance)) / "rootfs"
+
+    # Cutefish package setup uses a temporary Home. At Exit 0 the real
+    # document is closed, even if the user has not dismissed the console.
+    with document.open("r+b") as idle:
+        fcntl.flock(idle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    detached = card.rename(work / "offline")
+    assert not document.exists()
+    document = detached.rename(work / "reattached") / document.name
+    desktop = display / "desktop.sh"
+    original = desktop.read_bytes()
+    try:
+        desktop.write_text("""set -eu
+[ "$LUMINUX_PIDS" = shared ]
+[ "$LUMINUX_BROWSER_NS" = unavailable ]
+cd /home/luminux
+entries=$(/bin/busybox ls -A)
+[ -z "$entries" ]
+echo saved-on-first-launch > first-save
+""")
+        with (display / "lease").open("wb") as lease:
+            fcntl.lockf(lease, fcntl.LOCK_EX, 1)
+            run(shared, root, document, "first-desktop", session)
+    finally:
+        desktop.write_bytes(original)
+    assert not list((root / "home/luminux").iterdir())
+    run(binary, root, document, "first-reopen")
+    print("Verified fresh empty Home reattached before first shared-PID desktop and saved file reopened", flush=True)
 
 
 def check(base, helper):
@@ -191,6 +255,7 @@ ok" ]
 echo from-desktop > desktop-result
 """)
         subprocess.run(["chown", "-hR", f"{uid}:{uid}", base], check=True)
+        first_launch(work, binary, root, display, session)
         run(binary, root, backing, "create")
         installed = systems / ("linux-" + instance)
         stage.rename(installed)

@@ -767,6 +767,13 @@ fun Workspace(console:Console) {
                 TextButton({if(ended) leave() else console.confirmEnd=true}){Text(if(ended)"Done" else "Stop")}
             }
         }
+        if(console.exit==0 && console.task==Task.SETUP) {
+            val choice=rememberHomeChoice(console.item)
+            if((choice.live || isPortable(choice.token)) && choice.pending==null && choice.error==null) {
+                Text("Setup finished. Done closes this log. Before unplugging the drive, close any other sessions using it and eject it in Android.",
+                    Modifier.padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=colors.onSurface)
+            }
+        }
         if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
             Text(if(console.externalHome) "Native chroot stopped. Check the log below and reconnect the original Home drive before retrying."
                 else "Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start the desktop.",

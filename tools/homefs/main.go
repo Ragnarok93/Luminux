@@ -127,21 +127,32 @@ func run() error {
         unix.Close(gate)
         return err
     }
-    // The broker can now probe FUSE. Before this point a failed open must
-    // not look like a dead FUSE endpoint during the first directory lookup.
+    // Opening the encrypted document alone is not enough. NewServer also
+    // exchanges FUSE_INIT with the kernel. Do that before the first lookup.
+    server, err := newHomeServer(fuseFD,volume)
+    if err != nil {
+        // No further descriptor will be read. Do not ask for an I/O retry.
+        _ = sendStatus(control,'F')
+        unix.Close(control)
+        unix.Close(gate)
+        return errors.Join(err,volume.Close())
+    }
     err = sendStatus(gate,'R')
     unix.Close(gate)
     if !session {
         // For migrations the broker owns the existing Q/D exchange.
         unix.Close(control)
     }
-    if err == nil { err = serve(fuseFD,volume) }
+    if err == nil {
+        server.Serve()
+        if syncErr := volume.Sync(); syncErr != 0 { err = syncErr }
+    }
     err = errors.Join(err,volume.Close())
     if session {
         // Serve drains FUSE. Close syncs and unlocks the document. Only
         // then may Android drop its provider lease and offer safe removal.
         status := byte('D')
-        if err != nil { status = 'I' }
+        if err != nil { status = 'F' }
         err = errors.Join(err,sendStatus(control,status))
         unix.Close(control)
     }

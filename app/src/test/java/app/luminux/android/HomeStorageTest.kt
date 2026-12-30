@@ -262,6 +262,7 @@ class HomeStorageTest {
         val roots=mutableMapOf<String,File>()
         val volume get()=roots.values.single()
         var corrupt=false
+        var failOnClose=0
         var opens=0
         override fun <T> mounted(token:String,ref:LiveRef,create:Boolean,block:(java.nio.file.Path)->T):T {
             opens++
@@ -270,15 +271,72 @@ class HomeStorageTest {
             val root=roots.getValue(id)
             if(corrupt && !create) File(root,"doc").writeText("damaged")
             // Exercise the same directory descriptor path as the Android broker.
-            Files.newDirectoryStream(root.toPath()).use {
+            val result=Files.newDirectoryStream(root.toPath()).use {
                 val fd=File("/proc/self/fd").listFiles()!!.first { f ->
                     runCatching { Files.readSymbolicLink(f.toPath())==root.toPath() }.getOrDefault(false)
                 }
-                return block(fd.toPath().resolve("."))
+                block(fd.toPath().resolve("."))
             }
+            if(opens==failOnClose) throw IOException("Provider failed on close")
+            return result
         }
         override fun discard(token:String,ref:LiveRef) {
             removeTree(checkNotNull(roots.remove(token+"/"+ref.encode())))
+        }
+    }
+
+    private fun Registry.installCutefish(mounts:Mounts,onStage:(Installed)->Unit={}) {
+        install(cutefishBase,Mode.CHROOT,bulk="usb",initialize={ stage,item ->
+            onStage(item)
+            HomeStorage(stage,storagePreferences(app,item),mounts) { _,_ -> error("no snapshots") }.move("usb")
+        }) { stage ->
+            check(File(stage,"rootfs").mkdir())
+            1L to cutefishBase.sha
+        }
+    }
+
+    @Test fun firstLaunchAfterDisconnectAtSetupExitReopensTheSameEmptyHome() {
+        val registry=Registry(temp.newFolder())
+        val mounts=Mounts()
+        registry.installCutefish(mounts)
+        val item=registry.list().single()
+        val original=checkNotNull(storagePreferences(app,item).liveRef())
+        assertTrue(mounts.volume.list()!!.isEmpty())
+        assertEquals(2,mounts.opens) // creation and independent readback
+        val mode=runtimeFor(item,Task.SETUP,null)
+        assertNull(MountedHomes.reserve(app,item,Task.SETUP,mode))
+        prepareHome(File(item.folder,"rootfs"))
+        assertEquals(HomeRelease.NONE,MountedHomes.finish(item))
+
+        // Unplug with the completed setup log still on screen. No Done action.
+        val key=mounts.roots.keys.single()
+        val drive=checkNotNull(mounts.roots.remove(key))
+        val restored=registry.list().single()
+        assertFalse(homeSelection(app,restored).needsSave)
+        mounts.roots[key]=Files.move(drive.toPath(),temp.root.toPath().resolve("remounted")).toFile()
+        val prefs=storagePreferences(app,restored)
+        HomeStorage(restored.folder,prefs,mounts) { _,_ -> error("no snapshots") }.start()
+        val ref=checkNotNull(prefs.liveRef())
+        assertEquals(original.id,ref.id)
+        assertArrayEquals(original.key,ref.key)
+        mounts.mounted(homeSelection(app,restored).token,ref,false) { root ->
+            Files.write(root.resolve("first"),byteArrayOf(42))
+        }
+        assertArrayEquals(byteArrayOf(42),File(mounts.volume,"first").readBytes())
+        assertTrue(File(restored.folder,"rootfs/home/luminux").list()!!.isEmpty())
+    }
+
+    @Test fun providerCloseFailureDuringCreationOrReadbackPreventsPublication() {
+        for(attempt in 1..2) {
+            val mounts=Mounts().apply { failOnClose=attempt }
+            val registry=Registry(temp.newFolder())
+            lateinit var staged:Installed
+            assertThrows(IllegalStateException::class.java) { registry.installCutefish(mounts) { staged=it } }
+            assertEquals(attempt,mounts.opens)
+            assertTrue(registry.list().isEmpty())
+            assertTrue(mounts.roots.isEmpty())
+            assertNull(storagePreferences(app,staged).liveRef())
+            assertEquals("",homeSelection(app,staged).token)
         }
     }
 

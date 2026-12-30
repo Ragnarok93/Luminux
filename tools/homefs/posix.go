@@ -16,20 +16,12 @@ import (
 // The helper mounts a fresh /dev/fuse in the guest namespace and drops
 // privileges before starting the server. Never accept a host mount path or
 // use a guest filename as a host path. All requests use stable Store IDs.
-func serve(fuseFD int, store *Store) error {
+func newHomeServer(fuseFD int, store *Store) (*fuse.Server, error) {
 	if fuseFD < 3 || os.Geteuid() == 0 {
-		return syscall.EPERM
+		return nil, syscall.EPERM
 	}
 	raw, opts := homeFilesystem(store)
-	server, err := fuse.NewServer(raw, fmt.Sprintf("/dev/fd/%d", fuseFD), opts)
-	if err != nil {
-		return err
-	}
-	server.Serve()
-	if err := store.Sync(); err != 0 {
-		return err
-	}
-	return nil
+	return fuse.NewServer(raw, fmt.Sprintf("/dev/fd/%d", fuseFD), opts)
 }
 
 func homeFilesystem(store *Store) (fuse.RawFileSystem, *fuse.MountOptions) {

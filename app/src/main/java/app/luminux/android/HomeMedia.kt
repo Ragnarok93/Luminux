@@ -18,6 +18,7 @@ internal enum class HomeRelease(val problem:String?=null) {
     RELEASED,
     BUSY("Another process is using Home. Wait for the previous session to finish, then retry."),
     INVALID("This Home couldn’t be verified. Reconnect the original drive. Keep the existing Home file and Luminux app data."),
+    MOUNT_FAILED("Luminux verified the Home file, but the private filesystem couldn’t start. Wait for Android to finish mounting the drive and retry chroot. Keep the original Home file and app data."),
     UNAVAILABLE(LIVE_UNAVAILABLE),
     PORTABLE(PORTABLE_UNAVAILABLE),
     DISCONNECTED("Luminux lost access to Home and stopped the session. Reconnect the same drive, wait for Android to mount it, then retry. Unsaved changes may be lost."),
@@ -37,6 +38,7 @@ internal fun finalHomeState(live:Boolean,portable:Boolean,lost:Boolean,
 internal fun homeOpenFailure(code:Int)=when(code) {
     'B'.code -> HomeRelease.BUSY
     'V'.code -> HomeRelease.INVALID
+    'F'.code -> HomeRelease.MOUNT_FAILED
     else -> HomeRelease.UNAVAILABLE
 }
 internal fun retryLiveOpen(code:Int,create:Boolean)=!create && (code=='B'.code || code=='I'.code)

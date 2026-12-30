@@ -1210,7 +1210,14 @@ Use a filesystem that supports large files. FAT32 caps a single volume
 at just under 4 GiB. Free pages are reused inside the volume, so deleting
 a file may leave its size on the drive unchanged.
 
-**Before unplugging a lapdock or drive**, save open documents. Use the
+**If desktop setup shows Exit 0**, the installer has finished. When Home
+is external, package setup uses a temporary directory. **Done** closes the
+log. There is no need to start a desktop to release Home. Close any other
+sessions or transfers using the drive and eject it in Android before
+unplugging. The first launch verifies the original Home even if the drive
+was disconnected between setup and launch.
+
+**Before unplugging a lapdock or drive during a session**, save open documents. Use the
 session power button or **Storage settings → End session and release Home**.
 Wait for **Home released** or for any pending move to finish. Close every
 other session or transfer using that drive, then eject it in Android and
@@ -1219,7 +1226,9 @@ Luminux waits for the private mount to drain and the encrypted document to
 sync and close. Android handles the final filesystem eject for both modes.
 
 On reconnect, start the same desktop or terminal. Luminux waits briefly
-for Android to expose the original drive. A busy or stale file handle may
+for Android to expose the original drive. A live Home is probed only after
+the encrypted document is verified and the kernel has initialized the private
+filesystem. A busy or stale file handle may
 be retried once before the guest starts. The Home ID and key stay unchanged.
 PRoot resolves its six folders again and checks the installation marker.
 No new Home, internal mirror or automatic switch of runtime is used.

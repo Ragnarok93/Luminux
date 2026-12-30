@@ -223,8 +223,8 @@ static void home_mount(struct home_port *port, const struct stat *st, int root, 
     port->fuse=-1;
     if (send(port->gate,"R",1,MSG_NOSIGNAL)!=1) fail("start live Home");
     // A disconnected or busy document can make NewStore fail before it
-    // services any FUSE requests. Preserve the daemon's failure status on
-    // the app socket and never probe a mount without a ready server.
+    // services any FUSE requests. Wait for both document authentication
+    // and FUSE_INIT before probing this new mount.
     struct pollfd gate={.fd=port->gate,.events=POLLIN};
     char ready;
     if (poll(&gate,1,20000)<=0 || recv(port->gate,&ready,1,MSG_DONTWAIT)!=1 || ready!='R') {
@@ -249,6 +249,7 @@ static void home_mount(struct home_port *port, const struct stat *st, int root, 
     }
     if (!migration) close(parent);
     if (home_wait(child,30000)!=0) {
+        (void)send(port->control,"F",1,MSG_NOSIGNAL);
         fputs("Live Home could not be opened. Check the selected drive.\n",stderr);
         _exit(125);
     }
