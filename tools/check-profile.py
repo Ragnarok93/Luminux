@@ -969,6 +969,9 @@ apt-get -q check
             install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
             subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install,
                             "luminux-install", "chromium"], check=True, timeout=420)
+            if shared:
+                subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install,
+                                "luminux-install", "firefox-esr"], check=True, timeout=420)
             with (guest / "usr/lib/chromium/chromium").open("rb") as binary:
                 header = binary.read(20)
             assert header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\xb7\0"
@@ -1002,6 +1005,24 @@ with patch.dict(store["launch_args"].__globals__, installed_packages=lambda: set
             assert store["launch_args"](apps[key]) == (str(bin_dir/"luminux-browser"), ["--browser="+key])
 api = browser["main"].__globals__
 assert os.geteuid() != 0
+# Exercise the actual picker and the resulting desktop associations.
+with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_CONFIG_HOME="/tmp/choice"):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton
+    qt = QApplication(["browser-picker-test"])
+    choice = "brave-browser" if Path("/var/lib/luminux-brave/managed").exists() else "firefox-esr"
+    def set_default():
+        dialog = qt.activeModalWidget()
+        combo = dialog.findChild(QComboBox)
+        combo.setCurrentIndex(combo.findData(choice))
+        next(b for b in dialog.findChildren(QPushButton) if b.text() == "Set default").click()
+    QTimer.singleShot(0, set_default)
+    QTimer.singleShot(10000, qt.quit)
+    sys.argv = [launcher, "--choose"]
+    assert browser["main"]() == 0
+    assert [api["mime"](kind) for kind in api["WEB_TYPES"]] == [choice]*3
+    assert api["default_browser"](api["installed_browsers"]()) == choice
+    print("Verified browser picker and persistent HTTP, HTTPS and HTML defaults",choice)
 assert not any("sandbox" in flag for flag in api["WAYLAND"] + api["ANGLE"])
 assert "--disable-gpu" not in api["WAYLAND"] + api["ANGLE"]
 for route in ("software", "retry", "vulkan"):

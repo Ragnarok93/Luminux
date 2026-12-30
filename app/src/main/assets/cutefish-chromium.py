@@ -531,7 +531,8 @@ def route_link(target, chat=""):
             return 0
         # Never retry a sign-in in a temporary session. Only a known public
         # service may offer an explicit, independently confirmed Android action.
-        alternate = next((n for n in installed if n != selected), selected)
+        alternate = next((n for n in ("firefox-esr", "firefox", *installed)
+                          if n in installed and n != selected), selected)
         selected = select_browser(installed, alternate, reason, bool(chat))
         if not selected:
             return 1
@@ -549,12 +550,16 @@ def route_link(target, chat=""):
 def login(target):
     # A provider may be waiting for xdg-open to return before handling the
     # callback. Detach before opening any window and release its output pipes.
-    if os.fork():
-        return 0
-    os.setsid()
-    with open(os.devnull, "r+b") as stream:
-        for fd in range(3):
-            os.dup2(stream.fileno(), fd)
+    try:
+        if os.fork():
+            return 0
+        os.setsid()
+        with open(os.devnull, "r+b") as stream:
+            for fd in range(3):
+                os.dup2(stream.fileno(), fd)
+        os.chdir(Path.home())
+    except OSError:
+        return 1
     os._exit(route_link(target))
 
 
