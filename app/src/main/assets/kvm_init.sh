@@ -39,6 +39,24 @@ if [ "${1:-}" = session ]; then
     echo LUMINUX_GUEST_X11
     socat "OPEN:$3,rdwr" "UNIX-CONNECT:$socket" &
     openbox >/dev/null 2>&1 &
+    # CI boots the local welcome page, with no user accounts or input. Never
+    # print command lines, browser titles or URLs, even during that run.
+    if grep -qw 'luminux[.]ci=1' /proc/cmdline; then
+        (
+            for delay in 8 15 30 35; do
+                sleep "$delay"
+                echo LUMINUX_CI_PROCESSES
+                xdotool search --class chromium || :
+                for file in /proc/[0-9]*/status; do
+                    dir=${file%/status}
+                    grep -q '^Name:.*\(chrom\|Chrome\|ThreadPool\)' "$file" 2>/dev/null || continue
+                    if grep -aq -- '--type=renderer' "$dir/cmdline"; then echo RENDERER; fi
+                    grep -E '^(Name|NSpid|NoNewPrivs|Seccomp):' "$file" || :
+                done
+            done
+        ) &
+        exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null
+    fi
     exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null >/dev/null 2>&1
 fi
 

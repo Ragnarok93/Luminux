@@ -12,19 +12,31 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 BROWSER = ["/usr/lib/chromium/chromium", "--ozone-platform=x11", "--disable-gpu",
            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
            "--disable-breakpad", "--start-maximized", "--user-data-dir=/home/agent/browser"]
 MAX = 32768
+WELCOME = "data:text/html;charset=utf-8," + quote("""<!doctype html><html lang="en"><meta charset="utf-8">
+<title>Luminux workspace</title>
+<style>
+:root{color-scheme:light dark}body{font:16px/1.55 'DejaVu Sans',sans-serif;margin:0;color:#1c2842;background:#f2f5fb}
+main{margin:14vh auto;max-width:37em;padding:0 6vw}header{color:#325fd4;font-weight:bold}
+h1{font-size:2rem;letter-spacing:-.04em;line-height:1.2;margin:.5em 0}p{max-width:34em}
+aside{margin:2.5em 0;padding-left:1em;border-left:3px solid #8872d6}small{opacity:.8}
+@media(prefers-color-scheme:dark){body{background:#161c2c;color:#e3e9fb}header{color:#8cabff}}
+</style><main><header>Luminux &nbsp; / &nbsp; KVM</header><h1>Temporary workspace</h1>
+<p>Use the address bar to browse, or start a sign-in from Cutefish. Keep the requesting app open.</p>
+<aside>Open <b>Terminal</b> above for Git, Python, curl and ripgrep. Guest files and the clipboard stay separate from Cutefish.</aside>
+<small>Stopping this session clears its files, cookies and sign-ins.</small></main></html>""")
 
 
 def isolated_renderer():
     # Require a real Chromium renderer in a nested PID namespace under seccomp.
     for pid in Path("/proc").glob("[0-9]*"):
         try:
-            if b"--type=renderer" not in (pid / "cmdline").read_bytes().split(b"\0"):
+            if b"--type=renderer" not in (pid / "cmdline").read_bytes().replace(b"\0", b" ").split():
                 continue
             status = dict(row.split(":", 1) for row in (pid / "status").read_text().splitlines() if ":" in row)
             if (status["Seccomp"].strip() == "2" and status["NoNewPrivs"].strip() == "1"
@@ -113,6 +125,11 @@ class Returns:
             self.listeners.clear()
 
 
+def start_child(argv):
+    child = subprocess.Popen(argv)
+    threading.Thread(target=child.wait, daemon=True).start()
+
+
 def run(port):
     def send(event, **data):
         payload = (json.dumps(dict(event=event, **data)) + "\n").encode("ascii")
@@ -124,7 +141,7 @@ def run(port):
                 payload = payload[n:]
 
     write_lock = threading.Lock()
-    browser = subprocess.Popen([*BROWSER, "about:blank"])
+    browser = subprocess.Popen([*BROWSER, WELCOME])
     deadline = time.monotonic() + 100
     while not isolated_renderer():
         if browser.poll() is not None or time.monotonic() >= deadline:
@@ -158,9 +175,9 @@ def run(port):
             if not re.fullmatch("[a-f0-9]{32}", key or ""):
                 return 1
             if op == "terminal":
-                subprocess.Popen(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Temporary guest", "-geometry", "100x30"])
+                start_child(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Temporary guest", "-geometry", "100x30"])
             elif op == "tab":
-                subprocess.Popen([*BROWSER, "about:blank"])
+                start_child([*BROWSER, "about:blank"])
             elif op == "open":
                 url = data["url"]
                 if not url.startswith("https://") or not url.isascii() or len(url) > 8192:
@@ -175,7 +192,7 @@ def run(port):
                     except (OSError, ValueError):
                         send("failed", id=key)
                         continue
-                subprocess.Popen([*BROWSER, url])
+                start_child([*BROWSER, url])
             elif op != "show":
                 return 1
             send("opened", id=key)
@@ -184,9 +201,6 @@ def run(port):
 if __name__ == "__main__":
     if os.getuid() != 1000:
         sys.exit(1)
-    # The init process owns the lifetime of all descendants. Reap tab launchers.
-    import signal
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     try:
         sys.exit(run(os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)))
     except (KeyError, ValueError, OSError, TypeError):

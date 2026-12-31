@@ -28,6 +28,24 @@ GUEST = Path("/usr/bin/qemu-system-aarch64")
 MAX = 32768
 
 
+def launch(url):
+    # Never pass a live authorization request in argv or the environment.
+    if os.getuid() == 0 or os.getenv("LUMINUX_KVM") != "1" or len(url) > 8192 or not url.isascii():
+        return False
+    env = {key: os.environ[key] for key in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "LANG",
+           "QT_QPA_PLATFORM", "LUMINUX_KVM") if key in os.environ}
+    env["PATH"] = "/usr/bin:/bin"
+    try:
+        proc = subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", "--open"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=env, start_new_session=True)
+        with proc.stdin:
+            proc.stdin.write(url.encode("ascii"))
+        return True
+    except OSError:
+        return False
+
+
 def qemu_command():
     # No TCG fallback, host filesystem exports, TAP, QMP, monitor or TCP listeners.
     cmd = [str(GUEST), "-no-user-config", "-nodefaults", "-machine", "virt,highmem=off,gic-version=host",
@@ -190,7 +208,10 @@ def wait_for_worker(server):
             if select.select([server], [], [], .2)[0]:
                 return peer(server.accept()[0])
             if STATUS.exists():
-                raise LaunchError("start")
+                with os.fdopen(os.open(STATUS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                    state = stream.read(20)
+                raise LaunchError({b"cancelled":"cancelled", b"unavailable":"unavailable",
+                                   b"busy":"busy"}.get(state, "start"))
         raise LaunchError("timeout")
     finally:
         MARKER.unlink(missing_ok=True)
@@ -214,7 +235,6 @@ def session(first):
     # QEMU alive. The guest sees neither Wayland nor the controller socket.
     browser = runpy.run_path("/tmp/luminux-browser")
     bridge = Bridge(browser)
-    initial = bridge.request(first)
     with contextlib.ExitStack() as scope:
         guard = scope.enter_context(listen("guard"))
         lease = scope.enter_context(wait_for_worker(guard))
@@ -245,18 +265,18 @@ def session(first):
                 for message in lines.read(guest):
                     event = message.get("event")
                     if event == "ready" and not queue:
-                        # Start the callback expiry when the browser can use it.
-                        bridge.pending = None
                         send(guest, bridge.request(first))
-                        first = initial = None
+                        first = None
                         queue = scope.enter_context(listen("tabs"))
                     elif event == "return" and queue:
                         ok = bridge.result(message)
                         send(guest, {"op": "result", "id": message.get("id"), "ok": ok})
-                        if not ok:
-                            raise LaunchError("return")
+                        # The guest returns an explicit result page. A failed
+                        # redirect must never discard other tabs or terminal work.
                     elif event == "failed":
-                        raise LaunchError("port")
+                        if bridge.pending and bridge.pending[0] == message.get("id"):
+                            bridge.pending = None
+                        subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", "--port-error"])
                     elif event != "opened":
                         raise LaunchError("sandbox")
             if queue and queue in active:
@@ -302,28 +322,43 @@ def main():
         return 64
     if sys.argv[1:] == ["--worker"]:
         return worker()
-    if os.getenv("LUMINUX_KVM") != "1" or sys.argv[1:] not in ([], ["--open"]):
+    if os.getenv("LUMINUX_KVM") != "1" or sys.argv[1:] not in ([], ["--open"], ["--port-error"]):
         return 64
     try:
+        if sys.argv[1:] == ["--port-error"]:
+            raise LaunchError("port")
         if not installed():
             raise LaunchError("install")
-        show(sys.stdin.buffer.read(8193).decode("ascii") if len(sys.argv) > 1 else "")
+        url = sys.stdin.buffer.read(8193).decode("ascii") if len(sys.argv) > 1 else ""
+        if url and runpy.run_path("/tmp/luminux-browser")["auth_candidate"](url):
+            from PyQt6.QtWidgets import QApplication, QMessageBox
+            app = QApplication(["kvm-browser"])
+            host = urlsplit(url).hostname
+            if QMessageBox.question(None, "Sign in with the KVM browser?",
+                    f"Continue to {host} in the temporary guest? Only approve sign-ins you started. "
+                    "Keep the requesting app open in Cutefish. A matching sign-in response can return to it once.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+                return 0
+        show(url)
         return 0
     except LaunchError as exc:
         reason = str(exc)
     except (OSError, ValueError, TypeError, RecursionError, KeyError):
         reason = "boot"
+    if reason == "cancelled":
+        return 0
     from PyQt6.QtWidgets import QApplication, QMessageBox
-    app = QApplication(["kvm-browser"])
+    app = QApplication.instance() or QApplication(["kvm-browser"])
     message = {
         "install": "Install the KVM browser in App Store → AI first.",
         "busy": "A browser is starting or a sign-in is pending. Finish it before starting another.",
+        "unavailable": "The Linux worker couldn’t access KVM API 12 after dropping root. No VM was started.",
         "start": "KVM wasn’t approved or is unavailable to this session. Check root access and /dev/kvm.",
         "timeout": "Start timed out. Keep Luminux in front and confirm the KVM request.",
         "display": "The guest display couldn’t connect. Check the installed KVM packages.",
         "boot": "The virtual machine stopped or couldn’t boot. Check KVM access and available memory.",
         "sandbox": "Chromium couldn’t verify its renderer sandbox. No sign-in was sent.",
-        "return": "The local app did not confirm the return. Start a fresh sign-in or use a device code.",
         "port": "The guest couldn’t reserve the return port. Start a fresh sign-in."
     }[reason]
     QMessageBox.warning(None, "KVM browser", message + "\nYou can choose Android in App Store → AI → Browser…")

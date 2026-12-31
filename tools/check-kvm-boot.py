@@ -14,6 +14,7 @@ kvm["RUN"].mkdir(mode=0o700)
 args = kvm["qemu_command"]()
 assert "kvm" in args and "host" in args and not any("hostfwd" in arg for arg in args)
 assert not any(x in args for x in ("-virtfs", "-fsdev", "-vnc", "-qmp"))
+args[args.index("-append")+1] += " luminux.ci=1"
 args[args.index("kvm")] = "tcg"
 args[args.index("host")] = "max"
 args = [arg.replace("gic-version=host", "gic-version=3") for arg in args]

@@ -53,6 +53,7 @@ BRAVE_ICON = Path(__file__).resolve().with_name("brave.svg")
 # rebuilds and older installation bundles can operate independently.
 CODING_MANAGER = Path(__file__).resolve().with_name("coding_tools.py")
 CODING_DEPS = "install-luminux-coding-deps"
+KVM_INSTALL = "install-luminux-kvm"
 CODING = {
     "chatgpt": ("OpenAI · Debian package", "Chat with ChatGPT in the Linux desktop app.",
                 "Install OpenAI’s ARM64 desktop app in your Linux account. For coding projects, "
@@ -568,6 +569,15 @@ def operation_message(status):
             "cancelled": "Darling download cancelled.",
             "busy": "Another package operation is running. Try Darling setup again when it finishes.",
         }.get(status.phase, "Darling download failed. Check setup in Reef.")
+    if status.action == KVM_INSTALL:
+        hint = {
+            "install": "Building the Debian KVM browser. Keep Luminux open while packages are verified and unpacked…",
+            "space": "Free 5 GiB of internal storage before setting up the KVM browser.",
+            "failed": "KVM setup failed. Check Debian updates and storage, then retry.",
+            "done": "KVM browser ready. Choose Browser… to use it for AI sign-ins.",
+        }.get(status.phase)
+        if hint:
+            return hint
     name = status.action[8:] if is_install(status.action) else ""
     if name == HANGOVER:
         name = "Windows Apps"
@@ -1606,9 +1616,58 @@ def window(apps, updates=False, query=None, reef_office=False):
             if not started:
                 self.hint("Restart Cutefish to refresh the browser launcher.")
 
+        def kvm_browser(self):
+            import kvm_session
+            installed = kvm_session.installed()
+            dialog = QDialog(self)
+            dialog.setWindowTitle("KVM browser")
+            dialog.setFixedWidth(450)
+            box = QVBoxLayout(dialog)
+            box.setContentsMargins(24, 20, 24, 20)
+            box.setSpacing(12)
+            box.addWidget(label("Chromium in a temporary workspace", "groupHeading", True))
+            for text in (
+                "Run Chromium and a terminal on a separate Linux kernel. Your AI apps and projects stay in Cutefish.",
+                "Each launch needs approval and uses 1.5 GiB of memory. Home and the clipboard stay separate. "
+                "Closing the viewer clears guest files, cookies and sign-ins.",
+                ("Choose Browser… to route supported AI links here. Rebuild periodically for Debian security updates."
+                 if installed else "Keep 5 GiB free for setup. Starting the browser requires root and KVM support.")):
+                detail = label(text, "sub")
+                detail.setWordWrap(True)
+                box.addWidget(detail)
+            actions = QHBoxLayout()
+            box.addLayout(actions)
+            cancel = QPushButton("Close")
+            cancel.clicked.connect(dialog.reject)
+            actions.addWidget(cancel)
+            actions.addStretch()
+            update = QPushButton("Rebuild" if installed else "Install")
+            update.setObjectName("action")
+            update.setEnabled(not self.working() and not self.tools_busy())
+            update.clicked.connect(lambda: dialog.done(2))
+            actions.addWidget(update)
+            if installed:
+                launch = QPushButton("Open")
+                launch.setObjectName("action")
+                launch.clicked.connect(dialog.accept)
+                actions.addWidget(launch)
+                launch.setDefault(True)
+            choice = dialog.exec()
+            if choice == 2:
+                self.manage(KVM_INSTALL)
+            elif choice == 1 and installed:
+                if not kvm_session.launch(""):
+                    self.hint("Couldn’t start the KVM browser. Restart Cutefish and retry.")
+
         def tool_summary(self, rows):
             header = QHBoxLayout()
             header.addWidget(label("AI apps" if self.on_updates() else "Chat and coding", "groupHeading"), 1)
+            if os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file():
+                vm = QPushButton("KVM browser…")
+                vm.setObjectName("action")
+                vm.setFixedHeight(30)
+                vm.clicked.connect(self.kvm_browser)
+                header.addWidget(vm)
             choose = QPushButton("Browser…")
             choose.setAccessibleName("Default browser")
             choose.setObjectName("action")
@@ -1623,7 +1682,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             header.addWidget(check)
             rows.addLayout(header)
             note = "PRoot" if tools.is_proot() else "Native chroot"
-            note += " · Web apps and sign-ins use your default Cutefish browser."
+            note += " · Choose Browser… for AI sites and sign-ins."
             caption = label(note + " Installed packages can update daily while Cutefish is open.", "sub")
             caption.setWordWrap(True)
             rows.addWidget(caption)

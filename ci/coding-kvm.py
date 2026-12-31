@@ -54,6 +54,7 @@ install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server
 cd /tmp
 export XDG_RUNTIME_DIR=/tmp/runtime
 mkdir -m700 "$XDG_RUNTIME_DIR"
+python3 -I -u /tmp/check-kvm-routing.py
 python3 -I -u /tmp/check-kvm-boot.py
 timeout 45 xvfb-run -a /usr/bin/python3 -I /tmp/check-kvm-viewer.py /tmp/kvm_viewer.py
 """)
