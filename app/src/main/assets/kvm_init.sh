@@ -11,23 +11,21 @@ if [ "${1:-}" = early ]; then
     busybox mount -t sysfs sys /sys
     for driver in /drivers/*.ko; do busybox insmod "$driver"; done
     # Virtio MMIO enumeration order can change across guest kernels.
-    for i in $(busybox seq 100); do
+    device= state= full=
+    if busybox grep -qw 'luminux.system=1' /proc/cmdline; then full=1; fi
+    for i in $(busybox seq 150); do
         for disk in /sys/block/vd*; do
             [ -r "$disk/serial" ] || continue
-            if [ "$(busybox cat "$disk/serial")" = luminux-root ]; then
-                device=/dev/${disk##*/}
-                break 2
-            fi
+            case "$(busybox cat "$disk/serial")" in
+                luminux-root) device=/dev/${disk##*/} ;;
+                luminux-state) state=/dev/${disk##*/} ;;
+            esac
         done
+        if [ -b "$device" ] && { [ -z "$full" ] || [ -b "$state" ]; }; then break; fi
         busybox sleep .1
     done
-    if busybox grep -qw 'luminux.system=1' /proc/cmdline; then
-        state=
-        for disk in /sys/block/vd*; do
-            if [ "$(busybox cat "$disk/serial" 2>/dev/null)" = luminux-state ]; then
-                state=/dev/${disk##*/}
-            fi
-        done
+    [ -b "$device" ] || exit 1
+    if [ "$full" = 1 ]; then
         [ -b "$state" ] || exit 1
         # Never format a disk from the guest. Unknown or damaged data
         # cannot silently turn into a fresh workspace.

@@ -36,6 +36,7 @@ systemd-sysv systemd libpam-systemd dbus-user-session dbus dbus-bin sudo kmod ud
 chromium python3 python3-tk xterm tigervnc-standalone-server openbox x11-xkb-utils
 x11-utils xfonts-base fonts-dejavu-core fonts-liberation git curl ripgrep jq
 waypipe wayland-utils libegl1 libgles2 libgl1-mesa-dri mesa-utils waffle-utils
+libsecret-1-0 libnotify4 libxss1 libxtst6 libpipewire-0.3-0t64
 ca-certificates gpgv socat xdg-utils xauth procps e2fsprogs less iputils-ping
 """.split()
 # modprobe --show-depends also brings in the matching 9pnet and netfs
@@ -194,7 +195,7 @@ def configure(root, work, apt):
         with tar.extractfile("var/lib/dpkg/status") as status:
             (work / "status").write_bytes(status.read())
     # Resolve against the exact base, isolating the second archives directory.
-    # Keep the signed indexes so first boot works without the network.
+    # Include the resolved archives so first boot works without the network.
     pool = seed / "pool"
     (pool / "partial").mkdir(parents=True)
     sp.run([*apt, "-o", f"Dir::Cache::archives={pool}", "-y", "--download-only",
@@ -254,6 +255,7 @@ def build():
         ramdisk(root, work / "early", out, version)
         configure(root, work, apt)
         (out / "packages").write_text("".join(f"{p.name}\n" for p in packages))
+        (out / "system-packages").write_text("".join(f"{p.name}\n" for p in sorted((root / "opt/seed/pool").glob("*.deb"))))
         sp.run(["mksquashfs", root, out / "root.sqfs", "-noappend", "-no-progress",
                 "-all-root", "-no-xattrs", "-processors", "2", "-mem", "128M",
                 "-comp", "gzip", "-Xcompression-level", "2"], check=True)

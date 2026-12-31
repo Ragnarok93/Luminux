@@ -453,7 +453,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && braveIcon.setReadOnly()) { "Could not stage the Brave icon." }
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
-                if(kvm) for(asset in listOf("kvm_session.py","kvm_viewer.py","kvm_payload.py","kvm_bench.py","kvm_graphics.py","kvm_workspace.py")) {
+                if(kvm) for(asset in listOf("kvm_session.py","kvm_viewer.py","kvm_payload.py","kvm_bench.py","kvm_graphics.py",
+                    "kvm_workspace.py","native_fex.py","kvm_fex.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }

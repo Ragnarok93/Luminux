@@ -15,6 +15,8 @@ session = runpy.run_path(str(base / 'kvm_session.py'))
 workspace = runpy.run_path(str(base / 'kvm_workspace.py'))
 bench = runpy.run_path(str(base / 'kvm_bench.py'))
 assert session['SYSTEM'].fullmatch("system-1-1-0")
+assert session['SYSTEM'].fullmatch("system-2-0-1/codex")[4] == "codex"
+assert not session['SYSTEM'].fullmatch("system-2-0-1/../xterm")
 assert not any(session['SYSTEM'].fullmatch(key) for key in ("system-4-0-0", "system-2-0-3", "system-0-0-0\n"))
 cmd = ["-accel", "kvm"]
 session['configure_device'](cmd, 9)
@@ -50,6 +52,15 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         reject(lambda: transfer(False, archive, progress.append), BlockingIOError)
         with contextlib.ExitStack() as pair:
             a, b = (pair.enter_context(x) for x in socket.socketpair())
+            if os.geteuid() >= 10000 and Path("/home/luminux").is_dir():
+                session["send_home"](a)
+                socket.send_fds(a, [b"D\x01\x00"], [fd])
+                home = session["receive_home"](b)
+                state, profile, windows = session["disk_handoff"](b)
+                assert profile == 1 and not windows
+                assert os.path.samestat(os.fstat(fd), os.fstat(state))
+                os.close(state)
+                os.close(home)
             for data in (b'X',b'D\x03\x01',b'D\x01\x02'):
                 socket.send_fds(a,[data],[fd])
                 reject(lambda:session['disk_handoff'](b))

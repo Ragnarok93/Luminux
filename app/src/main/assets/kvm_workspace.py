@@ -138,20 +138,29 @@ def transfer(restore, archive, progress):
                 publish(out, archive)
                 return
             previous = BASE / ("previous-" + secrets.token_hex(6) + ".ext4")
-            if os.path.lexists(DISK):
-                with owned(DISK, True) as old:
-                    check_disk(old.fileno())
-                os.replace(DISK, previous)
-            try:
+            if not os.path.lexists(DISK):
                 publish(out, DISK)
-            except BaseException:
-                if not os.path.lexists(DISK) and previous.exists():
-                    os.replace(previous, DISK)
-                raise
+                return
+            # Both paths are on app-private internal storage. Never leave a
+            # power-loss window in which a restart would create a fresh disk.
+            import ctypes
+            with owned(DISK, True) as old:
+                check_disk(old.fileno())
+                publish(out, previous)
+                libc = ctypes.CDLL(None, use_errno=True)
+                fd = os.open(BASE, os.O_DIRECTORY)
+                try:
+                    if libc.renameat2(fd, os.fsencode(previous.name), fd, os.fsencode(DISK.name), 2):
+                        error = ctypes.get_errno()
+                        previous.unlink()
+                        raise OSError(error, os.strerror(error))
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
 
 
 def ui(parent, ready, launch):
-    from PyQt6.QtCore import QThread, pyqtSignal, Qt
+    from PyQt6.QtCore import QProcess, QThread, pyqtSignal, Qt
     from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QComboBox, QCheckBox,
                                  QPushButton, QLabel, QProgressDialog, QFileDialog, QMessageBox)
     dialog = QDialog(parent)
@@ -162,7 +171,31 @@ def ui(parent, ready, launch):
         label = QLabel(text)
         label.setWordWrap(True)
         layout.addWidget(label)
-    note("Keep compatible ARM64 apps in Cutefish. Open a full Debian system for Flatpak, Snap, containers and x86-64 apps.")
+    if os.sysconf("SC_PAGE_SIZE") == 4096:
+        note("Run trusted x86-64 Linux programs in Cutefish with FEX. They have your account’s access to files. No VM is required.")
+        native = QHBoxLayout()
+        layout.addLayout(native)
+
+        def direct(setup):
+            args = ["setup"]
+            if not setup:
+                name, _ = QFileDialog.getOpenFileName(dialog, "Run a trusted x86-64 Linux program", str(Path.home()))
+                if not name:
+                    return
+                args = ["run", name]
+            started, _ = QProcess.startDetached(
+                "/opt/luminux-cutefish/current/usr/bin/cutefish-terminal",
+                ["-e", "/usr/bin/python3", "-I", "/tmp/kvm_workspace.py", *args])
+            if not started:
+                QMessageBox.warning(dialog, "Direct FEX", "Install the Cutefish terminal and retry.")
+
+        for title, setup in (("Set up direct FEX", True), ("Run x86-64 file…", False)):
+            button = QPushButton(title)
+            button.clicked.connect(lambda _, setup=setup: direct(setup))
+            native.addWidget(button)
+    else:
+        note("Direct FEX needs 4 KiB pages. Use the workspace below for x86-64 programs.")
+    note("Open a full Debian system for Flatpak, Snap, containers and x86-64 packages.")
     note("The private 12 GiB disk grows as needed. Keep 4 GiB free for first boot. Files in Home are live in both systems. Only run trusted apps.")
     if not ready:
         note("Install or rebuild the image under KVM browser… first. Rebuilding keeps your workspace disk.")
@@ -172,6 +205,14 @@ def ui(parent, ready, launch):
         cpu.addItem(f"{count} virtual CPUs · {ram / 1024:g} GiB")
     cpu.setCurrentIndex(1)
     layout.addWidget(cpu)
+    import kvm_payload
+    payload = QComboBox()
+    payload.setAccessibleName("Open an installed ARM64 application in the workspace")
+    payload.addItem("Apps dashboard only", "")
+    if ready:
+        for key, title in kvm_payload.available().items():
+            payload.addItem("Apps dashboard + " + title, key)
+    layout.addWidget(payload)
     gpu = QCheckBox("Try virtual GPU acceleration")
     windows = QCheckBox("Show Wayland apps in Cutefish · may share clipboard")
     route = QCheckBox("Use KVM for supported AI apps missing a native sandbox")
@@ -192,7 +233,7 @@ def ui(parent, ready, launch):
             route.blockSignals(False)
             QMessageBox.warning(dialog, "Routing", "Couldn’t save the routing preference.")
     route.toggled.connect(change_route)
-    note("Transfer a stopped disk through Home. Keep the archive private. Home files are backed up separately.")
+    note("Transfer a stopped disk through Home. Keep the archive private. Back up Home files separately.")
     actions = QHBoxLayout()
     layout.addLayout(actions)
 
@@ -246,5 +287,22 @@ def ui(parent, ready, launch):
         actions.addWidget(button)
     if dialog.exec() and ready:
         key = f"system-{cpu.currentIndex()}-{int(gpu.isChecked())}-{int(windows.isChecked())}"
+        if payload.currentData():
+            key += "/" + payload.currentData()
         if not launch("", key):
             QMessageBox.warning(parent, "Linux workspace", "Couldn’t start the workspace. Restart Cutefish and retry.")
+
+
+if __name__ == "__main__":
+    # Keep terminal output visible for both setup and short-lived programs.
+    import sys
+    if not (sys.argv[1:] == ["setup"] or (len(sys.argv) == 3 and sys.argv[1] == "run")):
+        sys.exit(64)
+    env = os.environ.copy()
+    for var in ("LD_PRELOAD", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+        env.pop(var, None)
+    result = subprocess.call(["/usr/bin/python3", "-I", "/tmp/native_fex.py", *sys.argv[1:]], env=env)
+    if sys.stdin.isatty():
+        with contextlib.suppress(EOFError):
+            input("Press Enter to close…")
+    sys.exit(result)

@@ -95,7 +95,7 @@ class Viewer:
         GLib.idle_add(self.show_results, result)
 
     def show_results(self, result):
-        self.status.set_text("Shared Home · Changes persist")
+        self.status.set_text(os.getenv("LUMINUX_GRAPHICS_STATUS") or "Shared Home · Changes persist")
         self.bench.set_sensitive(True)
         dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
                                    buttons=Gtk.ButtonsType.CLOSE, text="Device benchmark")
@@ -128,7 +128,7 @@ class Viewer:
         self.cancel_timeout()
         self.spinner.stop()
         self.spinner.hide()
-        self.status.set_text("Shared Home · Changes persist")
+        self.status.set_text(os.getenv("LUMINUX_GRAPHICS_STATUS") or "Shared Home · Changes persist")
         try:
             if stat.S_ISFIFO(os.fstat(1).st_mode):
                 self.tab.set_sensitive(True)
@@ -154,11 +154,13 @@ class Viewer:
         return True
 
     def request_stop(self, *_):
-        if self.spinner.get_visible():
+        starting = self.spinner.get_visible()
+        if starting and not SYSTEM:
             return False
         ask = Gtk.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
                                 text="Stop the KVM session?")
-        ask.format_secondary_text("Save open work. Installed apps and files on the workspace disk and in Home will be kept." if SYSTEM else
+        ask.format_secondary_text("Stopping now may interrupt Debian package installation. Keep the workspace open until setup finishes if possible. A later start can retry interrupted setup." if starting else
+                                  "Save open work. Installed apps and files on the workspace disk and in Home will be kept." if SYSTEM else
                                   "Changes saved in Home stay in Cutefish. Unsaved work, guest browser cookies "
                                   "and files outside Home will be lost.")
         ask.add_button("Keep working", Gtk.ResponseType.CANCEL)

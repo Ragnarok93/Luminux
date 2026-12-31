@@ -23,7 +23,7 @@ import kotlinx.coroutines.*
 internal class KvmWorker(private val app:Context,private val item:Installed,
                          private val dir:File,private val lease:FileOutputStream) {
     companion object {
-        // A second installation must not reserve a second guest.
+        // A second installation must not reserve another guest.
         private val reserved=AtomicBoolean(false)
     }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -146,7 +146,7 @@ internal fun KvmPrompt(activity:MainActivity, console:Console, request:CutefishR
             "Avoid editing the same file in both places at once.\n\n"+
             (if(request.system) "The private disk keeps installed apps and their data. This guest can use up to 6 virtual CPUs and 3 GiB of memory. "+
                 (if(request.render) "QEMU can use a GPU render node. " else "")+
-                "Individual windows may use the desktop clipboard. First boot downloads Debian packages.\n\n"
+                "Individual windows may use the desktop clipboard. First boot installs the staged Debian packages.\n\n"
              else "Only Home changes persist. The temporary browser uses 2 virtual CPUs and 1.5 GiB of memory.\n\n")+
             "Luminux opens KVM with root, then runs QEMU as your Linux user." +
             (if(workspace) " Return to Cutefish to use the browser. T3 stays running." else ""),

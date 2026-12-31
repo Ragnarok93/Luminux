@@ -25,6 +25,8 @@ if SYSTEM:
                                                     "--user-data-dir=/tmp/kvm-cache/browser")]
     BROWSER.extend(["--ozone-platform=" + ("wayland" if os.getenv("WAYLAND_DISPLAY") else "x11"),
                     "--user-data-dir=/var/lib/luminux/config/chromium"])
+DISPLAY_FLAGS = ([opt for opt in BROWSER if opt.startswith("--ozone-platform=")] if SYSTEM
+                 else ["--ozone-platform=x11", "--disable-gpu"])
 MAX = 32768
 WELCOME = "data:text/html;charset=utf-8," + quote("""<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Luminux workspace</title>
@@ -44,7 +46,9 @@ def isolated_renderer():
     # Require a real Chromium renderer in a nested PID namespace under seccomp.
     for pid in Path("/proc").glob("[0-9]*"):
         try:
-            if b"--type=renderer" not in (pid / "cmdline").read_bytes().replace(b"\0", b" ").split():
+            # A desktop Electron app may already have its own renderer.
+            args = (pid / "cmdline").read_bytes().replace(b"\0", b" ").split()
+            if not args or args[0] != os.fsencode(BROWSER[0]) or b"--type=renderer" not in args:
                 continue
             status = dict(row.split(":", 1) for row in (pid / "status").read_text().splitlines() if ":" in row)
             if (status["Seccomp"].strip() == "2" and status["NoNewPrivs"].strip() == "1"
@@ -166,7 +170,7 @@ def register_browser():
     for name, scheme in APPS.values():
         program = "/opt/app/" + name
         if scheme and os.access(program, os.X_OK):
-            add(name, [program, "--ozone-platform=x11", "--disable-gpu"], [scheme])
+            add(name, [program, *DISPLAY_FLAGS], [scheme])
     path.write_text("\n".join(defaults) + "\n")
     os.environ.update(BROWSER=str(wrapper), AGY_CLI_DISABLE_AUTO_UPDATE="true",
                       DISABLE_AUTOUPDATER="1", FREEBUFF_DISABLE_UPDATE_CHECK="1")
@@ -178,7 +182,7 @@ def guest_program(key, send):
     if key == "codex":
         args = ["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-geometry", "110x32", "-e", program]
     else:
-        args = [program, "--ozone-platform=x11", "--disable-dev-shm-usage", "--disable-gpu",
+        args = [program, *DISPLAY_FLAGS, "--disable-dev-shm-usage",
                 "--gpu-sandbox-failures-fatal", "--gpu-sandbox-start-early"]
     def watch():
         try:

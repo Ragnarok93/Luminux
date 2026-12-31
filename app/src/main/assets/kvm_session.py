@@ -27,7 +27,7 @@ MARKER = Path("/tmp/luminux-kvm.request")
 STOP = Path("/tmp/luminux-kvm.stop")
 GUEST = Path("/usr/bin/qemu-system-aarch64")
 MAX = 32768
-SYSTEM = re.compile(r"system-([012])-([01])-([01])")
+SYSTEM = re.compile(r"system-([012])-([01])-([01])(?:/(codex|chatgpt|claude-desktop|freebuff-desktop|antigravity))?")
 
 
 def component(name):
@@ -50,13 +50,13 @@ def configure_device(cmd, fd):
     cmd.extend(["-add-fd", f"fd={fd},set=1,opaque=luminux-kvm"])
 
 
-def system_options(cmd, home, state, profile, windows, render, env):
+def system_options(cmd, state, profile, windows, render, env):
     api = component("kvm_workspace")
     api["check_disk"](state)
     cpu, mb = api["PROFILES"][profile]
     cmd[cmd.index("-smp")+1] = str(cpu)
     cmd[cmd.index("-m")+1] = f"{mb}M"
-    cmd[cmd.index("-append")+1] += " luminux.system=1 net.ifnames=0"
+    cmd[cmd.index("-append")+1] += " luminux.system=1 net.ifnames=0 systemd.getty_auto=0"
     cmd.extend(["-drive", f"file=/proc/self/fd/{state},if=none,id=state,format=raw,cache=writeback",
                 "-device", "virtio-blk-device,drive=state,serial=luminux-state"])
     return component("kvm_graphics")["configure"](cmd, RUN, gpu=render, windows=windows, env=env)
@@ -142,7 +142,7 @@ def qemu_command(payload=None, *, home_fd):
         cmd.extend(["-drive", f"file=/proc/self/fd/{payload},if=none,id=program,format=raw,readonly=on",
                     "-device", "virtio-blk-device,drive=program,serial=luminux-program"])
     for name in ("control", "rfb"):
-        # The guest's one-shot display bridge must have a peer before it boots.
+        # The display bridge must have a peer before the guest boots.
         wait = "on" if name == "rfb" else "off"
         cmd.extend(["-chardev", f"socket,id={name},path={RUN}/{name},server=on,wait={wait}",
                     "-device", f"virtserialport,chardev={name},name=org.luminux.{name}"])
@@ -232,15 +232,14 @@ def worker():
         cmd = qemu_command(payload, home_fd=home)
         env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"}
         mode = os.environ["LUMINUX_VM"]
+        if payload is not None:
+            extra.append(payload)
         if mode in ("system", "render"):
-            if payload is not None:
-                return 1
             state, profile, windows = disk_handoff(lease)
             stack.callback(os.close, state)
             extra.append(state)
-            system_options(cmd, home, state, profile, windows, mode == "render", env)
-        elif payload is not None:
-            extra.append(payload)
+            reason = system_options(cmd, state, profile, windows, mode == "render", env)
+            lease.sendall(reason.encode("utf-8") + b"\n")
         configure_device(cmd, accelerator)
         with subprocess.Popen(cmd, pass_fds=extra, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env) as proc:
@@ -364,7 +363,7 @@ def confirm_login(url):
     qt = QApplication.instance() or QApplication(["kvm-browser"])
     host = urlsplit(url).hostname
     ask = QMessageBox(QMessageBox.Icon.Question, "Sign in with the KVM browser?",
-        f"Continue to {host} in the temporary guest? Only approve sign-ins you started. "
+        f"Continue to {host} in the active KVM guest? Only approve sign-ins you started. "
         "Keep the requesting app open in Cutefish. A matching sign-in response can return to it once.",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
     ask.setDefaultButton(QMessageBox.StandardButton.Cancel)
@@ -383,7 +382,7 @@ def shutdown(guest, lease):
 
 def session(first, app):
     # Called from a normal desktop process. Only the guard connection keeps
-    # QEMU alive. The guest sees neither Wayland nor the controller socket.
+    # QEMU alive. The guest never receives the controller or Wayland socket.
     browser = runpy.run_path("/tmp/luminux-browser")
     bridge = Bridge(browser)
     with contextlib.ExitStack() as scope:
@@ -391,7 +390,7 @@ def session(first, app):
         system = SYSTEM.fullmatch(app)
         marker = MARKER
         if system:
-            profile, gpu, windows = map(int, system.groups())
+            profile, gpu, windows = map(int, system.groups()[:3])
             marker = MARKER.with_name("luminux-kvm-render.request" if gpu else "luminux-kvm-system.request")
             try:
                 state = scope.enter_context(component("kvm_workspace")["disk"]())
@@ -405,6 +404,12 @@ def session(first, app):
                     raise ConnectionError()
         except OSError as exc:
             raise LaunchError("home") from exc
+        if system:
+            lease.settimeout(45)
+            with lease.makefile("rb") as response:
+                reason = response.readline(250)
+            if not reason.endswith(b"\n"):
+                raise LaunchError("boot")
         guest = scope.enter_context(attach(lease))
         # Android has now returned from the T3 overlay to the Linux desktop.
         # Never hide a login question behind that overlay on a cold launch.
@@ -413,6 +418,7 @@ def session(first, app):
         env.update(GDK_BACKEND="wayland", PATH="/usr/bin:/bin")
         if system:
             env["LUMINUX_SYSTEM_VIEW"] = "1"
+            env["LUMINUX_GRAPHICS_STATUS"] = reason.decode("utf-8").strip()
             if windows:
                 component("kvm_graphics")["windows"](scope, RUN)
         viewer = scope.enter_context(subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_viewer.py",
@@ -467,6 +473,8 @@ def session(first, app):
                             viewer.stdin.write(b"ready\n")
                             viewer.stdin.flush()
                             send(guest, {"op":"apps", "id":secrets.token_hex(16)})
+                            if system[4]:
+                                send(guest, {"op":"app", "key":system[4], "id":secrets.token_hex(16)})
                         elif app:
                             send(guest, {"op":"app", "key":app, "id":secrets.token_hex(16)})
                         else:
@@ -530,8 +538,10 @@ def show(url, app):
         disk = RUN / "app.sqfs"
         disk.unlink(missing_ok=True)
         try:
-            if app and not SYSTEM.fullmatch(app):
-                prepare_app(app, disk)
+            system = SYSTEM.fullmatch(app)
+            payload = system[4] if system else app
+            if payload:
+                prepare_app(payload, disk)
             session(url, app)
         finally:
             disk.unlink(missing_ok=True)
@@ -604,7 +614,7 @@ def main():
         "disk": "Couldn’t open the workspace disk. Check for a transfer in progress and keep 4 GiB free for first boot.",
         "system": "Debian could not finish setup. Rebuild the guest image and retry. Your disk is preserved.",
         "active": "Stop the existing guest before opening another app. Save any work in it first.",
-        "app": "The selected app stopped. Chromium is still available in the temporary guest.",
+        "app": "The selected app stopped. Use New tab to continue in Chromium.",
         "package": "Couldn’t prepare the app. Check internal storage and reinstall the AI app in Cutefish.",
         "install": "Install or rebuild the KVM browser in App Store → AI for shared Home support.",
         "home": "Couldn’t share your active Home. Check the storage connection and restart Cutefish.",

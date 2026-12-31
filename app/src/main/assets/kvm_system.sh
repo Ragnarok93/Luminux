@@ -48,8 +48,13 @@ port() {
     done
     return 1
 }
-control=$(port control)
-rfb=$(port rfb)
+for i in {1..200}; do
+    control=$(port control || :)
+    rfb=$(port rfb || :)
+    if [[ -c $control && -c $rfb && -d /sys/class/net/eth0 ]]; then break; fi
+    sleep .1
+done
+[[ -c $control && -c $rfb && -d /sys/class/net/eth0 ]]
 progress() { printf '{"event":"stage","stage":"%s"}\n' "$1" >"$control"; }
 
 if [[ ${1:-} == desktop ]]; then
@@ -57,6 +62,12 @@ if [[ ${1:-} == desktop ]]; then
     [[ $(id -u luminux) == "$uid" && $(id -g luminux) == "$uid" ]]
     progress desktop
     "$graphics" provision luminux
+    for disk in /sys/block/vd*; do
+        if [[ -r "$disk/serial" && $(cat "$disk/serial") == luminux-program ]]; then
+            mkdir -p /opt/app
+            mount -t squashfs -o ro,nosuid,nodev "/dev/${disk##*/}" /opt/app
+        fi
+    done
     mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,access=client,msize=262144,nosuid,nodev luminux-home /home/luminux
     [[ $(stat -c %u /home/luminux) == "$uid" ]]
     chown "$uid:$uid" "$control" "$rfb"
@@ -115,12 +126,17 @@ printf 'luminux ALL=(root) NOPASSWD: /usr/local/sbin/luminux-services\n' >/etc/s
 chmod 440 /etc/sudoers.d/luminux
 visudo -cf /etc/sudoers
 ip link set lo up
+[ ! -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ] || echo 1 >/proc/sys/net/ipv6/conf/eth0/disable_ipv6
 ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
 # Only the QEMU DNS proxy may be contacted through the host alias.
 ip rule add priority 50 to 10.0.2.3/32 ipproto udp dport 53 lookup main
 ip rule add priority 51 to 10.0.2.3/32 ipproto tcp dport 53 lookup main
+# A guest-local container bridge may have a more specific route.
+# Never use the external default route for these private destinations.
+ip rule add priority 48 to 172.17.0.0/16 lookup main suppress_prefixlength 0
+ip rule add priority 49 to 10.88.0.0/16 lookup main suppress_prefixlength 0
 ip rule add priority 52 to 10.0.0.0/8 prohibit
 ip rule add priority 53 to 172.16.0.0/12 prohibit
 ip rule add priority 54 to 192.168.0.0/16 prohibit
