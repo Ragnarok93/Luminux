@@ -281,8 +281,7 @@ Open **Settings → Dock & Desktop** in the native shell. Its position, size, vi
 magnification and appearance controls talk to the running compositor over the
 private session bus. The LXQt panel has its own controls. The native shell
 also exposes the menu bar, Launchpad, notifications, keyboard and on-screen
-indicators. Use the Android shortcuts for phone settings such as device
-information, clock, battery saver, input methods and security. Use the
+indicators. Cutefish Settings also shows phone controls and status. Use the
 Store's Updates page for installed Linux software.
 
 The native Cutefish menu bar shows the **phone battery** beside Control
@@ -313,21 +312,40 @@ screen, so the nested shell no longer starts one on idle. Android's own
 screen lock and timeout still apply. The desktop lock protects only the
 Luminux view. It does not encrypt the running guest or lock other apps.
 
-Android manages the phone's radios. In Cutefish **Settings**, select **Wi-Fi**
-or **Bluetooth** and choose the button to open that setting. In the native
-shell you can also click either card in **Control Center**. Choose **Open
-settings** when Luminux asks, then join a network or pair a device in
-Android. Return to Luminux to resume the running desktop. The cards show
-**Android** because the guest cannot read the radios' current state.
+#### Android controls in Cutefish Settings
 
-**Network**, **Sound**, **Display** and **Privacy** also have Android shortcuts
-alongside their Linux controls. **Network → VPN** opens Android VPN settings.
-For **Hotspot**, select tethering in the Android network settings that open.
-The Camera and Microphone cards lead to Android privacy settings. They do
-not pass camera or microphone input into Linux. For direct access from Luminux,
-open **Session details → Android settings** and select **Wi-Fi** or
-**Bluetooth**. Some Linux controls require services unavailable in a nested
-desktop.
+Restart the Linux session after updating. Open a Settings page and look for
+**Android device**. Luminux refreshes status while the desktop is visible.
+Both PRoot and chroot use Android APIs without Shizuku. Linux apps can
+request a control and see basic phone status. Device names, passwords and
+VPN details stay in Android dialogs. Never approve an unexpected request.
+
+* **Wi-Fi** and **Bluetooth** also open from Control Center. On Android 11
+  or later, enter a personal Wi-Fi network or scan with precise location
+  permission and Location enabled. Android confirms saving it and decides
+  when to connect. For Bluetooth, allow Nearby devices to list paired
+  accessories, discover devices and start pairing. Older Android versions
+  require location for discovery.
+* **Network → VPN** shows the connection visible to Luminux. On Android 11
+  or later, manage a Luminux IKEv2 profile with Android consent. Connecting
+  may replace an active VPN. Manage other providers in their own apps.
+* **Display** and **Sound** offer session brightness, screen wake, desktop
+  frame rate, desktop audio routing and Android media volume. Android may
+  override output selection. External panels can have independent brightness.
+  You can allow repeated media or window changes until you leave Luminux.
+  Revoke this access in session details.
+* Phone-wide auto-rotate, adaptive brightness, timeout, touch feedback,
+  touch sounds and clock format require Android's **Modify system settings**
+  access. Grant access if desired, then choose the control again. Android
+  or a device policy can reject a change. These settings persist after exit.
+* Only chroot offers direct Wi-Fi, Bluetooth and Battery Saver switches.
+  Each change needs separate confirmation and root. Disabling a radio can
+  disconnect your keyboard, headphones or network.
+
+Use the Android shortcuts for advanced controls, tethering, security, input
+methods and settings your device restricts. The Camera and Microphone cards
+do not pass camera or microphone input into Linux. Some Linux controls
+require services unavailable in a nested desktop.
 
 Clock alarms and Calendar reminders run only while this desktop is active.
 Alarm audio still needs a device check. Save your work before confirming

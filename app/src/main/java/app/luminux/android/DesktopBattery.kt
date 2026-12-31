@@ -105,11 +105,16 @@ internal fun batteryRecord(phone:BatteryReading?,dock:BatteryReading?):String {
 }
 
 internal fun publishBattery(directory:File,record:String) {
+    publishDesktopStatus(directory,"luminux-battery",record)
+}
+
+internal fun publishDesktopStatus(directory:File,name:String,record:String) {
+    require(name=="luminux-battery" || name=="luminux-device")
     val dir=directory.toPath()
-    val dest=dir.resolve("luminux-battery")
+    val dest=dir.resolve(name)
     // Write through an exclusively created descriptor. Replacing a symlink
     // in the guest-writable exchange must never write through its target.
-    val stage=dir.resolve(".battery-"+UUID.randomUUID())
+    val stage=dir.resolve(".status-"+UUID.randomUUID())
     val output=Files.newOutputStream(stage,CREATE_NEW,WRITE,NOFOLLOW_LINKS)
     try {
         output.use { it.write(record.toByteArray(Charsets.US_ASCII)) }

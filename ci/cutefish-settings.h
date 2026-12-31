@@ -15,18 +15,21 @@
 
 namespace settings::luminux {
 
-inline void addPanel(Page& page, luminux_android::Panel panel)
+bool addDevicePanel(Page& page, std::string_view id);
+
+inline void addPanel(Page& page, luminux_android::Panel panel, bool includeControls = true)
 {
     using cutefish::i18n::tr;
-    auto* section = page.content()->addChild<Section>(tr("Android"));
+    const bool live = includeControls && addDevicePanel(page, panel.page);
+    auto* section = page.content()->addChild<Section>(live ? tr("More settings") : tr("Android"));
     section->setLayoutHints({.fillWidth = true});
     auto* card = section->addChild<Card>(Card::Style::List);
-    auto* action = card->addChild<NavigationItem>(tr(panel.label));
+    auto* action = card->addChild<NavigationItem>(live ? tr("Open Android settings") : tr(panel.label));
     action->setName(std::string("android:") + panel.page);
     action->setMinimumRowHeight(48);
     if (const auto* info = findPage(panel.page))
         action->setLeading<RowIcon>(info->icon, info->iconColor);
-    auto* note = section->addChild<Footnote>(tr(panel.description));
+    auto* note = section->addChild<Footnote>(live ? tr("Use Android for additional device options.") : tr(panel.description));
     const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
     if (std::string_view(panel.page) == "power" && desktop && std::string_view(desktop) == "Cutefish") {
         auto* dock = card->addChild<NavigationItem>(tr("Lapdock battery"));
@@ -68,6 +71,294 @@ inline void addUpdates(Page& page)
 }
 
 } // namespace settings::luminux
+
+#ifdef LUMINUX_DEVICE_PANEL
+#include "base/file_watcher.h"
+#include "base/timer.h"
+#include "ui/button.h"
+#include <chrono>
+#include <initializer_list>
+#include <map>
+
+namespace settings::luminux {
+
+namespace {
+using cutefish::i18n::tr;
+using Readings = std::map<std::string, std::string>;
+
+// This directory is shared with Linux apps. Never use the contents for a
+// command, file name or permission decision. Android enforces all access.
+Readings deviceReadings()
+{
+    const int fd = ::open("/tmp/luminux-device", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return {};
+    struct stat st {};
+    char data[4097];
+    const ssize_t length = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1
+            && st.st_size > 0 && st.st_size <= 4096 ? ::read(fd, data, sizeof(data)) : -1;
+    ::close(fd);
+    if (length <= 0 || length != st.st_size)
+        return {};
+
+    Readings values;
+    std::string_view lines(data, size_t(length));
+    while (!lines.empty()) {
+        const auto end = lines.find('\n');
+        const auto line = lines.substr(0, end);
+        const auto split = line.find('=');
+        if (split == 0 || split == line.npos || split > 32 || line.size() > 192)
+            return {};
+        for (unsigned char ch : line)
+            if (ch < 32 || ch > 126)
+                return {};
+        if (!values.emplace(line.substr(0, split), line.substr(split + 1)).second)
+            return {};
+        if (end == lines.npos)
+            break;
+        lines.remove_prefix(end + 1);
+    }
+    if (values["mode"] != "chroot" && values["mode"] != "proot")
+        return {};
+    return values;
+}
+
+class DevicePanel : public Section
+{
+    struct Choice {
+        std::string title;
+        const char* action;
+    };
+
+public:
+    DevicePanel(std::string_view id, const Readings& initial)
+        : Section(tr("Android device")), m_mode(initial.at("mode"))
+    {
+        setLayoutHints({.fillWidth = true});
+        m_card = addChild<Card>(Card::Style::List);
+        const bool root = m_mode == "chroot";
+        if (id == "wlan") {
+            if (root)
+                toggle("wifi", tr("Wi-Fi"), "wifi-on", "wifi-off");
+            else
+                info("wifi", tr("Wi-Fi"));
+            link(tr("Wi-Fi networks"), "wifi-networks");
+            info("network", tr("Active connection"));
+            info("internet", tr("Internet access"));
+            info("metered", tr("Metered connection"));
+        } else if (id == "bluetooth") {
+            if (root)
+                toggle("bluetooth", tr("Bluetooth"), "bluetooth-on", "bluetooth-off");
+            else
+                info("bluetooth", tr("Bluetooth"));
+            link(tr("Nearby devices"), "bluetooth-devices");
+            info("input", tr("Input devices"));
+            info("output", tr("Android media route"));
+        } else if (id == "network") {
+            info("network", tr("Active connection"));
+            info("internet", tr("Internet access"));
+            info("vpn", tr("VPN for Luminux"));
+            info("metered", tr("Metered connection"));
+            info("datasaver", tr("Data Saver"));
+        } else if (id == "vpn") {
+            info("vpn", tr("VPN for Luminux"));
+            link(tr("Manage IKEv2 VPN in Luminux"), "vpn-profiles");
+            m_help = tr("Android decides which apps use a VPN. Use your provider’s app for other VPN services.");
+        } else if (id == "hotspot") {
+            info("hotspot", tr("Hotspot"));
+            info("network", tr("Active connection"));
+            m_help = tr("Use Android to manage tethering and the hotspot password.");
+        } else if (id == "display") {
+            info("display", tr("Display"));
+            buttons("brightness", tr("Luminux brightness"),
+                    {{tr("−"), "dimmer"}, {tr("+"), "brighter"}, {tr("Reset"), "brightness-reset"}});
+            toggle("awake", tr("Keep screen awake"), "awake-on", "awake-off");
+            toggle("adaptive", tr("Adaptive brightness"), "adaptive-on", "adaptive-off");
+            toggle("rotation", tr("Auto-rotate"), "rotation-on", "rotation-off");
+            buttons("timeout", tr("Screen timeout"), {{tr("30 sec"), "timeout-30"},
+                    {tr("2 min"), "timeout-120"}, {tr("10 min"), "timeout-600"}});
+            link(tr("Desktop refresh rate and controls"), "display-rates");
+            m_system = true;
+        } else if (id == "sound") {
+            info("output", tr("Android media route"));
+            buttons("volume", tr("Media volume"), {{tr("−"), "volume-down"}, {tr("+"), "volume-up"}});
+            buttons("", tr("Media sound"), {{tr("Mute"), "mute"}, {tr("Unmute"), "unmute"}});
+            toggle("haptics", tr("Touch feedback"), "haptics-on", "haptics-off");
+            toggle("touchsound", tr("Touch sounds"), "touchsound-on", "touchsound-off");
+            link(tr("Desktop audio output"), "audio-output");
+            m_system = true;
+        } else if (id == "power") {
+            info("battery", tr("Phone battery"));
+            info("thermal", tr("Thermal status"));
+            if (root)
+                toggle("saver", tr("Battery Saver"), "saver-on", "saver-off");
+            else
+                info("saver", tr("Battery Saver"));
+            toggle("awake", tr("Keep screen awake"), "awake-on", "awake-off");
+            info("timeout", tr("Screen timeout"));
+        } else if (id == "datetime") {
+            buttons("clock", tr("Phone clock"), {{tr("12-hour"), "clock-12"}, {tr("24-hour"), "clock-24"}});
+            m_system = true;
+        } else if (id == "about") {
+            info("platform", tr("Android version"));
+            info("patch", tr("Security update"));
+        } else if (id == "accounts") {
+            info("lock", tr("Device screen lock"));
+            m_help = tr("Use Android to manage the phone’s screen lock and biometrics.");
+        } else if (id == "privacy") {
+            info("camera", tr("Camera access"));
+            info("microphone", tr("Microphone access"));
+            m_help = tr("This Linux desktop has no direct camera or microphone input.");
+        } else if (id == "keyboard" || id == "touchpad" || id == "mouse") {
+            info("input", tr("Input devices"));
+            info("bluetooth", tr("Bluetooth"));
+            link(tr("Nearby devices"), "bluetooth-devices");
+        } else if (id == "touchscreen") {
+            toggle("rotation", tr("Auto-rotate"), "rotation-on", "rotation-off");
+            toggle("haptics", tr("Touch feedback"), "haptics-on", "haptics-off");
+            toggle("touchsound", tr("Touch sounds"), "touchsound-on", "touchsound-off");
+            m_system = true;
+        }
+
+        m_note = addChild<Footnote>();
+        m_clear.setSingleShot(true);
+        m_clear.onTimeout = [this] {
+            m_waiting = false;
+            updateNote();
+        };
+        // The Android writer replaces the file atomically. Watch the
+        // directory while the page exists, and coalesce bursts on the UI loop.
+        m_refresh.onTimeout = [this] { apply(deviceReadings()); };
+        m_watch = cutefish::base::FileWatch::directory("/tmp", [this](const std::string& file) {
+            if ((file.empty() || file == "luminux-device") && !m_refresh.isActive())
+                m_refresh.start(std::chrono::milliseconds(80));
+        });
+        m_refresh.setSingleShot(m_watch.isActive());
+        if (!m_watch.isActive())
+            m_refresh.start(std::chrono::seconds(2));
+        apply(initial);
+    }
+
+private:
+    void info(const char* key, const std::string& title)
+    {
+        auto* row = m_card->addChild<InfoRow>(title);
+        m_values.emplace(key, [row](const std::string& value) { row->setValue(value); });
+    }
+
+    void link(const std::string& title, const char* action)
+    {
+        auto* row = m_card->addChild<NavigationItem>(title);
+        row->setMinimumRowHeight(48);
+        row->setName(std::string("luminux:") + action);
+        row->onClicked = [this, action] { request(action); };
+    }
+
+    void toggle(const char* key, const std::string& title, const char* on, const char* off)
+    {
+        buttons(key, title, {{tr("On"), on}, {tr("Off"), off}});
+    }
+
+    void buttons(const char* key, const std::string& title, std::initializer_list<Choice> choices)
+    {
+        auto* row = m_card->addChild<ListRow>(title);
+        row->setMinimumRowHeight(48);
+        row->setInteractive(false);
+        if (*key) {
+            auto* label = row->addContent<SecondaryLabel>();
+            label->setLayoutHints({.maximumWidth = 140});
+            label->setElide(cutefish::ui::Label::Elide::Right);
+            m_values.emplace(key, [label](const std::string& value) { label->setText(value); });
+        }
+        for (const auto& choice : choices) {
+            auto* button = row->addContent<cutefish::ui::Button>(choice.title);
+            button->setName(std::string("luminux:") + choice.action);
+            button->onClicked = [this, action = choice.action] { request(action); };
+        }
+    }
+
+    void request(const char* action)
+    {
+        // Only compile-time choices reach the marker. Do not change the
+        // displayed values until Android reports back, including on refusal.
+        const std::string path = std::string("/tmp/luminux-control-") + action + ".request";
+        m_waiting = luminux_android::requestMarker(path.c_str());
+        m_note->setText(m_waiting ? tr("Waiting for Luminux…") : tr("Could not reach Luminux. Try again."));
+        m_note->setVisible(true);
+        m_clear.start(std::chrono::seconds(18));
+    }
+
+    void updateNote()
+    {
+        std::string message = m_help;
+        if (!m_connected)
+            message = tr("Waiting for device settings from Luminux…");
+        else if (m_system && m_state["write"] == "Ask")
+            message = tr("Android may ask you to allow Luminux to change system settings.");
+        m_note->setText(message);
+        m_note->setVisible(!message.empty());
+    }
+
+    void apply(Readings next)
+    {
+        const bool online = next["mode"] == m_mode;
+        if (online != m_connected) {
+            m_connected = online;
+            m_card->setEnabled(online);
+            if (!online)
+                m_waiting = false;
+        }
+        if (online) {
+            for (const auto& [key, set] : m_values)
+                if (m_state[key] != next[key])
+                    set(next[key]);
+        }
+        const bool response = m_waiting && online && !next["result"].empty()
+                              && !next["seq"].empty() && m_state["seq"] != next["seq"];
+        const bool refresh = m_state["write"] != next["write"] || m_state["mode"] != next["mode"];
+        m_state = std::move(next);
+        if (response) {
+            m_waiting = false;
+            m_note->setText(m_state["result"]);
+            m_note->setVisible(true);
+            m_clear.start(std::chrono::seconds(6));
+        } else if (refresh && (!online || !m_waiting)) {
+            updateNote();
+        }
+    }
+
+    std::string m_mode;
+    std::string m_help;
+    bool m_system = false;
+    bool m_waiting = false;
+    bool m_connected = false;
+    Readings m_state;
+    std::map<std::string, std::function<void(const std::string&)>> m_values;
+    Card* m_card;
+    Footnote* m_note;
+    cutefish::base::Timer m_clear;
+    cutefish::base::Timer m_refresh;
+    cutefish::base::FileWatch m_watch;
+};
+
+} // namespace
+
+bool addDevicePanel(Page& page, std::string_view id)
+{
+    if (id != "wlan" && id != "bluetooth" && id != "network" && id != "vpn" && id != "hotspot"
+        && id != "display" && id != "power" && id != "sound" && id != "datetime" && id != "keyboard"
+        && id != "mouse" && id != "touchpad" && id != "touchscreen"
+        && id != "about" && id != "accounts" && id != "privacy")
+        return false;
+    const auto readings = deviceReadings();
+    if (readings.empty())
+        return false;
+    page.content()->addChild<DevicePanel>(id, readings);
+    return true;
+}
+
+} // namespace settings::luminux
+#endif
 
 #ifdef LUMINUX_DISPLAY_PAGE
 #include "base/timer.h"

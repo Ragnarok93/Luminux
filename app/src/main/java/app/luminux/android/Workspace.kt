@@ -524,6 +524,8 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 if(console.item.catalogProfile==DesktopProfile.DEBIAN)
                     ManagedRuntime.entries.forEach { RuntimeUpdates(console.item,it) }
                 CutefishDeviceControls(console.batteries)
+                if(console.deviceAccess.hasPermission)
+                    OutlinedButton({ console.deviceAccess.revoke() }) { Text("Revoke desktop controls") }
             }
             if(link?.wayland==true) {
                 Text(if(media.nativeCutefish) "Outer Wayland compositor" else "Wayland compositor",style=MaterialTheme.typography.titleMedium)
@@ -697,6 +699,9 @@ fun Workspace(console:Console) {
     val request=gate.prompt
     val interactive=activity?.resumed==true && Sessions.visible===console && !details &&
         !console.confirmEnd && !console.bulkOpen && console.exit==null
+    if(activity!=null && console.cutefishInbox!=null && console.showDesktop && !console.ending && console.exit==null) {
+        DeviceStatus(console,activity,interactive && request==null && link?.ready==true)
+    }
     if(interactive && request==null && console.showDesktop && link?.ready==true && console.cutefishInbox?.pending==null)
         DisposableEffect(gate,activity?.resumeEpoch) {
             gate.arm()

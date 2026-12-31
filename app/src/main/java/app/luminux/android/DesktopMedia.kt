@@ -369,6 +369,12 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
     val desktopLabel=profile?.let { "${it.label} · ${environment.label} · "+if(it.musl) "musl" else "glibc" }
     val browserReports=profile==DesktopProfile.DEBIAN && environment==DesktopEnvironment.CUTEFISH
     private val manager=context.getSystemService(AudioManager::class.java)
+    var preferredOutput by mutableStateOf<AudioDeviceInfo?>(null)
+    var routeMessage by mutableStateOf<String?>(null)
+        private set
+    fun outputs()=runCatching {
+        manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.isSink }
+    }.getOrDefault(emptyList())
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     var runtime by mutableStateOf<String?>(null)
         private set
@@ -697,6 +703,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         val buffer=ByteArray(1920)
         var count=0
         var track:AudioTrack?=null
+        var appliedId:Int?=null
         var lastSound=0L
         var writtenFrames=0L
         var focus:AudioFocusRequest?=null
@@ -706,6 +713,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             writtenFrames=0L
             track?.release()
             track=null
+            appliedId=null
             focus?.let { manager.abandonAudioFocusRequest(it) }
             focus=null
             focused.set(false)
@@ -747,6 +755,14 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 }
                 val output=track
                 if(output!=null && !muted) {
+                    val target=preferredOutput
+                    if(appliedId!=target?.id) {
+                        val accepted=runCatching { output.setPreferredDevice(target) }.getOrDefault(false)
+                        if(!accepted) runCatching { output.setPreferredDevice(null) }
+                        appliedId=target?.id
+                        routeMessage=if(accepted) "Preference sent. Android selects the active route."
+                            else "Android declined the selected output."
+                    }
                     var sent=0
                     while(sent<buffer.size && currentCoroutineContext().isActive && !muted) {
                         val wrote=output.write(buffer,sent,buffer.size-sent,AudioTrack.WRITE_NON_BLOCKING)

@@ -1052,6 +1052,57 @@ open("/tmp/login-returned", "w").close()
             confirm("lapdock")
             print("Verified lapdock source request in Power settings",runtime,flush=True)
     print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
+
+    # Stand in for the foreground Android publisher. Each navigation creates
+    # a fresh page in the same Settings process. This fixture has no Android
+    # request consumer, so the clicks below cannot change a real device.
+    device=tmp/"luminux-device"
+    assert not device.exists()
+    readings=dict(mode=runtime,wifi="On",network="Wi-Fi",internet="Validated",metered="No",
+                  vpn="Not on this route",datasaver="Off",bluetooth="On",input="Keyboard, Mouse",
+                  output="HDMI",volume="55%",haptics="On",touchsound="Off",write="Ask",
+                  display="1920x1080 120 Hz",brightness="Android default",awake="On",
+                  adaptive="On",rotation="Off",timeout="2 min")
+    def publish_device(**changes):
+        readings.update(changes)
+        temp=tmp/"device-new"
+        temp.write_text("".join(f"{key}={value}\n" for key,value in readings.items()),encoding="ascii")
+        temp.replace(device)
+
+    try:
+        publish_device()
+        click(282,137)
+        wireless=snapshot("device-wifi",lambda im: True)
+        click(1022,128)
+        if runtime=="chroot":
+            confirm("control-wifi-off")
+        else:
+            # The first row is read-only in PRoot.
+            time.sleep(.2)
+            assert not list(tmp.glob("luminux-control-wifi-*.request"))
+        assert not marker("wifi").exists()
+        click(630,177)
+        confirm("control-wifi-networks")
+        # Observe the connection rows below the buttons. A pressed button,
+        # transient feedback or changed clock cannot satisfy this check.
+        publish_device(wifi="Off",network="Mobile data",internet="Not validated",metered="Yes",
+                       result="Connection updated.",seq=1)
+        snapshot("device-network-changed",lambda im: difference(wireless,im,(755,201,1040,310))>80)
+        click(282,173)
+        snapshot("device-bluetooth",lambda im: True)
+        click(630,177)
+        confirm("control-bluetooth-devices")
+        click(282,369)
+        snapshot("device-display",lambda im: True)
+        click(282,529)
+        snapshot("device-sound",lambda im: True)
+        click(1022,169)
+        confirm("control-volume-up")
+        assert not marker("bluetooth").exists() and not marker("sound").exists()
+    finally:
+        device.unlink(missing_ok=True)
+    print("Verified live Android settings, radio access by runtime and media controls",runtime,flush=True)
+
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
         # Translucent panel gaps change colour with the wallpaper. Look

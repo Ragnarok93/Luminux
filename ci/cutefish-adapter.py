@@ -562,8 +562,8 @@ change(menu, '''    menu.addItem(tr("Settings"), [shell] { shell->openSettings()
 change("src/shell/dock/dock_model.cpp", '"cutefish-settings",     "cutefish-clock",',
        '"cutefish-settings",     "luminux-store",        "cutefish-clock",')
 
-# Android owns the radios. Open the same confirmation as the native
-# Settings page from both the icon and the detail area of a card.
+# Use the same Luminux pickers as the Settings pages. Older sessions
+# without a device status feed keep their Android panel shortcut.
 center = "src/shell/controlcenter/control_center_view.cpp"
 change(center, '#include "shell/controlcenter/control_center_view.h"',
        '#include "shell/controlcenter/control_center_view.h"\n#include "luminux_request.h"')
@@ -579,8 +579,12 @@ for card, panel, old_handler, detail in [
             on{detail}Detail();
     }};''', f'''    m_{card}->setHasDetail(true);
     m_{card}->onClicked = m_{card}->onDetail = [this] {{
-        m_{card}->setStatus(luminux_android::requestPanel(luminux_android::{panel})
-                ? tr("Android") : tr("Unavailable"));
+        struct stat info {{}};
+        const bool integrated = ::lstat("/tmp/luminux-device", &info) == 0 && S_ISREG(info.st_mode);
+        const bool requested = integrated
+            ? luminux_android::requestMarker("/tmp/luminux-control-{'wifi-networks' if panel == 'wifi' else 'bluetooth-devices'}.request")
+            : luminux_android::requestPanel(luminux_android::{panel});
+        m_{card}->setStatus(requested ? tr("Android") : tr("Unavailable"));
     }};''')
 
 change(center, '''    m_wireless->setChecked(m_services.wirelessHardwareEnabled() && m_services.wirelessEnabled());
