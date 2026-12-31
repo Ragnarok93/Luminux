@@ -46,19 +46,24 @@ if [ "${1:-}" = session ]; then
     echo LUMINUX_GUEST_X11
     socat "OPEN:$3,rdwr" "UNIX-CONNECT:$socket" &
     openbox >/dev/null 2>&1 &
-    if grep -qw 'luminux[.]ci=1' /proc/cmdline; then
-        if ip route get 10.0.2.2 >/dev/null 2>&1; then exit 1; fi
-        curl -fsS --retry 2 --max-time 15 https://deb.debian.org/debian/README -o /dev/null
-        echo LUMINUX_GUEST_HTTPS
-        /opt/app/codex --version
-        /opt/app/codex sandbox -- /bin/pwd
-        echo LUMINUX_GUEST_CODEX_SANDBOX
-    fi
     exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null >/dev/null 2>&1
 fi
 
 echo LUMINUX_GUEST_ROOT
-trap 'echo LUMINUX_GUEST_STOP; busybox poweroff -f' EXIT
+[ "$$" -eq 1 ] || exit 1
+power_down() {
+    # Only PID 1 in this booted image runs this trap. Stop the disposable
+    # account before the kernel detaches its read-only virtio disks.
+    echo LUMINUX_GUEST_STOP
+    for signal in TERM KILL; do
+        for pid in $(find /proc -maxdepth 1 -type d -uid 1000 -name '[0-9]*' -printf '%f '); do
+            kill -"$signal" "$pid" 2>/dev/null || :
+        done
+        sleep .3
+    done
+    busybox poweroff -f
+}
+trap power_down EXIT
 busybox hostname luminux-vm
 for disk in /sys/block/vd*; do
     if [ "$(cat "$disk/serial")" = luminux-program ]; then

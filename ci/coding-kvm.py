@@ -21,7 +21,14 @@ with tempfile.TemporaryDirectory() as stage:
     for path in [*assets.glob("coding_*.py"), *assets.glob("kvm_*.py"), assets/"kvm_init.sh", assets/"cutefish-store.py",
                  *Path("tools").glob("check-kvm-*.py")]:
         shutil.copy(path, tmp)
+    shutil.copytree(assets/"coding-icons", tmp/"coding-icons")
     shutil.copy(assets/"cutefish-chromium.py", tmp/"luminux-browser")
+    # Inject the synthetic provider and CLI probe only into the CI image.
+    init = tmp/"kvm_init.sh"
+    before = "    exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py"
+    source = init.read_text()
+    assert source.count(before) == 1
+    init.write_text(source.replace(before, Path("tools/check-kvm-guest.sh").read_text() + before))
     proot = ["proot/src/proot", "--kill-on-exit", "-0", "-r", root, "-w", "/", "-b", str(tmp)+":/tmp"]
     for entry in ("proc", "dev/null", "dev/random", "dev/urandom", "dev/zero", "dev/ptmx", "dev/pts"):
         proot += ["-b", "/" + entry]
@@ -31,7 +38,7 @@ refresh_apt
 install_apt --no-install-recommends ca-certificates python3 libglib2.0-bin
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-kvm
-install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server
+install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server python3-pyqt6 qt6-qpa-plugins libqt6svg6 fonts-dejavu-core
 """
     sp.run([*proot, "/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "LANG=C.UTF-8",
             "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "/bin/sh", "-ec", prepare], check=True)
@@ -57,6 +64,7 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
 python3 -I -u /tmp/check-kvm-routing.py
 python3 -I /tmp/check-kvm-payload.py /tmp
 python3 /tmp/coding_tools.py install codex
+timeout 30 python3 -I -u /tmp/check-kvm-store.py
 python3 -I -u /tmp/check-kvm-boot.py
 timeout 45 xvfb-run -a /usr/bin/python3 -I /tmp/check-kvm-viewer.py /tmp/kvm_viewer.py
 """)

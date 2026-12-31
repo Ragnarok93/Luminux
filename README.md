@@ -471,6 +471,55 @@ app. Do not submit the address again. If it still waits, cancel the attempt
 and use a fresh device code where available. In Codex, choose **Sign in**
 and **Use a device code**. Terminal shows the code.
 
+#### Temporary KVM workspace (experimental)
+
+On a catalog Debian 13 ARM64 **chroot** running Cutefish, restart the desktop
+after updating the APK. Open **App Store → AI → KVM browser… → Install**.
+Keep 5 GiB of internal space free during setup. The package worker uses PRoot
+to install QEMU and build a separate Debian guest. Choose **Rebuild** in the
+same dialog for current guest security updates or after changes to the guest
+software in Luminux. Updates to the outer desktop alone do not update this image.
+
+1. Choose **KVM browser… → Chromium only → Open**. Review **Start once** in
+   Android. A separate worker uses the authorized root helper for private
+   mounts, drops privileges and checks KVM API 12. It never changes SELinux
+   or device permissions. QEMU requires hardware acceleration on the phone.
+2. Wait for the welcome page. The guest runs its own kernel, so it can
+   create user, PID and network namespaces even when Android lacks them.
+   Luminux checks for a Chromium renderer in a nested PID namespace with
+   seccomp filtering and no new privileges before sending a requested URL.
+3. To reuse this window for supported HTTPS sign-ins and AI sites, choose
+   **AI → Browser… → KVM browser · temporary Chromium**. Start a fresh login
+   in the original tool. Confirm the provider in Cutefish. The guest reserves
+   the requested loopback port and can return one matching response within
+   three minutes. The Linux app exchanges the code. Other local services,
+   custom app protocols and arbitrary ports are not forwarded. The Android
+   T3 window keeps its own link handling. Use **Automatic** to restore the
+   previous browser policy.
+4. **Terminal** opens a shell in the guest with Git, Python, curl, ripgrep,
+   jq, scrot and xdotool. For tools that themselves need namespaces, stop
+   the session, then select Chromium plus an installed Codex CLI, ChatGPT,
+   Claude Desktop, Freebuff Desktop or Antigravity. This copies one managed
+   release into a read-only disk and requires a separate sign-in. The Store
+   validates the release layout. Trust the installation and its files.
+
+Keep normal projects, builds and T3 servers in Cutefish. Only one temporary
+guest runs at a time, with two virtual CPUs, 1.5 GiB RAM, software graphics
+and a private 1280 × 720 display. It has Internet access. No Home, clipboard,
+GPU or host project directory is shared with the guest. Apps within the guest
+share one account. The outer desktop and worker still share the Luminux app
+identity. **Stop session** or closing the viewer discards the guest's files,
+sign-ins and cookies. Push any work you want to keep before stopping.
+
+The [ARM64 check](.github/workflows/kvm.yml) uses QEMU software emulation
+only on GitHub Actions. The Galaxy S25 FE root probe reached VM and vCPU
+creation. Full KVM boot, input, memory pressure, vendor desktop apps and
+live sign-in returns still require physical device checks. If the worker
+cannot use KVM, select Android or a compatible Linux browser in **Browser…**.
+Never send a sign-in link or code in a bug report.
+
+#### Install a desktop package
+
 For a desktop package, choose **Install** and review the publisher.
 The first installation may also
 ask for confirmation in Luminux to install Git, ripgrep, Bubblewrap and desktop

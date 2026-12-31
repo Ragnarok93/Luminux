@@ -1,0 +1,78 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the staged Store after the real Codex install in the CI chroot."""
+import os
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+
+os.environ.update(QT_QPA_PLATFORM="offscreen", LUMINUX_CATALOG_INSTALL="1", LUMINUX_KVM="1")
+sys.path.insert(0, "/tmp")
+import kvm_session
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QPushButton
+
+store = runpy.run_path("/tmp/cutefish-store.py")
+marker = Path("/tmp/luminux-install-luminux-kvm.request")
+
+
+def inspect(qt):
+    window = next(w for w in qt.topLevelWidgets() if w.objectName() == "store")
+    next(b for b in window.group.buttons() if b.accessibleName() == "AI").click()
+    qt.processEvents()
+    assert window.heading.text() == "AI"
+    entry = next(b for b in window.scroll.findChildren(QPushButton) if b.text() == "KVM browser…")
+    assert entry.isVisible() and entry.isEnabled()
+
+    def choose(action, key=""):
+        errors = []
+
+        def interact():
+            dialog = qt.activeModalWidget()
+            try:
+                assert isinstance(dialog, QDialog) and dialog.windowTitle() == "KVM browser"
+                labels = " ".join(w.text() for w in dialog.findChildren(QLabel))
+                assert "1.5 GiB" in labels and "clipboard" in labels
+                buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+                combo = dialog.findChild(QComboBox)
+                if action == "Install":
+                    assert combo is None and "Open" not in buttons and "5 GiB" in labels
+                else:
+                    assert "Rebuild" in buttons and "Install" not in buttons
+                    assert combo.accessibleName() == "Temporary guest app"
+                    assert combo.currentText() == "Chromium only" and combo.currentData() == ""
+                    assert combo.itemText(combo.findData("codex")) == "Chromium + OpenAI Codex"
+                    combo.setCurrentIndex(combo.findData(key))
+                assert buttons[action].isEnabled()
+                buttons[action].click()
+            except Exception as exc:
+                errors.append(exc)
+                if dialog:
+                    dialog.reject()
+
+        QTimer.singleShot(0, interact)
+        entry.click()
+        if errors:
+            raise errors[0]
+
+    assert kvm_session.installed() and not marker.exists()
+    with patch.object(kvm_session, "launch", return_value=True) as launch:
+        choose("Close")
+        launch.assert_not_called()
+        for key in ("", "codex"):
+            choose("Open", key)
+            launch.assert_called_once_with("", key)
+            launch.reset_mock()
+        with patch.object(kvm_session, "ROOT", Path("/tmp/missing-kvm-image")):
+            choose("Install")
+        launch.assert_not_called()
+    assert marker.is_file() and marker.read_bytes() == b""
+    marker.unlink()
+    window.close()
+    return 0
+
+
+with patch.object(QApplication, "exec", inspect):
+    assert store["window"](store["coding_catalog"]()) == 0
+print("Verified Store KVM setup request, cancellation, Chromium only and Chromium with installed Codex")

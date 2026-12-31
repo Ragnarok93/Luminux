@@ -51,6 +51,23 @@ class CutefishRequestsTest {
         assertNull(inbox.readMarker(name))
     }
 
+    @Test fun kvmFocusOnlyAppliesToAnOverlayAndCannotRequestRoot() {
+        val dir=temp.newFolder()
+        val name="luminux-kvm-show.request"
+        File(dir,name).createNewFile()
+        assertNull(CutefishInbox(dir,true,false).readMarker(name))
+        val inbox=CutefishInbox(dir,true,true)
+        val main=Handler(Looper.getMainLooper())
+        inbox.arm()
+        inbox.offer(name,main)
+        shadowOf(main.looper).idle()
+        assertNull(inbox.pending)
+        inbox.arm(authOnly=true)
+        inbox.offer(name,main)
+        shadowOf(main.looper).idle()
+        assertSame(CutefishRequest.ShowGuest,inbox.pending)
+    }
+
     @Test fun kvmHelperAcceptsOnlyADisplayWithoutGpuOrHomeAccess() {
         val libs=File("/data/app/libs")
         val root=File("/data/user/0/app.luminux.android/no_backup/systems/linux-123/rootfs")

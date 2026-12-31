@@ -1,5 +1,36 @@
 # Installer and session sources
 
+## Optional KVM workspace
+
+[The Store recipe](tools/apt.sh) installs QEMU, GtkVnc and SquashFS tools
+from Debian. [The guest builder](app/src/main/assets/kvm_image.py) downloads
+signed-index-verified ARM64 Debian 13 trixie and trixie-security packages,
+assembles an initramfs and a read-only SquashFS, and records the exact guest
+package filenames in `/opt/luminux-cutefish/kvm/current/packages`. The
+[Actions workflow](.github/workflows/kvm.yml) exercises this same recipe.
+Reference builds used QEMU 10.0.13, GtkVnc 1.5.0, squashfs-tools 4.6.1,
+Linux 6.12.123, Chromium 156.0.8078.159 and TigerVNC 1.15.0. Versions
+change with Debian security updates. Check installed host versions with
+`dpkg-query -W qemu-system-arm gir1.2-gtk-vnc-2.0 squashfs-tools`.
+
+The APK includes Luminux scripts. The guest image, QEMU, Linux and optional
+publisher binaries are assembled or installed separately on the user's device.
+See [Debian Sources](https://sources.debian.org/) and each package's
+`/usr/share/doc/<package>/copyright` for corresponding source and license
+terms, including GPL terms for Linux, QEMU and TigerVNC, LGPL terms for
+GtkVnc and Chromium's BSD and component licenses. Before redistributing a
+generated image, review each package's notices and source obligations and
+any publisher restrictions on separate app disks.
+
+[T3OS](https://github.com/pingdotgg/t3os/tree/2b17de38f45af57be3c2e8f70dbcfa25ea952628)
+was a design reference. Its browser troubleshooting and
+[space launcher](https://github.com/pingdotgg/t3os/blob/2b17de38f45af57be3c2e8f70dbcfa25ea952628/stick/root/usr/local/bin/t3os-space)
+informed the separate browser display, terminal and resource limits.
+Luminux uses a dedicated guest kernel and keeps Android root away from
+agent commands. No T3OS code or assets are bundled.
+
+## Installer and native components
+
 The live Home server uses [go-fuse v2.8.0](https://github.com/hanwen/go-fuse/tree/v2.8.0)
 (New BSD), [bbolt v1.4.0](https://github.com/etcd-io/bbolt/tree/v1.4.0)
 (MIT), [x/sys v0.29.0](https://github.com/golang/sys/tree/v0.29.0)

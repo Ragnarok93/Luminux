@@ -31,6 +31,7 @@ internal sealed interface CutefishRequest {
     // a device name, choose a battery or change an Android preference.
     data object Lapdock:CutefishRequest
     class Kvm:CutefishRequest
+    data object ShowGuest:CutefishRequest
     sealed interface Confirmation:CutefishRequest
 
     enum class Panel(val token:String,val label:String,val settings:String):Confirmation {
@@ -147,6 +148,7 @@ internal sealed interface CutefishRequest {
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
             if(!catalog) return null
             if(filename=="luminux-kvm.request") return if(kvm) Kvm() else null
+            if(filename=="luminux-kvm-show.request") return if(kvm) ShowGuest else null
             if(filename=="luminux-install-luminux-kvm.request" && !kvm) return null
             Maintenance.entries.firstOrNull { filename=="luminux-store-${it.operation}.request" }?.let { return it }
             if(!filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
@@ -208,8 +210,10 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
     // FileObserver thread. No symlinks are followed.
     fun offer(filename:String,main:Handler) {
         val current=token ?: return
-        if(current.claimed.get() || current.authOnly && filename!="luminux-auth.request" &&
-            filename!="luminux-kvm.request") return
+        if(current.claimed.get()) return
+        if(filename=="luminux-kvm-show.request") {
+            if(!current.authOnly) return
+        } else if(current.authOnly && filename!="luminux-auth.request" && filename!="luminux-kvm.request") return
         val request=readMarker(filename) ?: return
         if(current.claimed.compareAndSet(false,true)) main.post {
             if(token===current) {
@@ -285,6 +289,21 @@ internal fun CutefishPrompt(console:Console) {
             if(started) active=null
             dismiss()
         }
+        return
+    }
+    if(link==CutefishRequest.ShowGuest) {
+        // No new worker or authorization. A session-local click only uncovers
+        // the existing desktop, where the provider still needs approval.
+        AlertDialog(onDismissRequest=::dismiss,
+            title={ Text("Return to Cutefish?") },
+            text={ Text("The KVM browser is in Cutefish. Your T3 server will keep running.") },
+            confirmButton={ Button({
+                if(activity.resumed && inbox.pending===link) {
+                    active=null
+                    dismiss()
+                }
+            }) { Text("Show Cutefish") } },
+            dismissButton={ TextButton(::dismiss) { Text("Stay in T3") } })
         return
     }
     if(inWorkspace) return

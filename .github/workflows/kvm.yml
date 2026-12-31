@@ -5,9 +5,11 @@ on:
     paths:
       - '.github/workflows/kvm.yml'
       - 'ci/coding-kvm.py'
-      - 'tools/check-kvm-*.py'
+      - 'tools/check-kvm-*'
       - 'app/src/main/assets/kvm_*'
       - 'app/src/main/assets/cutefish-chromium.py'
+      - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/coding_*.py'
       - 'tools/apt.sh'
       - 'tools/chroot.c'
       - 'tools/desktop.h'

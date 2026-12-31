@@ -249,6 +249,23 @@ def attach(lease):
     raise LaunchError("boot")
 
 
+def confirm_login(url):
+    if not url or not runpy.run_path("/tmp/luminux-browser")["auth_candidate"](url):
+        return
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+    qt = QApplication.instance() or QApplication(["kvm-browser"])
+    host = urlsplit(url).hostname
+    ask = QMessageBox(QMessageBox.Icon.Question, "Sign in with the KVM browser?",
+        f"Continue to {host} in the temporary guest? Only approve sign-ins you started. "
+        "Keep the requesting app open in Cutefish. A matching sign-in response can return to it once.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+    ask.setDefaultButton(QMessageBox.StandardButton.Cancel)
+    QTimer.singleShot(90000, ask.reject)
+    if ask.exec() != QMessageBox.StandardButton.Yes:
+        raise LaunchError("cancelled")
+
+
 def session(first, app):
     # Called from a normal desktop process. Only the guard connection keeps
     # QEMU alive. The guest sees neither Wayland nor the controller socket.
@@ -258,6 +275,9 @@ def session(first, app):
         guard = scope.enter_context(listen("guard"))
         lease = scope.enter_context(wait_for_worker(guard))
         guest = scope.enter_context(attach(lease))
+        # Android has now returned from the T3 overlay to the Linux desktop.
+        # Never hide a login question behind that overlay on a cold launch.
+        confirm_login(first)
         env = {k: os.environ[k] for k in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "LANG") if k in os.environ}
         env.update(GDK_BACKEND="wayland", PATH="/usr/bin:/bin")
         viewer = scope.enter_context(subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_viewer.py",
@@ -270,6 +290,10 @@ def session(first, app):
             if viewer.poll() is not None:
                 if viewer.returncode:
                     raise LaunchError("display")
+                if queue:
+                    with contextlib.suppress(OSError):
+                        send(guest, {"op":"stop"})
+                        select.select([lease], [], [], 4)
                 return
             if not queue and time.monotonic() > deadline:
                 raise LaunchError("boot")
@@ -328,6 +352,12 @@ def show(url, app):
         except BlockingIOError:
             if app:
                 raise LaunchError("active")
+            # A running guest needs no root request. Offer to reveal Cutefish
+            # if the T3 window currently covers the viewer or login question.
+            with contextlib.suppress(OSError):
+                os.close(os.open("/tmp/luminux-kvm-show.request",
+                         os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+            confirm_login(url)
             try:
                 with connect("tabs") as client:
                     client.sendall(url.encode("ascii") + b"\n")
@@ -401,16 +431,6 @@ def main():
         if not installed():
             raise LaunchError("install")
         url = sys.stdin.buffer.read(8193).decode("ascii") if sys.argv[1:] == ["--open"] else ""
-        if url and runpy.run_path("/tmp/luminux-browser")["auth_candidate"](url):
-            from PyQt6.QtWidgets import QApplication, QMessageBox
-            app = QApplication(["kvm-browser"])
-            host = urlsplit(url).hostname
-            if QMessageBox.question(None, "Sign in with the KVM browser?",
-                    f"Continue to {host} in the temporary guest? Only approve sign-ins you started. "
-                    "Keep the requesting app open in Cutefish. A matching sign-in response can return to it once.",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
-                return 0
         show(url, key)
         return 0
     except LaunchError as exc:
