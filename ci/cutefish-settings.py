@@ -157,3 +157,190 @@ check = "m_hotspot->setVisible(!m_enabled.isReady() || m_handler.hotspotCapable(
 if source.count(check) != 1:
     raise ValueError("Unexpected hotspot availability condition")
 network.write_text(source.replace(check, "m_hotspot->setVisible(true);"))
+
+# Keep the native General > Default Apps page and registry/file watchers. A
+# category-wide assignment would silently overwrite individual choices made
+# in Files (e.g. choosing an image viewer used to change every SVG as well).
+# Generate the model and the rows from the same exact types.
+groups = {
+    "Applications": [
+        ("Browser", "Web browser", "x-scheme-handler/https"),
+        ("Email", "Email client", "x-scheme-handler/mailto"),
+        ("Terminal", "Terminal", ""),
+    ],
+    "Documents": [
+        ("TextEditor", "Plain text", "text/plain"),
+        ("Pdf", "PDF", "application/pdf"),
+        ("Csv", "CSV", "text/csv"),
+        ("Word", "Word (.docx)", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("Excel", "Excel (.xlsx)", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("Slides", "PowerPoint (.pptx)", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        ("Odt", "OpenDocument (.odt)", "application/vnd.oasis.opendocument.text"),
+    ],
+    "Images": [
+        ("ImageViewer", "JPEG", "image/jpeg"),
+        ("Png", "PNG", "image/png"),
+        ("Svg", "SVG", "image/svg+xml"),
+        ("WebP", "WebP", "image/webp"),
+    ],
+    "Audio and video": [
+        ("MusicPlayer", "MP3", "audio/mpeg"),
+        ("Flac", "FLAC", "audio/flac"),
+        ("VideoPlayer", "MP4", "video/mp4"),
+        ("Mkv", "Matroska (.mkv)", "video/x-matroska"),
+    ],
+}
+types = [item for group in groups.values() for item in group]
+model = "pages/defaultapps/defaultapplications"
+page = "pages/defaultapps/defaultappspage.cpp"
+
+
+def replace_block(path, start, end, value):
+    source = (Path("src") / path).read_text()
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError(f"Unexpected Default Apps source in {path}")
+    change(path, source[source.index(start):source.index(end)], value)
+
+
+replace_block(model + ".h", "        Browser,", "        KindCount,",
+              "".join(f"        {key},\n" for key, _, _ in types))
+change(model + ".h", "    void setDefault(Kind kind, int index);",
+       "    bool setDefault(Kind kind, int index);")
+change(model + ".h", "    std::vector<std::string> textTypes(const Application& editor) const;", "")
+change(model + ".h", "    int m_defaults[KindCount] = {-1, -1, -1, -1, -1, -1, -1};",
+       "    int m_defaults[KindCount] = {};")
+change(model + ".cpp", '#include "base/mime_database.h"',
+       '#include "base/mime_database.h"\n#include "base/paths.h"\n#include "base/process.h"')
+replace_block(model + ".cpp", "// Applications differ", "DefaultApplications::DefaultApplications()",
+              "static constexpr const char* types[DefaultApplications::KindCount] = {\n"
+              + "".join(f'    "{mime}",\n' for _, _, mime in types) + "};\n\n")
+change(model + ".cpp", "    ApplicationRegistry& registry = ApplicationRegistry::instance();",
+       """    std::fill(std::begin(m_defaults), std::end(m_defaults), -1);
+    ApplicationRegistry& registry = ApplicationRegistry::instance();""")
+
+replace_block(model + ".cpp", "    for (const auto& entry : ApplicationRegistry", "} // namespace settings",
+              '''    auto& registry = ApplicationRegistry::instance();
+    const std::vector<std::string> userLists{m_files.userList};
+    // chosenApplication excludes automatic MIME recommendations. Keep
+    // the HTTPS preference set by the Store in older Luminux sessions.
+    std::string chosen[KindCount];
+    for (int kind = 0; kind < KindCount; ++kind)
+        chosen[kind] = kind == Terminal ? mimeapps::defaultTerminal(m_files.terminalsList)
+                                        : mimeapps::chosenApplication(userLists, types[kind]);
+    if (chosen[Browser].empty())
+        chosen[Browser] = mimeapps::chosenApplication(userLists, "x-scheme-handler/http");
+    for (const auto& entry : registry.applications()) {
+        if (entry->terminal)
+            continue;
+        if (!entry->bundle && !entry->dbusActivatable) {
+            const auto command = entry->command();
+            if (command.empty() || paths::findExecutable(command.front()).empty())
+                continue;
+        }
+        const std::string id = mimeapps::listedId(*entry);
+        auto supported = entry->mimeTypes;
+        for (auto& type : supported) {
+            if (!type.ends_with("/*") && !type.starts_with("x-scheme-handler/")) {
+                const auto canonical = mime::canonicalName(type);
+                if (!canonical.empty())
+                    type = canonical;
+            }
+        }
+        for (int kind = 0; kind < KindCount; ++kind) {
+            const std::string type = types[kind];
+            const bool terminal = kind == Terminal;
+            const bool current = !chosen[kind].empty() && chosen[kind] == (terminal ? id : entry->path);
+            if (terminal) {
+                if (!contains(entry->categories, "TerminalEmulator"))
+                    continue;
+            } else if (kind == Browser) {
+                if (entry->bundle || !contains(entry->categories, "WebBrowser")
+                        || !contains(entry->mimeTypes, type)
+                        || !contains(entry->mimeTypes, "x-scheme-handler/http"))
+                    continue;
+            } else if (!current && !contains(supported, type)) {
+                if (entry->bundle ? !bundle::opensType(*entry, type)
+                        : !contains(supported, type.substr(0, type.find('/')) + "/*"))
+                    continue;
+            }
+            if (current)
+                m_defaults[kind] = int(m_lists[kind].size());
+            m_lists[kind].push_back({entry->path, id, entry->name, entry->icon, entry->mimeTypes});
+        }
+    }
+    changed.emit();
+}
+
+bool DefaultApplications::setDefault(Kind kind, int index)
+{
+    const auto& list = m_lists[kind];
+    std::vector<std::string> targets{types[kind]};
+    if (kind == Browser)
+        targets = {"x-scheme-handler/https", "x-scheme-handler/http", "text/html"};
+    if (index == -1 && kind != Terminal) {
+        targets.insert(targets.begin(), "--reset");
+        // The session helper preserves other associations. FileWatch will
+        // refresh this page after its atomic save, just as for Open With.
+        return Process::startDetached("/tmp/luminux-defaults", targets, {}, {}) > 0;
+    }
+    if (index < 0 || index >= int(list.size()))
+        return false;
+    const std::string id = list[size_t(index)].fileName;
+    bool saved = true;
+    if (kind == Terminal) {
+        saved = mimeapps::setDefaultTerminal(m_files.terminalsList, id);
+    } else {
+        for (const auto& type : targets)
+            if (!mimeapps::setDefault(m_files.userList, type, id))
+                saved = false;
+    }
+    load();
+    return saved;
+}
+
+''')
+
+change("window/pagelist.cpp", 'trNoop("web browser, email client, terminal")',
+       'trNoop("web browser, email client, terminal, file types, open with, PDF, text, images, music, video")')
+change(page, '#include "widgets/card.h"',
+       '#include "widgets/card.h"\n#include "widgets/sections.h"\n#include "base/process.h"')
+replace_block(page, "        Card* card = content()->", "        m_subscription =",
+              '''        using Apps = DefaultApplications;
+        auto section = [this](const char* title) {
+            auto* group = content()->addChild<Section>(title);
+            return group->addChild<Card>(Card::Style::List);
+        };
+        auto add = [this](Card* card, Apps::Kind kind, const char* title) {
+            auto* row = card->addChild<ComboRow>(title);
+            row->setMinimumRowHeight(48);
+            row->control()->onActivated = [this, kind](int index) {
+                if (!m_applications.setDefault(kind, index - (kind == Apps::Terminal ? 0 : 1))) {
+                    update();
+                    m_hint->setText(tr("Could not save all defaults. Check your Home folder and try again."));
+                }
+            };
+            m_rows[size_t(kind)] = row;
+        };
+        Card* card;
+''' + "".join(
+                  f'        card = section(tr("{title}"));\n'
+                  + "".join(f'        add(card, Apps::{key}, tr("{label}"));\n' for key, label, _ in rows)
+                  + ('''        auto* more = card->addChild<NavigationItem>(tr("Choose by file type…"));
+        more->setMinimumRowHeight(48);
+        m_hint = content()->addChild<Footnote>(tr("With “Ask first”, you can pick an app when you open a file or link."));
+        more->onClicked = [this] {
+            if (cutefish::base::Process::startDetached("/tmp/luminux-defaults", {"--settings"}, {}, {}) <= 0)
+                m_hint->setText(tr("Could not open file types. Restart the desktop and try again."));
+        };
+''' if title == "Applications" else "") for title, rows in groups.items()))
+change(page, "            for (const auto& application : list)",
+       '''            const bool terminal = kind == DefaultApplications::Terminal;
+            if (!terminal)
+                items.push_back({tr("Ask first"), {}});
+            for (const auto& application : list)''')
+change(page, '''            box->setCurrentIndex(index >= 0 ? index : (list.empty() ? -1 : 0));
+            box->setDisplayText(list.empty() ? std::optional<std::string>(tr("None")) : std::nullopt);''',
+       '''            box->setCurrentIndex(index + (terminal ? 0 : 1));
+            box->setDisplayText(list.empty() ? std::optional<std::string>(tr("No matching app")) : std::nullopt);''')
+change(page, "    DefaultApplications m_applications;",
+       "    Footnote* m_hint = nullptr;\n    DefaultApplications m_applications;")

@@ -819,7 +819,7 @@ open("/tmp/login-returned", "w").close()
             time.sleep(.1)
         raise AssertionError(("Missing Android request",name,runtime))
 
-    menu(141)
+    menu(167)
     lock=tmp/"lock-desktop.request"
     for _ in range(40):
         if lock.is_file():
@@ -833,9 +833,14 @@ open("/tmp/login-returned", "w").close()
                    sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
     click(630,310)
     confirm("device")
+    menu(134)
+    defaults_page=snapshot("default-apps",lambda im: running(r"(^|/)cutefish-settings( |$)") and
+                           ImageChops.difference(about,im).crop((460,110,995,595)).convert("L").getbbox())
     menu(82)
     settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
                       im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
+    assert ImageChops.difference(defaults_page,settings).crop((460,110,995,595)).convert("L").getbbox()
+    print("Verified Default Apps menu and Settings navigation",runtime,flush=True)
     assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
     click(640,150)
     check_menu_mark(snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110))

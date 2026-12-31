@@ -59,8 +59,8 @@ for table, alt in (("kCommandAcceleratorData", "MetaDown"), ("kAcceleratorData",
     change(keys + "accelerator_table.h", start, bindings)
 
 # Show Desktop already has a controller. Give Files and Terminal their own
-# remappable actions. Use the same launch callback as the dock and pass only
-# fixed executable names, with neither command interpolation nor a shell.
+# remappable actions. Resolve the terminal by desktop ID through the shell's
+# application registry. Never treat the saved preference as a command.
 change(keys + "accelerator_actions.h", "    KeyboardBrightnessUp,",
        "    KeyboardBrightnessUp,\n    OpenFiles,\n    OpenTerminal,")
 change(keys + "accelerator_actions.cpp", "51> kActionNames", "53> kActionNames")
@@ -74,13 +74,14 @@ launch_callback = """    // Starts a command the way the shell starts applicatio
     std::function<void(const std::vector<std::string> &command)> launchCommand;"""
 change(delegate, launch_callback, "    std::function<void()> clipboardToggle;")
 change(delegate, "    virtual ~AcceleratorDelegate() = default;",
-       "    virtual ~AcceleratorDelegate() = default;\n" + launch_callback)
+       "    virtual ~AcceleratorDelegate() = default;\n    std::function<void()> openTerminal;\n" + launch_callback)
 controller = keys + "accelerator_controller.cpp"
 change(controller, "        return commands::canToggleShowDesktop(m_context);",
        """        return commands::canToggleShowDesktop(m_context);
     case AcceleratorAction::OpenFiles:
+        return m_context.delegate && m_context.delegate->launchCommand;
     case AcceleratorAction::OpenTerminal:
-        return m_context.delegate && m_context.delegate->launchCommand;""")
+        return m_context.delegate && m_context.delegate->openTerminal;""")
 change(controller, "        commands::toggleShowDesktop(m_context);",
        """        commands::toggleShowDesktop(m_context);
         break;
@@ -88,7 +89,26 @@ change(controller, "        commands::toggleShowDesktop(m_context);",
         m_context.delegate->launchCommand({"cutefish-filemanager"});
         break;
     case AcceleratorAction::OpenTerminal:
-        m_context.delegate->launchCommand({"cutefish-terminal"});""")
+        m_context.delegate->openTerminal();""")
+change(shell, '#include "shell/common/app_launcher.h"',
+       '#include "shell/common/app_launcher.h"\n#include "shell/common/applications.h"\n#include "base/mime_apps.h"')
+terminal_callback = """        m_acceleratorDelegate->openTerminal = [shell = m_shell.get()] {
+            const auto preferred = base::mimeapps::defaultTerminal(base::mimeapps::userTerminalsListPath());
+            if (!preferred.empty()) {
+                for (const auto &entry : shell->applications().applications()) {
+                    if (entry->exec.empty() || entry->terminal || base::mimeapps::listedId(*entry) != preferred)
+                        continue;
+                    const auto &categories = entry->categories;
+                    if (std::find(categories.begin(), categories.end(), "TerminalEmulator") != categories.end()) {
+                        shell->launcher().launch(*entry);
+                        return;
+                    }
+                }
+            }
+            shell->launcher().launchCommand({"cutefish-terminal"}, {}, "cutefish-terminal");
+        };"""
+shortcut = "        m_acceleratorDelegate->launchCommand = [launcher = &m_shell->launcher()]("
+change(shell, shortcut, terminal_callback + "\n" + shortcut)
 
 # The nested session has no ClipboardHistory D-Bus service. Reach the
 # existing Linux picker in process, like Launchpad. Never read Android's
@@ -203,6 +223,30 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
     }""")
 change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
        'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
+
+# Notification links normally use the toolkit's implicit MIME fallback,
+# which can skip both the user's first-open choice and the browser guard.
+# Hand local URIs to Files first to preserve folder and executable handling.
+change(launcher, "    base::mimeapps::openUri(uri, token, [uri, token](bool started) {",
+       '''    if (uri.empty() || uri.front() == '-')
+        return;
+    const auto colon = uri.find(':');
+    if (colon != std::string::npos) {
+        std::string scheme = uri.substr(0, colon);
+        for (char &ch : scheme)
+            if (ch >= 'A' && ch <= 'Z')
+                ch += 'a' - 'A';
+        if (scheme == "file") {
+            startHere({"cutefish-filemanager", "file" + uri.substr(colon)}, {}, token);
+            return;
+        }
+        if ((scheme == "http" || scheme == "https" || scheme == "mailto")
+            && ::access("/tmp/luminux-defaults", X_OK) == 0) {
+            startHere({"/tmp/luminux-defaults", "--open", uri}, {}, token);
+            return;
+        }
+    }
+    base::mimeapps::openUri(uri, token, [uri, token](bool started) {''')
 
 # Terminal always advertises "cutefish-terminal". Associate only the exact
 # managed -e invocations with their installed dock entries. Use the command
@@ -336,8 +380,8 @@ change(view, "    void layout() override", """    void paint(ui::Painter &painte
 
     void layout() override""")
 
-# Keep About and Log out in their usual positions. A nested session has no
-# host power controls or login manager. Keep the menu independent of them.
+# Keep About, Settings and App Store in their usual positions. A nested
+# session has no host power controls or login manager.
 menu = "src/shell/menubar/app_menus_model.cpp"
 change(menu, '#include "shell/shell.h"',
        '#include "shell/shell.h"\n#include "shell/common/app_launcher.h"')
@@ -365,6 +409,7 @@ change(menu, '''    menu.addItem(tr("Settings"), [shell] { shell->openSettings()
     menu.addItem(tr("App Store"), [shell] {
         shell->launcher().launchCommand({"luminux-store"}, {}, "luminux-store");
     });
+    menu.addItem(tr("Default Apps"), [shell] { shell->openSettings({"-m", "defaultapps"}); });
     menu.addSeparator();
     PowerActions *power = m_power;''')
 # Only the initial defaults. Preserve existing Dock/Pinned preferences.
