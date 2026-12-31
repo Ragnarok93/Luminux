@@ -141,6 +141,29 @@ class LiveStoreTest {
         assertFalse(store.busy)
     }
 
+    @Test fun onlyConfirmedNativeCatalogRequestsUseTheNativeWorker() {
+        val app=RuntimeEnvironment.getApplication()
+        for(native in listOf(false,true)) {
+            val dir=temp.newFolder()
+            val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+            val jobs=mutableListOf<String>()
+            val store=LiveStore(app,item,dir,nativeDesktop=native,
+                executeNative={ op,_ -> jobs.add("native-$op"); 125 }) { op,_ -> jobs.add(op); 0 }
+            store.submit(Maintenance.CHECK,true)
+            assertFalse(store.busy)
+            store.prompt("check")
+            store.submit(Maintenance.CHECK,true)
+            if(native) await { !store.busy }
+            else store.cancelPrompt("check")
+            store.prompt("update")
+            store.submit(Maintenance.UPDATE,true)
+            assertFalse(store.busy)
+            store.submit(Maintenance.UPDATE)
+            finish(store)
+            assertEquals(if(native) listOf("native-check","update") else listOf("update"),jobs)
+        }
+    }
+
     @Test fun windowsLaunchSummaryUsesKnownTokensWithoutPrivateNames() {
         assertEquals("Windows · x64 via FEX · Wine started · Zink over Xclipse Vulkan requested",
             windowsSummary("running xclipse x64\n"))

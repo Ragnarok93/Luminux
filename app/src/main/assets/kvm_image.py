@@ -5,6 +5,8 @@ Use only APT-authenticated packages, never the installed chroot's /usr, /etc or
 Home. No maintainer scripts, mounts, loop devices or Android privileges.
 """
 import gzip
+import hashlib
+import urllib.request
 import lzma
 import os
 from pathlib import Path
@@ -27,10 +29,20 @@ gsettings-desktop-schemas bubblewrap xdg-utils libglib2.0-bin libasound2t64 liba
 libgbm1 libgtk-3-0t64 libnotify4 libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6 libpipewire-0.3-0t64
 x11-utils less jq diffutils findutils patch openssh-client
 """.split()
+# Full guest packages are installed on the ext4 disk by the guest itself.
+# Keep the Android-side installer free of maintainer scripts from this image.
+SYSTEM = """
+systemd-sysv systemd libpam-systemd dbus-user-session dbus dbus-bin sudo kmod udev iproute2
+chromium python3 python3-tk xterm tigervnc-standalone-server openbox x11-xkb-utils
+x11-utils xfonts-base fonts-dejavu-core fonts-liberation git curl ripgrep jq
+waypipe wayland-utils libegl1 libgles2 libgl1-mesa-dri mesa-utils waffle-utils
+libsecret-1-0 libnotify4 libxss1 libxtst6 libpipewire-0.3-0t64
+ca-certificates gpgv socat xdg-utils xauth procps e2fsprogs less iputils-ping
+""".split()
 # modprobe --show-depends also brings in the matching 9pnet and netfs
 # dependencies. Nothing from the running Android kernel is used here.
 DRIVERS = ("virtio_mmio", "virtio_blk", "virtio_net", "virtio_console", "virtio_rng",
-           "squashfs", "9pnet_virtio", "9p")
+           "squashfs", "9pnet_virtio", "9p", "ext4")
 
 
 def fetch(work):
@@ -49,7 +61,7 @@ def fetch(work):
            "-o", "Acquire::Languages=none", "-o", "Acquire::Retries=2", "-o", "APT::Update::Error-Mode=any"]
     sp.run([*apt, "update"], check=True)
     sp.run([*apt, "-y", "--download-only", "--no-install-recommends", "install", *PACKAGES], check=True)
-    return sorted((work / "archives").glob("*.deb"))
+    return sorted((work / "archives").glob("*.deb")), apt
 
 
 def unpack(packages, root):
@@ -158,9 +170,38 @@ def ramdisk(root, stage, out, version):
     (out / "initrd.gz").write_bytes(gzip.compress(archive, compresslevel=3, mtime=0))
 
 
-def configure(root):
+def configure(root, work, apt):
     shutil.rmtree(root / "boot")
-    shutil.rmtree(root / "usr/lib/modules")
+    # Retain the matching Debian modules for the optional full-system boot.
+    # They live on the replaceable, read-only guest disk, never in Android.
+    seed = root / "opt/seed"
+    seed.mkdir(parents=True)
+    for asset in ("kvm_system.sh", "kvm_services.sh", "kvm_graphics.py", "kvm_graphics.sh",
+                  "kvm_apps.py", "kvm_bench.py", "kvm_fex.py", "kvm_fex.sh", "kvm_agent.py"):
+        shutil.copyfile(ASSETS / asset, seed / asset)
+    # The same Debian 13 ARM64 image and pin as the Android catalog.
+    url = ("https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/"
+           "c6456e3451089a15330de6fa33c75d47fa1ef247/trixie/slim/oci/blobs/rootfs.tar.gz")
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=90) as response, (seed / "base.tgz").open("xb") as out:
+        for block in iter(lambda: response.read(262144), b""):
+            if out.tell() + len(block) > 30284291:
+                raise ValueError("Unexpected Debian base size")
+            digest.update(block)
+            out.write(block)
+    if digest.hexdigest() != "9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed":
+        raise ValueError("Debian base failed integrity check")
+    with tarfile.open(seed / "base.tgz") as tar:
+        with tar.extractfile("var/lib/dpkg/status") as status:
+            (work / "status").write_bytes(status.read())
+    # Resolve against the exact base, isolating the second archives directory.
+    # Include the resolved archives so first boot works without the network.
+    pool = seed / "pool"
+    (pool / "partial").mkdir(parents=True)
+    sp.run([*apt, "-o", f"Dir::Cache::archives={pool}", "-y", "--download-only",
+            "--no-install-recommends", "install", *SYSTEM], check=True)
+    if not any(pool.glob("systemd_*.deb")) or not any(pool.glob("chromium_*.deb")):
+        raise ValueError("Incomplete system packages")
     for folder in ("opt/app", "usr/local/bin", "dev", "sys", "proc", "run", "home/luminux", "tmp", "var/lib/xkb", "var/tmp",
                    "usr/local/lib", "usr/local/sbin", "etc/ssl/certs"):
         (root / folder).mkdir(parents=True, exist_ok=True)
@@ -208,16 +249,18 @@ def build():
         root.mkdir()
         out = work / "image"
         out.mkdir()
-        packages = fetch(work)
+        packages, apt = fetch(work)
         unpack(packages, root)
         version = kernel(root, out)
         ramdisk(root, work / "early", out, version)
-        configure(root)
+        configure(root, work, apt)
         (out / "packages").write_text("".join(f"{p.name}\n" for p in packages))
+        (out / "system-packages").write_text("".join(f"{p.name}\n" for p in sorted((root / "opt/seed/pool").glob("*.deb"))))
         sp.run(["mksquashfs", root, out / "root.sqfs", "-noappend", "-no-progress",
                 "-all-root", "-no-xattrs", "-processors", "2", "-mem", "128M",
                 "-comp", "gzip", "-Xcompression-level", "2"], check=True)
         (out / "home-v1").touch()
+        (out / "system-v1").touch()
         name = "guest-" + os.urandom(12).hex()
         out.rename(BASE / name)
         (work / "new").symlink_to(name)

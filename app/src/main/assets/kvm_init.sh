@@ -11,16 +11,35 @@ if [ "${1:-}" = early ]; then
     busybox mount -t sysfs sys /sys
     for driver in /drivers/*.ko; do busybox insmod "$driver"; done
     # Virtio MMIO enumeration order can change across guest kernels.
-    for i in $(busybox seq 100); do
+    device= state= full=
+    if busybox grep -qw 'luminux.system=1' /proc/cmdline; then full=1; fi
+    for i in $(busybox seq 150); do
         for disk in /sys/block/vd*; do
             [ -r "$disk/serial" ] || continue
-            if [ "$(busybox cat "$disk/serial")" = luminux-root ]; then
-                device=/dev/${disk##*/}
-                break 2
-            fi
+            case "$(busybox cat "$disk/serial")" in
+                luminux-root) device=/dev/${disk##*/} ;;
+                luminux-state) state=/dev/${disk##*/} ;;
+            esac
         done
+        if [ -b "$device" ] && { [ -z "$full" ] || [ -b "$state" ]; }; then break; fi
         busybox sleep .1
     done
+    [ -b "$device" ] || exit 1
+    if [ "$full" = 1 ]; then
+        [ -b "$state" ] || exit 1
+        # Never format a disk from the guest. Unknown or damaged data
+        # cannot silently turn into a fresh workspace.
+        busybox mount -t ext4 -o noatime,errors=remount-ro "$state" /root
+        busybox mkdir -p /root/opt/luminux-runtime
+        busybox mount -o ro,nodev,nosuid -t squashfs "$device" /root/opt/luminux-runtime
+        seed=/root/opt/luminux-runtime/opt/seed
+        if [ ! -f /root/.luminux-base ]; then
+            busybox tar -xzf "$seed/base.tgz" -C /root
+            busybox touch /root/.luminux-base
+        fi
+        for fs in sys proc dev; do busybox mount -o move "/$fs" "/root/$fs"; done
+        exec busybox switch_root /root /bin/bash /opt/luminux-runtime/opt/seed/kvm_system.sh
+    fi
     busybox mount -o ro,nodev,nosuid -t squashfs "$device" /root
     for fs in sys proc dev; do busybox mount -o move "/$fs" "/root/$fs"; done
     exec busybox switch_root /root /usr/local/sbin/kvm-init

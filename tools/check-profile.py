@@ -753,6 +753,66 @@ def stage_arm64_app(directory):
         subprocess.run([*link, "-e", "_main", "-o", binary, "app.o", "system.dylib"], cwd=scratch, check=True)
 
 
+def prepare_native_apt(base, root, helper, accounts, store):
+    token = str(uuid.uuid4())
+    stage = base / "cache" / f"apt-{token}"
+    stage.mkdir(mode=0o700, parents=True)
+    (stage / "passwd").write_bytes(accounts)
+    script = r"""
+set -eu
+test "$(id -u)" = 11001
+test "$HOME" = /tmp
+grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+grep -Eq '^[^ ]+ /proc proc ro[, ]' /proc/mounts
+test ! -e /dev/kvm && test ! -e /dev/dri && test ! -d /home/luminux
+test -z "${LUMINUX_KVM_FD:-}" && test -z "${PROOT_LOADER:-}"
+"""
+    if store:
+        shutil.copyfile("app/src/main/assets/cutefish-store.py", stage / "cutefish-store.py")
+        (stage / "luminux-cache-1.ready").touch()
+        (stage / "apt-operation").write_text("install-hello")
+        script += 'luminux_phase=prepare\nLUMINUX_APT_CACHE=1\nset -- "$(cat /tmp/apt-operation)"\n'
+    script += Path("tools/apt.sh").read_text() + ('\nlive_store "$1"\n' if store else "\nrefresh_apt\n")
+    (stage / "apt-prepare.sh").write_text(script)
+    with (stage / "lease").open("wb") as lease:
+        subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
+        command = ["sudo", helper, "apt", root, token]
+        assert subprocess.run(command, timeout=15).returncode == 125
+        fcntl.lockf(lease, fcntl.LOCK_EX, 1)
+        assert subprocess.run([*command, "128"], timeout=15).returncode == 125
+        subprocess.run(command, check=True, timeout=240)
+    assert not os.path.ismount(root / "home")
+    assert not os.path.ismount(root / "tmp")
+    return stage
+
+
+def check_native_apply(proot, shell, root, stage):
+    assert not (root / "usr/bin/hello").exists()
+    assert (stage / "luminux-prepared").read_text().startswith("hello:arm64=")
+    command = proot.copy()
+    command[command.index("-r") + 1] = root
+    script = "luminux_phase=apply\n" + Path("tools/apt.sh").read_text() + r"""
+refresh_apt() { exit 74; }
+live_store "$1"
+"""
+    def apply(directory, status):
+        result = subprocess.run([*command, "-0", "-b", str(directory) + ":/tmp", *shell, "-ec",
+                                 script, "luminux-store", "install-hello"], timeout=180)
+        assert result.returncode == status, result.returncode
+
+    with tempfile.TemporaryDirectory() as scratch:
+        altered = Path(scratch) / "altered"
+        shutil.copytree(stage, altered, symlinks=True)
+        archive, = altered.glob("hello_*_arm64.deb")
+        payload = archive.read_bytes()
+        archive.write_bytes(bytes([payload[0] ^ 1]) + payload[1:])
+        apply(altered, 100)
+    assert not (root / "usr/bin/hello").exists()
+    apply(stage, 0)
+    assert (root / "usr/bin/hello").is_file()
+    print("Verified native app-UID download, tamper refusal and offline simulated-root install")
+
+
 def check_profile(profile, environment):
     assert profile in ("debian", "ubuntu")
     darling = environment == "cutefish-darling"
@@ -1383,13 +1443,19 @@ print("Verified browser routing, privacy, sandbox-first arguments, protected GPU
         (session / "passwd").write_bytes(b"\n".join(accounts) + b"\n")
         with (session / "lease").open("wb") as lease:
             fcntl.lockf(lease, fcntl.LOCK_EX, 1)
-            subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
+            if name in ("debian-cutefish-native", "debian-lxqt", "ubuntu-lxqt"):
+                # Only the disposable clone has the app UID. Never run APT as host root.
+                apt_stage = prepare_native_apt(base, root, helper, b"\n".join(accounts) + b"\n", native)
+            else:
+                subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
             check_desktop(["sudo", helper, "desktop-browser" if environment == "cutefish" else "desktop", root, token], panel, session, name + "-chroot",
                           "software-disabled", wayland, lease)
     finally:
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
         if wayland:
             save_frames(session, name + "-chroot")
+    if name == "debian-cutefish-native":
+        check_native_apply(proot, shell, root, apt_stage)
     if browser:
         assert (session / "graphics").read_text().splitlines()[5] == ("shared" if shared else "private")
         assert (session / "ns-state").read_text().strip() == ("unavailable" if shared else "ready")

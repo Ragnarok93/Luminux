@@ -8,6 +8,9 @@ import subprocess as sp
 import tempfile
 import uuid
 
+sp.run(["python3", "-I", "tools/check-fex.py"], check=True)
+sp.run(["python3", "-I", "tools/check-native-fex.py"], check=True)
+sp.run(["python3", "-I", "tools/check-kvm-services.py"], check=True)
 assets = Path("app/src/main/assets")
 with tempfile.TemporaryDirectory() as stage:
     work = Path(stage)
@@ -18,7 +21,8 @@ with tempfile.TemporaryDirectory() as stage:
     shutil.copyfile("/etc/resolv.conf", root / "etc/resolv.conf")
     tmp = work / "assets"
     tmp.mkdir()
-    for path in [*assets.glob("coding_*.py"), *assets.glob("kvm_*.py"), assets/"kvm_init.sh", assets/"cutefish-store.py",
+    for path in [*assets.glob("coding_*.py"), *assets.glob("kvm_*.py"), *assets.glob("kvm_*.sh"), assets/"cutefish-store.py",
+                 assets/"native_fex.py",
                  *Path("tools").glob("check-kvm-*.py")]:
         shutil.copy(path, tmp)
     shutil.copytree(assets/"coding-icons", tmp/"coding-icons")
@@ -38,7 +42,7 @@ refresh_apt
 install_apt --no-install-recommends ca-certificates python3 libglib2.0-bin
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-kvm
-install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server python3-pyqt6 qt6-qpa-plugins libqt6svg6 fonts-dejavu-core
+install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server python3-pyqt6 python3-tk qt6-qpa-plugins libqt6svg6 fonts-dejavu-core
 """
     sp.run([*proot, "/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "LANG=C.UTF-8",
             "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "/bin/sh", "-ec", prepare], check=True)
@@ -65,6 +69,17 @@ if [ -f /home/luminux/profile ]; then
     grep -q '^from-android$' /home/luminux/profile
     exec python3 -I -u /tmp/check-kvm-boot.py external
 fi
+python3 -I -u /tmp/check-kvm-workspace.py
+if [ "$(getconf PAGESIZE)" = 4096 ]; then
+    export LUMINUX_KVM=1
+    python3 -I -u /tmp/native_fex.py setup
+    python3 -I -u /tmp/native_fex.py status
+    hello=$(find /opt/luminux-cutefish/native-fex -path '*/root/usr/bin/hello' -type f)
+    LC_ALL=C python3 -I /tmp/native_fex.py run "$hello" | grep -Fx 'Hello, world!'
+    test -z "$(dpkg --print-foreign-architectures)"
+    unset LUMINUX_KVM
+fi
+timeout 40 python3 -I -u /tmp/check-kvm-graphics.py
 python3 -I -u /tmp/check-kvm-routing.py
 python3 -I /tmp/check-kvm-payload.py /tmp
 python3 /tmp/coding_tools.py install codex
@@ -72,6 +87,7 @@ timeout 30 python3 -I -u /tmp/check-kvm-store.py
 python3 -I -u /tmp/check-kvm-boot.py codex
 python3 /tmp/coding_tools.py install chatgpt
 python3 -I -u /tmp/check-kvm-boot.py chatgpt
+timeout 30 xvfb-run -a /usr/bin/python3 -I /tmp/check-kvm-apps.py
 timeout 45 xvfb-run -a /usr/bin/python3 -I /tmp/check-kvm-viewer.py /tmp/kvm_viewer.py
 """)
     with (display / "lease").open("wb") as lease:

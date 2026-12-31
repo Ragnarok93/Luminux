@@ -30,7 +30,7 @@ internal sealed interface CutefishRequest {
     // An empty marker can open the Android-owned picker, never supply
     // a device name, choose a battery or change an Android preference.
     data object Lapdock:CutefishRequest
-    class Kvm:CutefishRequest
+    class Kvm(val system:Boolean=false,val render:Boolean=false):CutefishRequest
     data object ShowGuest:CutefishRequest
     sealed interface Confirmation:CutefishRequest
 
@@ -148,6 +148,8 @@ internal sealed interface CutefishRequest {
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
             if(!catalog) return null
             if(filename=="luminux-kvm.request") return if(kvm) Kvm() else null
+            if(filename=="luminux-kvm-system.request") return if(kvm) Kvm(true) else null
+            if(filename=="luminux-kvm-render.request") return if(kvm) Kvm(true,true) else null
             if(filename=="luminux-kvm-show.request") return if(kvm) ShowGuest else null
             if(filename=="luminux-install-luminux-kvm.request" && !kvm) return null
             Maintenance.entries.firstOrNull { filename=="luminux-store-${it.operation}.request" }?.let { return it }
@@ -327,8 +329,10 @@ internal fun CutefishPrompt(console:Console) {
     }
     val request=inbox.pending as? CutefishRequest.Confirmation ?: return
     val store=console.store
+    val offerNative=request is CutefishRequest.PackageAction && store?.supportsNative(request.operation)==true
+    var useNative by remember(request) { mutableStateOf(offerNative) }
     if(request is CutefishRequest.PackageAction) {
-        if(store==null || store.busy || request==CutefishRequest.Maintenance.CHECK) {
+        if(store==null || store.busy || (request==CutefishRequest.Maintenance.CHECK && !offerNative)) {
             LaunchedEffect(request) {
                 if(store!=null && !store.busy && inbox.pending===request && activity.resumed)
                     console.performStoreAction(request)
@@ -364,7 +368,8 @@ internal fun CutefishPrompt(console:Console) {
             CutefishRequest.Maintenance.DISABLE -> "Turn off automatic updates?"
             CutefishRequest.Maintenance.CHECK -> "Check for updates"
         })},
-        text={Text(when(request) {
+        text={Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(when(request) {
             is CutefishRequest.T3 ->
                 "Connect to the local server requested by ${console.item.name}. Only open it if you just started T3 Code. Keep the Linux server running and choose Supervised permissions before working on a project."
             is CutefishRequest.Panel ->
@@ -392,8 +397,14 @@ internal fun CutefishPrompt(console:Console) {
                 "Luminux will update installed Debian packages and managed Brave in ${console.item.name} now and daily while Cutefish runs. This can use mobile data. Package scripts run in PRoot without Android root. Manage Reef and Windows Apps updates separately in session settings."
             CutefishRequest.Maintenance.DISABLE ->
                 "Luminux will stop scheduling Debian and managed Brave updates for ${console.item.name}. Reef and Windows Apps keep their own schedules in session settings. You can still check for updates in the App Store."
-            CutefishRequest.Maintenance.CHECK -> ""
-        },Modifier.verticalScroll(rememberScrollState()))},
+            CutefishRequest.Maintenance.CHECK -> "Refresh the signed package lists and check for updates. No packages will be installed."
+            })
+            if(offerNative) {
+                SettingSwitch("Use native chroot for downloads",useNative) { useNative=it }
+                Text(if(useNative) "Luminux requests root for private mounts. APT runs as the app user. Turn this off to use PRoot if a download fails."
+                    else "Use PRoot for this operation without requesting Android root.",style=MaterialTheme.typography.bodySmall)
+            }
+        }},
         confirmButton={Button({
             if(activity.resumed && Sessions.visible===console && inbox.pending===request &&
                 !console.ending && console.exit==null && !console.confirmEnd) {
@@ -411,7 +422,7 @@ internal fun CutefishPrompt(console:Console) {
                         request.open(activity)
                     }
                     is CutefishRequest.PackageAction -> {
-                        console.performStoreAction(request)
+                        console.performStoreAction(request,useNative && offerNative)
                         dismiss()
                     }
                 }

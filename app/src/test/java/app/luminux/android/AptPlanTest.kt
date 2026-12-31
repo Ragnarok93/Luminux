@@ -330,6 +330,75 @@ class AptPlanTest {
         }
     }
 
+    @Test fun nativeRefreshAndStoreDownloadsRequireApprovalAndEachUseAFreshStage() {
+        val context=packageContext()
+        val folder=File(context.filesDir,"native-packages")
+        check(File(folder,"rootfs/etc").mkdirs())
+        File(folder,"rootfs/etc/passwd").writeText("root:x:0:0:root:/root:/bin/sh\n")
+        val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val options=LaunchOptions(Mode.CHROOT,environment=DesktopEnvironment.CUTEFISH,nativeApt=true)
+        val stages=mutableSetOf<File>()
+        for(op in listOf(null,"check","install-libstdc++6")) {
+            val task=if(op==null) Task.REFRESH else Task.INSTALL
+            val cmd=plan(context,item,task,"",options,storeOp=op)
+            val dir=checkNotNull(cmd.aptStage)
+            try {
+                assertEquals(Mode.CHROOT,cmd.mode)
+                assertNull(cmd.screen)
+                assertTrue(checkNotNull(cmd.lease).channel.isOpen)
+                assertTrue(stages.add(dir))
+                assertEquals(context.cacheDir,dir.parentFile)
+                val id=java.util.UUID.fromString(dir.name.removePrefix("apt-"))
+                assertEquals("su",cmd.args.first())
+                assertTrue(" apt " in cmd.args.last() && cmd.args.last().endsWith(" $id"))
+                assertFalse(cmd.env.any { it.startsWith("PROOT_") })
+                val script=File(dir,"apt-prepare.sh").readText()
+                if(op==null) assertTrue(script.contains("\nrefresh_apt\n"))
+                else {
+                    assertEquals(op,File(dir,"apt-operation").readText())
+                    assertFalse(cmd.args.last().contains(op))
+                }
+                if(op=="install-libstdc++6") {
+                    assertTrue(script.startsWith("set -eu"))
+                    assertFalse(script.contains("libstdc++6"))
+                    val apply=checkNotNull(cmd.applyPackages)
+                    verifyProot(apply)
+                    assertEquals(dir,apply.aptStage)
+                    assertTrue(apply.args.dropLast(2).last().startsWith("luminux_phase=apply\n"))
+                    assertTrue("-0" in apply.args && apply.args.last()==op)
+                    for(failure in listOf(125,101,100,0)) {
+                        val phases=mutableListOf<Mode>()
+                        val result=kotlinx.coroutines.runBlocking {
+                            executeStorePlan(cmd) { phase ->
+                                phases.add(phase.mode)
+                                if(phase===cmd) failure else 109
+                            }
+                        }
+                        assertEquals(if(failure==0) 109 else failure,result)
+                        assertEquals(if(failure==0) listOf(Mode.CHROOT,Mode.PROOT) else listOf(Mode.CHROOT),phases)
+                    }
+                } else assertNull(cmd.applyPackages)
+            } finally { cmd.lease?.close(); removeTree(dir) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            plan(context,item.copy(mode=Mode.PROOT),Task.REFRESH,"",options)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            plan(context,item,Task.REFRESH,"",options.copy(mode=Mode.PROOT))
+        }
+        for(op in listOf("update","debian-update","install-brave-browser","install-hangover-wine",
+            "install-cutefish-reef","install-luminux-kvm","install-luminux-coding-deps","install-x;id")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                plan(context,item,Task.INSTALL,"",options,storeOp=op)
+            }
+        }
+        val manager=GuestRuntime(folder,context.cacheDir)
+        val id=java.util.UUID.randomUUID()
+        assertThrows(IllegalArgumentException::class.java) { manager.chroot(folder,"apt") }
+        assertThrows(IllegalArgumentException::class.java) { manager.chroot(folder,"apt",id,RenderNode.FIRST) }
+        assertThrows(IllegalArgumentException::class.java) { manager.chroot(folder,"apt",id,home=id) }
+    }
+
     @Test fun refreshUsesThePackagedGuestHelperInBothModes() {
         val context=packageContext()
         for(image in images.filter { it.profile==DesktopProfile.DEBIAN || it.profile==DesktopProfile.UBUNTU }) {

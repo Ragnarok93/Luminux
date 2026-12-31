@@ -23,7 +23,7 @@ import kotlinx.coroutines.*
 internal class KvmWorker(private val app:Context,private val item:Installed,
                          private val dir:File,private val lease:FileOutputStream) {
     companion object {
-        // A second installation must not reserve another 1.5 GiB.
+        // A second installation must not reserve another guest.
         private val reserved=AtomicBoolean(false)
     }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -38,14 +38,14 @@ internal class KvmWorker(private val app:Context,private val item:Installed,
         }
     }
 
-    fun start():Boolean {
+    fun start(request:CutefishRequest.Kvm):Boolean {
         if(!reserved.compareAndSet(false,true)) {
             decline(busy=true)
             return false
         }
         worker=scope.launch {
             try {
-                val state=runCatching { launchHelper() }.getOrDefault("failed")
+                val state=runCatching { launchHelper(request) }.getOrDefault("failed")
                 if(lease.channel.isOpen) runCatching { publishKvmState(dir,state) }
             } finally {
                 reserved.set(false)
@@ -54,11 +54,13 @@ internal class KvmWorker(private val app:Context,private val item:Installed,
         return true
     }
 
-    private fun launchHelper():String {
+    private fun launchHelper(request:CutefishRequest.Kvm):String {
         val display=UUID.fromString(dir.name.removePrefix("display-"))
         check(dir.name=="display-$display" && dir.parentFile==app.filesDir)
         val runtime=GuestRuntime(File(app.applicationInfo.nativeLibraryDir),app.cacheDir)
-        val builder=ProcessBuilder(runtime.chroot(File(item.folder,"rootfs"),"kvm",display))
+        val action=if(request.system) "kvm-system" else "kvm"
+        val node=chooseNode(request.system && request.render,::openable)
+        val builder=ProcessBuilder(runtime.chroot(File(item.folder,"rootfs"),action,display,node))
             .directory(app.filesDir).redirectErrorStream(true).redirectOutput(File("/dev/null"))
         builder.environment().apply {
             clear()
@@ -124,7 +126,7 @@ internal fun KvmPrompt(activity:MainActivity, console:Console, request:CutefishR
         val valid=ready && approve && !Sessions.opening && canUseControls(console,activity) &&
             SystemClock.elapsedRealtime()<deadline
         if(!valid) worker.decline()
-        dismiss(valid && worker.start())
+        dismiss(valid && worker.start(request))
     }
     LaunchedEffect(request) {
         if(worker.busy) {
@@ -138,12 +140,15 @@ internal fun KvmPrompt(activity:MainActivity, console:Console, request:CutefishR
         }
     }
     AlertDialog(onDismissRequest={ respond(false) },
-        title={ Text("Start the KVM browser?") },
+        title={ Text(if(request.system) "Start the Linux workspace?" else "Start the KVM browser?") },
         text={ Text("Apps in the VM can read and change your entire Cutefish Home (/home/luminux), "+
             "including private keys and credentials. Start only if you requested this and trust the apps. "+
             "Avoid editing the same file in both places at once.\n\n"+
-            "Home changes persist. Closing the viewer clears guest browser cookies and files outside Home.\n\n"+
-            "Luminux uses root for KVM access. QEMU runs as your Linux user with 2 virtual CPUs and 1.5 GiB of memory."+
+            (if(request.system) "The private disk keeps installed apps and their data. This guest can use up to 6 virtual CPUs and 3 GiB of memory. "+
+                (if(request.render) "QEMU can use a GPU render node. " else "")+
+                "Individual windows may use the desktop clipboard. First boot installs the staged Debian packages.\n\n"
+             else "Only Home changes persist. The temporary browser uses 2 virtual CPUs and 1.5 GiB of memory.\n\n")+
+            "Luminux opens KVM with root, then runs QEMU as your Linux user." +
             (if(workspace) " Return to Cutefish to use the browser. T3 stays running." else ""),
             Modifier.verticalScroll(rememberScrollState())) },
         confirmButton={ Button({ respond(true) },enabled=ready && !Sessions.opening) { Text("Start with Home") } },

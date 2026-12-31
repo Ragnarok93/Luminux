@@ -178,12 +178,12 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         DesktopBattery(app,it,item.folder.name)
     }
     internal val store=cmd.screen?.takeIf { cutefishInbox!=null && item.catalogProfile==DesktopProfile.DEBIAN }
-        ?.let { LiveStore(app,item,it) }
+        ?.let { LiveStore(app,item,it,nativeDesktop=mode==Mode.CHROOT && cmd.lease!=null) }
 
-    internal fun performStoreAction(request:CutefishRequest.PackageAction) {
+    internal fun performStoreAction(request:CutefishRequest.PackageAction,native:Boolean=false) {
         if(cutefishInbox?.pending!==request || Sessions.live[item.folder]!==this ||
             Sessions.visible!==this || exit!=null || ending || confirmEnd || !showDesktop) return
-        store?.submit(request)
+        store?.submit(request,native)
     }
 
     internal fun pauseRequests() {
@@ -324,7 +324,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         showDesktop=false
         media?.stop()
         desktop?.stop()
-        // A package job owns a different /tmp and PRoot process. Keep this
+        // A package job owns a different /tmp and process tree. Keep this
         // installation reserved until dpkg and cache cleanup have finished.
         val requested=ending
         ending=true

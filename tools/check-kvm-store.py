@@ -64,6 +64,21 @@ def inspect(qt):
 
     assert kvm_session.installed() and not marker.exists()
     with patch.object(kvm_session, "launch", return_value=True) as launch:
+        workspace = next(b for b in window.scroll.findChildren(QPushButton) if b.text() == "Linux workspace…")
+        def select_workspace():
+            dialog = qt.activeModalWidget()
+            assert dialog.windowTitle() == "Linux workspace"
+            buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            if os.sysconf("SC_PAGE_SIZE") == 4096:
+                assert "Set up direct FEX" in buttons and "Run x86-64 file…" in buttons
+            resources, programs = dialog.findChildren(QComboBox)
+            assert resources.currentIndex() == 1 and programs.currentIndex() == 0
+            programs.setCurrentIndex(programs.findData("codex"))
+            buttons["Start"].click()
+        QTimer.singleShot(0, select_workspace)
+        workspace.click()
+        launch.assert_called_once_with("", "system-1-0-0/codex")
+        launch.reset_mock()
         choose("Close")
         launch.assert_not_called()
         for key in ("", "codex"):

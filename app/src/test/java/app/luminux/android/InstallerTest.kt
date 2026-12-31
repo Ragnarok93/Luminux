@@ -17,7 +17,7 @@ class InstallerTest {
         val saved=File(base,"files").apply { mkdir() }
         val marker=File(saved,"data").apply { writeText("mine") }
         val unrelated=File(base,"apt-user").apply { mkdir() }
-        for(name in listOf("apt-12345","alpine-32555")) {
+        for(name in listOf("apt-12345","alpine-32555","apt-${java.util.UUID.randomUUID()}")) {
             val stage=File(base,name).apply { mkdir() }
             Files.createSymbolicLink(File(stage,"link").toPath(),saved.toPath())
             File(stage,"payload").writeText("download")

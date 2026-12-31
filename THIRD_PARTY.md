@@ -2,16 +2,53 @@
 
 ## Optional KVM workspace
 
-[The Store recipe](tools/apt.sh) installs QEMU, GtkVnc and SquashFS tools
-from Debian. [The guest builder](app/src/main/assets/kvm_image.py) downloads
-signed-index-verified ARM64 Debian 13 trixie and trixie-security packages,
-assembles an initramfs and a read-only SquashFS, and records the exact guest
-package filenames in `/opt/luminux-cutefish/kvm/current/packages`. The
-[Actions workflow](.github/workflows/kvm.yml) exercises this same recipe.
-Reference builds used QEMU 10.0.13, GtkVnc 1.5.0, squashfs-tools 4.6.1,
-Linux 6.12.123, Chromium 156.0.8078.159 and TigerVNC 1.15.0. Versions
-change with Debian security updates. Check installed host versions with
-`dpkg-query -W qemu-system-arm gir1.2-gtk-vnc-2.0 squashfs-tools`.
+[The Store recipe](tools/apt.sh) installs Debian's QEMU, GtkVnc, SquashFS
+and ext4 tools, Waypipe, Mesa and QEMU OpenGL modules. The
+[guest builder](app/src/main/assets/kvm_image.py) uses Debian's signed
+trixie and trixie-security indexes for ARM64 packages. It builds an
+initramfs and read-only SquashFS with the guest kernel modules, temporary
+browser and first-boot files. The system guest starts from the same
+[Debian 13 slim ARM64 archive](https://github.com/debuerreotype/docker-debian-artifacts/tree/c6456e3451089a15330de6fa33c75d47fa1ef247/trixie/slim/oci/blobs)
+as the catalog, SHA-256
+`9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed`.
+The [guest startup script](app/src/main/assets/kvm_system.sh) installs
+the staged package set onto a separate ext4 disk and boots systemd.
+
+Versions follow Debian security updates. Inspect `packages` and
+`system-packages` under `/opt/luminux-cutefish/kvm/current` for the two
+archive lists. Run `dpkg-query -W` separately in Cutefish and the system
+guest for current installed versions. See the
+[Actions recipe](.github/workflows/kvm.yml) for test-only software emulation.
+
+[Asahi Linux muvm](https://github.com/AsahiLinux/muvm/tree/6b02f341345f2fd5c5d01046445c96b434b52700)
+([MIT](https://github.com/AsahiLinux/muvm/blob/6b02f341345f2fd5c5d01046445c96b434b52700/crates/muvm/Cargo.toml))
+informed the use of a 4 KiB-page ARM64 guest for compatible apps and a merged
+root for FEX. No muvm code or assets were copied. Luminux uses QEMU/KVM,
+virtio-9p for shared Home, and its own
+[graphics transport](app/src/main/assets/kvm_graphics.py) around Debian's
+Waypipe and optional virtio-gpu VirGL with Mesa and virglrenderer.
+
+The [guest package helper](app/src/main/assets/kvm_services.sh) installs
+optional Flatpak, snapd, Docker and Podman components from Debian.
+[Flathub](https://dl.flathub.org/repo/flathub.flatpakrepo), the Snap Store
+and user-selected container registries provide separate downloads. Check
+the publisher, terms and license notices of each app or image.
+
+For x86-64 Linux, [the guest installer](app/src/main/assets/kvm_fex.py)
+pins [FEX 2612.1](https://github.com/FEX-Emu/FEX/tree/89de358992ff7d14a789010f320d067866d9697d)
+(MIT), [Noble ARM64 package](https://launchpadlibrarian.net/888718980/fex-emu-armv8.0_2612.1-1~n_arm64.deb)
+`2612.1-1~n`, SHA-256
+`30c2d1e2a3e22937b7003a002761c8c786a4b0d1069f12f4b3d7af9d2292b487`.
+The source of the pin is the FEX PPA's signed metadata, key fingerprint
+`EDB98BFE8A2310DC9C4A376E76DBFEBEA206F5AC`. The installer checks the
+archive and both executable digests, extracts FEX, FEXServer and the
+copyright file under `/usr/local/lib/luminux-fex/2612.1-1~n/`, and registers
+the interpreter in the guest. It leaves Ubuntu repositories disabled and
+uses Debian multiarch for amd64 libraries. The optional [chroot launcher](app/src/main/assets/native_fex.py)
+reuses those FEX pins and copyright notice with an isolated, signed Debian
+amd64 library tree. It runs FEX explicitly as the desktop user.
+The Windows Apps runtime has
+separate provenance below.
 
 The APK includes Luminux scripts. The guest image, QEMU, Linux and optional
 publisher binaries are assembled or installed separately on the user's device.
@@ -380,8 +417,10 @@ and package documentation for offline use.
 The Store indexes ARM64 packages from Debian's signed APT metadata in
 SQLite. Debian's DEP-11 archives supply available icons. The device downloads
 these icons and packages separately from the APK. After confirmation, the
-[installer](tools/apt.sh) uses PRoot to install a
-version-pinned ARM64 target in the same guest without Android root. APT can
+[installer](tools/apt.sh) can prepare a version-pinned ARM64 install in
+native chroot as the app UID. This path rechecks the downloaded archives
+against the signed index and runs the install under PRoot with downloads
+disabled. The full PRoot path remains available without Android root. APT can
 include architecture-independent dependencies. Use `dpkg-query -W` and
 `/usr/share/doc/<package>/copyright` in Debian to check versions and licenses.
 

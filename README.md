@@ -361,8 +361,9 @@ Alarm audio still needs a device check. Save your work before confirming
 
 The Store lists Debian packages built for ARM64. APT can also install
 architecture-independent dependencies such as fonts and shared data.
-Windows Apps uses FEX to translate x86 and x64 Windows programs.
-The Debian catalog continues to exclude x86-only Linux packages.
+The main Debian catalog excludes x86-only packages. For x86-64 Linux apps,
+see [Linux workspace](#linux-workspace). Windows Apps has its own FEX
+integration for x86 and x64 Windows programs.
 
 - **Discover** shows popular Debian apps such as Firefox ESR, LibreOffice
   Writer, Krita and VLC when available. Browse by category or type at least
@@ -398,11 +399,19 @@ confirm once to update immediately and then daily while Cutefish runs.
 If the desktop is closed when a check is due, Luminux checks on the next
 launch. Updates can use mobile data. You can turn them off in **Updates**.
 
-Luminux uses a separate PRoot process for package scripts so they can
-change this installation without Android root. Your running desktop keeps
-its selected runtime, including native chroot. Only one package operation
-runs at a time. Let it finish before closing Luminux. Browsing and search
-still work offline after setup.
+In native chroot, Android offers **Use native chroot for downloads** for
+ordinary Debian installs and manual update checks. The helper requests
+root to prepare private mounts, then drops to the app UID before running
+APT. Package lists refresh and archives download without PRoot. Luminux
+checks the archives against signed package metadata before a separate
+PRoot process installs them with downloads disabled. Package scripts run
+with simulated root. If preparation fails, check the log and turn the switch
+off to retry in PRoot. Luminux never replays a failed install automatically.
+
+**Update all**, automatic upgrades and special installs such as Brave,
+Reef, Windows Apps and KVM still use PRoot. Your desktop keeps its selected
+runtime. Let the current package operation finish before closing Luminux.
+Browsing and search still work offline after setup.
 
 Offline apps stay in `~/.local/share/luminux-store` with launchers in
 `~/.local/share/applications`
@@ -413,8 +422,10 @@ opening or removing a local copy. To update an offline app, repeat
 The Cutefish terminal runs as the desktop user. The managed image does
 not require `sudo`. Native chroot also sets `no_new_privs`, so installing a
 setuid program cannot elevate this session. Use the Store for packages.
-The S25 FE uses Debian ARM64 packages. Files ending in `_amd64.deb` target
-x86-64 computers.
+Even a successful Debian install can leave an app unable to start. Both
+desktop runtimes share Android's kernel. A package may need systemd as
+PID 1, a kernel module, unprivileged user namespaces or a working device
+driver. Check the app's error before choosing a different runtime.
 
 #### AI apps and coding tools
 
@@ -471,20 +482,103 @@ app. Do not submit the address again. If it still waits, cancel the attempt
 and use a fresh device code where available. In Codex, choose **Sign in**
 and **Use a device code**. Terminal shows the code.
 
-#### KVM workspace with shared Home (experimental)
+#### Direct FEX in Cutefish (experimental)
+
+For a trusted standalone x86-64 Linux executable, first try **App Store →
+AI → Linux workspace… → Set up direct FEX** on a 4 KiB-page ARM64 Debian
+chroot. The Cutefish terminal downloads and verifies the pinned FEX build,
+extracts a private set of signed Debian amd64 libraries and runs Debian's
+`hello`. Allow at least 256 MiB for setup. Choose **Run x86-64 file…** for
+an executable with the execute permission. No guest image is needed.
+The program runs with your desktop account's full file and network access.
+
+This path translates the program in the chroot. It leaves Android's binary
+handlers and the desktop's package database unchanged. Programs that start
+other x86 binaries or need additional libraries, kernel features or a package
+manager should use the full workspace. ARM64 programs still run directly.
+
+#### KVM with shared Home (experimental)
 
 On a catalog Debian 13 ARM64 **chroot** running Cutefish, restart the desktop
-after updating the APK. Open **App Store → AI → KVM browser… → Install**.
-Keep 5 GiB of internal space free during setup. The package worker uses PRoot
-to install QEMU and build a separate Debian guest. Choose **Rebuild** in the
-same dialog for current guest security updates or after changes to the guest
-software in Luminux. Rebuild once if your older image used a temporary Home.
-Updates to the outer desktop alone do not update this image.
+after updating the APK. Keep compatible ARM64 apps in Cutefish. For apps
+that need another kernel, open **App Store → AI → KVM browser… → Install**.
+Keep 5 GiB of internal space free during setup. PRoot installs QEMU and
+builds a shared boot image for the two options below. Choose **Rebuild**
+for an older image, a new guest kernel or updated Luminux guest tools.
+This keeps the workspace disk. Updating Cutefish alone leaves the image
+and installed workspace packages unchanged.
 
-1. Choose **KVM browser… → Chromium only → Open**. Review **Start with Home** in
-   Android. A separate worker uses the authorized root helper for private
-   mounts, drops privileges and checks KVM API 12. It never changes SELinux
-   or device permissions. QEMU requires hardware acceleration on the phone.
+**Both options give trusted guest software live read and write access to
+your entire Cutefish Home**, including private keys, startup files and
+credentials. Back up your files first. Avoid editing one file or opening
+one database in both systems at once. Only one VM can run at a time.
+Review **Start with Home** in Android for each launch. The authorized root
+helper prepares private mounts and opens KVM. QEMU runs as the app UID.
+The phone must support KVM API 12 and allow this access. Luminux leaves
+SELinux and device permissions unchanged.
+
+| Choose in **App Store → AI** | Use for | What survives **Stop session** |
+| --- | --- | --- |
+| **KVM browser…** | Chromium sign-ins or one supported AI tool, 2 vCPUs and 1.5 GiB RAM | Changes in Home. Chromium profile and temporary system state are discarded. |
+| **Linux workspace…** | Debian 13 with systemd and optional package services | Home, installed apps and workspace data including its separate Chromium profile |
+
+##### Linux workspace
+
+1. Keep another 4 GiB free for first boot. Choose **Linux workspace…**,
+   then 2 vCPUs and 1.5 GiB, 4 and 2 GiB (default), or 6 and 3 GiB.
+   Leave headroom for Android and Cutefish. Choose **Apps dashboard only**
+   or add one installed ARM64 tool. Select **Start** and confirm on Android.
+2. Wait for Debian to install the staged packages on a private 12 GiB ext4
+   disk. It grows as data is written. Leave Luminux open through first boot.
+   Use **Apps** to reopen the dashboard and **Terminal** for a guest shell.
+3. Select a source and choose **Set up**. This downloads extra software
+   on demand. Choose **Install** or **Pull image**, then **List installed**,
+   **Run** or **Remove**. Use **Update guest** for Debian packages on the disk.
+   Manage Flathub, Snap and container content separately.
+
+| Source | Example | Scope and requirements |
+| --- | --- | --- |
+| Flatpak | `org.gnome.Calculator` | Sets up Flathub for the guest user. Requires working Bubblewrap and desktop portals, and an ARM64 build. |
+| Snap | `hello-world` | Stable applications only. Setup checks snapd and strict confinement. Classic and developer mode are excluded. |
+| Podman | `docker.io/library/debian:trixie-slim` | Rootless containers with subordinate UID and GID mappings. |
+| Docker | `docker.io/library/alpine:latest` | Enables the daemon and adds the guest user to the docker group. **Any program running as that user can then gain guest root.** Restart the workspace after setup. |
+| FEX | `hello` | Select a Debian amd64 package. Enter its executable name for **Run** if different. Libraries have no launcher. |
+
+Only trust sources, images and programs you have reviewed. The dashboard
+uses a restricted passwordless sudo command inside the guest. Other code
+running as the same user can request those operations too. Container **Run**
+uses a previously pulled image, omits Home mounts and removes the container
+on exit. Save important data before closing it. Private network destinations
+are restricted in the guest. Check container networking separately.
+
+**FEX** registers an x86-64 ELF interpreter with the 4 KiB-page ARM64 guest
+kernel through `binfmt_misc`. Debian multiarch supplies amd64 libraries in
+the same filesystem as ARM64 packages. Setup tests the amd64 loader as an
+unprivileged user. Compatible programs can then launch directly in the
+guest. Android and the outer desktop keep their own executable handling.
+Translation adds overhead. Package conflicts, unsupported instructions,
+drivers and kernel requirements can still prevent launch. The dashboard
+accepts individual Debian package names and excludes i386 and local .deb files.
+
+**Graphics.** The default viewer shows a private 1280 × 720 X11 desktop
+without clipboard sync. **Try virtual GPU acceleration** lets QEMU probe a
+render node and attempt VirGL. Check the guest renderer for each display
+path at the bottom of **Apps**. A virtual GPU alone cannot prove hardware
+acceleration.
+**Show Wayland apps in Cutefish** uses Waypipe for separate windows after
+a compositor check. These windows may share the Cutefish clipboard.
+Keep the viewer available for X11 apps and software rendering.
+
+**Transfer.** Save work and choose **Stop session** before **Export** or
+**Restore**. Export writes a verified `.ext4.gz` disk archive in Home.
+It may contain credentials. Keep it private and back up Home separately.
+Restore only your own trusted archive. The old disk stays in internal
+storage, so allow room for both copies. Verification checks the copy and
+cannot establish who created it.
+
+##### Temporary KVM browser
+
+1. Choose **KVM browser… → Chromium only → Open** and confirm on Android.
 2. Wait for the welcome page. The guest runs its own kernel, so it can
    create user, PID and network namespaces even when Android lacks them.
    Luminux checks for a Chromium renderer in a nested PID namespace with
@@ -505,12 +599,12 @@ Updates to the outer desktop alone do not update this image.
    release into a read-only disk and may require a separate sign-in. The Store
    validates the release layout. Trust the installation and its files.
 
-**Guest apps can read and change your entire Cutefish Home** including
-private keys, shell startup files and saved credentials. Only run trusted
-software. Edits and deletions under `/home/luminux` persist in both systems.
-Keep normal builds and T3 servers running directly in Cutefish. Avoid opening
-the same database or editing the same file concurrently. Use separate Git
-worktrees for agents working on different branches.
+**Use KVM for supported AI apps missing a native sandbox** in **Linux
+workspace…** lets supported launchers request KVM when browser namespaces
+are unavailable. The preference takes effect when toggled. Android still
+asks before a new VM starts. Keep builds and T3 servers in Cutefish.
+
+##### Shared storage and device checks
 
 The guest gets a virtio-9p share of the open Home directory. Both sides use
 the same numeric user and the same files. If the share fails, the guest
@@ -521,19 +615,24 @@ The VM follows the active volume on the next launch. The read-only Debian
 guest image and the download cache remain internal. Neither system opens
 the encrypted backing document as a second writable disk.
 
-One guest runs at a time with two virtual CPUs, 1.5 GiB RAM, software graphics
-and a private 1280 × 720 display. It has Internet access. The GPU, clipboard,
-Chromium profile and desktop defaults stay separate. Stopping the guest
-clears its browser cookies, temporary XDG directories and files outside Home.
-Close guest apps before stopping and leave external media attached until
-Luminux finishes shutting down. Back up important projects before testing.
+Keep external storage connected until shutdown finishes. The
+[ARM64 workflow](.github/workflows/kvm.yml) uses software emulation for
+CI. Verify the following on a rooted phone before relying on the workspace.
 
-The [ARM64 check](.github/workflows/kvm.yml) uses QEMU software emulation
-only on GitHub Actions. The Galaxy S25 FE root probe reached VM and vCPU
-creation. Full KVM boot, input, memory pressure, vendor desktop apps and
-live sign-in returns still require physical device checks. If the worker
-cannot use KVM, select Android or a compatible Linux browser in **Browser…**.
-Never send a sign-in link or code in a bug report.
+- Record phone, Android and app versions, KVM access, resource profile,
+  renderer and Home location. Test denial, startup, input, sign-in, clean
+  shutdown and relaunch. Check a disposable Home file in both directions.
+- Try **Benchmark** after first boot and again after restart. It reports
+  startup time and compares median compression and small-file times in
+  Cutefish and the VM. Higher times mean slower completion. Home uses 9p
+  in the guest and `/tmp` uses separate filesystems. Measure graphics,
+  translated apps, heat and memory pressure separately.
+- Check each enabled service with a real app, including after restart.
+  Test Wayland and X11, software fallback, disk export and restore, and
+  recovery with low storage. Keep credentials and login links out of logs.
+
+If KVM is unavailable, select Android or a compatible Linux browser in
+**Browser…**. The phone has no software CPU emulation fallback for this VM.
 
 #### Install a desktop package
 
@@ -578,7 +677,7 @@ terminal you can also enter a project directory and run `codex`, `claude`,
 Close one T3 session before starting another. Keep the local server window
 open while you work. **Stop** or closing the window ends that server.
 On systems without browser namespaces, T3 requests the local Luminux view.
-ChatGPT, Claude Desktop and Freebuff Desktop open their web alternatives.
+With KVM routing off, ChatGPT, Claude Desktop and Freebuff Desktop open their web alternatives.
 For Antigravity, use its CLI with T3. OpenCode Desktop stays native.
 On compatible systems T3 Code Web opens in the default Cutefish browser. Choose **Open browser**
 to reconnect. For a separate view, choose **Open in Luminux** and confirm
@@ -804,6 +903,11 @@ reads active network DNS at launch and preserves explicit guest nameservers. Net
 resolver availability. Debian's catalog image ships with public DNS
 servers. Networks that block them may prevent setup.
 
+On Debian and Ubuntu catalog chroot installations, **Refresh packages**
+offers **Refresh in native chroot**. This requests root for mount setup
+and refreshes signed indexes as the app UID. Turn it off to retry under
+PRoot. **Install packages** still uses PRoot for maintenance.
+
 If **Install LXQt** stopped with exit 100 and an expired Debian release,
 update Luminux in place, tap **Done** and run **Install LXQt** again on
 the same installation. The same recovery applies to Xfce and Plasma.
@@ -886,8 +990,9 @@ to finish before starting a new one.
 - If native startup fails, check **Log**, tap **Done** after exit, then choose
   **PRoot compatibility mode** when starting the desktop. This uses the same files without
   root. Luminux does not switch runtimes after an error.
-- Desktop setup and package operations use PRoot's simulated root
-  with explicit confirmation. The normal chroot terminal does not create
+- Desktop setup and package scripts use PRoot's simulated root. Eligible
+  [Store downloads](#app-store) and catalog APT refreshes can run in
+  native chroot. The normal chroot terminal does not create
   mounts, so some shell tools require a graphical session or PRoot.
 
 ### Display server

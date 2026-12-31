@@ -737,6 +737,17 @@ def open_tool(key, *, terminal=False):
     if not terminal:
         key = preferred(key)
         executable(key)
+    virtualizable = ((not terminal and key in ("chatgpt", "claude-desktop", "freebuff-desktop", "antigravity"))
+                     or (terminal and key == "codex"))
+    if (virtualizable and os.getenv("LUMINUX_KVM") == "1" and os.getenv("LUMINUX_AI_BROWSER") == "1"):
+        import coding_t3
+        if coding_t3.no_browser_namespaces(os.environ):
+            import kvm_workspace
+            import kvm_session
+            if kvm_workspace.POLICY.is_file() and kvm_session.installed():
+                if not kvm_session.launch("", key):
+                    raise Problem("Couldn’t open the KVM session. Restart Cutefish and retry.")
+                return
     if not terminal and (key in T3 or key in DESKTOPS or key == "codex"):
         cmd = [sys.executable, SCRIPT, "desktop", key]
     else:
