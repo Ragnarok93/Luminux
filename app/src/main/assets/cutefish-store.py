@@ -1619,19 +1619,26 @@ def window(apps, updates=False, query=None, reef_office=False):
         def kvm_browser(self, key=""):
             import kvm_session
             installed = kvm_session.installed()
+            outdated = not installed and (kvm_session.ROOT / "root.sqfs").is_file()
             dialog = QDialog(self)
             dialog.setWindowTitle("KVM browser")
             dialog.setFixedWidth(450)
             box = QVBoxLayout(dialog)
             box.setContentsMargins(24, 20, 24, 20)
             box.setSpacing(12)
-            box.addWidget(label("Chromium in a temporary workspace", "groupHeading", True))
+            box.addWidget(label("Chromium with shared Home", "groupHeading", True))
+            if installed:
+                setup = "Choose Browser… to route supported AI links here. Rebuild for Debian security updates."
+            elif outdated:
+                setup = "Rebuild the older image to enable shared Home. Keep 5 GiB free for setup."
+            else:
+                setup = "Keep 5 GiB free for setup. Starting the browser requires root and KVM support."
             for text in (
-                "Run Chromium and a terminal on a separate Linux kernel. Your original apps and projects stay in Cutefish.",
-                "Each launch needs approval and uses 1.5 GiB of memory. Home and the clipboard stay separate. "
-                "Closing the viewer clears guest files, cookies and sign-ins.",
-                ("Choose Browser… to route supported AI links here. Rebuild periodically for Debian security updates."
-                 if installed else "Keep 5 GiB free for setup. Starting the browser requires root and KVM support.")):
+                "Apps in the VM can read and change /home/luminux, including private keys and credentials. "
+                "Use trusted apps only. Avoid editing the same file in both places at once.",
+                "Each session needs approval and uses 1.5 GiB of memory. The clipboard stays separate. "
+                "Home changes persist. Stopping clears guest browser cookies and files outside Home.",
+                setup):
                 detail = label(text, "sub")
                 detail.setWordWrap(True)
                 box.addWidget(detail)
@@ -1650,8 +1657,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                         return
                     targets.setCurrentIndex(index)
                 box.addWidget(targets)
-                detail = label("Optionally include one installed Linux app. Sign in separately inside the guest. "
-                               "Stop the current session before changing apps.", "sub")
+                detail = label("Optionally include one installed app. Stop the session before switching apps.", "sub")
                 detail.setWordWrap(True)
                 box.addWidget(detail)
             actions = QHBoxLayout()
@@ -1660,7 +1666,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             cancel.clicked.connect(dialog.reject)
             actions.addWidget(cancel)
             actions.addStretch()
-            update = QPushButton("Rebuild" if installed else "Install")
+            update = QPushButton("Rebuild" if installed or outdated else "Install")
             update.setObjectName("action")
             update.setEnabled(not self.working() and not self.tools_busy())
             update.clicked.connect(lambda: dialog.done(2))
@@ -2166,7 +2172,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             elif title == "Installed" or (app.repo and title == "Install" and self.working()):
                 button.setEnabled(False)
             elif title == "KVM…":
-                button.setToolTip(f"Open {app.name} in a temporary virtual machine")
+                button.setToolTip(f"Open {app.name} in a VM with read and write access to your Cutefish Home")
                 button.clicked.connect(lambda: self.kvm_browser(app.tool.key))
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))

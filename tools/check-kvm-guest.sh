@@ -1,5 +1,41 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Executed only in the disposable CI image as its ordinary desktop user.
+python3 -I -u - <<'PY'
+import os, pwd, stat, subprocess, time
+from pathlib import Path
+
+home = Path.home()
+assert os.getuid() == os.getgid() == 11001
+assert pwd.getpwuid(os.getuid()).pw_name == "luminux"
+assert home == Path("/home/luminux") == Path.cwd()
+mount, = (line.split() for line in Path("/proc/mounts").read_text().splitlines()
+          if line.split()[1] == str(home))
+assert mount[2] == "9p" and {"rw", "nosuid", "nodev"} <= set(mount[3].split(","))
+project = home / "shared-ci"
+source = project / "host.txt"
+for path, mode in ((home, 0o700), (project, 0o700), (source, 0o600)):
+    info = path.stat()
+    assert info.st_uid == info.st_gid == 11001 and stat.S_IMODE(info.st_mode) == mode
+
+key = "codex" if Path("/opt/app/codex").is_file() else "chatgpt"
+if key == "chatgpt":
+    assert (project / "codex.txt").is_file() and (project / ".git/index").is_file()
+challenge = source.read_text()
+os.umask(0o077)
+temp = project / "guest.tmp"
+temp.write_text(challenge)
+response = project / (key + ".txt")
+temp.replace(response)
+deadline = time.monotonic() + 30
+while source.read_text() != "updated:" + challenge:
+    assert time.monotonic() < deadline, "Cutefish replacement invisible in the guest"
+    time.sleep(.1)
+if key == "codex":
+    subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+subprocess.run(["git", "add", "--", response.name], cwd=project, check=True)
+assert subprocess.check_output(["git", "show", ":" + response.name], cwd=project, text=True) == challenge
+print("LUMINUX_GUEST_HOME", key)
+PY
 if ip route get 10.0.2.2 >/dev/null 2>&1; then exit 1; fi
 curl -fsS --retry 2 --max-time 15 https://deb.debian.org/debian/README -o /dev/null
 echo LUMINUX_GUEST_HTTPS

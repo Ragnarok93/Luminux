@@ -123,11 +123,13 @@ internal fun KvmPrompt(activity:MainActivity, console:Console, request:CutefishR
     }
     AlertDialog(onDismissRequest={ respond(false) },
         title={ Text("Start the KVM browser?") },
-        text={ Text("Only continue if you requested this launch and trust this Linux installation. "+
-            "Luminux uses root to give a separate process access to KVM. QEMU runs as your Linux user. "+
-            "The virtual machine uses 2 virtual CPUs and 1.5 GiB of memory. Close the viewer to stop it."+
-            (if(workspace) " Return to Cutefish to use the browser. Your T3 server stays running." else ""),
+        text={ Text("Apps in the VM can read and change your entire Cutefish Home (/home/luminux), "+
+            "including private keys and credentials. Start only if you requested this and trust the apps. "+
+            "Avoid editing the same file in both places at once.\n\n"+
+            "Home changes persist. Closing the viewer clears guest browser cookies and files outside Home.\n\n"+
+            "Luminux uses root for KVM access. QEMU runs as your Linux user with 2 virtual CPUs and 1.5 GiB of memory."+
+            (if(workspace) " Return to Cutefish to use the browser. T3 stays running." else ""),
             Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton={ Button({ respond(true) },enabled=ready && !Sessions.opening) { Text("Start once") } },
+        confirmButton={ Button({ respond(true) },enabled=ready && !Sessions.opening) { Text("Start with Home") } },
         dismissButton={ TextButton({ respond(false) }) { Text("Cancel") } })
 }

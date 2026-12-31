@@ -7,6 +7,7 @@ import runpy
 import secrets
 import select
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -18,15 +19,42 @@ assert kvm["installed"]() and os.geteuid() != 0
 kvm["RUN"].mkdir(mode=0o700, exist_ok=True)
 key = sys.argv[1]
 assert key in ("codex", "chatgpt")
+assert os.getuid() == os.getgid() == 11001 and Path.home() == Path("/home/luminux")
+home = Path.home()
+project = home / "shared-ci"
+defaults = home / ".config/mimeapps.list"
+if key == "codex":
+    home.chmod(0o700)
+    project.mkdir(mode=0o700)
+    defaults.parent.mkdir(mode=0o700, exist_ok=True)
+    defaults.write_text("[Default Applications]\nx-scheme-handler/https=cutefish-ci.desktop\n")
+else:
+    # ci/coding-kvm.py launches this second boot in the same chroot.
+    assert (project / "codex.txt").is_file() and (project / ".git/index").is_file()
+original_defaults = defaults.read_bytes()
+host_file = project / "host.txt"
+challenge = secrets.token_hex(16)
+host_file.write_text(challenge)
+host_file.chmod(0o600)
+sender, receiver = socket.socketpair()
+with sender, receiver:
+    receiver.settimeout(3)
+    kvm["send_home"](sender)
+    home_fd = kvm["receive_home"](receiver)
+assert os.path.samestat(os.fstat(home_fd), home.stat())
 sys.path.insert(0, "/tmp")
 import kvm_payload
 disk = kvm["RUN"] / "app.sqfs"
 disk.unlink(missing_ok=True)
 kvm_payload.build(key, disk)
 fd = os.open(disk, os.O_RDONLY)
-args = kvm["qemu_command"](fd)
+args = kvm["qemu_command"](fd, home_fd=home_fd)
 assert "kvm" in args and "host" in args and not any("hostfwd" in arg for arg in args)
-assert not any(x in args for x in ("-virtfs", "-fsdev", "-vnc", "-qmp"))
+assert not any(x in args for x in ("-virtfs", "-vnc", "-qmp"))
+assert args.count("-fsdev") == 1
+assert args[args.index("-fsdev") + 1] == (
+    f"local,id=home,path=/proc/self/fd/{home_fd},security_model=none,multidevs=forbid,writeout=immediate")
+assert "virtio-9p-device,fsdev=home,mount_tag=luminux-home" in args
 args[args.index("kvm")] = "tcg"
 args[args.index("host")] = "max"
 args = [arg.replace("gic-version=host", "gic-version=3") for arg in args]
@@ -72,6 +100,7 @@ def round_trip(control, lines):
 
 
 window = threading.Event()
+shutdown_errors = []
 
 
 def console(output):
@@ -79,11 +108,32 @@ def console(output):
         sys.stdout.buffer.write(line)
         if line.strip() == b"LUMINUX_GUEST_CHATGPT_WINDOW":
             window.set()
+        if line.strip() in (b"LUMINUX_GUEST_SYNC_FAILED", b"LUMINUX_GUEST_UMOUNT_FAILED"):
+            shutdown_errors.append(line.strip())
 
 
-with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+def verify_live_home(proc):
+    # Only a live, bidirectional export can complete this exchange before
+    # the guest agent starts. The guest reads the same path again after rename.
+    response = project / f"{key}.txt"
+    deadline = time.monotonic() + 90
+    while not response.exists():
+        assert proc.poll() is None, "Guest stopped during Home check"
+        assert time.monotonic() < deadline, "Guest did not publish a file to Cutefish Home"
+        time.sleep(.1)
+    info = response.stat()
+    assert info.st_uid == info.st_gid == 11001 and stat.S_IMODE(info.st_mode) == 0o600
+    assert response.read_text() == challenge
+    replacement = project / "host.tmp"
+    replacement.write_text("updated:" + challenge)
+    replacement.chmod(0o600)
+    replacement.replace(host_file)
+
+
+with subprocess.Popen(args, pass_fds=(fd, home_fd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
     try:
-        threading.Thread(target=console, args=(proc.stdout,), daemon=True).start()
+        reader = threading.Thread(target=console, args=(proc.stdout,), daemon=True)
+        reader.start()
         for i in range(200):
             if (kvm["RUN"] / "rfb").is_socket():
                 break
@@ -92,6 +142,7 @@ with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=sub
         with kvm["connect"]("control") as control, kvm["connect"]("rfb") as screen:
             screen.settimeout(240)
             assert screen.recv(12, socket.MSG_WAITALL).startswith(b"RFB 003.")
+            verify_live_home(proc)
             control.settimeout(150)
             lines = kvm["Lines"]()
             event = next(lines.read(control))
@@ -114,6 +165,12 @@ with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=sub
                             raise AssertionError(message.get("event"))
             kvm["send"](control, {"op":"stop"})
             assert proc.wait(timeout=25) == 0
+            reader.join(timeout=5)
+            assert not reader.is_alive() and not shutdown_errors, shutdown_errors
+            assert defaults.read_bytes() == original_defaults
+            assert (project / ".git/index").is_file()
+            print(f"Verified shared Home, live replacements, Git and unchanged desktop defaults for {key}")
     finally:
         kvm["finish"](proc)
         os.close(fd)
+        os.close(home_fd)

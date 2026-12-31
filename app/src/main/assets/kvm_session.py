@@ -47,14 +47,58 @@ def launch(url, app=""):
         return False
 
 
-def qemu_command(payload=None):
-    # No TCG fallback, host filesystem exports, TAP, QMP, monitor or TCP listeners.
+def check_home(fd):
+    info = os.fstat(fd)
+    if (fd < 3 or not stat.S_ISDIR(info.st_mode) or not info.st_nlink or os.geteuid() < 10000
+            or info.st_uid != os.geteuid() or info.st_gid != os.getegid() or info.st_gid != info.st_uid):
+        raise PermissionError("Home is unavailable")
+
+
+def send_home(sock):
+    # Run in Cutefish's mount namespace. On external storage this is the
+    # existing authenticated FUSE mount, never its empty backing directory.
+    peer(sock)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open("/home", flags)
+    try:
+        home = os.open("luminux", flags, dir_fd=parent)
+        try:
+            check_home(home)
+            if socket.send_fds(sock, [b"H"], [home]) != 1:
+                raise ConnectionError()
+        finally:
+            os.close(home)
+    finally:
+        os.close(parent)
+
+
+def receive_home(sock):
+    # The privileged helper has already dropped root and masked /home.
+    # No path or mount operation is accepted over this socket.
+    peer(sock)
+    sock.settimeout(20)
+    data, fds, flags, _ = socket.recv_fds(sock, 2, 2, socket.MSG_CMSG_CLOEXEC)
+    try:
+        if data != b"H" or flags & socket.MSG_CTRUNC or len(fds) != 1:
+            raise PermissionError()
+        check_home(fds[0])
+        return fds.pop()
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def qemu_command(payload=None, *, home_fd):
+    # Exactly one directory export. No TCG fallback, TAP, QMP or TCP listeners.
+    check_home(home_fd)
     cmd = [str(GUEST), "-no-user-config", "-nodefaults", "-machine", "virt,highmem=off,gic-version=host",
            "-accel", "kvm", "-cpu", "host", "-smp", "2", "-m", "1536M", "-no-reboot",
            "-display", "none", "-serial", "stdio", "-monitor", "none",
            "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
            "-kernel", str(ROOT / "Image"), "-initrd", str(ROOT / "initrd.gz"),
-           "-append", "console=ttyAMA0 panic=1 reboot=t",
+           "-append", f"console=ttyAMA0 panic=1 reboot=t luminux.uid={os.geteuid()}",
+           "-fsdev", f"local,id=home,path=/proc/self/fd/{home_fd},security_model=none,multidevs=forbid,writeout=immediate",
+           "-device", "virtio-9p-device,fsdev=home,mount_tag=luminux-home",
            "-drive", f"file={ROOT}/root.sqfs,if=none,id=root,format=raw,readonly=on",
            "-device", "virtio-blk-device,drive=root,serial=luminux-root", "-device", "virtio-rng-device",
            "-netdev", "user,id=nat,ipv6=off", "-device", "virtio-net-device,netdev=nat",
@@ -71,7 +115,7 @@ def qemu_command(payload=None):
 
 
 def installed():
-    return GUEST.is_file() and all((ROOT / name).is_file() for name in ("Image", "initrd.gz", "root.sqfs"))
+    return GUEST.is_file() and all((ROOT / name).is_file() for name in ("Image", "initrd.gz", "root.sqfs", "home-v1"))
 
 
 def peer(sock):
@@ -116,12 +160,14 @@ def private_directory():
 
 
 def worker():
-    # Only this branch runs in the extra chroot with the KVM device. Never
-    # accept arguments, files, a URL or a launch command from the controller.
+    # Only this branch runs in the extra chroot with the KVM device.
+    # The controller supplies a directory handle, never QEMU options.
     if not private_directory() or not installed():
         return 1
     with contextlib.ExitStack() as stack:
         lease = stack.enter_context(connect("guard"))
+        home = receive_home(lease)
+        stack.callback(os.close, home)
         payload = None
         try:
             payload = os.open(RUN / "app.sqfs", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -133,8 +179,9 @@ def worker():
             if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
                     or not 0 < st.st_size <= 2048 * 1024**2):
                 return 1
-        extra = () if payload is None else (payload,)
-        with subprocess.Popen(qemu_command(payload), pass_fds=extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        extra = (home,) if payload is None else (home, payload)
+        with subprocess.Popen(qemu_command(payload, home_fd=home), pass_fds=extra,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
                                                                "LANG": "C.UTF-8"}) as proc:
             try:
@@ -274,6 +321,10 @@ def session(first, app):
     with contextlib.ExitStack() as scope:
         guard = scope.enter_context(listen("guard"))
         lease = scope.enter_context(wait_for_worker(guard))
+        try:
+            send_home(lease)
+        except OSError as exc:
+            raise LaunchError("home") from exc
         guest = scope.enter_context(attach(lease))
         # Android has now returned from the T3 overlay to the Linux desktop.
         # Never hide a login question behind that overlay on a cold launch.
@@ -293,7 +344,7 @@ def session(first, app):
                 if queue:
                     with contextlib.suppress(OSError):
                         send(guest, {"op":"stop"})
-                        select.select([lease], [], [], 4)
+                        select.select([lease], [], [], 30)
                 return
             if not queue and time.monotonic() > deadline:
                 raise LaunchError("boot")
@@ -379,7 +430,7 @@ def show(url, app):
 
 
 def prepare_app(key, disk):
-    # Never expose the Home folder or a live application directory to QEMU.
+    # The running copy remains stable while the host Store updates Home.
     from PyQt6.QtCore import QThread, Qt
     from PyQt6.QtWidgets import QApplication, QProgressDialog
     sys.path.insert(0, "/tmp")
@@ -445,13 +496,14 @@ def main():
         "active": "Stop the existing guest before opening another app. Save any work in it first.",
         "app": "The selected app stopped. Chromium is still available in the temporary guest.",
         "package": "Couldn’t prepare the app. Check internal storage and reinstall the AI app in Cutefish.",
-        "install": "Install the KVM browser in App Store → AI first.",
+        "install": "Install or rebuild the KVM browser in App Store → AI for shared Home support.",
+        "home": "Couldn’t share your active Home. Check the storage connection and restart Cutefish.",
         "busy": "A browser is starting or a sign-in is pending. Finish it before starting another.",
         "unavailable": "The Linux worker couldn’t access KVM API 12 after dropping root. No VM was started.",
         "start": "KVM wasn’t approved or is unavailable to this session. Check root access and /dev/kvm.",
         "timeout": "Start timed out. Keep Luminux in front and confirm the KVM request.",
         "display": "The guest display couldn’t connect. Check the installed KVM packages.",
-        "boot": "The virtual machine stopped or couldn’t boot. Check KVM access and available memory.",
+        "boot": "The virtual machine stopped or couldn’t boot. Check KVM access, Home storage and available memory.",
         "sandbox": "Chromium couldn’t verify its renderer sandbox. No sign-in was sent.",
         "port": "The guest couldn’t reserve the return port. Start a fresh sign-in."
     }[reason]
