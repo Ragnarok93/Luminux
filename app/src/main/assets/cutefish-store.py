@@ -47,6 +47,7 @@ BROWSERS = {
     "vivaldi-stable": "Vivaldi",
     "vivaldi-snapshot": "Vivaldi Snapshot",
 }
+BRAVE_ICON = Path(__file__).resolve().with_name("brave.svg")
 
 # Only the session copy of the Store has the APK's coding manager. Index
 # rebuilds and older installation bundles can operate independently.
@@ -473,8 +474,26 @@ def request_install(app):
 
 SCHEDULED = {"reef-update", "windows-update", "runtimes-update"}
 OPERATIONS = SCHEDULED | {"check", "update", "auto-on", "auto-off"}
-ACTIVE_PHASES = {"reef", "windows", "confirm", "refresh", "install", "upgrade", "index"}
-RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space"}
+BRAVE_INSTALL = "install-brave-browser"
+BRAVE_PROGRESS = {
+    "brave-repo": "Checking Brave’s signed repository…",
+    "brave-download": "Downloading and verifying Brave for ARM64…",
+    "brave-package": "Preparing the Brave package for Cutefish…",
+    "brave-install": "Installing Brave and its Debian dependencies…",
+    "brave-verify": "Checking the installed browser and launcher…",
+}
+BRAVE_ERRORS = {
+    "brave-start-failed": "Brave installer couldn’t start. Restart Cutefish and retry.",
+    "brave-refresh-failed": "Debian refresh failed before Brave. Check your connection and clock.",
+    "brave-repo-failed": "Couldn’t verify Brave’s repository. Check your connection and clock.",
+    "brave-download-failed": "Brave download or verification failed. Retry on a stable connection.",
+    "brave-package-failed": "Couldn’t prepare Brave. Check free space and retry.",
+    "brave-install-failed": "Debian couldn’t install Brave. Check for updates and retry.",
+    "brave-verify-failed": "Couldn’t verify the installed browser. Check Brave under Installed.",
+    "brave-index-failed": "Catalog refresh failed after Brave setup. Choose Check for updates.",
+}
+ACTIVE_PHASES = {"reef", "windows", "confirm", "refresh", "install", "upgrade", "index", *BRAVE_PROGRESS}
+RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space", *BRAVE_ERRORS}
 
 
 def is_install(operation):
@@ -513,6 +532,8 @@ def package_status():
         seq, action, phase, auto = data.split()
         if not seq.isdigit() or len(seq) > 20 or auto not in ("on", "off"):
             return None
+        if phase.startswith("brave-") and action != BRAVE_INSTALL:
+            return None
         # Darling shares the Android queue and update preference. Only the
         # Mac app chooser can request it or show detailed download progress.
         if action == "darling":
@@ -532,6 +553,13 @@ def package_status():
 
 
 def operation_message(status):
+    if status.action == BRAVE_INSTALL:
+        if status.phase in BRAVE_PROGRESS:
+            return BRAVE_PROGRESS[status.phase]
+        if status.phase in BRAVE_ERRORS:
+            return BRAVE_ERRORS[status.phase]
+        if status.phase == "space":
+            return "Free at least 2 GiB on this device and try installing Brave again."
     if status.action == "darling":
         return {
             "confirm": "Confirm the Darling download in Luminux.",
@@ -543,6 +571,8 @@ def operation_message(status):
     name = status.action[8:] if is_install(status.action) else ""
     if name == HANGOVER:
         name = "Windows Apps"
+    elif status.action == BRAVE_INSTALL:
+        name = "Brave"
     elif status.action == CODING_DEPS:
         name = "AI app dependencies"
     done = {"reef-update": "Reef update finished.", "windows-update": "Windows Apps update finished.",
@@ -681,6 +711,10 @@ class App:
         if self.tool:
             return self.icon
         if self.repo:
+            # The signed third-party package has no Debian AppStream art.
+            # The same local lion is available before and after installation.
+            if self.id == "brave-browser" and BRAVE_ICON.is_file():
+                return str(BRAVE_ICON)
             icon = STORE / "icons" / (self.id + ".png")
             return str(icon) if icon.is_file() else self.icon
         if not self.bundled:
@@ -761,7 +795,7 @@ def catalog():
                                     "brave-browser", "Internet", bundled=False, repo=True, architecture="arm64",
                                     details="Install from Brave’s signed stable repository. Keep 2 GiB free. "
                                     "Brave uses the Chromium sandbox. If the kernel blocks it, try Firefox ESR. "
-                                    "Select your default browser in AI after installation.")
+                                    "Choose your browser in Settings → General → Default Apps.")
     reserved = {app.id for app in BUILTINS}
     for item in entries:
         key, name = item["id"], item["name"]
@@ -929,6 +963,114 @@ def reef_office_choices(choices):
     return [app for app in choices if app.repo and app.architecture == "arm64" and app.id in OFFICE]
 
 
+def render_app_icon(icon, name, app_id, size):
+    """Keep full-tile art full bleed and center bare symbols on a Cutefish tile."""
+    from PyQt6.QtCore import Qt, QRectF
+    from PyQt6.QtGui import QBrush, QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+
+    # Inspect a small thumbnail to distinguish a square tile from a circular
+    # logo, account for transparent margins and give white glyphs contrast.
+    source = icon.pixmap(size * 2, size * 2)
+    artwork = None
+    full = light = False
+    if not source.isNull():
+        thumb = source.toImage().scaled(20, 20, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                        Qt.TransformationMode.SmoothTransformation)
+        ink = {(x, y): color for y in range(20) for x in range(20)
+               if (color := thumb.pixelColor(x, y)).alpha() >= 96}
+        if ink:
+            xs, ys = zip(*ink)
+            left, top = min(xs), min(ys)
+            width, height = max(xs) + 1 - left, max(ys) + 1 - top
+            artwork = QRectF(left * source.width() / 20, top * source.height() / 20,
+                             width * source.width() / 20, height * source.height() / 20)
+            full = (0.93 <= artwork.width() / artwork.height() <= 1.07
+                    and len(ink) >= width * height * .88)
+            light = all(c.lightness() > 175 for c in ink.values())
+
+    # Paint at double resolution so the clipped corners stay smooth even
+    # with low-resolution Debian icons and at fractional display scales.
+    ratio = QGuiApplication.instance().devicePixelRatio()
+    pixels = round(size * ratio)
+    result = QPixmap(pixels * 2, pixels * 2)
+    result.fill(Qt.GlobalColor.transparent)
+    p = QPainter(result)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.scale(result.width() / size, result.height() / size)
+    bounds = QRectF(0, 0, size, size)
+    mask = QPainterPath()
+    mask.addRoundedRect(bounds, size * .235, size * .235)
+    p.setClipPath(mask)
+    background = QLinearGradient(0, 0, 0, size)
+    if artwork is None:
+        # A package without artwork gets its own stable monogram. Sidebar
+        # category symbols must never stand in for an application's logo.
+        hue = int(hashlib.sha256(app_id.encode()).hexdigest()[:4], 16) % 360
+        # Keep the white lettering readable on yellows, greens and cyans.
+        tone = 94 if 32 <= hue <= 188 else 124
+        background.setColorAt(0, QColor.fromHsl(hue, 160, tone))
+        background.setColorAt(1, QColor.fromHsl((hue + 16) % 360, 185, tone - 38))
+    else:
+        background.setColorAt(0, QColor("#535c70" if light else "#ffffff"))
+        background.setColorAt(1, QColor("#242939" if light else "#e7ebf2"))
+    p.fillRect(bounds, QBrush(background))
+    if artwork is not None:
+        target = QRectF(bounds)
+        if not full:
+            scale = size * .78 / max(artwork.width(), artwork.height())
+            # Preserve antialiased edges just outside the sampled bounds.
+            target = QRectF(size / 2 - artwork.center().x() * scale, size / 2 - artwork.center().y() * scale,
+                            source.width() * scale, source.height() * scale)
+            artwork = QRectF(source.rect())
+        p.drawPixmap(target, source, artwork)
+    else:
+        words = re.findall(r"[a-zA-Z0-9]+", name) or [app_id or "?"]
+        initials = "".join(word[0] for word in words[:2]).upper()
+        font = p.font()
+        font.setBold(True)
+        font.setPixelSize(round(size * (.48 if len(initials) == 1 else .37)))
+        p.setFont(font)
+        p.setPen(Qt.GlobalColor.white)
+        p.drawText(bounds, Qt.AlignmentFlag.AlignCenter, initials)
+    p.setPen(QPen(QColor(15, 27, 52, 38), 1.25))
+    p.drawPath(mask)
+    p.end()
+    result = result.scaled(pixels, pixels, Qt.AspectRatioMode.IgnoreAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation)
+    result.setDevicePixelRatio(ratio)
+    return result
+
+
+def app_icon(app, size, *, runtime_icons=None):
+    from PyQt6.QtGui import QIcon
+
+    icon = (runtime_icons or {}).get(app.id)
+    if icon is None:
+        path = str(app.icon_path)
+        if app.tool or (app.id == "brave-browser" and path == str(BRAVE_ICON)):
+            icon = QIcon(path)
+        else:
+            # Prefer exact Cutefish theme matches. A dashed package name
+            # must not accidentally select a generic prefix icon.
+            key = app.icon if app.bundled else app.id
+            icon = QIcon.fromTheme(key) if QIcon.hasThemeIcon(key) else QIcon()
+            if icon.isNull() and path.startswith("/"):
+                icon = QIcon(path)
+            if icon.isNull() and app.repo and (launcher := launcher_for(app.id)):
+                desktop = configparser.RawConfigParser(delimiters=("=",), strict=False)
+                try:
+                    desktop.read(launcher, encoding="utf-8")
+                    key = desktop.get("Desktop Entry", "Icon", fallback="")
+                    if re.fullmatch(r"[A-Za-z0-9_+.-]{1,96}", key) and QIcon.hasThemeIcon(key):
+                        icon = QIcon.fromTheme(key)
+                except (OSError, UnicodeError, configparser.Error):
+                    pass
+            if icon.isNull() and app.id in {"brave-browser-beta", "brave-browser-nightly"}:
+                icon = QIcon(str(BRAVE_ICON))
+    return render_app_icon(icon, app.name, app.id, size)
+
+
 def window(apps, updates=False, query=None, reef_office=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
@@ -1026,15 +1168,10 @@ def window(apps, updates=False, query=None, reef_office=False):
     runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
 
     def icon_for(app, size):
-        key = str(app.icon_path)
-        icon = runtime_icons.get(app.id) or (QIcon(key) if key.startswith("/") else QIcon.fromTheme(key))
-        pixmap = icon.pixmap(size, size)
-        if pixmap.isNull():
-            pixmap = tiles.get(app.category, tiles["Utilities"]).pixmap(size, size)
         widget = QLabel()
         widget.setFixedSize(size, size)
         widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        widget.setPixmap(pixmap)
+        widget.setPixmap(app_icon(app, size, runtime_icons=runtime_icons))
         return widget
 
     # Original vector art. The tablet pen stays at its natural proportions as
@@ -1306,7 +1443,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                     and old.automatic == new.automatic):
                 return
             message = operation_message(new)
-            if new.action != "darling" and new.phase in {"done", "failed", "offline", "space"}:
+            if new.action != "darling" and new.phase in {"done", "failed", "offline", "space", *BRAVE_ERRORS}:
                 # A failed operation can still have refreshed indexes or
                 # installed some packages. Read dpkg again in either case.
                 self.revision += 1
@@ -1318,7 +1455,8 @@ def window(apps, updates=False, query=None, reef_office=False):
                     apps.clear()
                     apps.update(fresh)
                 except (StoreError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
-                    message = "Could not reload the App Store catalog. Check for updates again."
+                    if new.phase not in BRAVE_ERRORS:
+                        message = "Could not reload the App Store catalog. Check for updates again."
             if self.on_updates() or new.phase in RESULT_PHASES or not old or old.phase not in ACTIVE_PHASES:
                 self.redraw()
             self.hint(message)

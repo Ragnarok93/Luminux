@@ -64,6 +64,49 @@ class LiveStoreTest {
         assertFalse(Files.isSymbolicLink(path.toPath()))
     }
 
+    @Test fun braveReportsOnlyKnownStagesAndKeepsExistingExitReasons() {
+        val op="install-brave-browser"
+        val stages=listOf("repo","download","package","install","verify")
+        // Split a valid marker across the 8192-byte read boundary.
+        val input="x".repeat(8190)+"\n"+stages.joinToString("") { "LUMINUX_STORE_BRAVE_${it.uppercase()}\n" }+
+            "LUMINUX_STORE_BRAVE_UNKNOWN\nLUMINUX_STORE_BRAVE_REPO https://private\n"
+        val output=mutableListOf<String>()
+        readStoreProgress(input.byteInputStream(),output::add)
+        assertEquals(stages.map { "brave-$it" },output)
+        for(stage in output) {
+            assertEquals("$stage-failed",storeResult(op,stage,100))
+            assertEquals("$stage-failed",storeResult(op,stage,101))
+            assertEquals("space",storeResult(op,stage,102))
+            assertEquals("busy",storeResult(op,stage,103))
+            assertEquals("done",storeResult(op,stage,0))
+        }
+        assertEquals("brave-start-failed",storeResult(op,"start",-1))
+        assertEquals("brave-refresh-failed",storeResult(op,"refresh",101))
+        assertEquals("brave-index-failed",storeResult(op,"index",1))
+        assertEquals("brave-start-failed",storeResult(op,"/private/path",100))
+        assertEquals("offline",storeResult("install-kate","refresh",101))
+        assertEquals("failed",storeResult("update","brave-install",100))
+    }
+
+    @Test fun braveFailureKeepsTheLastStageWithoutExposingTheProcessLog() {
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val action=CutefishRequest.Install("brave-browser")
+        val store=LiveStore(RuntimeEnvironment.getApplication(),item,dir) { op,emit ->
+            assertEquals(action.operation,op)
+            readStoreProgress(("LUMINUX_STORE_REFRESH\nLUMINUX_STORE_BRAVE_REPO\n"+
+                "LUMINUX_STORE_BRAVE_DOWNLOAD\nerror in /private/path\n").byteInputStream(),emit)
+            101
+        }
+        store.prompt(action.operation)
+        store.submit(action)
+        finish(store)
+        val status=File(dir,"luminux-store.status").readText()
+        assertTrue(status.endsWith(" install-brave-browser brave-download-failed off\n"))
+        assertFalse(status.contains("/private"))
+        assertFalse(store.busy)
+    }
+
     @Test fun approvedJobSurvivesClosingAndConcurrentRequestsCannotStartAnother() {
         val dir=temp.newFolder()
         val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)

@@ -220,6 +220,8 @@ CATALOG
       install -m 755 /tmp/cutefish-chromium.py "$bundle/usr/bin/luminux-chromium"
       install -m 755 /tmp/cutefish-chromium.py "$bundle/usr/bin/luminux-browser"
       install -m 755 /tmp/cutefish-store.py "$bundle/usr/bin/luminux-store"
+      install -m 644 /tmp/brave.svg "$bundle/usr/bin/brave.svg"
+      install -Dm 644 /tmp/COPYING-WhiteSur.txt "$bundle/usr/share/doc/whitesur-icons/COPYING"
       python3 -c 'from PyQt6 import QtWidgets'
       python3 "$bundle/usr/bin/luminux-store" --index "$bundle/store"
       cat > "$bundle/store/luminux-store.svg" <<'ICON'

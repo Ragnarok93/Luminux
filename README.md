@@ -537,6 +537,14 @@ are eligible. Check **App Store → Updates** after upgrading Luminux.
 Close running Windows programs before updating. Windows applications you
 install have their own update policies.
 
+#### App Store icons
+
+App rows and details share the same rounded Cutefish-style icons across
+categories, search and Installed. The Store prefers matching theme artwork
+and bundled logos, including Brave’s lion before installation. Where only
+an application symbol is available the Store places it on a rounded tile.
+Packages with no usable artwork get their own initials and color.
+
 #### Chromium, Brave and Vivaldi
 
 On a managed Debian 13 desktop choose **App Store → Internet → Brave** and
@@ -547,6 +555,12 @@ permanent repository, scheduled jobs or a setuid helper. **Updates** checks
 managed Brave alongside Debian packages and respects holds. An unavailable
 Brave repository can delay its updates. Existing independent installations
 remain under their original package manager.
+
+After updating Luminux, end and restart Cutefish to load the new Store.
+If an earlier Brave install failed, choose **Install** again. The status
+line identifies repository, download, package preparation, installation
+and verification problems. If only catalog refresh failed, use **Updates →
+Check for updates**. There is no need to reinstall Linux.
 
 Use **Open** in the Store, the dock or Launchpad. The launcher also supports
 Debian Chromium and recognizes separately installed ARM64 Brave (stable,

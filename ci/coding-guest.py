@@ -42,7 +42,8 @@ def session(folder):
         shutil.copyfile(assets / ("cutefish-" + asset + ".py"), folder / ("luminux-" + name))
     for dest in (folder / "coding-icons", folder / assets / "coding-icons"):
         shutil.copytree(assets / "coding-icons", dest)
-    for path in [*assets.glob("coding_*.py"), assets / "cutefish-store.py", *Path("tools").glob("check-coding-*.py")]:
+    for path in [*assets.glob("coding_*.py"), assets / "cutefish-store.py", assets / "brave.svg",
+                 *Path("tools").glob("check-coding-*.py")]:
         dest = folder / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
