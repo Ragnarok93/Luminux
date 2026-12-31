@@ -30,6 +30,11 @@ ARCHIVES = {"application/" + t for t in (
     "zip", "zstd")}
 PROGRAMS = {"application/x-desktop", "application/x-executable", "application/x-sharedlib",
             "application/x-iso9660-appimage", "application/vnd.appimage", "application/x-pie-executable"}
+FONTS = {"font/ttf", "font/otf", "font/collection"}
+SPECIAL = PROGRAMS | FONTS | {
+    "application/octet-stream", "application/x-apple-app", "application/x-apple-diskimage",
+    "application/vnd.microsoft.portable-executable", "application/x-ms-dos-executable",
+    "application/x-msdownload", "application/x-msi", "application/x-ms-installer"}
 COMMON = {"text/plain", "text/html", "text/markdown", "text/csv", "text/rtf", "text/calendar",
           "text/x-python", "text/x-csrc", "text/x-c++src", "text/css", "application/json",
           "application/pdf", "application/xml", "application/epub+zip", "application/zip",
@@ -112,12 +117,13 @@ def entry(path):
         return
     if group.get("TryExec") and not shutil.which(group["TryExec"]):
         return
-    # GIO expands field codes. Inspect the first token only for availability
+    # GIO expands field codes. Check the command for availability
     # and recursion, and never interpolate a file path into an Exec string.
     args = shlex.split(group.get("Exec", ""))
-    if not args or not shutil.which(args[0]) or Path(args[0]).name in ("xdg-open", "luminux-defaults"):
+    if not args or not shutil.which(args[0]):
         return
-    if "--no-sandbox" in args:
+    if (any(Path(arg).name in ("xdg-open", "luminux-defaults") for arg in args)
+            or (Path(args[0]).name == "gio" and "open" in args) or "--no-sandbox" in args):
         return
     types = frozenset(filter(None, group.get("MimeType", "").split(";")))
     files = any(code in args for code in ("%u", "%U", "%f", "%F"))
@@ -146,6 +152,10 @@ def installed():
     return found
 
 
+def extractor():
+    return App(Path(FILES), "Extract with Files", "folder", frozenset(), True)
+
+
 def choices(kind, apps):
     mime = QMimeDatabase().mimeTypeForName(kind)
     matches = {kind, kind.partition("/")[0] + "/*", *mime.aliases()}
@@ -161,7 +171,7 @@ def choices(kind, apps):
             else:
                 others[key] = app
     if kind in ARCHIVES and os.access(FILES, os.X_OK):
-        primary["cutefish-filemanager.desktop"] = App(Path(FILES), "Extract with Files", "folder", frozenset(), True)
+        primary["cutefish-filemanager.desktop"] = extractor()
     return primary, others
 
 
@@ -230,7 +240,7 @@ def pick(kind, apps, current, filename=None):
     empty = label("No matching application. Install a compatible app from the App Store.")
     box.addWidget(empty)
     show = QCheckBox("Show other installed applications")
-    show.setChecked(not primary or current in others)
+    show.setChecked(not primary or current in others or kind == "application/octet-stream")
     show.setVisible(bool(others))
     box.addWidget(show)
     row = QHBoxLayout()
@@ -305,7 +315,7 @@ def manage():
         query = search.text().casefold().lstrip(".")
         for i in range(listing.count()):
             item = listing.item(i)
-            item.setHidden(query not in item.text().casefold())
+            item.setHidden(query not in item.data(ROLE + 1))
         listing.setCurrentItem(next((listing.item(i) for i in range(listing.count())
                                      if not listing.item(i).isHidden()), None))
         edit_button.setEnabled(listing.currentItem() is not None)
@@ -316,14 +326,18 @@ def manage():
         types = COMMON | set(saved) | {kind for app in apps.values() for kind in app.types}
         listing.clear()
         for kind in types:
-            if (not MIME.fullmatch(kind) or kind in PROGRAMS or kind == "application/octet-stream" or
+            if (not MIME.fullmatch(kind) or kind in SPECIAL or
                     kind.startswith(("inode/", "x-content/")) or
                     (kind.startswith("x-scheme-handler/") and kind != MAIL)):
                 continue
             app = apps.get(chosen(kind, apps, saved))
+            if app and app.path.name == "cutefish-filemanager.desktop":
+                app = extractor() if kind in ARCHIVES and os.access(FILES, os.X_OK) else None
             item = QListWidgetItem(description(kind) + "    ·    " + (app.name if app else "Ask first") + "\n" + kind, listing)
             item.setSizeHint(QSize(0, 50))
             item.setData(ROLE, kind)
+            patterns = QMimeDatabase().mimeTypeForName(kind).globPatterns()
+            item.setData(ROLE + 1, (item.text() + " " + " ".join(patterns)).casefold())
         listing.sortItems()
         filter_types()
 
@@ -332,7 +346,8 @@ def manage():
             return
         kind = listing.currentItem().data(ROLE)
         apps = installed()
-        key, commit = pick(kind, apps, chosen(kind, apps, preferences()))
+        primary, others = choices(kind, apps)
+        key, commit = pick(kind, apps, chosen(kind, primary | others, preferences()))
         if commit:
             remember(kind, key)
             refresh()
@@ -438,7 +453,7 @@ def dispatch(targets, force=False):
             start([FILES, "--select", str(path)])
         elif path.suffix.lower() == ".dmg":
             start(["/tmp/luminux-reef", str(path)])
-        elif kind in ("font/ttf", "font/otf", "font/collection"):
+        elif kind in FONTS:
             start([FILES, str(path)])
         else:
             groups.setdefault(kind, []).append(str(path))
@@ -461,6 +476,7 @@ def main(args):
         args = ["--open", *args]
     qt = QApplication.instance() or QApplication(["luminux-defaults"])
     qt.setDesktopFileName("cutefish-settings")
+    QIcon.setThemeName("Cutefish")
     qt.setQuitOnLastWindowClosed(False)
     try:
         if args == ["--settings"]:

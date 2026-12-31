@@ -537,6 +537,19 @@ open("/tmp/login-returned", "w").close()
                 wait_for("firefox-login",lambda im: received.is_set() and (tmp/"login-returned").exists())
                 assert not profiles() and not (tmp/"luminux-browser.request").exists()
                 print("Verified local AI login in default Firefox ESR under shared-PID chroot",flush=True)
+        time.sleep(1.5)
+        # This profile actually has browsers installed. Exercise the same
+        # native settings shortcut from the shell, then inspect its choices.
+        click(26,16)
+        click(85,134)
+        wait_for("default-browser",lambda im: subprocess.run(
+            ["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-settings( |$)"],
+            stdout=subprocess.DEVNULL).returncode==0)
+        page=Image.open(tmp/"wayland-default-browser.png").convert("RGB")
+        click(1035,133)
+        wait_for("default-browser-list",lambda im:
+                 sum(ImageChops.difference(page,im).crop((720,98,1100,305)).convert("L").histogram()[25:])>500)
+        print("Verified native browser list with Debian browsers",runtime,flush=True)
         return
 
     def final_pointer(previous,x,y):
@@ -838,6 +851,12 @@ open("/tmp/login-returned", "w").close()
     menu(134)
     defaults_page=snapshot("default-apps",lambda im: running(r"(^|/)cutefish-settings( |$)") and
                            ImageChops.difference(about,im).crop((460,110,995,595)).convert("L").getbbox())
+    click(608,275)
+    snapshot("default-types",lambda im: running(r"/tmp/luminux-defaults --settings") and
+             sum(ImageChops.difference(defaults_page,im).crop((460,110,915,590)).convert("L").histogram()[30:])>1500)
+    for pressed in (1,0):
+        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff1b))
+        time.sleep(.15)
     menu(82)
     settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
                       im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)

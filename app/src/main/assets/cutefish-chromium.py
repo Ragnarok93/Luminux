@@ -367,6 +367,8 @@ def installed_browsers():
     # Only accept system browser entries, never an AI shim, URL handler or
     # shell command provided in $BROWSER. GIO handles other Debian browsers.
     import configparser
+    import shlex
+    import shutil
     result = {}
     for path in sorted(APPLICATIONS.glob("*.desktop")):
         name = path.stem
@@ -383,11 +385,17 @@ def installed_browsers():
                 entry = configparser.ConfigParser(interpolation=None, strict=False)
                 entry.read(path, encoding="utf-8")
                 app = entry["Desktop Entry"]
-                if ("WebBrowser" in app["Categories"].split(";") and
-                        WEB_TYPES[0] in app["MimeType"].split(";") and
-                        "luminux-browser" not in app["Exec"] and "--no-sandbox" not in app["Exec"]):
+                if ("WebBrowser" not in app["Categories"].split(";") or
+                        any(t not in app["MimeType"].split(";") for t in WEB_TYPES[:2]) or
+                        any(app.getboolean(k, False) for k in ("Hidden", "NoDisplay", "Terminal")) or
+                        (app.get("TryExec") and not shutil.which(app["TryExec"]))):
+                    continue
+                command = shlex.split(app["Exec"])
+                if (command and shutil.which(command[0]) and "--no-sandbox" not in command and
+                        not any(Path(arg).name in ("xdg-open", "luminux-browser", "luminux-defaults")
+                                for arg in command)):
                     result[name] = app["Name"]
-            except (OSError, UnicodeError, KeyError, configparser.Error):
+            except (OSError, ValueError, KeyError, configparser.Error):
                 continue
     return result
 

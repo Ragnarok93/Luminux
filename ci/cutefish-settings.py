@@ -230,13 +230,14 @@ replace_block(model + ".cpp", "    for (const auto& entry : ApplicationRegistry"
     if (chosen[Browser].empty())
         chosen[Browser] = mimeapps::chosenApplication(userLists, "x-scheme-handler/http");
     for (const auto& entry : registry.applications()) {
-        if (entry->terminal)
+        // Files dispatches an installed desktop ID, never a raw bundle
+        // path or an arbitrary command from the preference file.
+        if (entry->terminal || entry->bundle)
             continue;
-        if (!entry->bundle && !entry->dbusActivatable) {
-            const auto command = entry->command();
-            if (command.empty() || paths::findExecutable(command.front()).empty())
-                continue;
-        }
+        const auto command = entry->command();
+        if (command.empty() || paths::findExecutable(command.front()).empty()
+                || contains(command, "--no-sandbox"))
+            continue;
         const std::string id = mimeapps::listedId(*entry);
         auto supported = entry->mimeTypes;
         for (auto& type : supported) {
@@ -254,19 +255,28 @@ replace_block(model + ".cpp", "    for (const auto& entry : ApplicationRegistry"
                 if (!contains(entry->categories, "TerminalEmulator"))
                     continue;
             } else if (kind == Browser) {
-                if (entry->bundle || !contains(entry->categories, "WebBrowser")
+                // Keep the same system-browser boundary as provider logins.
+                if (!entry->path.starts_with("/usr/share/applications/")
+                        || !contains(entry->categories, "WebBrowser")
                         || !contains(entry->mimeTypes, type)
                         || !contains(entry->mimeTypes, "x-scheme-handler/http"))
                     continue;
             } else if (!current && !contains(supported, type)) {
-                if (entry->bundle ? !bundle::opensType(*entry, type)
-                        : !contains(supported, type.substr(0, type.find('/')) + "/*"))
+                if (!contains(supported, type.substr(0, type.find('/')) + "/*"))
                     continue;
             }
             if (current)
                 m_defaults[kind] = int(m_lists[kind].size());
             m_lists[kind].push_back({entry->path, id, entry->name, entry->icon, entry->mimeTypes});
         }
+    }
+    if (m_defaults[Terminal] < 0) {
+        // Ctrl+Alt+T uses Cutefish Terminal when the preference is absent
+        // or its program was removed.
+        const auto& terminals = m_lists[Terminal];
+        for (size_t i = 0; i < terminals.size(); ++i)
+            if (terminals[i].fileName == "cutefish-terminal.desktop")
+                m_defaults[Terminal] = int(i);
     }
     changed.emit();
 }
