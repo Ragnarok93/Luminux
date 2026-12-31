@@ -49,6 +49,17 @@ MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_
 ROLE = Qt.ItemDataRole.UserRole
 
 
+def canonical(kind):
+    return QMimeDatabase().mimeTypeForName(kind).name() or kind
+
+
+def names(kind):
+    # Desktop files frequently advertise several aliases for one format.
+    # The selected key must match the type detected by mimeTypeForFile.
+    mime = QMimeDatabase().mimeTypeForName(kind)
+    return (mime.name() or kind, *mime.aliases())
+
+
 def preferences():
     # GIO also returns recommendations for unassigned types. Only the user's
     # explicit choices in the same list as System Settings should skip the UI.
@@ -68,6 +79,7 @@ def reset(types):
         return True
     if CONFIG.is_symlink() or not CONFIG.is_file():
         return False
+    keys = {name.encode("ascii") for kind in types for name in names(kind) if MIME.fullmatch(name)}
     original = CONFIG.read_bytes()
     result = []
     section = False
@@ -75,7 +87,7 @@ def reset(types):
         if line.strip().startswith(b"["):
             section = line.strip() == b"[Default Applications]"
         key = line.partition(b"=")[0].strip()
-        if not (section and any(key == t.encode("ascii") for t in types)):
+        if not (section and key in keys):
             result.append(line)
     modified = b"".join(result)
     if modified == original:
@@ -92,6 +104,7 @@ def reset(types):
 def save(kind, app_id):
     if not app_id:
         return reset([kind])
+    kind = canonical(kind)
     result = subprocess.run(["/usr/bin/gio", "mime", kind, app_id], timeout=8,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return result.returncode == 0 and preferences().get(kind, "").split(";")[0] == app_id
@@ -178,7 +191,10 @@ def choices(kind, apps):
 def chosen(kind, apps, saved):
     if kind == "application/octet-stream":
         return ""
-    return next((key for key in saved.get(kind, "").split(";") if key in apps), "")
+    for name in names(kind):
+        if name in saved:
+            return next((key for key in saved[name].split(";") if key in apps), "")
+    return ""
 
 
 def label(text, heading=False):
@@ -194,6 +210,15 @@ def label(text, heading=False):
 def dialog(title, width, height):
     win = QDialog()
     win.setWindowTitle(title)
+    win.setStyleSheet("""
+        QLineEdit, QListWidget { border: 1px solid palette(midlight); border-radius: 9px;
+                                 background: palette(base); padding: 4px; }
+        QLineEdit { padding: 7px 10px; }
+        QLineEdit:focus, QListWidget:focus { border-color: palette(highlight); }
+        QListWidget::item { padding-left: 7px; border-radius: 6px; }
+        QListWidget::item:selected { background: #1764d7; color: white; }
+        QPushButton { padding: 5px 13px; }
+    """)
     screen = win.screen().availableGeometry()
     win.resize(min(width, screen.width()-40), min(height, screen.height()-60))
     layout = QVBoxLayout(win)
@@ -227,7 +252,7 @@ def pick(kind, apps, current, filename=None):
     primary, others = choices(kind, apps)
     win, box = dialog("Default Apps" if editing else "Open With", 474, 446)
     box.addWidget(label("Choose an app for " + (description(kind) if editing else filename), True))
-    box.addWidget(label(kind if editing else description(kind) + "   ·   " + kind))
+    box.addWidget(label(kind if editing else description(kind)))
     search = QLineEdit()
     search.setPlaceholderText("Search installed applications")
     search.setClearButtonEnabled(True)
@@ -305,6 +330,7 @@ def manage():
     box.addWidget(search)
     listing = QListWidget()
     listing.setAccessibleName("File types and default applications")
+    listing.setIconSize(QSize(24, 24))
     box.addWidget(listing, 1)
     row = QHBoxLayout()
     box.addLayout(row)
@@ -325,19 +351,22 @@ def manage():
         saved = preferences()
         types = COMMON | set(saved) | {kind for app in apps.values() for kind in app.types}
         listing.clear()
-        for kind in types:
-            if (not MIME.fullmatch(kind) or kind in SPECIAL or
+        for kind in {canonical(t) for t in types if MIME.fullmatch(t)}:
+            if (kind in SPECIAL or
                     kind.startswith(("inode/", "x-content/")) or
                     (kind.startswith("x-scheme-handler/") and kind != MAIL)):
                 continue
             app = apps.get(chosen(kind, apps, saved))
             if app and app.path.name == "cutefish-filemanager.desktop":
                 app = extractor() if kind in ARCHIVES and os.access(FILES, os.X_OK) else None
-            item = QListWidgetItem(description(kind) + "    ·    " + (app.name if app else "Ask first") + "\n" + kind, listing)
-            item.setSizeHint(QSize(0, 50))
+            mime = QMimeDatabase().mimeTypeForName(kind)
+            icon = QIcon.fromTheme(mime.iconName(), QIcon.fromTheme(mime.genericIconName()))
+            title = description(kind) + "    ·    " + (app.name if app else "Ask first")
+            item = QListWidgetItem(icon, title, listing)
+            item.setToolTip(kind)
+            item.setSizeHint(QSize(0, 42))
             item.setData(ROLE, kind)
-            patterns = QMimeDatabase().mimeTypeForName(kind).globPatterns()
-            item.setData(ROLE + 1, (item.text() + " " + " ".join(patterns)).casefold())
+            item.setData(ROLE + 1, " ".join((title, *names(kind), *mime.globPatterns())).casefold())
         listing.sortItems()
         filter_types()
 

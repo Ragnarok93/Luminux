@@ -113,6 +113,11 @@ with tempfile.TemporaryDirectory() as tmp:
         w = qt.activeModalWidget()
         search = w.findChild(QLineEdit)
         search.setText("not-a-registered-file-type")
+        search.setText("video/avi")
+        listing = w.findChild(QListWidget)
+        matches = [listing.item(i).data(d["ROLE"]) for i in range(listing.count())
+                   if not listing.item(i).isHidden()]
+        assert matches == [d["canonical"]("video/avi")], matches
         search.setText("text/plain")
         assert w.findChild(QListWidget).currentItem().data(d["ROLE"]) == "text/plain"
         QTimer.singleShot(10, lambda: press("Ask first"))
@@ -120,8 +125,17 @@ with tempfile.TemporaryDirectory() as tmp:
         press("Done")
 
     (apps / "handler.desktop").write_text((apps / "another.desktop").read_text())
+    video = d["canonical"]("video/avi")
+    assert video == d["canonical"]("video/x-msvideo")
+    (apps / "player.desktop").write_text("[Desktop Entry]\nName=Player\nType=Application\n"
+                                        "Exec=/bin/true %f\nMimeType=video/avi;video/x-msvideo;\n")
+    assert d["save"]("video/avi", "player.desktop")
+    assert d["preferences"]()[video].split(";")[0] == "player.desktop"
+    assert d["chosen"](video, d["installed"](), {"video/avi": "player.desktop;"}) == "player.desktop"
     QTimer.singleShot(10, edit)
     d["manage"]()
+    assert d["reset"](["video/avi"]) and video not in d["preferences"]()
+    print("Verified canonical file types and alias search")
     assert "text/plain" not in d["preferences"]()
     assert "image/png" in d["preferences"]() and "[Added Associations]" in config.read_text()
     with patch.dict(api, start=Mock()):
