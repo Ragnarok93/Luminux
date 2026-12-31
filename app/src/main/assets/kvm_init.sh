@@ -29,7 +29,7 @@ if [ "${1:-}" = early ]; then
         [ -b "$state" ] || exit 1
         # Never format a disk from the guest. Unknown or damaged data
         # cannot silently turn into a fresh workspace.
-        busybox mount -t ext4 -o noatime,errors=remount-ro "$state" /root
+        busybox mount -t ext4 -o noatime,discard,errors=remount-ro "$state" /root
         busybox mkdir -p /root/opt/luminux-runtime
         busybox mount -o ro,nodev,nosuid -t squashfs "$device" /root/opt/luminux-runtime
         seed=/root/opt/luminux-runtime/opt/seed
@@ -52,6 +52,14 @@ if [ "${1:-}" = session ]; then
     # Exercise the real unprivileged user/PID/network namespace path.
     unshare --user --map-root-user --pid --fork --net /usr/bin/true
     echo LUMINUX_GUEST_NAMESPACES
+    if grep -qw 'luminux.integrated=1' /proc/cmdline; then
+        export LUMINUX_INTEGRATED=1
+        /bin/sh /usr/local/lib/luminux/kvm_graphics.sh session || :
+        if [ -f "$XDG_RUNTIME_DIR/luminux-windows" ]; then
+            export WAYLAND_DISPLAY=wayland-luminux XDG_SESSION_TYPE=wayland
+            export GDK_BACKEND=wayland,x11 ELECTRON_OZONE_PLATFORM_HINT=auto
+        fi
+    fi
     socket=$XDG_RUNTIME_DIR/screen
     Xtigervnc :1 -geometry 1280x720 -depth 24 -nolisten tcp -rfbport -1 \
         -rfbunixpath "$socket" -SecurityTypes None -AcceptCutText=0 -SendCutText=0 \
@@ -135,6 +143,7 @@ for i in $(seq 200); do
     sleep .1
 done
 chown "$uid:$uid" "$control" "$rfb"
+/bin/sh /usr/local/lib/luminux/kvm_graphics.sh temporary luminux
 [ ! -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ] || echo 1 >/proc/sys/net/ipv6/conf/eth0/disable_ipv6
 ip addr add 10.0.2.15/24 dev eth0
 ip link set eth0 up

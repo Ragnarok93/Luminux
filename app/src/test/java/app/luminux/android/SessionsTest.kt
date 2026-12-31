@@ -59,7 +59,7 @@ class SessionsTest {
         assertFalse(blocked.detail.contains("rendering requested"))
         val rejected=checkNotNull(BrowserReport.parse("chromium normal restricted private\n"))
         assertTrue(rejected.detail.contains("GPU sandbox startup failed"))
-        assertTrue(checkNotNull(BrowserReport.parse("brave android software proot\n")).detail.contains("Android browser requested"))
+        assertNull(BrowserReport.parse("brave android software proot\n"))
         assertTrue(checkNotNull(BrowserReport.parse("brave failed software proot\n")).detail.contains("Launch failed"))
         for(bad in listOf("",good.dropLast(1),good+good,good.replace("\n","\r\n"),
             good.replace("chromium","browser"),good.replace("normal","verified"),good.replace("vulkan","gpu"),

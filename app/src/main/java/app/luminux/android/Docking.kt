@@ -131,6 +131,8 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
         wayland,direct,
         profile.musl && prefs.getBoolean("vkCompositor-"+id,false),environment,profile.takeIf { item.catalogProfile==null },
         nativeCutefish=environment==DesktopEnvironment.CUTEFISH && prefs.getBoolean(nativeCutefishKey(id),false),
+        cutefishServices=environment==DesktopEnvironment.CUTEFISH && item.catalogProfile==DesktopProfile.DEBIAN &&
+            prefs.getBoolean(cutefishServicesKey(id,mode),false),
         cutefishDirect=prefs.getBoolean(cutefishDirectKey(id),true),
         // The planner rechecks the installed Store and account off the UI thread.
         darlingProot=item.canSelectDarlingProot(mode,environment) && prefs.getBoolean(darlingProotKey(id),false))

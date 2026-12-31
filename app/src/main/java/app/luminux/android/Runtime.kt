@@ -23,7 +23,7 @@ internal class GuestRuntime(private val libs: File, private val temp: File) {
 
     internal fun chroot(root: File, action: String, display: java.util.UUID? = null, node:RenderNode?=null, home:java.util.UUID?=null): List<String> {
         val desktop=action=="desktop" || action=="desktop-browser"
-        require(node==null || desktop || (action=="kvm-system" && node!=RenderNode.KGSL))
+        require(node==null || desktop || (action in setOf("kvm","kvm-system") && node!=RenderNode.KGSL))
         require(if(display==null) action in setOf("probe","check","shell","home") else desktop || action in setOf("kvm","kvm-system","apt"))
         require(if(action=="home") home!=null else home==null || desktop || action=="shell")
         val safe = Regex("[a-zA-Z0-9/_.=+~-]+")

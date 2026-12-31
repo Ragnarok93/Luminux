@@ -180,9 +180,38 @@ if action == "remove":
             self.assertTrue(tiles["luminux-coding-freebuff"].exists())
             self.assertEqual(custom.read_text(), "[Desktop Entry]\nIcon=my-icon\n")
 
+    def check_local_package_approval(self, qt, window):
+        from PyQt6.QtCore import Qt, QTimer
+
+        for key, name in ((Qt.Key.Key_Escape, "auto-on"), (Qt.Key.Key_Y, "auto-off")):
+            seen = []
+
+            def activate():
+                modal = qt.activeModalWidget()
+                seen.append((isinstance(modal, QMessageBox), modal.parent() is window,
+                             list(self.requests)))
+                # Exercise the same shortcut as the real Wayland test.
+                from PyQt6.QtCore import QEvent
+                from PyQt6.QtGui import QKeyEvent
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    qt.sendEvent(modal, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))
+
+            QTimer.singleShot(60, activate)
+            timer = QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: qt.activeModalWidget().reject())
+            timer.start(2000)
+            window.manage(name)
+            timer.stop()
+            self.assertEqual(seen, [(True, True, [])])
+        self.assertEqual(self.requests, ["auto-off"])
+        self.requests.clear()
+        window.awaiting = 0
+
     @unittest.skipUnless(QApplication, "Install python3-pyqt6 for offscreen interactions")
     def test_window(self):
         apps = STORE["coding_catalog"]()
+        real_exec = QMessageBox.exec
 
         def inspect(qt):
             def wait(condition):
@@ -198,6 +227,8 @@ if action == "remove":
                 control.click()
 
             window = next(w for w in qt.topLevelWidgets() if w.objectName() == "store")
+            with patch.object(QMessageBox, "exec", lambda box: real_exec(box)):
+                self.check_local_package_approval(qt, window)
             window.resize(644, 404)
             nav = {w.accessibleName(): w for w in window.group.buttons()}
             self.assertNotIn("Coding", nav)
@@ -325,7 +356,7 @@ if action == "remove":
             click("Install OpenAI Codex")
             wait(lambda: not window.tool_job)
             self.assertTrue(window.pending_tool)
-            self.assertIn("Confirm the Debian dependencies", question.call_args.args[2])
+            self.assertIn("also install Git, ripgrep, Bubblewrap", question.call_args.args[2])
             self.signal = STORE["PackageStatus"](5, deps, "confirm", False)
             window.check_status()
             self.assertTrue(window.pending_tool)

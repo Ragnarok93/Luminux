@@ -305,12 +305,11 @@ screen sharing or Android file access. Settings links to the guest's
 PulseAudio client library and Files uses the guest's libsystemd D-Bus API.
 
 The [Settings adapter](ci/cutefish-settings.py) and [shell adapter](ci/cutefish-adapter.py)
-use a [shared Luminux helper](ci/cutefish-request.h) to request Android
-settings from the guest. Luminux supplies these additions under
-GPL-3.0-or-later. Wi-Fi and Bluetooth in Settings and Control Center use
-fixed, empty files in the session's private temporary directory.
-The [Android handler](app/src/main/java/app/luminux/android/CutefishRequests.kt)
-asks for confirmation before opening the corresponding system settings.
+keep device status and navigation inside Cutefish. The
+[shared helper](ci/cutefish-request.h) and
+[Android handler](app/src/main/java/app/luminux/android/CutefishRequests.kt)
+support empty, foreground-only service markers, including volume and
+window controls for trusted desktops. These additions are GPL-3.0-or-later.
 
 Luminux adds a Wayland parent surface, input forwarding, a live refresh
 clock and retained EGL output with partial pixel readback to the no-DRM
@@ -529,9 +528,8 @@ owners. No publisher endorsement is implied.
   and [Claude Code](https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@latest/light/claudecode-color.png)
   use LobeHub’s artwork, © 2023 LobeHub, [MIT](app/src/main/assets/coding-icons/LICENSE-LobeHub.txt).
 
-The Android T3 window uses [AndroidX WebKit 1.14.0](https://developer.android.com/jetpack/androidx/releases/webkit)
-(Apache-2.0) with the device's WebView implementation. The Luminux Codex
-window uses Debian's PyQt6 and invokes the separately installed CLI.
+T3 opens inside the Linux desktop. The Luminux Codex window uses
+Debian's PyQt6 and invokes the separately installed CLI.
 
 [Desktop packages](app/src/main/assets/coding_desktop.py) use SHA-256 from
 the publisher's HTTPS index or release API, except Freebuff Desktop which

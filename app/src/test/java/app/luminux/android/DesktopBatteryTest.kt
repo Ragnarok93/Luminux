@@ -82,7 +82,7 @@ class DesktopBatteryTest {
         assertEquals(listOf("luminux-battery"),dir.list()!!.toList())
     }
 
-    @Test fun linuxCanOnlyAskForAnEmptyPickerRequest() {
+    @Test fun linuxCannotPresentTheHostBatteryPicker() {
         val dir=temp.newFolder()
         val file=dir.resolve("luminux-lapdock.request")
         val inbox=CutefishInbox(dir,false)
@@ -90,7 +90,7 @@ class DesktopBatteryTest {
         file.writeText("USB Keyboard")
         assertNull(inbox.readMarker(file.name))
         file.writeText("")
-        assertSame(CutefishRequest.Lapdock,inbox.readMarker(file.name))
+        assertNull(inbox.readMarker(file.name))
         assertNull(CutefishRequest.parse("luminux-lapdock-auto.request",true))
     }
 }

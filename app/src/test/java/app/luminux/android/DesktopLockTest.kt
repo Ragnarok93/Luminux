@@ -97,7 +97,7 @@ class DesktopLockTest {
 class DesktopLockUiTest {
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
 
-    @Test fun guestNeedsConsentAndReopeningTheSessionKeepsTheViewLocked() {
+    @Test fun onlyManagerCanLockCutefishAndReopeningTheSessionKeepsTheViewLocked() {
         val activity=ui.activity
         val folder=File(activity.filesDir,"linux-lock").apply { mkdirs() }
         val item=Installed(folder,"Debian",Mode.PROOT,0,cutefishBase.sha)
@@ -116,8 +116,7 @@ class DesktopLockUiTest {
                 console.desktopRequest("lock-desktop.request",checkNotNull(console.desktopLock.claim()))
                 check(!console.desktopLock.locked)
             }
-            ui.onNodeWithText("Android screen lock required").assertIsDisplayed()
-            ui.onNodeWithText("Cancel").performClick()
+            ui.onNodeWithText("Android screen lock required").assertDoesNotExist()
             ui.runOnIdle {
                 check(!console.desktopLock.pending && !console.desktopLock.locked)
                 console.desktopLock.request()

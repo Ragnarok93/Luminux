@@ -70,6 +70,8 @@ if [ -f /home/luminux/profile ]; then
     exec python3 -I -u /tmp/check-kvm-boot.py external
 fi
 python3 -I -u /tmp/check-kvm-workspace.py
+python3 -I -u /tmp/check-kvm-resources.py
+python3 -I -u /tmp/check-kvm-integrated.py
 if [ "$(getconf PAGESIZE)" = 4096 ]; then
     export LUMINUX_KVM=1
     python3 -I -u /tmp/native_fex.py setup

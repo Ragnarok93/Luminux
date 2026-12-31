@@ -277,7 +277,6 @@ internal class BrowserReport private constructor(val name:String,val detail:Stri
                 "blocked" -> "Browser sandbox unavailable"
                 "temporary" -> "Sandbox off · Temporary profile"
                 "failed" -> "Launch failed"
-                "android" -> "Android browser requested"
                 else -> return null
             }
             val renderer=when(fields[2]) {

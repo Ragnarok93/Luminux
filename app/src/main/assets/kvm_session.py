@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One explicitly approved, unprivileged ARM64 guest per desktop."""
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -53,11 +54,8 @@ def configure_device(cmd, fd):
 def system_options(cmd, state, profile, windows, render, env):
     api = component("kvm_workspace")
     api["check_disk"](state)
-    cpu, mb = api["PROFILES"][profile]
-    cmd[cmd.index("-smp")+1] = str(cpu)
-    cmd[cmd.index("-m")+1] = f"{mb}M"
     cmd[cmd.index("-append")+1] += " luminux.system=1 net.ifnames=0 systemd.getty_auto=0"
-    cmd.extend(["-drive", f"file=/proc/self/fd/{state},if=none,id=state,format=raw,cache=writeback",
+    cmd.extend(["-drive", f"file=/proc/self/fd/{state},if=none,id=state,format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap,werror=report",
                 "-device", "virtio-blk-device,drive=state,serial=luminux-state"])
     return component("kvm_graphics")["configure"](cmd, RUN, gpu=render, windows=windows, env=env)
 
@@ -141,7 +139,7 @@ def qemu_command(payload=None, *, home_fd):
     if payload is not None:
         cmd.extend(["-drive", f"file=/proc/self/fd/{payload},if=none,id=program,format=raw,readonly=on",
                     "-device", "virtio-blk-device,drive=program,serial=luminux-program"])
-    for name in ("control", "rfb"):
+    for name in ("control", "t3", "rfb"):
         # The display bridge must have a peer before the guest boots.
         wait = "on" if name == "rfb" else "off"
         cmd.extend(["-chardev", f"socket,id={name},path={RUN}/{name},server=on,wait={wait}",
@@ -150,7 +148,7 @@ def qemu_command(payload=None, *, home_fd):
 
 
 def installed():
-    return GUEST.is_file() and all((ROOT / name).is_file() for name in ("Image", "initrd.gz", "root.sqfs", "home-v1"))
+    return GUEST.is_file() and all((ROOT / name).is_file() for name in ("Image", "initrd.gz", "root.sqfs", "home-v1", "integrated-v1"))
 
 
 def peer(sock):
@@ -234,22 +232,82 @@ def worker():
         mode = os.environ["LUMINUX_VM"]
         if payload is not None:
             extra.append(payload)
+        state = None
         if mode in ("system", "render"):
             state, profile, windows = disk_handoff(lease)
             stack.callback(os.close, state)
             extra.append(state)
             reason = system_options(cmd, state, profile, windows, mode == "render", env)
-            lease.sendall(reason.encode("utf-8") + b"\n")
+        else:
+            cmd[cmd.index("-append")+1] += " luminux.integrated=1"
+            reason = component("kvm_graphics")["configure"](cmd, RUN, env=env)
         configure_device(cmd, accelerator)
+        # ARM's scratch vCPU probe in QEMU 10 opens /dev/kvm a second
+        # time, ignoring the configured accelerator fdset. Only this child
+        # may duplicate the already-approved handle for that exact open.
+        env.update(LD_PRELOAD="/tmp/coding-runtime/kvm-device.so", LUMINUX_KVM_FD=str(accelerator))
+        try:
+            control = stack.enter_context(component("kvm_resources")["Governor"](cmd, extra, accelerator, state))
+        except OSError as exc:
+            lease.sendall(b"!memory\n" if exc.errno == errno.ENOMEM else b"!space\n")
+            return 1
+        # No externally accessible monitor or guest-controlled arguments.
+        # Drain diagnostics continuously. Only an allowlisted reason ever
+        # crosses into the desktop. Console text may contain private data.
         with subprocess.Popen(cmd, pass_fds=extra, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env) as proc:
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
+            control.started(proc.pid)
+            phase = "accelerator"
+            tail = b""
             try:
-                while proc.poll() is None:
-                    if select.select([lease], [], [], .25)[0]:
+                lease.sendall(f"{control.cpus} CPUs · {control.ceiling} MiB · {reason}\n".encode())
+                stream = proc.stdout.fileno()
+                while True:
+                    readers = [lease] + ([stream] if stream is not None else [])
+                    ready = select.select(readers, [], [], .25)[0]
+                    if lease in ready:
                         return 0
-                return 0 if proc.returncode == 0 else 1
+                    if stream in ready:
+                        data = os.read(stream, 16384)
+                        if not data:
+                            stream = None
+                        else:
+                            tail = tail + data
+                            phase = boot_phase(phase, tail)
+                            tail = tail[-128:]
+                    if proc.poll() is not None and stream is None:
+                        lease.sendall(("!" + ("killed" if proc.returncode == -9 else phase) + "\n").encode())
+                        return int(bool(proc.returncode))
+                    control.tick()
             finally:
                 finish(proc)
+
+
+PHASES = {
+    "accelerator": "The KVM worker stopped before Linux started. Check KVM access for this installation.",
+    "kernel": "The guest kernel stopped while loading drivers or mounting its image. Rebuild App compatibility.",
+    "home": "Couldn’t share your active Home. Check the storage connection and restart Cutefish.",
+    "network": "The guest couldn’t prepare its private network or user session.",
+    "display": "The app display couldn’t connect. Check the installed display packages.",
+    "sandbox": "Chromium couldn’t verify its renderer sandbox. No sign-in was sent.",
+    "memory": "There isn’t enough available memory. Close unused apps and retry.",
+    "space": "Internal storage is low. Free space before reopening the workspace.",
+    "killed": "The system stopped the app process. Close unused apps and retry.",
+    "graphics": "The virtual display device failed to start. Check your graphics driver.",
+    "qemu": "QEMU couldn’t initialize the guest devices. Rebuild App compatibility and retry.",
+}
+
+
+def boot_phase(previous, data):
+    # Use the last recognized milestone in this bounded chunk.
+    marks = {b"LUMINUX_GUEST_KERNEL": "kernel", b"LUMINUX_GUEST_ROOT": "home",
+             b"LUMINUX_GUEST_HOME": "network", b"LUMINUX_GUEST_NAMESPACES": "display",
+             b"LUMINUX_GUEST_X11": "sandbox", b"Cannot allocate memory": "memory",
+             b"No space left on device": "space", b"failed to initialize kvm": "accelerator",
+             b"failed to initialize KVM": "accelerator", b"egl: eglInitialize failed": "graphics",
+             b"qemu-system-aarch64: -": "qemu"}
+    last, name = max((data.rfind(marker), name) for marker, name in marks.items())
+    return name if last >= 0 else previous
 
 
 def send(sock, data):
@@ -342,34 +400,45 @@ def wait_for_worker(server, marker=MARKER):
         marker.unlink(missing_ok=True)
 
 
+def stopped(lease):
+    with contextlib.suppress(OSError):
+        data = lease.recv(64).decode("ascii", "ignore").strip()
+        if data.startswith("!") and data[1:] in PHASES:
+            raise LaunchError(data[1:])
+    raise LaunchError("worker")
+
+
 def attach(lease):
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
         if select.select([lease], [], [], .05)[0]:
-            break
+            stopped(lease)
         if (RUN / "rfb").is_socket():
             try:
                 return connect("control")
             except OSError:
                 pass
-    raise LaunchError("boot")
+    raise LaunchError("qemu")
 
 
-def confirm_login(url):
-    if not url or not runpy.run_path("/tmp/luminux-browser")["auth_candidate"](url):
+def confirm_access():
+    # Consent is scoped to this installation and this image. A rebuild
+    # replaces the directory, so an old choice cannot enable a new image.
+    consent = ROOT / "shared-access"
+    if consent.is_file():
         return
-    from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication, QMessageBox
-    qt = QApplication.instance() or QApplication(["kvm-browser"])
-    host = urlsplit(url).hostname
-    ask = QMessageBox(QMessageBox.Icon.Question, "Sign in with the KVM browser?",
-        f"Continue to {host} in the active KVM guest? Only approve sign-ins you started. "
-        "Keep the requesting app open in Cutefish. A matching sign-in response can return to it once.",
+    qt = QApplication.instance() or QApplication(["app-compatibility"])
+    ask = QMessageBox(QMessageBox.Icon.Question, "Allow apps to share Cutefish Home?",
+        "Compatible apps can read and change all files in Home, including private keys. "
+        "Only open apps you trust. Windows can use the clipboard and graphics processor.\n\n"
+        "Luminux will start these apps automatically using the existing chroot permission. "
+        "Rebuilding App compatibility resets this choice.",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
     ask.setDefaultButton(QMessageBox.StandardButton.Cancel)
-    QTimer.singleShot(90000, ask.reject)
     if ask.exec() != QMessageBox.StandardButton.Yes:
         raise LaunchError("cancelled")
+    consent.touch(mode=0o600, exist_ok=False)
 
 
 def shutdown(guest, lease):
@@ -404,23 +473,36 @@ def session(first, app):
                     raise ConnectionError()
         except OSError as exc:
             raise LaunchError("home") from exc
-        if system:
-            lease.settimeout(45)
-            with lease.makefile("rb") as response:
-                reason = response.readline(250)
-            if not reason.endswith(b"\n"):
-                raise LaunchError("boot")
+        lease.settimeout(45)
+        with lease.makefile("rb", buffering=0) as response:
+            reason = response.readline(250)
+        if reason.startswith(b"!") and reason[1:].strip().decode("ascii", "ignore") in PHASES:
+            raise LaunchError(reason[1:].strip().decode("ascii"))
+        if not reason.endswith(b"\n"):
+            raise LaunchError("worker")
         guest = scope.enter_context(attach(lease))
-        # Android has now returned from the T3 overlay to the Linux desktop.
-        # Never hide a login question behind that overlay on a cold launch.
-        confirm_login(first)
+        t3 = component("kvm_t3")["Host"](scope, RUN, connect)
+
+        def request(url):
+            if url.startswith("http://127.0.0.1:"):
+                try:
+                    t3.request(url)
+                except (ValueError, OSError) as exc:
+                    raise LaunchError("t3") from exc
+                return {"op": "t3", "id": secrets.token_hex(16), "url": url}
+            return bridge.request(url)
+
         env = {k: os.environ[k] for k in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "LANG") if k in os.environ}
         env.update(GDK_BACKEND="wayland", PATH="/usr/bin:/bin")
         if system:
             env["LUMINUX_SYSTEM_VIEW"] = "1"
-            env["LUMINUX_GRAPHICS_STATUS"] = reason.decode("utf-8").strip()
-            if windows:
-                component("kvm_graphics")["windows"](scope, RUN)
+        else:
+            labels = {"chatgpt":"ChatGPT", "claude-desktop":"Claude Desktop", "freebuff-desktop":"Freebuff",
+                      "codex":"Codex", "codex-gui":"Codex", "antigravity":"Antigravity"}
+            env["LUMINUX_APP_TITLE"] = labels.get(app, "T3 Code" if first.startswith("http:") else "Chromium")
+        env["LUMINUX_GRAPHICS_STATUS"] = reason.decode("utf-8").strip()
+        if not system or windows:
+            component("kvm_graphics")["windows"](scope, RUN)
         viewer = scope.enter_context(subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_viewer.py",
                           str(RUN / "rfb")], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
         scope.callback(finish, viewer)
@@ -437,10 +519,10 @@ def session(first, app):
                     raise LaunchError("display")
                 return
             if not queue and time.monotonic() > deadline:
-                raise LaunchError("boot")
+                raise LaunchError("system" if system else "startup")
             active = select.select([guest, lease, viewer.stdout] + ([queue] if queue else []), [], [], .3)[0]
             if lease in active:
-                raise LaunchError("boot")
+                stopped(lease)
             if viewer.stdout in active:
                 for command in os.read(viewer.stdout.fileno(), 512).splitlines():
                     if command == b"bench" and system and queue and not measuring:
@@ -475,10 +557,14 @@ def session(first, app):
                             send(guest, {"op":"apps", "id":secrets.token_hex(16)})
                             if system[4]:
                                 send(guest, {"op":"app", "key":system[4], "id":secrets.token_hex(16)})
-                        elif app:
-                            send(guest, {"op":"app", "key":app, "id":secrets.token_hex(16)})
                         else:
-                            send(guest, bridge.request(first))
+                            direct = message.get("wayland") is True and app != "codex"
+                            viewer.stdin.write(b"direct\n" if direct else b"embedded\n")
+                            viewer.stdin.flush()
+                            if app:
+                                send(guest, {"op":"app", "key":app, "id":secrets.token_hex(16)})
+                            else:
+                                send(guest, request(first))
                         first = None
                         queue = scope.enter_context(listen("tabs"))
                     elif event == "return" and queue:
@@ -486,6 +572,12 @@ def session(first, app):
                         send(guest, {"op": "result", "id": message.get("id"), "ok": ok})
                         # The guest returns an explicit result page. A failed
                         # redirect must never discard other tabs or terminal work.
+                    elif event == "idle" and not system:
+                        return
+                    elif event == "t3-failed":
+                        if not system and not app:
+                            raise LaunchError("t3")
+                        subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", "--t3-error"])
                     elif event == "app-failed":
                         subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", "--app-error"])
                     elif event == "failed":
@@ -502,9 +594,13 @@ def session(first, app):
                             line = stream.readline(8194)
                         if not line.endswith(b"\n"):
                             continue
-                        send(guest, bridge.request(line[:-1].decode("ascii")))
-                        viewer.send_signal(signal.SIGUSR1)
+                        send(guest, request(line[:-1].decode("ascii")))
+                        if system or not direct:
+                            viewer.send_signal(signal.SIGUSR1)
                         client.sendall(b"Y")
+                    except LaunchError:
+                        with contextlib.suppress(OSError):
+                            client.sendall(b"T")
                     except (OSError, ValueError):
                         continue
 
@@ -519,21 +615,19 @@ def show(url, app):
         except BlockingIOError:
             if app:
                 raise LaunchError("active")
-            # A running guest needs no root request. Offer to reveal Cutefish
-            # if the T3 window currently covers the viewer or login question.
-            with contextlib.suppress(OSError):
-                os.close(os.open("/tmp/luminux-kvm-show.request",
-                         os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
-            confirm_login(url)
             try:
                 with connect("tabs") as client:
                     client.sendall(url.encode("ascii") + b"\n")
-                    if client.recv(1) == b"Y":
+                    answer = client.recv(1)
+                    if answer == b"Y":
                         return
+                    if answer == b"T":
+                        raise LaunchError("t3")
             except OSError:
                 pass
             raise LaunchError("busy")
-        for name in ("control", "rfb", "guard", "tabs"):
+        confirm_access()
+        for name in ("control", "rfb", "guard", "tabs", "t3", "t3-active", "windows"):
             (RUN / name).unlink(missing_ok=True)
         disk = RUN / "app.sqfs"
         disk.unlink(missing_ok=True)
@@ -554,6 +648,8 @@ def prepare_app(key, disk):
     sys.path.insert(0, "/tmp")
     import kvm_payload
     qt = QApplication.instance() or QApplication(["kvm-browser"])
+    if key == "codex-gui":
+        key = "codex"
     title = kvm_payload.available().get(key)
     if not title:
         raise LaunchError("package")
@@ -569,7 +665,7 @@ def prepare_app(key, disk):
                 pass
 
     wait = QProgressDialog("Preparing a read-only copy of " + title + "…", "", 0, 0)
-    wait.setWindowTitle("KVM browser")
+    wait.setWindowTitle(title)
     wait.setFixedWidth(420)
     wait.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
     wait.setCancelButton(None)
@@ -590,9 +686,11 @@ def main():
     if sys.argv[1:] == ["--worker"]:
         return worker()
     key = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--app" else ""
-    if os.getenv("LUMINUX_KVM") != "1" or (not key and sys.argv[1:] not in ([], ["--open"], ["--port-error"], ["--app-error"])):
+    if os.getenv("LUMINUX_KVM") != "1" or (not key and sys.argv[1:] not in ([], ["--open"], ["--port-error"], ["--app-error"], ["--t3-error"])):
         return 64
     try:
+        if sys.argv[1:] == ["--t3-error"]:
+            raise LaunchError("t3")
         if sys.argv[1:] == ["--app-error"]:
             raise LaunchError("app")
         if sys.argv[1:] == ["--port-error"]:
@@ -605,7 +703,7 @@ def main():
     except LaunchError as exc:
         reason = str(exc)
     except (OSError, ValueError, TypeError, RecursionError, KeyError):
-        reason = "boot"
+        reason = "worker"
     if reason == "cancelled":
         return 0
     from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -614,20 +712,20 @@ def main():
         "disk": "Couldn’t open the workspace disk. Check for a transfer in progress and keep 4 GiB free for first boot.",
         "system": "Debian could not finish setup. Rebuild the guest image and retry. Your disk is preserved.",
         "active": "Stop the existing guest before opening another app. Save any work in it first.",
-        "app": "The selected app stopped. Use New tab to continue in Chromium.",
+        "app": "The selected app stopped. Check for updates in App Store and retry.",
+        "t3": "Couldn’t connect to the local T3 server. Keep it running and retry from T3 Code.",
+        "worker": "The background worker disconnected. Check chroot permissions and retry.",
+        "startup": "The guest didn’t finish starting. Check free memory and rebuild App compatibility if this repeats.",
         "package": "Couldn’t prepare the app. Check internal storage and reinstall the AI app in Cutefish.",
-        "install": "Install or rebuild the KVM browser in App Store → AI for shared Home support.",
-        "home": "Couldn’t share your active Home. Check the storage connection and restart Cutefish.",
+        "install": "Install or rebuild App compatibility in App Store → AI.",
         "busy": "A browser is starting or a sign-in is pending. Finish it before starting another.",
         "unavailable": "KVM API 12 was unavailable to the approved worker. No VM was started.",
         "start": "KVM wasn’t approved or is unavailable to this session. Check root access and /dev/kvm.",
-        "timeout": "Start timed out. Keep Luminux in front and confirm the KVM request.",
-        "display": "The guest display couldn’t connect. Check the installed KVM packages.",
-        "boot": "The virtual machine stopped or couldn’t boot. Check KVM access, Home storage and available memory.",
-        "sandbox": "Chromium couldn’t verify its renderer sandbox. No sign-in was sent.",
+        "timeout": "The background worker didn’t respond. Check chroot access and restart Cutefish.",
+        **PHASES,
         "port": "The guest couldn’t reserve the return port. Start a fresh sign-in."
     }[reason]
-    QMessageBox.warning(None, "KVM browser", message + "\nYou can choose Android in App Store → AI → Browser…")
+    QMessageBox.warning(None, "App compatibility", message)
     return 1
 
 

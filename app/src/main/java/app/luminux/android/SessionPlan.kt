@@ -86,8 +86,10 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val importProfile:DesktopProfile?=null,
                          val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true,
                          val includeReef:Boolean=true,val includeWindows:Boolean=true,
-                         val darlingProot:Boolean=false,val nativeApt:Boolean=false)
+                         val darlingProot:Boolean=false,val nativeApt:Boolean=false,
+                         val cutefishServices:Boolean=false)
 
+internal fun cutefishServicesKey(id:String,mode:Mode)="cutefishServices-${mode.name}-$id"
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
 internal fun darlingProotKey(id:String)="darlingProot-$id"
@@ -316,7 +318,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         return Command(manager.chroot(root,"shell",home=homeTicket),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)
     }
     val cutefishStore=desktop && cutefish && item.hasCutefishStore()
-    val kvm=cutefishStore && item.catalogProfile==DesktopProfile.DEBIAN && mode==Mode.CHROOT
+    val services=cutefishStore && item.catalogProfile==DesktopProfile.DEBIAN && options?.cutefishServices==true
+    val kvm=services && mode==Mode.CHROOT
     // Darling checks kernel-supplied sender credentials. Select the alternate
     // PRoot and matching app UID together, only for an opted-in desktop.
     // An unavailable account mapping leaves the ordinary launcher intact.
@@ -370,7 +373,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run ${Task.SETUP.label(environment)} once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
-            val catalog=if(cutefish) "export LUMINUX_T3_WINDOW=1 LUMINUX_AI_BROWSER=1\nexport LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
+            val catalog=if(cutefish) "export LUMINUX_CATALOG_INSTALL=${if(services) 1 else 0}\n" else ""
             val darling=if(mode==Mode.PROOT) "export LUMINUX_DARLING_PROOT=${if(prootAccount!=null) 1 else 0}\n" else ""
             val worker=if(kvm) "export LUMINUX_KVM=1\n" else ""
             target.scriptHeader(environment)+catalog+darling+worker+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
@@ -453,7 +456,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && braveIcon.setReadOnly()) { "Could not stage the Brave icon." }
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
-                if(kvm) for(asset in listOf("kvm_session.py","kvm_viewer.py","kvm_payload.py","kvm_bench.py","kvm_graphics.py",
+                if(kvm) for(asset in listOf("kvm_session.py","kvm_resources.py","kvm_t3.py","kvm_viewer.py","kvm_payload.py","kvm_bench.py","kvm_graphics.py",
                     "kvm_workspace.py","native_fex.py","kvm_fex.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
@@ -478,6 +481,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(File(tmp,"coding-runtime").mkdir())
                 stageExecutable("guest/coding-identity.so","coding-runtime/coding-identity.so")
                 check(File(tmp,"coding-runtime/coding-identity.so").setReadOnly())
+                if(kvm) {
+                    stageExecutable("guest/kvm-device.so","coding-runtime/kvm-device.so")
+                    check(File(tmp,"coding-runtime/kvm-device.so").setReadOnly())
+                }
             }
             File(tmp,"desktop.sh").writeText(checkNotNull(command))
         } catch(e:Exception) { removeTree(tmp); throw e }
@@ -571,6 +578,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageAsset("kvm_image.py")
                 stageAsset("kvm_init.sh")
                 stageAsset("kvm_agent.py")
+                stageAsset("kvm_t3.py")
+                stageAsset("coding_chat.py")
                 for(file in listOf("kvm_system.sh","kvm_services.sh","kvm_graphics.sh",
                     "kvm_graphics.py","kvm_bench.py","kvm_fex.sh","kvm_fex.py","kvm_apps.py")) stageAsset(file)
             }

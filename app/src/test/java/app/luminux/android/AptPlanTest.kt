@@ -128,7 +128,7 @@ class AptPlanTest {
             for(tool in listOf("lxqt-panel","labwc","wlr-randr","pcmanfm-qt","qterminal")) File(root,"usr/bin/$tool").createNewFile()
             for(app in listOf("filemanager","terminal","calculator","text-editor"))
                 File(bundle,"bin/cutefish-$app").createNewFile()
-            val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120)
+            val defaults=LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH,refresh=120,cutefishServices=true)
             val sessionDirs=mutableSetOf<File>()
             fun verifyDarwinTools(dir:File) {
                 assertTrue(sessionDirs.add(dir))
@@ -177,7 +177,11 @@ class AptPlanTest {
                 }
                 val script=File(dir,"desktop.sh").readLines()
                 assertTrue("native_cutefish=$flag" in script)
-                assertTrue("export LUMINUX_CATALOG_INSTALL=1" in script)
+                val trusted=item.hasCutefishStore() && options.cutefishServices
+                assertTrue("export LUMINUX_CATALOG_INSTALL=${if(trusted) 1 else 0}" in script)
+                assertFalse(script.any { "LUMINUX_T3_WINDOW=" in it || "LUMINUX_AI_BROWSER=" in it || "LUMINUX_KVM=" in it })
+                assertFalse(File(dir,"kvm_session.py").exists())
+                assertFalse(File(dir,"coding-runtime/kvm-device.so").exists())
                 val export="export LUMINUX_DARLING_PROOT="+(if(mapped) "1" else "0")
                 assertTrue(export in script)
                 assertTrue(export in command.args.last().lines())
@@ -229,6 +233,7 @@ class AptPlanTest {
             passwd.appendText("other:x:${android.os.Process.myUid()}:1000:Other:/:/bin/sh\n")
             verify(experiment,"off") // UID conflict falls back to the stable pair.
             passwd.writeText(account)
+            verify(defaults.copy(cutefishServices=false),"off")
             verify(experiment,"off",mapped=true)
             verify(experiment.copy(nativeCutefish=true),"on",mapped=true)
             verify(defaults.copy(nativeCutefish=true,zink=false),"on")

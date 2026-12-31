@@ -38,13 +38,11 @@ COMPANIONS = {"claude": "claude-desktop", "opencode": "opencode-desktop", "agy":
 T3_AGENTS = ("claude", "opencode", "agy")
 DESKTOPS = ("chatgpt", *COMPANIONS.values())
 WEB_APPS = ("deepseek", "gemini", "grok", "perplexity")
-# The Android side independently maps an empty marker to a fixed URL.
 CHAT_URLS = {"chatgpt": "https://chatgpt.com/", "claude-desktop": "https://claude.ai/",
              "antigravity": "https://antigravity.google.com/", "freebuff-desktop": "https://freebuff.com/app",
              "deepseek": "https://chat.deepseek.com/",
              "gemini": "https://gemini.google.com/app", "grok": "https://grok.com/",
              "perplexity": "https://www.perplexity.ai/"}
-REQUEST_DIR = Path("/tmp")
 AGENTS = (*COMPANIONS, "codex")
 T3 = ("t3", "t3-web")
 DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -695,21 +693,6 @@ def preferred(key):
     return key
 
 
-def request_chat(key):
-    if key not in CHAT_URLS:
-        raise Problem("Unknown AI destination.")
-    # No URLs, credentials or user data cross the guest boundary. Publish an
-    # empty regular file and let the host prompt on CLOSE_WRITE.
-    path = REQUEST_DIR / ("luminux-ai-" + key + ".request")
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size:
-            raise Problem("Cannot open the Android request. Restart Cutefish.")
-    finally:
-        os.close(fd)
-
-
 def browser_ready():
     # The session launcher resolves the selected guest browser, including
     # browsers that don't share Chromium's kernel requirements.
@@ -720,12 +703,28 @@ def open_web(key):
     if key not in CHAT_URLS:
         raise Problem("Unknown AI destination.")
     if not browser_ready():
-        request_chat(key)
-        print("Confirm opening " + TOOLS[key] + " in Android.")
-        return
+        raise Problem("The Cutefish browser launcher is unavailable. Restart the desktop and try again.")
     subprocess.Popen([sys.executable, "/tmp/luminux-browser", "--ai", key],
                      start_new_session=True, cwd=Path.home(), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def guest_in_use(runtime):
+    # A session can still be booting, or leave sockets behind after a crash.
+    # Check the same lifetime lock as kvm_session.show without waiting.
+    try:
+        fd = os.open(runtime / "lock", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return True
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
 
 
 def open_tool(key, *, terminal=False):
@@ -737,16 +736,19 @@ def open_tool(key, *, terminal=False):
     if not terminal:
         key = preferred(key)
         executable(key)
-    virtualizable = ((not terminal and key in ("chatgpt", "claude-desktop", "freebuff-desktop", "antigravity"))
+    codex_gui = not terminal and key == "codex" and os.getenv("LUMINUX_PIDS") == "shared"
+    virtualizable = (codex_gui or
+                     (not terminal and key in ("chatgpt", "claude-desktop", "freebuff-desktop", "antigravity"))
                      or (terminal and key == "codex"))
-    if (virtualizable and os.getenv("LUMINUX_KVM") == "1" and os.getenv("LUMINUX_AI_BROWSER") == "1"):
+    if (virtualizable and os.getenv("LUMINUX_KVM") == "1"):
         import coding_t3
         if coding_t3.no_browser_namespaces(os.environ):
-            import kvm_workspace
             import kvm_session
-            if kvm_workspace.POLICY.is_file() and kvm_session.installed():
-                if not kvm_session.launch("", key):
-                    raise Problem("Couldn’t open the KVM session. Restart Cutefish and retry.")
+            # A running guest can still open sign-in links for a local
+            # Codex window, but cannot add a new managed application disk.
+            if kvm_session.installed() and not (codex_gui and guest_in_use(kvm_session.RUN)):
+                if not kvm_session.launch("", "codex-gui" if codex_gui else key):
+                    raise Problem("Couldn’t open the app. Check App compatibility in the App Store and retry.")
                 return
     if not terminal and (key in T3 or key in DESKTOPS or key == "codex"):
         cmd = [sys.executable, SCRIPT, "desktop", key]
@@ -784,17 +786,16 @@ def desktop(key):
             if key == "t3" and available_tool("t3-web"):
                 with contextlib.suppress(Problem, OSError, ValueError):
                     server = executable("t3-web")
-            ready = coding_t3.request_window if os.getenv("LUMINUX_T3_WINDOW") == "1" else None
-            coding_t3.launch(key, executable(key), environment(key), standalone=server, on_ready=ready)
+            coding_t3.launch(key, executable(key), environment(key), standalone=server)
         elif key == "codex":
             import coding_chat
             coding_chat.launch(executable(key), environment(key))
         elif (key in ("chatgpt", "claude-desktop", "freebuff-desktop") and
-              os.getenv("LUMINUX_AI_BROWSER") == "1" and coding_t3.no_browser_namespaces(os.environ)):
+              coding_t3.no_browser_namespaces(os.environ)):
             # Use the provider's web interface when Electron cannot sandbox
             # its renderers. The web session is independent of CLI accounts.
             open_web(key)
-        elif (key == "antigravity" and os.getenv("LUMINUX_AI_BROWSER") == "1" and
+        elif (key == "antigravity" and
               coding_t3.no_browser_namespaces(os.environ)):
             raise Problem("This kernel can’t isolate the Antigravity desktop app. "
                           "Use Antigravity CLI in T3 Code Web for a local graphical workspace.")

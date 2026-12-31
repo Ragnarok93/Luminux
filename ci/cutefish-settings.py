@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bind the pinned Cutefish pages to Luminux's private Android settings requests."""
+"""Show live device status and scoped controls within the pinned Cutefish pages."""
 from pathlib import Path
 
 
@@ -54,8 +54,6 @@ adapt("window/pagelist.cpp", "            const auto it = registrations().find(p
                 page.create = [panel, title = page.title](SettingsWindow& window) {
                     auto result = std::make_unique<Page>(window, cutefish::i18n::tr(title.c_str()));
                     luminux::addPanel(*result, panel);
-                    if (std::string_view(panel.page) == "power")
-                        luminux::addPanel(*result, luminux_android::screen, false);
                     return result;
                 };
                 break;
@@ -90,7 +88,6 @@ adapt("pages/datetime/datetimepage.cpp", "note->setVisible(!m_time.canNtp());",
         luminux::addPanel(*this, luminux_android::clock);""")
 adapt("pages/keyboard/keyboardpage.cpp", 'Section* inputMethods = content()->addChild<Section>(tr("Input method"));',
       """luminux::addPanel(*this, luminux_android::keyboard);
-        luminux::addPanel(*this, luminux_android::ime, false);
         Section* inputMethods = content()->addChild<Section>(tr("Input method"));""")
 
 def change(path, anchor, replacement):
@@ -133,7 +130,7 @@ change("pages/privacy/privacypage.cpp",
        "Luminux does not grant desktop apps unattended control of your screen, keyboard or mouse.")
 change("pages/keyboard/keyboardpage.cpp",
        "Input methods can only be selected in a Cutefish Wayland session.",
-       "Use the Android on-screen keyboard settings above to choose your input method.")
+       "The desktop uses the connected keyboard or the phone’s input method.")
 change("pages/shortcuts/shortcutsmodel.cpp",
        '        {"toggle-app-list", kGeneral, trNoop("Open Apps")},',
        '''        {"toggle-app-list", kGeneral, trNoop("Open Apps")},

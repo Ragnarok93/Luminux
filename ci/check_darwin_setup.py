@@ -87,7 +87,7 @@ class DarwinSetup(unittest.TestCase):
             self.assertEqual(dialog.bar.maximum(), 0)
         self.publish("7 darling confirm off")
         dialog.poll()
-        self.assertIn("Confirm", dialog.message.text())
+        self.assertIn("Preparing", dialog.message.text())
         self.publish("8 darling download37 on")
         dialog.poll()
         self.assertEqual(dialog.bar.value(), 37)
@@ -112,6 +112,11 @@ class DarwinSetup(unittest.TestCase):
     def test_cancel_timeout_and_retry(self):
         QTimer.singleShot(0, lambda: self.app.activeModalWidget().reject())
         self.assertFalse(ui.setup(None))
+        self.assertFalse(self.request.exists())
+        self.assertFalse(self.cancel.exists())
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.StandardButton.Yes):
+            QTimer.singleShot(0, lambda: self.app.activeModalWidget().reject())
+            self.assertFalse(ui.setup(None))
         self.assertEqual(self.cancel.read_bytes(), b"")
         dialog = self.start()
         self.assertFalse(self.cancel.exists())
