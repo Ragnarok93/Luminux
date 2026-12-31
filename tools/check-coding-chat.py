@@ -9,12 +9,16 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app/src/main/assets"))
 import coding_chat as chat
 
 IDENT = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+AUTH_URL = ("https://auth.openai.com/oauth/authorize?client_id=example&response_type=code&"
+            "redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=example_state&"
+            "code_challenge=" + "A"*43 + "&code_challenge_method=S256&originator=luminux")
 FAKE = r'''#!/usr/bin/python3
 import json, os, sys, time
 from pathlib import Path
@@ -28,7 +32,7 @@ if sys.argv[1:] == ["app-server"]:
     kind = start["params"]["type"]
     result = {"loginId":"attempt", "type":kind}
     if kind == "chatgpt":
-        result.update(authUrl="https://auth.openai.com/oauth/authorize?state=fixture")
+        result.update(authUrl=os.environ["AUTH_URL"])
     else:
         result.update(verificationUrl="https://auth.openai.com/codex/device", userCode="ABCD-1234")
     if Path("bad-url").exists():
@@ -103,7 +107,7 @@ Path(__file__).with_name("browser").write_text(sys.stdin.read())
         self.project = self.home / "My project $(echo bad)"
         self.project.mkdir()
         (self.project / ".git").mkdir()
-        self.window = chat.Chat(self.program, dict(os.environ, MANAGED="yes", IDENT=IDENT))
+        self.window = chat.Chat(self.program, dict(os.environ, MANAGED="yes", IDENT=IDENT, AUTH_URL=AUTH_URL))
         self.window.resize(640, 420)
         self.window.show()
         self.addCleanup(self.close)
@@ -197,10 +201,48 @@ Path(__file__).with_name("browser").write_text(sys.stdin.read())
         self.assertFalse(window.login.isEnabled())
         self.assertFalse(window.device_page.isVisible())
         self.wait(lambda: window.job is None)
-        self.assertEqual((self.home / "browser").read_text(), "https://auth.openai.com/oauth/authorize?state=fixture")
+        self.assertEqual((self.home / "browser").read_text(), AUTH_URL)
         self.assertEqual(window.status.text(), "Signed in to Codex.")
         self.assertFalse(window.history.toPlainText())
         self.assertTrue(window.login.isEnabled())
+
+    def test_guest_login_never_passes_grant_on_command_line(self):
+        window = self.window
+        wrapper = self.home / "bin/luminux-web"
+        wrapper.parent.mkdir()
+        wrapper.write_text("""#!/usr/bin/python3
+import sys
+from pathlib import Path
+assert len(sys.argv) == 2
+Path(__file__).parents[1].joinpath("opened").write_text(sys.argv[1])
+""")
+        wrapper.chmod(0o700)
+        window.env.update(LUMINUX_INTEGRATED="1", XDG_RUNTIME_DIR=str(self.home), BROWSER=str(wrapper))
+        isolated = False
+        with patch("runpy.run_path", return_value={"isolated_renderer": lambda: isolated}):
+            window.sign_in(False)
+            marker = self.home / "opened"
+            self.wait(marker.exists)
+            page = Path(urlsplit(marker.read_text()).path)
+            self.assertEqual(marker.read_text(), page.as_uri())
+            self.assertEqual(page.parent, self.home)
+            self.assertNotIn("example_state", page.read_text())
+            isolated = True
+            self.wait(lambda: AUTH_URL in page.read_text())
+            self.assertEqual(page.stat().st_mode & 0o777, 0o600)
+            self.assertIn("no-referrer", page.read_text())
+            (self.home / "browser").touch()
+            self.wait(lambda: window.job is None)
+            self.assertEqual(window.status.text(), "Signed in to Codex.")
+            self.assertFalse(page.exists())
+
+    def test_guest_rejects_untrusted_authorization(self):
+        self.assertTrue(chat.codex_authorization(AUTH_URL))
+        for url in (AUTH_URL + "#fragment", AUTH_URL + "&STATE=other", AUTH_URL + "&client_secret=secret",
+                    AUTH_URL.replace("localhost", "example.com"), AUTH_URL.replace("1455", "70000"),
+                    AUTH_URL.replace("S256", "plain"), AUTH_URL.replace("oauth", "other"),
+                    AUTH_URL.replace("openai.com", "openai.com.invalid"), AUTH_URL.replace("callback", "admin")):
+            self.assertFalse(chat.codex_authorization(url))
 
     def test_cancel_and_invalid_url(self):
         window = self.window

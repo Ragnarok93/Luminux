@@ -7,9 +7,10 @@ import re
 import signal
 import stat
 import tempfile
+import time
 from urllib.parse import parse_qsl
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QSettings, QTimer, Qt
+from PyQt6.QtCore import QIODevice, QProcess, QProcessEnvironment, QSaveFile, QSettings, QTimer, Qt
 from PyQt6.QtGui import QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                              QPlainTextEdit, QPushButton, QSizePolicy, QTextEdit,
@@ -127,7 +128,7 @@ class SignIn(QProcess):
         self.page_timer = QTimer(self)
         self.page_timer.setSingleShot(True)
         self.page_timer.timeout.connect(self.remove_page)
-        self.probe = QTimer(self)
+        self.probe = None
         self.timeout = QTimer(self)
         self.timeout.setSingleShot(True)
         self.timeout.timeout.connect(lambda: self.end("Sign-in expired. Choose Sign in to try again."))
@@ -261,27 +262,39 @@ class SignIn(QProcess):
         if not child.startDetached()[0]:
             raise OSError
 
+        deadline = time.monotonic() + 100
+
         def ready():
+            if time.monotonic() >= deadline:
+                failed()
+                return
             if self.done or not isolated():
                 return
             self.probe.stop()
-            try:
-                safe = json.dumps(target).replace("<", "\\u003c")
-                with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as pending:
-                    pending.write(('<!doctype html><meta name="referrer" content="no-referrer">'
-                                   '<script>location.replace(' + safe + ')</script>').encode("ascii"))
-                Path(pending.name).replace(self.page)
-                self.page_timer.start(30000)
-            except OSError:
+            safe = json.dumps(target).replace("<", "\\u003c")
+            data = ('<!doctype html><meta name="referrer" content="no-referrer">'
+                    '<script>location.replace(' + safe + ')</script>').encode("ascii")
+            pending = QSaveFile(str(self.page))
+            if (not pending.open(QIODevice.OpenModeFlag.WriteOnly) or pending.write(data) != len(data)
+                    or not pending.commit()):
                 failed()
+                return
+            self.page_timer.start(120000)
+        self.probe = QTimer(self)
         self.probe.timeout.connect(ready)
         self.probe.start(300)
 
     def remove_page(self):
-        self.probe.stop()
+        if self.probe:
+            self.probe.stop()
+            self.probe.deleteLater()
+            self.probe = None
         self.page_timer.stop()
         if self.page:
-            self.page.unlink(missing_ok=True)
+            try:
+                self.page.unlink(missing_ok=True)
+            except OSError:
+                pass  # Guest runtime storage is private and ephemeral.
             self.page = None
 
     def end(self, message, *, cancel=True):

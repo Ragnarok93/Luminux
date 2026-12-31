@@ -123,6 +123,11 @@ object Sessions {
     }
 }
 
+// Cutefish confirms logout in its own compositor or compatibility panel.
+// Keep the terminal available for failures and all other tasks.
+internal fun isCutefishLogout(task:Task,environment:DesktopEnvironment,status:Int)=
+    task==Task.DESKTOP && environment==DesktopEnvironment.CUTEFISH && status==0
+
 class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command,
               private val options:LaunchOptions?=null):
     TerminalSessionClient,TerminalViewClient {
@@ -329,17 +334,22 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     override fun onSessionFinished(finishedSession:TerminalSession) {
         homeWatch?.close()
         stopWatching()
-        cmd.lease?.close()
-        releaseDownloads(!ending && finishedSession.exitStatus==0)
+        val requested=ending
+        val logout=isCutefishLogout(task,cmd.environment,finishedSession.exitStatus)
+        ending=true
+        releaseDownloads(!requested && finishedSession.exitStatus==0)
         showDesktop=false
         media?.stop()
         desktop?.stop()
         // A package job owns a different /tmp and process tree. Keep this
         // installation reserved until dpkg and cache cleanup have finished.
-        val requested=ending
-        ending=true
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
+            // A local logout can race the independent worker. Keep the
+            // shared lease until it has released Home or the deadline passes.
+            try {
+                if(logout && !requested && !driveLost) kvm?.stopBeforeDesktop()
+            } finally { cmd.lease?.close() }
             kvm?.finish()
             store?.finish()
             val release=runCatching { Homes.release(item) }.getOrDefault(HomeRelease.UNCONFIRMED)
@@ -363,7 +373,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
             exit=finishedSession.exitStatus
             ending=false
             cmd.screen?.let { dir -> launch(Dispatchers.IO) { runCatching { removeTree(dir) } } }
-            if(requested || storageFailed) {
+            if(requested || logout || storageFailed) {
                 if(Sessions.live[item.folder]===this@Console) Sessions.live.remove(item.folder)
                 if(Sessions.visible===this@Console) Sessions.visible=null
             }

@@ -765,6 +765,27 @@ Exec=/bin/sh -c ": > /tmp/bulk-files.request"
 Terminal=false
 BULK
 fi
+cutefish_logout() {
+  # Keep the controller alive while it flushes the guest. The KVM worker
+  # is independent of this compositor, but its controller is a child here.
+  if [ "${LUMINUX_KVM:-}" = 1 ] && [ -f /tmp/luminux-kvm/lock ]; then
+    timeout -k 1 22 /usr/bin/python3 -I - <<'DRAIN' || true
+import fcntl, os, stat
+fd = os.open("/tmp/luminux-kvm/lock", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+if stat.S_ISREG(os.fstat(fd).st_mode):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            os.close(os.open("/tmp/luminux-kvm.stop", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+        fcntl.flock(fd, fcntl.LOCK_EX)
+DRAIN
+  fi
+  kill "$server" 2>/dev/null || true
+  exit 0
+}
 prepare_cutefish() {
   mkdir -p Desktop /tmp/luminux-bin "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
   # Share the desktop document policy with guest commands without replacing
@@ -1057,8 +1078,7 @@ if [ "${native_cutefish:-off}" = on ]; then
     # this private bridge only, leaving the Android device running.
     if wait "$nested"; then
       echo "Cutefish logged out."
-      kill "$server" 2>/dev/null || true
-      exit 0
+      cutefish_logout
     fi
     echo "Native Cutefish stopped. Turn off Native Cutefish shell and dock to use the panel." >&2
     exit 1
@@ -1356,8 +1376,7 @@ PANEL_BACKGROUND
     cutefish-terminal &
     while kill -0 "$server" 2>/dev/null; do
       if [ -f /tmp/cutefish-logout ] && [ ! -L /tmp/cutefish-logout ]; then
-        kill "$server" 2>/dev/null || true
-        exit 0
+        cutefish_logout
       fi
       sleep .5
     done

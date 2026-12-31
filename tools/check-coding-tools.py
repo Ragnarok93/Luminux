@@ -793,9 +793,7 @@ class CodingTools(unittest.TestCase):
                 vm.launch.assert_called_once_with("", name)
                 vm.launch.reset_mock()
             spawn.assert_not_called()
-            # Cutefish owns the Codex GUI and T3 servers. Only their web
-            # views may need compatibility, according to the browser choice.
-            for name in ("codex", "t3", "t3-web", "opencode-desktop"):
+            for name in ("t3", "t3-web", "opencode-desktop"):
                 t.open_tool(name)
                 self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", name])
             vm.launch.assert_not_called()
@@ -807,6 +805,33 @@ class CodingTools(unittest.TestCase):
             with self.assertRaises(t.Problem):
                 t.open_tool("chatgpt")
             spawn.assert_not_called()
+
+    def test_codex_gui_uses_an_idle_guest_only_with_shared_pids(self):
+        t = self.tools
+        vm = SimpleNamespace(RUN=self.home / "kvm", installed=Mock(return_value=True), launch=Mock(return_value=True))
+        with patch.dict(os.environ, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
+                patch.dict(sys.modules, kvm_session=vm), patch.object(t, "executable"), \
+                patch.object(t.subprocess, "Popen") as spawn:
+            t.open_tool("codex")
+            vm.launch.assert_called_once_with("", "codex-gui")
+            vm.launch.reset_mock()
+            spawn.assert_not_called()
+            vm.RUN.mkdir()
+            with (vm.RUN / "lock").open("wb") as lock:
+                t.fcntl.flock(lock, t.fcntl.LOCK_EX)
+                t.open_tool("codex")
+                self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "codex"])
+                vm.launch.assert_not_called()
+            # A stale unlocked file must not prevent starting a guest.
+            t.open_tool("codex")
+            vm.launch.assert_called_once_with("", "codex-gui")
+            vm.launch.reset_mock()
+            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="unavailable"):
+                t.open_tool("codex")
+            vm.installed.return_value = False
+            t.open_tool("codex")
+            self.assertEqual(spawn.call_count, 3)
+            vm.launch.assert_not_called()
 
     def test_managed_agents_only_on_command_path(self):
         t = self.tools

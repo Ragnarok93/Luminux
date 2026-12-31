@@ -113,6 +113,8 @@ if shutil.which(board[0]):
             with subprocess.Popen(cmd, pass_fds=extra, stdin=subprocess.DEVNULL) as proc:
                 try:
                     governor.started(proc.pid)
+                    # The paused test machine has no guest init milestone.
+                    governor.channel.settimeout(5)
                     end = time.monotonic() + 10
                     while not governor.ready and not governor.disabled:
                         assert time.monotonic() < end and proc.poll() is None

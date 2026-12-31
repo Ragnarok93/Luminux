@@ -249,7 +249,7 @@ def run(port):
                                '<script>location.replace(' + safe + ')</script>')
             pending.chmod(0o600)
             pending.replace(page)
-            timer = threading.Timer(30, lambda: page.unlink(missing_ok=True))
+            timer = threading.Timer(120, lambda: page.unlink(missing_ok=True))
             timer.daemon = True
             timer.start()
         return True

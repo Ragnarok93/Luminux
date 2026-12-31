@@ -439,6 +439,12 @@ the phone’s browser are ignored. If the kernel cannot isolate Chromium and
 window in Cutefish. A working Linux default such as Firefox ESR keeps its
 own profile. Restart Cutefish after updating to load the new handlers.
 
+On systems with shared process IDs, opening Codex starts the Cutefish chat
+window and CLI together in the installed compatibility environment when it
+is idle. Browser sign-in then runs in the same environment. If another app
+already uses it, Codex runs locally and can use the running browser for
+sign-in. Commands in that local chat still depend on host sandbox support.
+
 In Codex, select **Sign in** and choose a browser or a device code. For a
 device code, choose **Open device page** and enter the code shown in Codex.
 Your account or workspace must allow device-code sign-in. The browser opens

@@ -258,6 +258,7 @@ def worker():
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
             control.started(proc.pid)
             phase = "accelerator"
+            booted = False
             tail = b""
             try:
                 lease.sendall(f"{control.cpus} CPUs · {control.ceiling} MiB · {reason}\n".encode())
@@ -273,12 +274,16 @@ def worker():
                             stream = None
                         else:
                             tail = tail + data
+                            booted |= b"LUMINUX_GUEST_KERNEL" in tail
                             phase = boot_phase(phase, tail)
                             tail = tail[-128:]
                     if proc.poll() is not None and stream is None:
                         lease.sendall(("!" + ("killed" if proc.returncode == -9 else phase) + "\n").encode())
                         return int(bool(proc.returncode))
-                    control.tick()
+                    # QEMU announces QMP before servicing commands. A slow
+                    # board setup must not time out tuning for the whole run.
+                    if booted:
+                        control.tick()
             finally:
                 finish(proc)
 
@@ -305,6 +310,7 @@ def boot_phase(previous, data):
              b"LUMINUX_GUEST_X11": "sandbox", b"Cannot allocate memory": "memory",
              b"No space left on device": "space", b"failed to initialize kvm": "accelerator",
              b"failed to initialize KVM": "accelerator", b"egl: eglInitialize failed": "graphics",
+             b"Failed to retrieve host CPU features": "accelerator",
              b"qemu-system-aarch64: -": "qemu"}
     last, name = max((data.rfind(marker), name) for marker, name in marks.items())
     return name if last >= 0 else previous

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """No accelerated Android VM assumed on Actions. Only this test substitutes TCG."""
+import contextlib
 import http.server
 import os
 from pathlib import Path
@@ -70,6 +71,8 @@ assert args.count("-fsdev") == 1
 assert args[args.index("-fsdev") + 1] == (
     f"local,id=home,path=/proc/self/fd/{home_fd},security_model=none,multidevs=forbid,writeout=immediate")
 assert "virtio-9p-device,fsdev=home,mount_tag=luminux-home" in args
+if key == "codex":
+    args[args.index("-append") + 1] += " luminux.integrated=1"
 args[args.index("kvm")] = "tcg"
 args[args.index("host")] = "max"
 args = [arg.replace("gic-version=host", "gic-version=3") for arg in args]
@@ -112,6 +115,36 @@ def round_trip(control, lines):
         server.join(5)
         assert returns == ["/auth/callback?code=synthetic&state=ci-test"]
     print("Verified single-use guest-to-Cutefish callback over virtio")
+
+
+def check_t3(control, lines):
+    paired = threading.Event()
+
+    class Pairing(Client):
+        def do_GET(self):
+            if self.path == "/confirmed":
+                paired.set()
+            data = (b'<!doctype html><script>if(location.hash==="#token=synthetictest")'
+                    b' fetch("/confirmed")</script>' if self.path == "/pair" else b"")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with contextlib.ExitStack() as scope:
+        server = scope.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pairing))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        scope.callback(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/pair#token=synthetictest"
+        host = kvm["component"]("kvm_t3")["Host"](scope, kvm["RUN"], kvm["connect"])
+        host.request(url)
+        req = {"op": "t3", "id": secrets.token_hex(16), "url": url}
+        control.settimeout(135)
+        kvm["send"](control, req)
+        assert next(lines.read(control)) == {"event": "opened", "id": req["id"]}
+        assert paired.wait(125), "T3 window failed to return the synthetic pairing challenge"
+        print("Verified sandboxed T3 window, private virtio loopback and fragment handoff")
 
 
 window = threading.Event()
@@ -162,7 +195,11 @@ with subprocess.Popen(args, pass_fds=extra, stdin=subprocess.DEVNULL, stdout=sub
             control.settimeout(150)
             lines = kvm["Lines"]()
             event = next(lines.read(control))
-            assert event == {"event":"ready"}, event
+            if key == "codex":
+                assert event == {"event":"ready", "wayland": False}, event
+                check_t3(control, lines)
+            else:
+                assert event == {"event":"ready"}, event
             print("Verified guest display and Chromium renderer PID isolation + seccomp")
             # The simulated login should test a live listener independent of
             # how long a separate Electron cold start takes on a TCG runner.

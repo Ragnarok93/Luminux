@@ -193,7 +193,7 @@ internal fun DeviceApproval(console:Console,activity:MainActivity,action:DeviceA
                 DeviceKind.ROOT -> "Luminux will request root for this one change on your phone. It can interrupt connections or disconnect your keyboard or mouse."
                 DeviceKind.MEDIA -> "The media volume changes for Android apps and the desktop."
                 DeviceKind.WINDOW -> "This affects the Luminux window while the desktop is open. Your external display may have its own controls."
-                else -> if(grant) "Allow Luminux to modify system settings in Android. Return to Cutefish and choose this change again."
+                else -> if(grant) "Allow Luminux to modify system settings in Android. Return to Session details and choose this change again."
                     else "This changes the phone setting for all apps. It stays in effect after the desktop closes."
             })
         }

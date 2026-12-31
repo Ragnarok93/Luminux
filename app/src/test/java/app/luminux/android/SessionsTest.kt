@@ -10,6 +10,16 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun onlyCleanCutefishLogoutSkipsTheTerminal() {
+        assertTrue(isCutefishLogout(Task.DESKTOP,DesktopEnvironment.CUTEFISH,0))
+        for(status in listOf(1,125,137,-9))
+            assertFalse(isCutefishLogout(Task.DESKTOP,DesktopEnvironment.CUTEFISH,status))
+        for(task in Task.entries.filter { it!=Task.DESKTOP })
+            assertFalse(isCutefishLogout(task,DesktopEnvironment.CUTEFISH,0))
+        for(environment in DesktopEnvironment.entries.filter { it!=DesktopEnvironment.CUTEFISH })
+            assertFalse(isCutefishLogout(Task.DESKTOP,environment,0))
+    }
+
     @Test fun nativeDriversAndDesktopPackagesMatchTheGuestAbi() {
         assertEquals(6,DesktopProfile.DEBIAN.freeGiB(DesktopEnvironment.CUTEFISH))
         assertEquals(3,DesktopProfile.DEBIAN.freeGiB(DesktopEnvironment.CUTEFISH,includeWindows=false))

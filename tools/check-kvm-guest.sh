@@ -47,6 +47,19 @@ if [ -x /opt/app/codex ]; then
     /opt/app/codex --version
     /opt/app/codex sandbox -- /bin/pwd
     echo LUMINUX_GUEST_CODEX_SANDBOX
+    QT_QPA_PLATFORM=xcb python3 -I -u - <<'PY'
+import os, runpy
+from pathlib import Path
+assert os.environ["LUMINUX_INTEGRATED"] == "1"
+gui = runpy.run_path("/usr/local/lib/coding_chat.py")
+app = gui["QApplication"](["luminux-codex"])
+window = gui["Chat"](Path("/opt/app/codex"), os.environ.copy())
+window.show()
+app.processEvents()
+assert window.isVisible() and "Codex" in window.windowTitle()
+window.close()
+print("LUMINUX_GUEST_CODEX_WINDOW")
+PY
 elif [ -x /opt/app/ChatGPT ]; then
     if command -v ldd >/dev/null && ldd /opt/app/ChatGPT | grep 'not found'; then exit 1; fi
 fi
