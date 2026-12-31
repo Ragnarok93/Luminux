@@ -3,8 +3,6 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'app/src/main/assets/kvm_*'
-      - 'tools/check-kvm-*'
       - 'app/src/main/assets/coding_*.py'
       - 'app/src/main/assets/coding-icons/**'
       - 'app/src/main/assets/cutefish-store.py'
@@ -38,19 +36,3 @@ jobs:
           bash ci/coding-helpers.sh
       - name: Check Store, publisher archives and launchers in both Debian 13 runtimes
         run: python3 -u ci/coding-guest.py
-  browser-vm:
-    runs-on: ubuntu-22.04-arm
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Build the pinned ARM64 test runtimes
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libtalloc-dev gawk
-          bash ci/build-proot.sh proot
-          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
-          bash tools/fixtures.sh 9ecb
-      - name: Build the Store image and boot ARM64 with test-only TCG
-        run: python3 -u ci/coding-kvm.py

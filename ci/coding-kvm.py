@@ -27,6 +27,8 @@ with tempfile.TemporaryDirectory() as stage:
         proot += ["-b", "/" + entry]
     prepare = Path("tools/apt.sh").read_text() + """
 export DEBIAN_FRONTEND=noninteractive
+refresh_apt
+install_apt --no-install-recommends ca-certificates python3 libglib2.0-bin
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-kvm
 install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server

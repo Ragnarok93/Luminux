@@ -1,0 +1,32 @@
+name: ARM64 KVM browser
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/kvm.yml'
+      - 'ci/coding-kvm.py'
+      - 'tools/check-kvm-*.py'
+      - 'app/src/main/assets/kvm_*'
+      - 'app/src/main/assets/cutefish-chromium.py'
+      - 'tools/apt.sh'
+      - 'tools/chroot.c'
+      - 'tools/desktop.h'
+permissions:
+  contents: read
+jobs:
+  browser-vm:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the pinned ARM64 test runtimes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libtalloc-dev gawk clang lld
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+      - name: Build the Store image and boot ARM64 with test-only TCG
+        run: python3 -u ci/coding-kvm.py
