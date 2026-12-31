@@ -16,10 +16,38 @@ fi
 # The test opens this port separately in the guest and in the chroot.
 (
     if [ -x /opt/app/ChatGPT ]; then
-        # Only acknowledge after a visible Electron window has persisted.
-        timeout 140 xdotool search --sync --onlyvisible --class 'ChatGPT|Codex' >/dev/null
-        sleep 3
-        xdotool search --onlyvisible --class 'ChatGPT|Codex' >/dev/null
+        # Electron destroys helper windows during startup. Poll the WM's
+        # top-level client list and tolerate a window closing between queries.
+        python3 -I - <<'PY'
+import os, re, subprocess, time
+def output(*args):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=6, text=True).stdout
+deadline = time.monotonic() + 138
+seen = {}
+classes = set()
+while time.monotonic() < deadline:
+    visible = {}
+    for win in re.findall(r'0x[0-9a-fA-F]+', output("xprop", "-root", "_NET_CLIENT_LIST")):
+        props = output("xprop", "-id", win, "_NET_WM_PID", "WM_CLASS")
+        classes.update(row for row in props.splitlines() if row.startswith("WM_CLASS"))
+        pid = re.search(r"_NET_WM_PID.*?= (\d+)", props)
+        if not pid or os.path.realpath("/proc/"+pid[1]+"/exe") != "/opt/app/ChatGPT":
+            continue
+        info = output("xwininfo", "-id", win)
+        width = re.search(r"Width: (\d+)", info)
+        height = re.search(r"Height: (\d+)", info)
+        if ("Map State: IsViewable" in info and width and int(width[1]) >= 300
+                and height and int(height[1]) >= 200):
+            visible[win] = seen.get(win, time.monotonic())
+    if any(time.monotonic()-stamp >= 3 for stamp in visible.values()):
+        break
+    seen = visible
+    time.sleep(1)
+else:
+    print("Visible client classes:", sorted(classes), flush=True)
+    raise SystemExit("No persistent ChatGPT window")
+PY
         echo LUMINUX_GUEST_CHATGPT_WINDOW
     fi
     curl -fs --retry 90 --retry-delay 2 --retry-connrefused --max-time 15 \
