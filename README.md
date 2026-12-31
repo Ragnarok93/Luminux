@@ -545,6 +545,13 @@ and bundled logos, including Brave’s lion before installation. Where only
 an application symbol is available the Store places it on a rounded tile.
 Packages with no usable artwork get their own initials and color.
 
+Native Cutefish uses the same artwork in Launchpad and the dock, including
+pinned and running apps with a matching launcher. The desktop refreshes
+icons in the background on startup and as apps change. End the desktop
+session and start it again after updating Luminux to refresh existing apps.
+Personal launchers and pin order are preserved. Web shortcuts that open in
+a shared browser window keep the browser’s icon on that window.
+
 #### Chromium, Brave and Vivaldi
 
 On a managed Debian 13 desktop choose **App Store → Internet → Brave** and

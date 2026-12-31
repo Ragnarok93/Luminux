@@ -1042,6 +1042,53 @@ def render_app_icon(icon, name, app_id, size):
     return result
 
 
+def svg(content, width=24, height=24, scale=2):
+    from PyQt6.QtGui import QPixmap
+
+    result = QPixmap()
+    result.loadFromData((f'<svg xmlns="http://www.w3.org/2000/svg" width="{width*scale}" '
+                         f'height="{height*scale}" viewBox="0 0 {width} {height}">{content}</svg>').encode())
+    return result
+
+def runtime_art():
+    from PyQt6.QtGui import QIcon
+
+    reef_icon = QIcon(svg("""
+        <defs><linearGradient id="tide" x2="0" y2="1">
+          <stop stop-color="#37d6d5"/><stop offset="1" stop-color="#1b6be9"/>
+        </linearGradient></defs>
+        <rect width="24" height="24" rx="6" fill="url(#tide)"/>
+        <path d="M4 15Q7 12 10 15T16 15T22 15V18Q22 22 18 22H6Q2 22 2 18V16Z" fill="#1752b3" opacity=".42"/>
+        <path d="M12 20V10M12 16Q6 16 6 10M12 13Q18 13 18 8M7 13L9 10M16 12L15 9M12 11Q9 10 9 6"
+              stroke="white" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+        <circle cx="14" cy="5" r="1.35" fill="#fff"/>
+    """, scale=11))
+    windows_icon = QIcon(svg("""
+        <defs><linearGradient id="dusk" x2=".4" y2="1">
+          <stop stop-color="#6e99ff"/><stop offset="1" stop-color="#4743db"/>
+        </linearGradient></defs>
+        <rect width="24" height="24" rx="6" fill="url(#dusk)"/>
+        <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#fff"/>
+        <path d="M3 8Q3 5 6 5H18Q21 5 21 8V9H3Z" fill="#dce8ff"/>
+        <circle cx="5.75" cy="7" r=".8" fill="#536bf0"/>
+        <circle cx="8.5" cy="7" r=".8" fill="#536bf0"/>
+        <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
+    """, scale=11))
+    return {REEF: reef_icon, HANGOVER: windows_icon}
+
+
+def application_art(key):
+    """Use the same exact app SVG as the shell even without Qt's platform theme."""
+    from PyQt6.QtGui import QIcon
+
+    if not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,160}", key):
+        return QIcon()
+    theme = BUNDLE / "usr/share/icons/Cutefish/apps/scalable" / (key + ".svg")
+    if theme.is_file():
+        return QIcon(str(theme))
+    return QIcon.fromTheme(key) if QIcon.hasThemeIcon(key) else QIcon()
+
+
 def app_icon(app, size, *, runtime_icons=None):
     from PyQt6.QtGui import QIcon
 
@@ -1054,7 +1101,7 @@ def app_icon(app, size, *, runtime_icons=None):
             # Prefer exact Cutefish theme matches. A dashed package name
             # must not accidentally select a generic prefix icon.
             key = app.icon if app.bundled else app.id
-            icon = QIcon.fromTheme(key) if QIcon.hasThemeIcon(key) else QIcon()
+            icon = application_art(key)
             if icon.isNull() and path.startswith("/"):
                 icon = QIcon(path)
             if icon.isNull() and app.repo and (launcher := launcher_for(app.id)):
@@ -1062,8 +1109,7 @@ def app_icon(app, size, *, runtime_icons=None):
                 try:
                     desktop.read(launcher, encoding="utf-8")
                     key = desktop.get("Desktop Entry", "Icon", fallback="")
-                    if re.fullmatch(r"[A-Za-z0-9_+.-]{1,96}", key) and QIcon.hasThemeIcon(key):
-                        icon = QIcon.fromTheme(key)
+                    icon = application_art(key)
                 except (OSError, UnicodeError, configparser.Error):
                     pass
             if icon.isNull() and app.id in {"brave-browser-beta", "brave-browser-nightly"}:
@@ -1071,9 +1117,80 @@ def app_icon(app, size, *, runtime_icons=None):
     return render_app_icon(icon, app.name, app.id, size)
 
 
+def shell_launcher(app):
+    """Use the actual desktop ID. Never take over a personal launcher."""
+    if app.tool:
+        manager = coding_manager()
+        entry = manager.launcher(app.tool.key)
+        return entry if read_file(entry, 4096) == manager.launcher_text(app.tool.key).encode() else None
+    if app.id in RUNTIMES:
+        name = REEF if app.id == REEF else "luminux-windows"
+        entry = APPS / (name + ".desktop")
+        target = Path(RUNTIMES[app.id] + ".desktop")
+        return entry if entry.is_file() and entry.is_symlink() and entry.readlink() == target else None
+    if app.repo:
+        launcher = launcher_for(app.id)
+        if launcher and not os.path.lexists(APPS / Path(launcher).name):
+            return Path(launcher)
+        return None
+    return app.launcher if read_file(app.launcher, 4096) == app.entry() else None
+
+
+def sync_icons(cache=Path("/tmp/luminux-icons")):
+    """Render installed apps off the compositor thread in the desktop account."""
+    import fcntl
+    from PyQt6.QtCore import QBuffer, QIODevice
+    from PyQt6.QtGui import QGuiApplication, QIcon
+
+    directory(cache, create=True)
+    # The registry and dpkg can finish at different times. Serialize snapshots
+    # before reading the catalog so an old pass can't undo a later install.
+    lock = os.open(cache, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.environ.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1")
+        qt = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+        QIcon.setThemeName("Cutefish")
+        runtime_icons = runtime_art()
+        apps = catalog()
+        for app in installed_desktop_apps():
+            apps.setdefault(app.id, app)
+        keep = set()
+        for app in apps.values():
+            # Built-ins already use these same Cutefish SVGs natively.
+            # Preserve the shell's SVG masks and live clock/calendar.
+            if app.bundled or not app.installed:
+                continue
+            try:
+                entry = shell_launcher(app)
+            except (OSError, StoreError):
+                continue  # Missing, user-edited or concurrently removed.
+            if not entry or not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,186}", entry.stem):
+                continue
+            buffer = QBuffer()
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not app_icon(app, 128, runtime_icons=runtime_icons).save(buffer, "PNG"):
+                continue
+            data = bytes(buffer.data())
+            # The shell caches bitmaps by path. Publish complete files only,
+            # and avoid touching the watched directory when nothing changed.
+            path = cache / f"{hashlib.sha256(data).hexdigest()}-{entry.stem}.png"
+            keep.add(path)
+            if not path.is_symlink() and path.is_file():
+                continue
+            with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
+                out.write(data)
+            os.replace(out.name, path)
+        for path in cache.glob("*.png"):
+            if path not in keep and re.fullmatch(r"[0-9a-f]{64}-[a-zA-Z0-9_.+-]{1,186}\.png", path.name):
+                path.unlink(missing_ok=True)
+    finally:
+        os.close(lock)
+
+
 def window(apps, updates=False, query=None, reef_office=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
-    from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPixmap, QPainterPath, QColor
+    from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                  QCheckBox, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                  QVBoxLayout, QWidget)
@@ -1101,12 +1218,6 @@ def window(apps, updates=False, query=None, reef_office=False):
         "Games": ("#16bca1", "M8 7H16Q20 7 21 16Q21 21 16 16H8Q3 21 3 16Q4 7 8 7M7 11.5H11M9 9.5V13.5M15 12H15.2M17 10H17.2"),
         "Utilities": ("#8691a2", "M4 8H9M15 8H20M4 16H12M18 16H20M9 8a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M12 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"),
     }
-
-    def svg(content, width=24, height=24, scale=2):
-        result = QPixmap()
-        result.loadFromData((f'<svg xmlns="http://www.w3.org/2000/svg" width="{width*scale}" '
-                             f'height="{height*scale}" viewBox="0 0 {width} {height}">{content}</svg>').encode())
-        return result
 
     def tile(color, path):
         return QIcon(svg(f'<rect width="24" height="24" rx="6" fill="{color}"/>'
@@ -1144,28 +1255,7 @@ def window(apps, updates=False, query=None, reef_office=False):
         widget.setObjectName(name)
         return widget
 
-    reef_icon = QIcon(svg("""
-        <defs><linearGradient id="tide" x2="0" y2="1">
-          <stop stop-color="#37d6d5"/><stop offset="1" stop-color="#1b6be9"/>
-        </linearGradient></defs>
-        <rect width="24" height="24" rx="6" fill="url(#tide)"/>
-        <path d="M4 15Q7 12 10 15T16 15T22 15V18Q22 22 18 22H6Q2 22 2 18V16Z" fill="#1752b3" opacity=".42"/>
-        <path d="M12 20V10M12 16Q6 16 6 10M12 13Q18 13 18 8M7 13L9 10M16 12L15 9M12 11Q9 10 9 6"
-              stroke="white" stroke-width="1.9" stroke-linecap="round" fill="none"/>
-        <circle cx="14" cy="5" r="1.35" fill="#fff"/>
-    """))
-    windows_icon = QIcon(svg("""
-        <defs><linearGradient id="dusk" x2=".4" y2="1">
-          <stop stop-color="#6e99ff"/><stop offset="1" stop-color="#4743db"/>
-        </linearGradient></defs>
-        <rect width="24" height="24" rx="6" fill="url(#dusk)"/>
-        <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#fff"/>
-        <path d="M3 8Q3 5 6 5H18Q21 5 21 8V9H3Z" fill="#dce8ff"/>
-        <circle cx="5.75" cy="7" r=".8" fill="#536bf0"/>
-        <circle cx="8.5" cy="7" r=".8" fill="#536bf0"/>
-        <path d="M10 11L15.5 14L10 17Z" fill="#4743db" stroke="#4743db" stroke-linejoin="round"/>
-    """))
-    runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
+    runtime_icons = runtime_art()
 
     class AppIcon(QLabel):
         # Discover can contain over 100 apps. Resolve the theme and render
@@ -2200,6 +2290,7 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--index", metavar="DIRECTORY")
     actions.add_argument("--refresh-index", action="store_true")
+    actions.add_argument("--sync-icons", action="store_true")
     actions.add_argument("--updates", action="store_true")
     actions.add_argument("--search", metavar="QUERY")
     actions.add_argument("--reef-libreoffice", action="store_true")
@@ -2207,6 +2298,9 @@ def main():
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
     try:
+        if vars(args).pop("sync_icons"):
+            sync_icons()
+            return 0
         if vars(args).pop("refresh_index"):
             build_index(STORE, refresh=True)
             return 0

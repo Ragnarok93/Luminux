@@ -949,6 +949,11 @@ if [ "${native_cutefish:-off}" = on ]; then
     { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
   prepare_cutefish
   export PATH="/tmp/luminux-bin:$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
+  # The shell watches this private directory for Store artwork. Start with
+  # ordinary theme icons while the first snapshot is rendered offscreen.
+  if [ -x /tmp/luminux-store ] && mkdir -m 700 /tmp/luminux-icons; then
+    export LUMINUX_STORE_ICONS=1
+  fi
   export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Cutefish QT_QPA_PLATFORM=wayland
   export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland SHELL=/bin/sh

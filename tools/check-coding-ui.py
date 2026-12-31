@@ -152,6 +152,35 @@ if action == "remove":
             self.assertEqual(STORE["coding_catalog"](), {})
 
     @unittest.skipUnless(QApplication, "Install python3-pyqt6 for offscreen interactions")
+    def test_shell_tiles_follow_installed_launchers(self):
+        qt = QApplication([])
+        cache = self.root / "icons"
+        manager = STORE["coding_manager"]()
+        with patch.object(manager, "APPS", self.root), patch.dict(self.api, installed_desktop_apps=lambda: []):
+            self.tools.launcher = manager.launcher
+            self.tools.launcher_text = manager.launcher_text
+            self.installed.update(NAMES)
+            for key in NAMES:
+                manager.launcher(key).write_text(manager.launcher_text(key))
+            STORE["sync_icons"](cache)
+            tiles = {p.name[65:-4]: p for p in cache.glob("*.png")}
+            self.assertEqual(set(tiles), {"luminux-coding-" + key for key in NAMES})
+            for app in STORE["coding_catalog"]().values():
+                expected = self.root / "expected.png"
+                self.assertTrue(STORE["app_icon"](app, 128).save(str(expected), "PNG"))
+                tile = tiles[manager.launcher(app.tool.key).stem]
+                self.assertEqual(tile.read_bytes(), expected.read_bytes(), app.name)
+
+            custom = manager.launcher("codex")
+            custom.write_text("[Desktop Entry]\nIcon=my-icon\n")
+            self.installed.remove("freebuff-desktop")
+            STORE["sync_icons"](cache)
+            self.assertFalse(tiles["luminux-coding-codex"].exists())
+            self.assertFalse(tiles["luminux-coding-freebuff-desktop"].exists())
+            self.assertTrue(tiles["luminux-coding-freebuff"].exists())
+            self.assertEqual(custom.read_text(), "[Desktop Entry]\nIcon=my-icon\n")
+
+    @unittest.skipUnless(QApplication, "Install python3-pyqt6 for offscreen interactions")
     def test_window(self):
         apps = STORE["coding_catalog"]()
 
