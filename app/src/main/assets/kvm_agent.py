@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -149,13 +150,18 @@ def register_browser():
             "[Desktop Entry]\nType=Application\nName=" + name + "\nExec=" + " ".join(command) +
             " %u\nMimeType=" + ";".join(handlers) + ";\n")
         defaults.extend(h + "=" + name + ".desktop;" for h in handlers)
-    add("Chromium", BROWSER, ["http", "https"])
+    # Some login clients exec BROWSER as one path, others use xdg-open.
+    wrapper = Path.home()/".local/bin/luminux-web"
+    wrapper.parent.mkdir(exist_ok=True)
+    wrapper.write_text('#!/bin/sh\nexec ' + shlex.join(BROWSER) + ' "$@"\n')
+    wrapper.chmod(0o700)
+    add("Chromium", [str(wrapper)], ["http", "https"])
     for name, scheme in APPS.values():
         program = "/opt/app/" + name
         if scheme and os.access(program, os.X_OK):
             add(name, [program, "--ozone-platform=x11", "--disable-gpu"], [scheme])
     path.write_text("\n".join(defaults) + "\n")
-    os.environ.update(BROWSER=" ".join(BROWSER), AGY_CLI_DISABLE_AUTO_UPDATE="true",
+    os.environ.update(BROWSER=str(wrapper), AGY_CLI_DISABLE_AUTO_UPDATE="true",
                       DISABLE_AUTOUPDATER="1", FREEBUFF_DISABLE_UPDATE_CHECK="1")
 
 

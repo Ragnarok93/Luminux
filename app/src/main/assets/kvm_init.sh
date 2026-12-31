@@ -50,11 +50,9 @@ if [ "${1:-}" = session ]; then
         if ip route get 10.0.2.2 >/dev/null 2>&1; then exit 1; fi
         curl -fsS --retry 2 --max-time 15 https://deb.debian.org/debian/README -o /dev/null
         echo LUMINUX_GUEST_HTTPS
-        if [ -x /opt/app/codex ]; then
-            /opt/app/codex --version
-            /opt/app/codex sandbox -- /bin/pwd
-            echo LUMINUX_GUEST_CODEX_SANDBOX
-        fi
+        /opt/app/codex --version
+        /opt/app/codex sandbox -- /bin/pwd
+        echo LUMINUX_GUEST_CODEX_SANDBOX
     fi
     exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null >/dev/null 2>&1
 fi

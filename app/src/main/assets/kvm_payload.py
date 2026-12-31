@@ -151,11 +151,11 @@ def build(key, destination):
                 flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR
                 fd = os.open(destination.name, flags, 0o600, dir_fd=folder)
                 try:
-                    subprocess.run(["/usr/bin/mksquashfs", f"/proc/self/fd/{fd}", "-tar", "-noappend",
+                    subprocess.run(["/usr/bin/mksquashfs", "-", f"/proc/self/fd/{fd}", "-tar", "-noappend",
                                     "-force-uid", "1000", "-force-gid", "1000", "-no-xattrs",
                                     "-processors", "2", "-mem", "96M", "-comp", "gzip",
                                     "-Xcompression-level", "1", "-no-progress", "-exit-on-error"],
-                                   stdin=stream, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   stdin=stream, stdout=subprocess.DEVNULL,
                                    pass_fds=(fd,), check=True, timeout=deadline-time.monotonic(),
                                    env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
                     if os.pread(fd, 4, 0) != b"hsqs":

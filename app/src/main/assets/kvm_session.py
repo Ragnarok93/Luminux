@@ -63,7 +63,9 @@ def qemu_command(payload=None):
         cmd.extend(["-drive", f"file=/proc/self/fd/{payload},if=none,id=program,format=raw,readonly=on",
                     "-device", "virtio-blk-device,drive=program,serial=luminux-program"])
     for name in ("control", "rfb"):
-        cmd.extend(["-chardev", f"socket,id={name},path={RUN}/{name},server=on,wait=off",
+        # The guest's one-shot display bridge must have a peer before it boots.
+        wait = "on" if name == "rfb" else "off"
+        cmd.extend(["-chardev", f"socket,id={name},path={RUN}/{name},server=on,wait={wait}",
                     "-device", f"virtserialport,chardev={name},name=org.luminux.{name}"])
     return cmd
 
