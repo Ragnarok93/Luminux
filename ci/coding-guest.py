@@ -37,6 +37,9 @@ def session(folder):
     (folder / "luminux-session-id").write_text(str(uuid.uuid4()) + "\n")
     (folder / "coding-runtime").mkdir()
     shutil.copy("build/coding/coding-identity.so", folder / "coding-runtime")
+    shutil.copyfile("tools/check-mimeapps.py", folder / "check-mimeapps.py")
+    for asset, name in (("defaults", "defaults"), ("chromium", "browser")):
+        shutil.copyfile(assets / ("cutefish-" + asset + ".py"), folder / ("luminux-" + name))
     for dest in (folder / "coding-icons", folder / assets / "coding-icons"):
         shutil.copytree(assets / "coding-icons", dest)
     for path in [*assets.glob("coding_*.py"), assets / "cutefish-store.py", *Path("tools").glob("check-coding-*.py")]:
@@ -54,6 +57,7 @@ export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
 export USER=$(id -un)
 export LOGNAME="$USER"
 dbus-run-session -- /usr/bin/true
+timeout 40 python3 -u check-mimeapps.py
 if [ -n "${LUMINUX_PIDS:-}" ]; then
   for name in sources tools t3 desktop chat ui; do python3 "tools/check-coding-$name.py"; done
 fi
