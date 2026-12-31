@@ -21,7 +21,7 @@ copy_chunk = 256 * 1024
 copy_data = os.urandom(8 * copy_chunk + 37)
 refusals = {"wrong-key": b"V", "empty": b"V", "busy": b"B"}
 creating = {"create", "fresh-create", "cancel-copy"}
-offline = creating | {"verify", "fresh-verify", "first-reopen", "lost-client"}
+offline = creating | {"verify", "fresh-verify", "first-reopen", "lost-client", "kvm-reopen"}
 
 
 def offer(conn, document, credentials):
@@ -116,15 +116,21 @@ def mounted(control, conn, document, phase, credentials):
             os.symlink("/", "pending-link", dir_fd=directory)
             os.rename("pending-link", "z:", src_dir_fd=directory, dst_dir_fd=directory)
         else:
-            if phase in ("desktop", "shell", "retry", "first-desktop"):
+            if phase in ("desktop", "shell", "retry", "first-desktop", "kvm"):
                 # Android retains both descriptors through guest shutdown.
                 # Keep the mount pinned for one last Android-side lookup.
-                control.settimeout(40)
+                control.settimeout(340 if phase == "kvm" else 40)
                 assert control.recv(1) == b""
             if phase == "first-desktop":
                 assert os.listdir(directory) == ["first-save"]
             else:
                 assert os.readlink("z:", dir_fd=directory) == "/"
+            if phase in ("kvm", "kvm-reopen"):
+                with os.fdopen(os.open("shared-ci/external.txt", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                    challenge = f.read()
+                with os.fdopen(os.open("shared-ci/host.txt", os.O_RDONLY, dir_fd=directory), "rb") as f:
+                    assert len(challenge) == 32 and f.read() == b"updated:" + challenge
+                assert os.stat("shared-ci/.git/index", dir_fd=directory).st_size > 0
             if phase == "shell":
                 # Executable mappings are a live guest requirement.
                 with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=directory), "rb") as f:
@@ -181,7 +187,7 @@ exit 0
 """
     try:
         guest = subprocess.run([binary, command, root, *arguments, name], text=True, input=commands,
-                               stderr=subprocess.PIPE, timeout=60)
+                               stderr=subprocess.PIPE, timeout=330 if phase == "kvm" else 60)
     finally:
         runner.close()
     print(guest.stderr, end="", flush=True)
@@ -250,6 +256,29 @@ echo saved-on-first-launch > first-save
     assert not list((root / "home/luminux").iterdir())
     run(binary, root, document, "first-reopen")
     print("Verified fresh empty Home reattached before first shared-PID desktop and saved file reopened", flush=True)
+
+
+def check_kvm(helper, root, session):
+    # The ARM64 job supplies its real Debian desktop and holds its lease.
+    # Keep the native Home broker and its guest-local mount alive for one boot.
+    assert not list((root / "home/luminux").iterdir())
+    with tempfile.TemporaryDirectory() as path:
+        work = Path(path)
+        work.chmod(0o755)
+        binary = work / "helper"
+        shutil.copy2(helper, binary)
+        shutil.copy2(helper.with_name("libluminux-homefs.so"), work)
+        card = work / "card"
+        card.mkdir()
+        os.chown(card, uid, uid)
+        backing = card / "home.lxhdb"
+        run(binary, root, backing, "create")
+        run(binary, root, backing, "kvm", session)
+        assert not list((root / "home/luminux").iterdir())
+        assert list(card.iterdir()) == [backing]
+        moved = backing.rename(work / "moved.lxhdb")
+        run(binary, root, moved, "kvm-reopen")
+        print("Verified guest project after moving and reopening encrypted Home", flush=True)
 
 
 def check(base, helper):
@@ -340,6 +369,9 @@ echo from-desktop > desktop-result
 
 if __name__ == "__main__":
     assert os.getuid() == 0
+    if len(sys.argv) == 5 and sys.argv[2] == "kvm":
+        check_kvm(Path(sys.argv[1]).resolve(), Path(sys.argv[3]), sys.argv[4])
+        sys.exit(0)
     base = Path("/data/user/0/app.luminux.android")
     base.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:

@@ -18,18 +18,18 @@ kvm = runpy.run_path("/tmp/kvm_session.py")
 assert kvm["installed"]() and os.geteuid() != 0
 kvm["RUN"].mkdir(mode=0o700, exist_ok=True)
 key = sys.argv[1]
-assert key in ("codex", "chatgpt")
+assert key in ("external", "codex", "chatgpt")
 assert os.getuid() == os.getgid() == 11001 and Path.home() == Path("/home/luminux")
 home = Path.home()
 project = home / "shared-ci"
 defaults = home / ".config/mimeapps.list"
-if key == "codex":
+if key != "chatgpt":
     home.chmod(0o700)
     project.mkdir(mode=0o700)
     defaults.parent.mkdir(mode=0o700, exist_ok=True)
     defaults.write_text("[Default Applications]\nx-scheme-handler/https=cutefish-ci.desktop\n")
 else:
-    # ci/coding-kvm.py launches this second boot in the same chroot.
+    # The previous Codex boot used this same internal Home.
     assert (project / "codex.txt").is_file() and (project / ".git/index").is_file()
 original_defaults = defaults.read_bytes()
 host_file = project / "host.txt"
@@ -42,12 +42,27 @@ with sender, receiver:
     kvm["send_home"](sender)
     home_fd = kvm["receive_home"](receiver)
 assert os.path.samestat(os.fstat(home_fd), home.stat())
+with host_file.open("rb") as regular:
+    for invalid in ([regular.fileno()], [home_fd, home_fd], [home_fd] * 4):
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            before = len(os.listdir("/proc/self/fd"))
+            socket.send_fds(sender, [b"H"], invalid)
+            try:
+                kvm["receive_home"](receiver)
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError("Accepted malformed Home handoff")
+            assert len(os.listdir("/proc/self/fd")) == before
 sys.path.insert(0, "/tmp")
 import kvm_payload
 disk = kvm["RUN"] / "app.sqfs"
 disk.unlink(missing_ok=True)
-kvm_payload.build(key, disk)
-fd = os.open(disk, os.O_RDONLY)
+fd = None
+if key != "external":
+    kvm_payload.build(key, disk)
+    fd = os.open(disk, os.O_RDONLY)
 args = kvm["qemu_command"](fd, home_fd=home_fd)
 assert "kvm" in args and "host" in args and not any("hostfwd" in arg for arg in args)
 assert not any(x in args for x in ("-virtfs", "-vnc", "-qmp"))
@@ -130,7 +145,8 @@ def verify_live_home(proc):
     replacement.replace(host_file)
 
 
-with subprocess.Popen(args, pass_fds=(fd, home_fd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+extra = (home_fd,) if fd is None else (fd, home_fd)
+with subprocess.Popen(args, pass_fds=extra, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
     try:
         reader = threading.Thread(target=console, args=(proc.stdout,), daemon=True)
         reader.start()
@@ -151,7 +167,8 @@ with subprocess.Popen(args, pass_fds=(fd, home_fd), stdin=subprocess.DEVNULL, st
             # The simulated login should test a live listener independent of
             # how long a separate Electron cold start takes on a TCG runner.
             round_trip(control, lines)
-            for op in (["terminal", "tab", "app"] if key == "codex" else ["app"]):
+            operations = {"codex": ["terminal", "tab", "app"], "chatgpt": ["app"], "external": []}
+            for op in operations[key]:
                 req = {"id":secrets.token_hex(16), "op":op, "key":key}
                 kvm["send"](control, req)
                 assert next(lines.read(control)) == {"event":"opened","id":req["id"]}
@@ -172,5 +189,6 @@ with subprocess.Popen(args, pass_fds=(fd, home_fd), stdin=subprocess.DEVNULL, st
             print(f"Verified shared Home, live replacements, Git and unchanged desktop defaults for {key}")
     finally:
         kvm["finish"](proc)
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
         os.close(home_fd)

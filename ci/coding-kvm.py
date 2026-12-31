@@ -60,7 +60,11 @@ install_apt --no-install-recommends xauth xvfb tigervnc-standalone-server python
     (display / "desktop.sh").write_text("""set -eu
 cd /tmp
 export XDG_RUNTIME_DIR=/tmp/runtime
-mkdir -m700 "$XDG_RUNTIME_DIR"
+mkdir -p -m700 "$XDG_RUNTIME_DIR"
+if [ -f /home/luminux/profile ]; then
+    grep -q '^from-android$' /home/luminux/profile
+    exec python3 -I -u /tmp/check-kvm-boot.py external
+fi
 python3 -I -u /tmp/check-kvm-routing.py
 python3 -I /tmp/check-kvm-payload.py /tmp
 python3 /tmp/coding_tools.py install codex
@@ -73,5 +77,8 @@ timeout 45 xvfb-run -a /usr/bin/python3 -I /tmp/check-kvm-viewer.py /tmp/kvm_vie
     with (display / "lease").open("wb") as lease:
         fcntl.lockf(lease, fcntl.LOCK_EX, 1)
         sp.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-        sp.run(["sudo", Path(os.environ["RUNNER_TEMP"]) / "chroot-helper", "desktop",
+        helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
+        sp.run(["sudo", "timeout", "400", "python3", "-u", "tools/check-home-mount.py",
+                helper, "kvm", guest, token], check=True)
+        sp.run(["sudo", helper, "desktop",
                 guest, token], check=True, timeout=850)

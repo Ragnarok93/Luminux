@@ -17,7 +17,11 @@ for path, mode in ((home, 0o700), (project, 0o700), (source, 0o600)):
     info = path.stat()
     assert info.st_uid == info.st_gid == 11001 and stat.S_IMODE(info.st_mode) == mode
 
-key = "codex" if Path("/opt/app/codex").is_file() else "chatgpt"
+key = "external"
+if Path("/opt/app/codex").is_file():
+    key = "codex"
+elif Path("/opt/app/ChatGPT").is_file():
+    key = "chatgpt"
 if key == "chatgpt":
     assert (project / "codex.txt").is_file() and (project / ".git/index").is_file()
 challenge = source.read_text()
@@ -30,7 +34,7 @@ deadline = time.monotonic() + 30
 while source.read_text() != "updated:" + challenge:
     assert time.monotonic() < deadline, "Cutefish replacement invisible in the guest"
     time.sleep(.1)
-if key == "codex":
+if key != "chatgpt":
     subprocess.run(["git", "init", "-q"], cwd=project, check=True)
 subprocess.run(["git", "add", "--", response.name], cwd=project, check=True)
 assert subprocess.check_output(["git", "show", ":" + response.name], cwd=project, text=True) == challenge
@@ -43,8 +47,7 @@ if [ -x /opt/app/codex ]; then
     /opt/app/codex --version
     /opt/app/codex sandbox -- /bin/pwd
     echo LUMINUX_GUEST_CODEX_SANDBOX
-else
-    test -x /opt/app/ChatGPT
+elif [ -x /opt/app/ChatGPT ]; then
     if command -v ldd >/dev/null && ldd /opt/app/ChatGPT | grep 'not found'; then exit 1; fi
 fi
 
