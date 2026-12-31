@@ -130,6 +130,53 @@ def start_child(argv):
     threading.Thread(target=child.wait, daemon=True).start()
 
 
+APPS = {"chatgpt": ("ChatGPT", "codex"), "claude-desktop": ("claude-desktop", "claude"),
+        "freebuff-desktop": ("freebuff", ""), "antigravity": ("antigravity-app", "antigravity"),
+        "codex": ("codex", "")}
+
+
+def register_browser():
+    # All associations live inside the disposable guest account. A desktop
+    # client's own custom callback stays entirely in this VM.
+    apps = Path.home()/".local/share/applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    path = Path.home()/".config/mimeapps.list"
+    path.parent.mkdir(exist_ok=True)
+    defaults = ["[Default Applications]"]
+    def add(name, command, schemes):
+        handlers = ["x-scheme-handler/" + scheme for scheme in schemes]
+        (apps / (name + ".desktop")).write_text(
+            "[Desktop Entry]\nType=Application\nName=" + name + "\nExec=" + " ".join(command) +
+            " %u\nMimeType=" + ";".join(handlers) + ";\n")
+        defaults.extend(h + "=" + name + ".desktop;" for h in handlers)
+    add("Chromium", BROWSER, ["http", "https"])
+    for name, scheme in APPS.values():
+        program = "/opt/app/" + name
+        if scheme and os.access(program, os.X_OK):
+            add(name, [program, "--ozone-platform=x11", "--disable-gpu"], [scheme])
+    path.write_text("\n".join(defaults) + "\n")
+    os.environ.update(BROWSER=" ".join(BROWSER), AGY_CLI_DISABLE_AUTO_UPDATE="true",
+                      DISABLE_AUTOUPDATER="1", FREEBUFF_DISABLE_UPDATE_CHECK="1")
+
+
+def guest_program(key, send):
+    name, _ = APPS[key]
+    program = "/opt/app/" + name
+    if key == "codex":
+        args = ["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-geometry", "110x32", "-e", program]
+    else:
+        args = [program, "--ozone-platform=x11", "--disable-dev-shm-usage", "--disable-gpu",
+                "--gpu-sandbox-failures-fatal", "--gpu-sandbox-start-early"]
+    def watch():
+        try:
+            if os.access(program, os.X_OK) and subprocess.call(args) == 0:
+                return
+        except OSError:
+            pass
+        send("app-failed")
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def run(port):
     def send(event, **data):
         payload = (json.dumps(dict(event=event, **data)) + "\n").encode("ascii")
@@ -141,6 +188,7 @@ def run(port):
                 payload = payload[n:]
 
     write_lock = threading.Lock()
+    register_browser()
     browser = subprocess.Popen([*BROWSER, WELCOME])
     deadline = time.monotonic() + 100
     while not isolated_renderer():
@@ -174,7 +222,9 @@ def run(port):
                 continue
             if not re.fullmatch("[a-f0-9]{32}", key or ""):
                 return 1
-            if op == "terminal":
+            if op == "app" and data.get("key") in APPS:
+                guest_program(data["key"], send)
+            elif op == "terminal":
                 start_child(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Temporary guest", "-geometry", "100x30"])
             elif op == "tab":
                 start_child([*BROWSER, "about:blank"])

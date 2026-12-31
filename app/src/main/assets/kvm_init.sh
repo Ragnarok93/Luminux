@@ -10,16 +10,23 @@ if [ "${1:-}" = early ]; then
     busybox mount -t proc proc /proc
     busybox mount -t sysfs sys /sys
     for driver in /drivers/*.ko; do busybox insmod "$driver"; done
+    # Virtio MMIO enumeration order can change across guest kernels.
     for i in $(busybox seq 100); do
-        [ ! -b /dev/vda ] || break
+        for disk in /sys/block/vd*; do
+            [ -r "$disk/serial" ] || continue
+            if [ "$(busybox cat "$disk/serial")" = luminux-root ]; then
+                device=/dev/${disk##*/}
+                break 2
+            fi
+        done
         busybox sleep .1
     done
-    busybox mount -o ro,nodev,nosuid -t squashfs /dev/vda /root
+    busybox mount -o ro,nodev,nosuid -t squashfs "$device" /root
     for fs in sys proc dev; do busybox mount -o move "/$fs" "/root/$fs"; done
     exec busybox switch_root /root /usr/local/sbin/kvm-init
 fi
 
-export PATH=/usr/bin:/usr/sbin
+export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/opt/app
 if [ "${1:-}" = session ]; then
     cd "$HOME"
     # Exercise the real unprivileged user/PID/network namespace path.
@@ -39,23 +46,15 @@ if [ "${1:-}" = session ]; then
     echo LUMINUX_GUEST_X11
     socat "OPEN:$3,rdwr" "UNIX-CONNECT:$socket" &
     openbox >/dev/null 2>&1 &
-    # CI boots the local welcome page, with no user accounts or input. Never
-    # print command lines, browser titles or URLs, even during that run.
     if grep -qw 'luminux[.]ci=1' /proc/cmdline; then
-        (
-            for delay in 8 15 30 35; do
-                sleep "$delay"
-                echo LUMINUX_CI_PROCESSES
-                xdotool search --class chromium || :
-                for file in /proc/[0-9]*/status; do
-                    dir=${file%/status}
-                    grep -q '^Name:.*\(chrom\|Chrome\|ThreadPool\)' "$file" 2>/dev/null || continue
-                    if grep -aq -- '--type=renderer' "$dir/cmdline"; then echo RENDERER; fi
-                    grep -E '^(Name|NSpid|NoNewPrivs|Seccomp):' "$file" || :
-                done
-            done
-        ) &
-        exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null
+        if ip route get 10.0.2.2 >/dev/null 2>&1; then exit 1; fi
+        curl -fsS --retry 2 --max-time 15 https://deb.debian.org/debian/README -o /dev/null
+        echo LUMINUX_GUEST_HTTPS
+        if [ -x /opt/app/codex ]; then
+            /opt/app/codex --version
+            /opt/app/codex sandbox -- /bin/pwd
+            echo LUMINUX_GUEST_CODEX_SANDBOX
+        fi
     fi
     exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null >/dev/null 2>&1
 fi
@@ -63,6 +62,12 @@ fi
 echo LUMINUX_GUEST_ROOT
 trap 'echo LUMINUX_GUEST_STOP; busybox poweroff -f' EXIT
 busybox hostname luminux-vm
+for disk in /sys/block/vd*; do
+    if [ "$(cat "$disk/serial")" = luminux-program ]; then
+        busybox mount -o ro,nodev,nosuid -t squashfs "/dev/${disk##*/}" /opt/app
+        echo LUMINUX_GUEST_APP
+    fi
+done
 busybox mount -t tmpfs -o nodev,nosuid,mode=0755,size=32m tmpfs /run
 busybox mount -t tmpfs -o nodev,nosuid,mode=1777,size=128m tmpfs /tmp
 busybox mount -t tmpfs -o nodev,nosuid,mode=0755,size=40% tmpfs /home

@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as stage:
     shutil.copyfile("/etc/resolv.conf", root / "etc/resolv.conf")
     tmp = work / "assets"
     tmp.mkdir()
-    for path in [*assets.glob("kvm_*.py"), assets/"kvm_init.sh", assets/"cutefish-store.py",
+    for path in [*assets.glob("coding_*.py"), *assets.glob("kvm_*.py"), assets/"kvm_init.sh", assets/"cutefish-store.py",
                  *Path("tools").glob("check-kvm-*.py")]:
         shutil.copy(path, tmp)
     shutil.copy(assets/"cutefish-chromium.py", tmp/"luminux-browser")
@@ -55,6 +55,8 @@ cd /tmp
 export XDG_RUNTIME_DIR=/tmp/runtime
 mkdir -m700 "$XDG_RUNTIME_DIR"
 python3 -I -u /tmp/check-kvm-routing.py
+python3 -I /tmp/check-kvm-payload.py /tmp
+python3 /tmp/coding_tools.py install codex
 python3 -I -u /tmp/check-kvm-boot.py
 timeout 45 xvfb-run -a /usr/bin/python3 -I /tmp/check-kvm-viewer.py /tmp/kvm_viewer.py
 """)

@@ -28,7 +28,7 @@ GUEST = Path("/usr/bin/qemu-system-aarch64")
 MAX = 32768
 
 
-def launch(url):
+def launch(url, app=""):
     # Never pass a live authorization request in argv or the environment.
     if os.getuid() == 0 or os.getenv("LUMINUX_KVM") != "1" or len(url) > 8192 or not url.isascii():
         return False
@@ -36,7 +36,8 @@ def launch(url):
            "QT_QPA_PLATFORM", "LUMINUX_KVM") if key in os.environ}
     env["PATH"] = "/usr/bin:/bin"
     try:
-        proc = subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", "--open"],
+        args = ["--app", app] if app else ["--open"]
+        proc = subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", *args],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 env=env, start_new_session=True)
         with proc.stdin:
@@ -46,7 +47,7 @@ def launch(url):
         return False
 
 
-def qemu_command():
+def qemu_command(payload=None):
     # No TCG fallback, host filesystem exports, TAP, QMP, monitor or TCP listeners.
     cmd = [str(GUEST), "-no-user-config", "-nodefaults", "-machine", "virt,highmem=off,gic-version=host",
            "-accel", "kvm", "-cpu", "host", "-smp", "2", "-m", "1536M", "-no-reboot",
@@ -55,9 +56,12 @@ def qemu_command():
            "-kernel", str(ROOT / "Image"), "-initrd", str(ROOT / "initrd.gz"),
            "-append", "console=ttyAMA0 panic=1 reboot=t",
            "-drive", f"file={ROOT}/root.sqfs,if=none,id=root,format=raw,readonly=on",
-           "-device", "virtio-blk-device,drive=root", "-device", "virtio-rng-device",
+           "-device", "virtio-blk-device,drive=root,serial=luminux-root", "-device", "virtio-rng-device",
            "-netdev", "user,id=nat,ipv6=off", "-device", "virtio-net-device,netdev=nat",
            "-device", "virtio-serial-device"]
+    if payload is not None:
+        cmd.extend(["-drive", f"file=/proc/self/fd/{payload},if=none,id=program,format=raw,readonly=on",
+                    "-device", "virtio-blk-device,drive=program,serial=luminux-program"])
     for name in ("control", "rfb"):
         cmd.extend(["-chardev", f"socket,id={name},path={RUN}/{name},server=on,wait=off",
                     "-device", f"virtserialport,chardev={name},name=org.luminux.{name}"])
@@ -114,8 +118,21 @@ def worker():
     # accept arguments, files, a URL or a launch command from the controller.
     if not private_directory() or not installed():
         return 1
-    with connect("guard") as lease:
-        with subprocess.Popen(qemu_command(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    with contextlib.ExitStack() as stack:
+        lease = stack.enter_context(connect("guard"))
+        payload = None
+        try:
+            payload = os.open(RUN / "app.sqfs", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            pass
+        if payload is not None:
+            stack.callback(os.close, payload)
+            st = os.fstat(payload)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
+                    or not 0 < st.st_size <= 2048 * 1024**2):
+                return 1
+        extra = () if payload is None else (payload,)
+        with subprocess.Popen(qemu_command(payload), pass_fds=extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
                                                                "LANG": "C.UTF-8"}) as proc:
             try:
@@ -230,7 +247,7 @@ def attach(lease):
     raise LaunchError("boot")
 
 
-def session(first):
+def session(first, app):
     # Called from a normal desktop process. Only the guard connection keeps
     # QEMU alive. The guest sees neither Wayland nor the controller socket.
     browser = runpy.run_path("/tmp/luminux-browser")
@@ -265,7 +282,10 @@ def session(first):
                 for message in lines.read(guest):
                     event = message.get("event")
                     if event == "ready" and not queue:
-                        send(guest, bridge.request(first))
+                        if app:
+                            send(guest, {"op":"app", "key":app, "id":secrets.token_hex(16)})
+                        else:
+                            send(guest, bridge.request(first))
                         first = None
                         queue = scope.enter_context(listen("tabs"))
                     elif event == "return" and queue:
@@ -273,6 +293,8 @@ def session(first):
                         send(guest, {"op": "result", "id": message.get("id"), "ok": ok})
                         # The guest returns an explicit result page. A failed
                         # redirect must never discard other tabs or terminal work.
+                    elif event == "app-failed":
+                        subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_session.py", "--app-error"])
                     elif event == "failed":
                         if bridge.pending and bridge.pending[0] == message.get("id"):
                             bridge.pending = None
@@ -294,7 +316,7 @@ def session(first):
                         continue
 
 
-def show(url):
+def show(url, app):
     RUN.mkdir(mode=0o700, exist_ok=True)
     if not private_directory():
         raise PermissionError()
@@ -302,6 +324,8 @@ def show(url):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if app:
+                raise LaunchError("active")
             try:
                 with connect("tabs") as client:
                     client.sendall(url.encode("ascii") + b"\n")
@@ -312,7 +336,49 @@ def show(url):
             raise LaunchError("busy")
         for name in ("control", "rfb", "guard", "tabs"):
             (RUN / name).unlink(missing_ok=True)
-        session(url)
+        disk = RUN / "app.sqfs"
+        disk.unlink(missing_ok=True)
+        try:
+            if app:
+                prepare_app(app, disk)
+            session(url, app)
+        finally:
+            disk.unlink(missing_ok=True)
+
+
+def prepare_app(key, disk):
+    # Never expose the Home folder or a live application directory to QEMU.
+    from PyQt6.QtCore import QThread, Qt
+    from PyQt6.QtWidgets import QApplication, QProgressDialog
+    sys.path.insert(0, "/tmp")
+    import kvm_payload
+    qt = QApplication.instance() or QApplication(["kvm-browser"])
+    title = kvm_payload.available().get(key)
+    if not title:
+        raise LaunchError("package")
+
+    class Pack(QThread):
+        success = False
+
+        def run(self):
+            try:
+                kvm_payload.build(key, disk)
+                self.success = True
+            except Exception:
+                pass
+
+    wait = QProgressDialog("Preparing a read-only copy of " + title + "…", "", 0, 0)
+    wait.setWindowTitle("KVM browser")
+    wait.setFixedWidth(420)
+    wait.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+    wait.setCancelButton(None)
+    pack = Pack()
+    pack.finished.connect(wait.accept)
+    pack.start()
+    wait.exec()
+    pack.wait()
+    if not pack.success:
+        raise LaunchError("package")
 
 
 def main():
@@ -322,14 +388,17 @@ def main():
         return 64
     if sys.argv[1:] == ["--worker"]:
         return worker()
-    if os.getenv("LUMINUX_KVM") != "1" or sys.argv[1:] not in ([], ["--open"], ["--port-error"]):
+    key = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--app" else ""
+    if os.getenv("LUMINUX_KVM") != "1" or (not key and sys.argv[1:] not in ([], ["--open"], ["--port-error"], ["--app-error"])):
         return 64
     try:
+        if sys.argv[1:] == ["--app-error"]:
+            raise LaunchError("app")
         if sys.argv[1:] == ["--port-error"]:
             raise LaunchError("port")
         if not installed():
             raise LaunchError("install")
-        url = sys.stdin.buffer.read(8193).decode("ascii") if len(sys.argv) > 1 else ""
+        url = sys.stdin.buffer.read(8193).decode("ascii") if sys.argv[1:] == ["--open"] else ""
         if url and runpy.run_path("/tmp/luminux-browser")["auth_candidate"](url):
             from PyQt6.QtWidgets import QApplication, QMessageBox
             app = QApplication(["kvm-browser"])
@@ -340,7 +409,7 @@ def main():
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
                 return 0
-        show(url)
+        show(url, key)
         return 0
     except LaunchError as exc:
         reason = str(exc)
@@ -351,6 +420,9 @@ def main():
     from PyQt6.QtWidgets import QApplication, QMessageBox
     app = QApplication.instance() or QApplication(["kvm-browser"])
     message = {
+        "active": "Stop the existing guest before opening another app. Save any work in it first.",
+        "app": "The selected app stopped. Chromium is still available in the temporary guest.",
+        "package": "Couldn’t prepare the app. Check internal storage and reinstall the AI app in Cutefish.",
         "install": "Install the KVM browser in App Store → AI first.",
         "busy": "A browser is starting or a sign-in is pending. Finish it before starting another.",
         "unavailable": "The Linux worker couldn’t access KVM API 12 after dropping root. No VM was started.",

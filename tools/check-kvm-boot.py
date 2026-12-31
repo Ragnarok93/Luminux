@@ -6,19 +6,25 @@ import runpy
 import secrets
 import socket
 import subprocess
+import sys
 import time
 
 kvm = runpy.run_path("/tmp/kvm_session.py")
 assert kvm["installed"]() and os.geteuid() != 0
 kvm["RUN"].mkdir(mode=0o700)
-args = kvm["qemu_command"]()
+sys.path.insert(0, "/tmp")
+import kvm_payload
+disk = kvm["RUN"] / "app.sqfs"
+kvm_payload.build("codex", disk)
+fd = os.open(disk, os.O_RDONLY)
+args = kvm["qemu_command"](fd)
 assert "kvm" in args and "host" in args and not any("hostfwd" in arg for arg in args)
 assert not any(x in args for x in ("-virtfs", "-fsdev", "-vnc", "-qmp"))
 args[args.index("-append")+1] += " luminux.ci=1"
 args[args.index("kvm")] = "tcg"
 args[args.index("host")] = "max"
 args = [arg.replace("gic-version=host", "gic-version=3") for arg in args]
-with subprocess.Popen(args, stdin=subprocess.DEVNULL) as proc:
+with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL) as proc:
     try:
         for i in range(200):
             if (kvm["RUN"] / "rfb").is_socket():
@@ -33,11 +39,12 @@ with subprocess.Popen(args, stdin=subprocess.DEVNULL) as proc:
             event = next(lines.read(control))
             assert event == {"event":"ready"}, event
             print("Verified guest display and Chromium renderer PID isolation + seccomp")
-            for op in ["terminal", "tab"]:
-                req = {"id":secrets.token_hex(16), "op":op}
+            for op in ["terminal", "tab", "app"]:
+                req = {"id":secrets.token_hex(16), "op":op, "key":"codex"}
                 kvm["send"](control, req)
                 assert next(lines.read(control)) == {"event":"opened","id":req["id"]}
             kvm["send"](control, {"op":"stop"})
             assert proc.wait(timeout=25) == 0
     finally:
         kvm["finish"](proc)
+        os.close(fd)

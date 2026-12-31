@@ -1635,6 +1635,19 @@ def window(apps, updates=False, query=None, reef_office=False):
                 detail = label(text, "sub")
                 detail.setWordWrap(True)
                 box.addWidget(detail)
+            if installed:
+                from PyQt6.QtWidgets import QComboBox
+                import kvm_payload
+                targets = QComboBox()
+                targets.setAccessibleName("Temporary guest app")
+                targets.addItem("Chromium only", "")
+                for key, name in kvm_payload.available().items():
+                    targets.addItem("Chromium + " + name, key)
+                box.addWidget(targets)
+                detail = label("Optionally include one installed Linux app. Sign in separately inside the guest. "
+                               "Stop the current session before changing apps.", "sub")
+                detail.setWordWrap(True)
+                box.addWidget(detail)
             actions = QHBoxLayout()
             box.addLayout(actions)
             cancel = QPushButton("Close")
@@ -1656,7 +1669,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             if choice == 2:
                 self.manage(KVM_INSTALL)
             elif choice == 1 and installed:
-                if not kvm_session.launch(""):
+                if not kvm_session.launch("", targets.currentData()):
                     self.hint("Couldn’t start the KVM browser. Restart Cutefish and retry.")
 
         def tool_summary(self, rows):

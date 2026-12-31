@@ -23,7 +23,9 @@ linux-image-arm64 busybox-static chromium python3 dbus-daemon dbus-bin dbus-sess
 bash dash coreutils grep sed mawk util-linux iproute2 socat ca-certificates
 tigervnc-standalone-server x11-xkb-utils x11-utils xkb-data xdotool openbox
 fonts-dejavu-core fonts-liberation xfonts-base xterm ncurses-base git curl ripgrep scrot
-gsettings-desktop-schemas
+gsettings-desktop-schemas bubblewrap xdg-utils libglib2.0-bin libasound2t64 libatspi2.0-0t64
+libgbm1 libgtk-3-0t64 libnotify4 libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6 libpipewire-0.3-0t64
+x11-utils less jq diffutils findutils patch openssh-client
 """.split()
 DRIVERS = ("virtio_mmio", "virtio_blk", "virtio_net", "virtio_console", "virtio_rng", "squashfs")
 
@@ -156,7 +158,7 @@ def ramdisk(root, stage, out, version):
 def configure(root):
     shutil.rmtree(root / "boot")
     shutil.rmtree(root / "usr/lib/modules")
-    for folder in ("dev", "sys", "proc", "run", "home", "tmp", "var/lib/xkb", "var/tmp",
+    for folder in ("opt/app", "usr/local/bin", "dev", "sys", "proc", "run", "home", "tmp", "var/lib/xkb", "var/tmp",
                    "usr/local/lib", "usr/local/sbin", "etc/ssl/certs"):
         (root / folder).mkdir(parents=True, exist_ok=True)
     for filename, contents in {
