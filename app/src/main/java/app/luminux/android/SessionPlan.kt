@@ -432,6 +432,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageExecutable("cutefish-defaults.py","luminux-defaults")
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
+                val braveIcon=File(tmp,"brave.svg")
+                val bytes=context.assets.open("brave.svg").use { Files.copy(it,braveIcon.toPath()) }
+                check(bytes>0 && braveIcon.setReadOnly()) { "Could not stage the Brave icon." }
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
                 for(asset in listOf("coding_tools.py","coding_sources.py","coding_t3.py","coding_desktop.py","coding_chat.py")) {
@@ -543,6 +546,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
+                stageAsset("brave.svg")
+                stageAsset("COPYING-WhiteSur.txt")
                 stageAsset("cutefish-chromium.py")
                 stageAsset("guest/glibc/cutefish-settings")
                 stageAsset("guest/glibc/cutefish-filemanager")

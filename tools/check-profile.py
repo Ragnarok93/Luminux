@@ -244,6 +244,57 @@ def save_frames(session, name):
             shutil.copyfile(image, f"{name}-{image.name}")
 
 
+def check_brave_row(proot, shell, installed):
+    # Use a fresh desktop account process at each end of the real install.
+    script = r"""
+export QT_QPA_PLATFORM=offscreen LUMINUX_CATALOG_INSTALL=1
+export XDG_DATA_DIRS=/opt/luminux-cutefish/current/usr/share:/usr/share
+python3 - "$1" <<'PY'
+from pathlib import Path
+import runpy, sys
+from unittest.mock import patch
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QApplication, QPushButton, QLabel
+store = runpy.run_path("/tmp/luminux-store")
+apps = store["catalog"]()
+brave = apps["brave-browser"]
+assert brave.installed == (sys.argv[1] == "after")
+assert brave.icon_path == "/tmp/brave.svg"
+def review(qt):
+    window = next(w for w in qt.topLevelWidgets() if w.objectName() == "store")
+    next(w for w in window.group.buttons() if w.accessibleName() == "Internet").click()
+    qt.processEvents()
+    bar = window.scroll.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    qt.processEvents()
+    buttons = {b.accessibleName(): b for b in window.scroll.findChildren(QPushButton)}
+    assert ("Open Brave" if brave.installed else "Install Brave") in buttons, list(buttons)
+    labels = buttons["Details for Brave"].findChildren(QLabel)
+    art = QIcon(brave.icon_path)
+    expected = store["render_app_icon"](art, brave.name, brave.id, 44).toImage()
+    assert any(w.pixmap() and w.pixmap().toImage() == expected for w in labels)
+    for size in (44, 64):
+        image = store["app_icon"](brave, size).toImage()
+        assert image.pixelColor(0, 0).alpha() < 32
+        assert sum(c.red() > 210 and c.blue() < 100 for x in range(size) for y in range(size)
+                   for c in [image.pixelColor(x, y)]) > size ** 2 * .05
+    assert window.grab().save("/tmp/internet.png")
+    window.close()
+    return 0
+with patch.object(QApplication, "exec", review):
+    assert store["window"](apps) == 0
+PY
+"""
+    phase = "after" if installed else "before"
+    with tempfile.TemporaryDirectory() as stage:
+        shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "luminux-store")
+        shutil.copyfile("app/src/main/assets/brave.svg", Path(stage) / "brave.svg")
+        subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell,
+                        "-ec", script, "brave-row", phase], check=True, timeout=60)
+        shutil.copyfile(Path(stage) / "internet.png", f"store-brave-{phase}.png")
+    print("Verified Brave artwork and action", phase, "installation", flush=True)
+
+
 def check_repository(proot, shell):
     import hashlib
     import re
@@ -333,6 +384,7 @@ assert not marker.exists()
 os.environ["LUMINUX_CATALOG_INSTALL"] = "1"
 brave = api["catalog"]()["brave-browser"]
 assert brave.architecture == "arm64" and brave.category == "Internet"
+assert Path(brave.icon_path).name == "brave.svg" and Path(brave.icon_path).is_file()
 if not brave.installed:
     api["perform"](brave, "install")
     assert Path("/tmp/luminux-install-brave-browser.request").read_bytes() == b""
@@ -360,6 +412,12 @@ state.write_text("18 update upgrade on\n")
 assert api["package_status"]() == api["PackageStatus"](18, "update", "upgrade", True)
 state.write_text("19 bad invalid off\n")
 assert api["package_status"]() is None
+for phase, message in {**api["BRAVE_PROGRESS"], **api["BRAVE_ERRORS"]}.items():
+    state.write_text(f"20 install-brave-browser {phase} off\n")
+    status = api["package_status"]()
+    assert status and api["operation_message"](status) == message
+    state.write_text(f"21 install-galculator {phase} off\n")
+    assert api["package_status"]() is None
 state.unlink()
 state.symlink_to(marker)
 assert api["package_status"]() is None
@@ -855,6 +913,7 @@ TEST_REEF
                 shutil.copyfile(Path("bridge") / tool, directory / tool)
                 (directory / tool).chmod(0o700)
             shutil.copytree("app/src/main/assets/coding-icons", directory / "coding-icons")
+            shutil.copyfile("app/src/main/assets/brave.svg", directory / "brave.svg")
             for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
@@ -917,6 +976,8 @@ done
         if environment == "cutefish":
             shutil.copyfile("app/src/main/assets/cutefish-chromium.py", Path(stage) / "cutefish-chromium.py")
             shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
+            for asset in ("brave.svg", "COPYING-WhiteSur.txt"):
+                shutil.copyfile(Path("app/src/main/assets") / asset, Path(stage) / asset)
             for tool in ("cutefish-settings", "cutefish-filemanager"):
                 shutil.copyfile(Path("bridge") / tool, Path(stage) / tool)
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
@@ -943,9 +1004,32 @@ done
         with tempfile.TemporaryDirectory() as stage:
             shutil.copyfile("luminux-apt.so", Path(stage) / "luminux-apt.so")
             if not shared:
+                check_brave_row(proot, shell, False)
+                # Android's cache propagates setgid into the app's private /tmp.
+                Path(stage).chmod(0o2700)
                 shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
                 brave = Path("tools/apt.sh").read_text() + r"""
-live_store install-brave-browser
+(
+    umask 022
+    mkdir -p /tmp/legacy/DEBIAN
+    printf '%s\n' 'Package: permissions-probe' 'Version: 1' 'Architecture: arm64' \
+        'Maintainer: Test <test@example.com>' 'Description: Cache permissions test' >/tmp/legacy/DEBIAN/control
+    test "$(stat -c %a /tmp/legacy/DEBIAN)" = 2755
+    if dpkg-deb --build /tmp/legacy /tmp/legacy.deb 2>/tmp/legacy-error; then exit 1; fi
+    grep 'control directory has bad permissions' /tmp/legacy-error
+)
+(
+    umask 077
+    export LUMINUX_APT_CACHE=1
+    live_store install-brave-browser > /tmp/results
+)
+cat /tmp/results
+test "$(grep '^LUMINUX_STORE_BRAVE_' /tmp/results | cut -d_ -f4 | xargs)" = "REPO DOWNLOAD PACKAGE INSTALL VERIFY"
+test ! -e /tmp/luminux-cache-1.go
+test "$(stat -c %a /tmp)" = 2700
+test "$(stat -c %a /opt/brave.com/brave)" = 755
+test "$(stat -c %a /usr/share/applications/brave-browser.desktop)" = 644
+echo 'Verified Brave with Android cache permissions and restrictive umask'
 test -x /usr/bin/brave-browser
 test -f /var/lib/luminux-brave/managed
 test ! -s /var/lib/luminux-brave/versions
@@ -967,6 +1051,7 @@ apt-get -q check
 """
                 subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", brave],
                                check=True, timeout=600)
+                check_brave_row(proot, shell, True)
             install = Path("tools/apt.sh").read_text() + '\ninstall_store_package "$1"\n'
             subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install,
                             "luminux-install", "chromium"], check=True, timeout=420)

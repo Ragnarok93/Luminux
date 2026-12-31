@@ -186,12 +186,22 @@ if action == "remove":
             # duplicate editions. A readable PNG alone could still show a hammer.
             details = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
             for key, name in NAMES.items():
-                icon = QIcon(apps["coding:" + key].icon_path).pixmap(44, 44).toImage()
-                self.assertFalse(icon.isNull(), name)
+                app = apps["coding:" + key]
+                source = QIcon(app.icon_path)
+                self.assertFalse(source.pixmap(44, 44).isNull(), name)
+                icon = STORE["render_app_icon"](source, name, app.id, 44).toImage()
+                self.assertLess(icon.pixelColor(0, 0).alpha(), 32)
                 row = details["Details for " + name]
+                row.grab()  # Paint even the rows outside the scroll area.
                 images = [w.pixmap().toImage() for w in row.findChildren(QLabel)
                           if w.pixmap() and not w.pixmap().isNull()]
                 self.assertIn(icon, images, name)
+            def fallback(name):
+                return STORE["render_app_icon"](QIcon(), name, name.lower(), 44).toImage()
+            self.assertNotEqual(fallback("Example"), fallback("Sample"))
+            self.assertEqual(fallback("Example"), fallback("Example"))
+            self.assertLess(fallback("Example").pixelColor(0, 0).alpha(), 32)
+            self.assertEqual(fallback("Example").pixelColor(22, 22).alpha(), 255)
             self.assertEqual([name for name in details if name.startswith("Web ")],
                              ["Web " + NAMES[key] for key in CHATS])
             # Launching a chat website needs neither a local receipt nor a

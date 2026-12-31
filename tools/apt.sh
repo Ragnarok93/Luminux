@@ -157,13 +157,19 @@ isolated_index() {
 # Do not run Brave's repo setup scripts, register jobs, install setuid helpers
 # or modify the user's browser choice. APT still owns dependencies and files.
 brave_package() {
-    mkdir -p payload/DEBIAN payload/usr/bin payload/usr/share/applications
     python3 - "$1" <<'BRAVE'
 from email.parser import Parser
 from pathlib import Path
 import os, re, shutil, subprocess, sys, tarfile
 
 root = Path("payload")
+# Android cache directories propagate setgid to subdirectories even with
+# umask 022. dpkg-deb rejects a 02755 DEBIAN directory. Set the mode on
+# our new payload before creating children. The work directory stays private.
+root.mkdir()
+root.chmod(0o755)
+for directory in ("DEBIAN", "usr/bin", "usr/share/applications"):
+    (root / directory).mkdir(parents=True)
 # The upstream brave-keyring package registers a persistent APT source.
 # Our worker verifies that feed independently on each operation. Preserve
 # all runtime dependencies and version constraints, excluding only that keyring.
@@ -241,7 +247,13 @@ DESKTOP
 
 brave_sync() (
     set -eu
+    # The launcher, control file and icons need ordinary package permissions
+    # even if the Android process uses a restrictive umask.
+    umask 022
     mode=$1
+    brave_step() {
+        if [ "$mode" = install ]; then printf '\nLUMINUX_STORE_BRAVE_%s\n' "$1"; fi
+    }
     state=/var/lib/luminux-brave
     installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' brave-browser:arm64 2>/dev/null || true)
     case "$installed" in
@@ -255,6 +267,7 @@ brave_sync() (
             fi ;;
         *) [ "$mode" = install ] || exit 0; old=- ;;
     esac
+    brave_step REPO
     work=$(mktemp -d /tmp/brave.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
     cd "$work"
@@ -283,6 +296,7 @@ brave_sync() (
             printf 'brave-browser %s %s\n' "$old" "$version" > candidates
         else
             python3 -c 'import shutil,sys; sys.exit(0 if shutil.disk_usage("/").free >= 2 * 1024**3 else 102)'
+            brave_step DOWNLOAD
             isolated_index apt-get -o Acquire::https::Timeout=30 -o Acquire::Retries=1 \
                 download "brave-browser:arm64=$version" || unavailable
             set -- "$work"/brave-browser_*_arm64.deb
@@ -291,8 +305,14 @@ brave_sync() (
                 [ "$(dpkg-deb -f "$1" Package)" = brave-browser ] &&
                 [ "$(dpkg-deb -f "$1" Architecture)" = arm64 ] &&
                 [ "$(dpkg-deb -f "$1" Version)" = "$version" ] || unavailable
+            brave_step PACKAGE
             brave_package "$1"
+            brave_step INSTALL
+            # This transaction contains a local archive. Keep it out of
+            # Android's HTTP-only package cache and let APT fetch dependencies.
+            LUMINUX_APT_CACHE=0
             install_apt --no-install-recommends "$work/managed.deb"
+            brave_step VERIFY
             apt-get -q check
             [ "$(dpkg-query -W -f='${db:Status-Status} ${Version}' brave-browser:arm64)" = "installed $version" ] &&
                 [ -x /opt/brave.com/brave/brave ] && [ -x /usr/bin/brave-browser ] || exit 100

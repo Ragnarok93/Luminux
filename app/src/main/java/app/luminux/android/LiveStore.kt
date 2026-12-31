@@ -42,6 +42,33 @@ private enum class UpdatePlan(val operation:String,val debian:Boolean,vararg tar
 internal fun validStoreOperation(op:String) = op=="check" || UpdatePlan.entries.any { it.operation==op } ||
     (op.startsWith("install-") && CutefishRequest.valid(op.removePrefix("install-")))
 
+private const val BRAVE_INSTALL="install-brave-browser"
+private val braveStages=mapOf(
+    "LUMINUX_STORE_BRAVE_REPO" to "brave-repo",
+    "LUMINUX_STORE_BRAVE_DOWNLOAD" to "brave-download",
+    "LUMINUX_STORE_BRAVE_PACKAGE" to "brave-package",
+    "LUMINUX_STORE_BRAVE_INSTALL" to "brave-install",
+    "LUMINUX_STORE_BRAVE_VERIFY" to "brave-verify"
+)
+
+// Preserve the last known stage, including a failure to start the worker.
+// Exit 101 covers both network errors and rejected package signatures.
+internal fun storeResult(op:String,phase:String,exit:Int):String = when {
+    exit==0 -> "done"
+    exit==102 -> "space"
+    exit==103 -> "busy"
+    op==BRAVE_INSTALL -> when(phase) {
+        "refresh" -> "brave-refresh-failed"
+        "index" -> "brave-index-failed"
+        in braveStages.values -> "$phase-failed"
+        else -> "brave-start-failed"
+    }
+    exit==101 -> "offline"
+    op=="darling" && exit==104 -> "cancelled"
+    op=="darling" && exit==105 -> "expired"
+    else -> "failed"
+}
+
 // Do not forward arbitrary terminal lines, paths, URLs or package script output
 // into the desktop. Bound memory even when a subprocess never emits a newline.
 internal fun readStoreProgress(input:InputStream,emit:(String)->Unit) {
@@ -53,13 +80,14 @@ internal fun readStoreProgress(input:InputStream,emit:(String)->Unit) {
         for(i in 0 until count) {
             val c=bytes[i].toInt().toChar()
             if(c=='\n') {
-                when(line.toString()) {
+                when(val marker=line.toString()) {
                     "LUMINUX_STORE_REFRESH" -> emit("refresh")
                     "LUMINUX_STORE_INSTALL" -> emit("install")
                     "LUMINUX_STORE_UPGRADE" -> emit("upgrade")
                     "LUMINUX_STORE_REEF" -> emit("reef")
                     "LUMINUX_STORE_WINDOWS" -> emit("windows")
                     "LUMINUX_STORE_INDEX" -> emit("index")
+                    else -> braveStages[marker]?.let(emit)
                 }
                 line.clear()
             } else if(line.length<48) line.append(c)
@@ -88,7 +116,9 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
         builder.environment().apply {
             clear()
             for(pair in cmd.env) put(pair.substringBefore('='),pair.substringAfter('='))
-            if(op!="check") {
+            // The Brave worker creates a private local archive. There is
+            // no Android HTTP cache exchange to observe for this install.
+            if(op!="check" && op!=BRAVE_INSTALL) {
                 cache=runCatching { AptCache(app,dir,item).also { it.start() } }.getOrNull()
                 if(cache!=null) put("LUMINUX_APT_CACHE","1")
             }
@@ -224,26 +254,18 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
         }
         report(op,"refresh")
         work=scope.launch {
-            var phase="refresh"
+            var phase=if(op==BRAVE_INSTALL) "start" else "refresh"
             val exit=try {
                 withContext(Dispatchers.IO) {
                     execute(operation) { step ->
-                        if(step!=phase) {
+                        if(step!=phase && (op==BRAVE_INSTALL || step !in braveStages.values)) {
                             phase=step
                             scope.launch { if(busy) report(op,step) }
                         }
                     }
                 }
             } catch(_:Exception) { -1 }
-            report(op,when(exit) {
-                0 -> "done"
-                101 -> "offline"
-                102 -> "space"
-                103 -> "busy"
-                104 -> if(op=="darling") "cancelled" else "failed"
-                105 -> if(op=="darling") "expired" else "failed"
-                else -> "failed"
-            })
+            report(op,storeResult(op,phase,exit))
             onlyDownloading=false
             busy=false
         }

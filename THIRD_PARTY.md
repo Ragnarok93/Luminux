@@ -354,6 +354,11 @@ version-pinned ARM64 target in the same guest without Android root. APT can
 include architecture-independent dependencies. Use `dpkg-query -W` and
 `/usr/share/doc/<package>/copyright` in Debian to check versions and licenses.
 
+The Store includes the unmodified [Brave icon from WhiteSur](https://github.com/vinceliuice/WhiteSur-icon-theme/blob/73d8040da51a9ed74e47c7366e7e9ff437601a5c/src/apps/scalable/brave.svg)
+by Vince Liuice and WhiteSur contributors. The APK ships the original
+[SVG source](app/src/main/assets/brave.svg) and [GNU GPL v3 license](app/src/main/assets/COPYING-WhiteSur.txt)
+from that revision. The icon identifies the Brave browser.
+
 The APK includes Luminux's [Chromium launcher](app/src/main/assets/cutefish-chromium.py)
 under GPL-3.0-or-later. Debian supplies the optional `chromium` browser
 and its notices in `/usr/share/doc/chromium/copyright`. The compositor's
