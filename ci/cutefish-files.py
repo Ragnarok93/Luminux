@@ -203,14 +203,6 @@ change(folder, '    appearance.send("setWallpaper", file->path);',
         || !appearance.send("setBackgroundType", int32_t(0)))
         notification.emit(tr("Could not set the wallpaper. Check the image and wallpaper settings."));''')
 
-# A minimal Debian guest may not ship xdg-open. Unknown local files
-# should offer the same native picker as Open With > Other.
-change(folder, '        launcher::startCommand({"xdg-open", file->url});',
-       '''        if (file->isLocalFile() && m_host)
-            m_host->showOpenWith(file->url);
-        else
-            launcher::startCommand({"xdg-open", file->url});''')
-
 # Hidden and D-Bus-only .desktop entries can have no Exec command.
 # Never index an empty argument list in the detached-launch fallback.
 change("core/launcher.cpp", '    const auto reply = runtime().call("launchCommand", appId, command, workingDirectory, token);',
@@ -225,12 +217,23 @@ change("core/launcher.cpp", '    const auto reply = runtime().call("launchComman
 launcher = "core/launcher.cpp"
 change("core/launcher.h", "bool launchFile(const std::string& path);",
        '''bool launchFile(const std::string& path);
+bool openDocuments(const std::vector<std::string>& paths, bool choose = false);
 bool openWithReef(const std::string& path, const std::string& mime,
                   const std::function<void(const std::string&)>& notify);''')
 change(launcher, '#include "base/process.h"', '''#include "base/process.h"
 #include "base/i18n.h"
 #include "base/strings.h"''')
-change(launcher, "bool launchFile(const std::string& path)", '''bool openWithReef(
+change(launcher, "bool launchFile(const std::string& path)", '''bool openDocuments(
+        const std::vector<std::string>& paths, bool choose)
+{
+    if (paths.empty() || ::access("/tmp/luminux-defaults", X_OK) != 0)
+        return false;
+    std::vector<std::string> command{"/tmp/luminux-defaults", choose ? "--with" : "--open"};
+    command.insert(command.end(), paths.begin(), paths.end());
+    return startCommand(command);
+}
+
+bool openWithReef(
         const std::string& path, const std::string& mime,
         const std::function<void(const std::string&)>& notify)
 {
@@ -287,7 +290,8 @@ bool launchFile(const std::string& path)''')
 source = (Path("src") / folder).read_text()
 start = source.index("    if (!opensFoldersInWindows() && rows.size() == 1 && item(rows.front())->isDir)")
 end = source.index("        if (opensFoldersInWindows() && file->isDir)", start)
-change(folder, source[start:end], '''    for (const int row : rows) {
+change(folder, source[start:end], '''    std::vector<std::string> documents;
+    for (const int row : rows) {
         const FileItemPtr file = item(row);
         if (file->isLocalFile() && launcher::openWithReef(file->path, file->mimeType,
                 [this, alive = m_alive](const std::string& message) {
@@ -297,10 +301,6 @@ change(folder, source[start:end], '''    for (const int row : rows) {
             continue;
         if (rows.size() == 1 && !opensFoldersInWindows() && file->isDir) {
             setUrl(file->url);
-            return;
-        }
-        if (rows.size() == 1 && isArchive(*file)) {
-            extractSelectedArchive();
             return;
         }
 ''')
@@ -315,6 +315,48 @@ end = source.index("void FolderModel::showOpenWithDialog()", start)
 change(folder, source[start:end], "")
 change("model/foldermodel.h", "    void mountDiskImage(const std::string& path);\n", "")
 
+# Desktop icons and Files share this code. Keep the trust checks above it
+# and send a whole selection together so like types need only one choice.
+# Do not fall through to the first registry recommendation on a fresh Home.
+source = (Path("src") / folder).read_text()
+start = source.index("        std::string application = launcher::defaultApplication(mimeType);")
+end = source.index("\n}\n\nvoid FolderModel::openBundle(", start)
+change(folder, source[start:end], '''        if (file->isDir)
+            openInNewWindow(file->url);
+        else if (file->isLocalFile())
+            documents.push_back(file->path);
+        else
+            launcher::startCommand({"xdg-open", file->url});
+    }
+    if (!documents.empty() && !launcher::openDocuments(documents) && m_host) {
+        for (const auto& path : documents)
+            m_host->showOpenWith(base::url::fromLocalFile(path));
+    }''')
+change("app/dialogs.cpp", '    auto dialog = std::make_unique<OpenWithDialog>(path, base::mime::typeForFile(path));',
+       '''    if (path.starts_with('/') && launcher::openDocuments({path}, true))
+        return;
+    auto dialog = std::make_unique<OpenWithDialog>(path, base::mime::typeForFile(path));''')
+
+# Extraction remains a deliberate action. Keep the local extractor and its
+# password/cancellation UI available even without another archive utility.
+change("views/foldermenu.cpp", '    item("compress", selection);',
+       '''    if (selection && openWith.visible) {
+        const auto selected = model.selectedRows();
+        if (selected.size() == 1) {
+            const auto file = model.item(selected.front());
+            if (file->isLocalFile() && FolderModel::isArchiveFile(file->path)) {
+                const size_t extract = menu->addItem(tr("Extract Here"),
+                    [target = &model] { target->extractSelectedArchive(); });
+                menu->setItemEnabled(extract, !model.archiveBusy());
+            }
+        }
+    }
+    item("compress", selection);''')
+change(folder, "    return launcher::launchApplication(desktopFile, file->isLocalFile() ? file->path : file->url);",
+       '''    if (isArchive(*file) && desktopFile.ends_with("/cutefish-filemanager.desktop"))
+        return launcher::startCommand({"/tmp/cutefish-filemanager", "--extract", file->path});
+    return launcher::launchApplication(desktopFile, file->isLocalFile() ? file->path : file->url);''')
+
 application = "app/application.cpp"
 source = (Path("src") / application).read_text()
 start = source.index("        // A disk image mounts,")
@@ -327,3 +369,92 @@ change(application, "        if (local && m_preview && isFontType(base::mime::ty
             }))
             continue;
         if (local && m_preview && isFontType(mime)) {''')
+
+# Send distinct requests to the existing desktop daemon. Passing a file as
+# an argument is a regular Open, while --select only reveals the selection
+# and --extract is reserved for the explicit Files archive handler.
+main = "app/main.cpp"
+change(main, '    Open,\n    EmptyTrash,', '''    Open,
+    Extract,
+    Select,
+    EmptyTrash,''')
+change(main, '    parser.addOption({"daemon", "Keep running for the session"});',
+       '''    parser.addOption({"daemon", "Keep running for the session"});
+    parser.addOption({"extract", "Extract local archives beside their source"});
+    parser.addOption({"select", "Show items in their containing folders"});''')
+change(main, '                            : parser.isSet("move-to-trash") ? Request::MoveToTrash',
+       '''                            : parser.isSet("move-to-trash") ? Request::MoveToTrash
+                            : parser.isSet("select")        ? Request::Select
+                            : parser.isSet("extract")       ? Request::Extract''')
+change(main, '                              : request == Request::MoveToTrash ? "moveToTrash"',
+       '''                              : request == Request::MoveToTrash ? "moveToTrash"
+                              : request == Request::Extract     ? "extractArchives"
+                              : request == Request::Select      ? "showItems"''')
+change(main, '    else if (request == Request::Open)', '    else if (request != Request::EmptyTrash)')
+change(main, '        else\n            application.openFiles(formatUriList(arguments));',
+       '''        else if (request == Request::Select)
+            application.showItems(formatUriList(arguments));
+        else
+            application.openFiles(formatUriList(arguments), request == Request::Extract);''')
+change("app/application.h", '    void openFiles(const std::vector<std::string>& paths);',
+       '    void openFiles(const std::vector<std::string>& paths, bool extract = false);')
+change(application, '    m_fileManager->addMethod("emptyTrash", [this] { emptyTrash(); });',
+       '''    m_fileManager->addMethod("emptyTrash", [this] { emptyTrash(); });
+    m_fileManager->addMethod("extractArchives", [this](const std::vector<std::string>& paths) {
+        openFiles(paths, true);
+    });
+    m_fileManager->addMethod("showItems", [this](const std::vector<std::string>& paths) {
+        showItems(paths);
+    });''')
+change(application, '#include "base/url.h"', '''#include "base/url.h"
+#include "base/i18n.h"
+#include <sys/stat.h>''')
+change(application, 'void Application::openFiles(const std::vector<std::string>& paths)\n{',
+       '''void Application::openFiles(const std::vector<std::string>& paths, bool extract)
+{
+    std::vector<std::string> documents, reveal;''')
+source = (Path("src") / application).read_text()
+start = source.index('        if (local && FolderModel::isArchiveFile(*local)) {')
+end = source.index('        if (local && isCutefishSystem()', start)
+change(application, source[start:end], '')
+change(application, '        if (local && launcher::openWithReef(*local, mime, [](const std::string& message) {',
+       '''        if (extract) {
+            if (!local || !FolderModel::isArchiveFile(*local)) {
+                notifications::show("cutefish-filemanager", "package-x-generic",
+                    cutefish::i18n::tr("Choose a supported local archive to extract."), 5000);
+                continue;
+            }
+            FolderPage::Start start;
+            start.url = FolderModel::resolve(parentPath(cleanPath(*local)));
+            start.extract = *local;
+            openFolderWindow(start, nullptr);
+            continue;
+        }
+        if (local && launcher::openWithReef(*local, mime, [](const std::string& message) {''')
+change(application, '''        openWindow(path);
+    }
+    if (!fonts.empty())''', '''        struct stat info {};
+        if (local && ::stat(local->c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
+            // The dock also asks Files to show application entries. A
+            // program passed on the command line must never start here.
+            if (local->ends_with(".desktop") || mime == "application/x-desktop"
+                || mime == "application/x-executable" || mime == "application/x-sharedlib"
+                || mime == "application/x-iso9660-appimage" || mime == "application/vnd.appimage"
+                || isFontType(mime))
+                reveal.push_back(base::url::fromLocalFile(*local));
+            else
+                documents.push_back(*local);
+            continue;
+        }
+        if (!local && (path.starts_with("https://") || path.starts_with("http://") || path.starts_with("mailto:"))) {
+            documents.push_back(path);
+            continue;
+        }
+        openWindow(path);
+    }
+    if (!documents.empty() && !launcher::openDocuments(documents))
+        notifications::show("cutefish-filemanager", "dialog-warning",
+                            cutefish::i18n::tr("Restart Cutefish to restore Default Apps."), 5000);
+    if (!reveal.empty())
+        showItems(reveal);
+    if (!fonts.empty())''')

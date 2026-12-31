@@ -220,7 +220,11 @@ archives all three pinned sources, toolkit and framework package hashes,
 adapters and build scripts under `Cutefish/` in the Android build's native
 sources artifact.
 
-The [Files adapter](ci/cutefish-files.py) customizes the Favorites sidebar.
+The [Files adapter](ci/cutefish-files.py) customizes Favorites and dispatches
+documents to the [Luminux chooser](app/src/main/assets/cutefish-defaults.py)
+under GPL-3.0-or-later. The [Settings adapter](ci/cutefish-settings.py) uses
+the native application registry and MIME association APIs. The chooser uses
+Debian’s PyQt6 and GIO and the [freedesktop.org MIME Applications format](https://specifications.freedesktop.org/mime-apps/latest/).
 The [build script](ci/cutefish-build.sh) compiles the file browser client.
 The guest keeps the file operations service and resources from its signed
 Cutefish package. The [desktop adapter](ci/cutefish-desktop.py) gives

@@ -367,6 +367,8 @@ def installed_browsers():
     # Only accept system browser entries, never an AI shim, URL handler or
     # shell command provided in $BROWSER. GIO handles other Debian browsers.
     import configparser
+    import shlex
+    import shutil
     result = {}
     for path in sorted(APPLICATIONS.glob("*.desktop")):
         name = path.stem
@@ -383,44 +385,51 @@ def installed_browsers():
                 entry = configparser.ConfigParser(interpolation=None, strict=False)
                 entry.read(path, encoding="utf-8")
                 app = entry["Desktop Entry"]
-                if ("WebBrowser" in app["Categories"].split(";") and
-                        WEB_TYPES[0] in app["MimeType"].split(";") and
-                        "luminux-browser" not in app["Exec"] and "--no-sandbox" not in app["Exec"]):
+                if ("WebBrowser" not in app["Categories"].split(";") or
+                        any(t not in app["MimeType"].split(";") for t in WEB_TYPES[:2]) or
+                        any(app.getboolean(k, False) for k in ("Hidden", "NoDisplay", "Terminal")) or
+                        (app.get("TryExec") and not shutil.which(app["TryExec"]))):
+                    continue
+                command = shlex.split(app["Exec"])
+                if (command and shutil.which(command[0]) and "--no-sandbox" not in command and
+                        not any(Path(arg).name in ("xdg-open", "luminux-browser", "luminux-defaults")
+                                for arg in command)):
                     result[name] = app["Name"]
-            except (OSError, UnicodeError, KeyError, configparser.Error):
+            except (OSError, ValueError, KeyError, configparser.Error):
                 continue
     return result
 
 
 def mime(kind, name=None):
-    args = ["/usr/bin/gio", "mime", kind]
     if name:
-        args.append(name + ".desktop")
+        try:
+            subprocess.run(["/usr/bin/gio", "mime", kind, name + ".desktop"], check=True,
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    # Asking GIO for its best match also returns an implicit recommendation.
+    # Read only explicit user defaults so Ask first remains effective.
+    import configparser
+    ini = configparser.RawConfigParser(delimiters=("=",), strict=False)
     try:
-        output = subprocess.check_output(args, timeout=5, env=dict(os.environ, LC_ALL="C"),
-                                         stderr=subprocess.DEVNULL, text=True)
-    except (OSError, UnicodeError, subprocess.SubprocessError):
+        config = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+        ini.read(config / "mimeapps.list", encoding="utf-8")
+        return ini["Default Applications"][kind].split(";")[0].removesuffix(".desktop")
+    except (KeyError, configparser.Error, UnicodeError):
         return ""
-    if name:
-        return name
-    first = output.partition("\n")[0]
-    return first.partition(": ")[2].removesuffix(".desktop")
 
 
 def default_browser(installed):
-    for kind in WEB_TYPES:
+    for kind in WEB_TYPES[:2]:
         name = mime(kind)
         if name in installed:
             return name
         if ALIASES.get(name) in installed:
             return ALIASES[name]
-    for name in ("firefox-esr", "firefox", "chromium", "brave-browser", *OTHER_BROWSERS, *BROWSERS):
-        if name in installed:
-            return name
     return ""
 
 
-def select_browser(installed, selected, reason="", android=False):
+def select_browser(installed, selected, reason="", android=False, first=False):
     from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
     from PyQt6.QtCore import Qt
     qt = QApplication.instance() or QApplication(["luminux-browser"])
@@ -431,7 +440,7 @@ def select_browser(installed, selected, reason="", android=False):
     box = QVBoxLayout(dialog)
     box.setContentsMargins(20, 18, 20, 18)
     box.setSpacing(12)
-    title = QLabel("Open in another browser" if reason else "Default web browser")
+    title = QLabel("Choose a web browser" if first else "Open in another browser" if reason else "Default web browser")
     title.setStyleSheet("font-size: 20px; font-weight: 600")
     box.addWidget(title)
     info = QLabel(reason or "Use this browser for web apps, sign-ins and links in Cutefish.")
@@ -465,7 +474,9 @@ def select_browser(installed, selected, reason="", android=False):
     if android:
         action("Use Android", 3)
     if installed:
-        action("Open" if reason else "Set default", 1)
+        if first:
+            action("Open once", 4)
+        action("Always open" if first else "Open" if reason else "Set default", 1)
     while True:
         result = dialog.exec()
         if result == 2:
@@ -476,10 +487,12 @@ def select_browser(installed, selected, reason="", android=False):
                 continue
         if result == 3 and android:
             return ":android"
+        if first and result == 4:
+            return choices.currentData()
         if result != 1:
             return ""
         selected = choices.currentData()
-        if reason or (all(mime(kind, selected) for kind in WEB_TYPES) and mime(WEB_TYPES[0]) == selected):
+        if (reason and not first) or all(mime(kind, selected) == selected for kind in WEB_TYPES):
             return selected
         info.setText("Couldn’t save all browser settings. Check your Home folder and try again.")
 
@@ -509,7 +522,7 @@ def launch_link(name, target):
     return "The browser could not start. Check its installation or select another browser."
 
 
-def valid_login(target):
+def valid_login(target, *, web=False):
     from urllib.parse import urlsplit
     if len(target) > 32768 or "\\" in target or any(c.isspace() or not c.isprintable() for c in target):
         return False
@@ -517,7 +530,7 @@ def valid_login(target):
         url = urlsplit(target)
         return bool(url.hostname and url.username is None and url.port != 0 and not url.netloc.endswith(":")
                     and (url.scheme == "https" or
-                         (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"})))
+                         (url.scheme == "http" and (web or url.hostname in {"localhost", "127.0.0.1", "::1"}))))
     except ValueError:
         return False
 
@@ -525,15 +538,10 @@ def valid_login(target):
 def route_link(target, chat=""):
     installed = installed_browsers()
     selected = default_browser(installed)
+    if not selected:
+        selected = select_browser(installed, "", "Choose an installed browser to open web links.",
+                                  bool(chat), first=True)
     while True:
-        reason = launch_link(selected, target) if selected else "Choose an installed Linux browser to continue."
-        if not reason:
-            return 0
-        # Never retry a sign-in in a temporary session. Only a known public
-        # service may offer an explicit, independently confirmed Android action.
-        alternate = next((n for n in ("firefox-esr", "firefox", *installed)
-                          if n in installed and n != selected), selected)
-        selected = select_browser(installed, alternate, reason, bool(chat))
         if not selected:
             return 1
         if selected == ":android":
@@ -545,6 +553,14 @@ def route_link(target, chat=""):
                 return 0
             except (OSError, Problem):
                 return 1
+        reason = launch_link(selected, target) if selected else "Choose an installed Linux browser to continue."
+        if not reason:
+            return 0
+        # Never retry a sign-in in a temporary session. Only a known public
+        # service may offer an explicit, independently confirmed Android action.
+        alternate = next((n for n in ("firefox-esr", "firefox", *installed)
+                          if n in installed and n != selected), selected)
+        selected = select_browser(installed, alternate, reason, bool(chat))
 
 
 def login(target):
@@ -580,6 +596,8 @@ def ai_action(args):
     if len(args) != 2:
         return 64
     action, target = args
+    if action == "--web" and valid_login(target, web=True):
+        return route_link(target)
     if action == "--login" and valid_login(target):
         return login(target)
     if action == "--t3":
@@ -596,7 +614,7 @@ def ai_action(args):
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args = sys.argv[1:]
-    if any(arg.partition("=")[0] in ("--choose", "--login", "--t3", "--ai") for arg in args):
+    if any(arg.partition("=")[0] in ("--choose", "--login", "--t3", "--ai", "--web") for arg in args):
         return ai_action(args)
     browser_id = "chromium"
     if args and args[0].startswith("--browser="):

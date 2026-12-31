@@ -248,10 +248,34 @@ Android chooses the output device and sets the overall media volume.
 **Settings → Display** reports the Linux workspace and, in the native
 shell, its renderer and refresh target. Change the workspace in Luminux.
 
-In the native shell, open the top-left menu for **About**, **Settings** or
-**App Store**. About describes the Linux guest. Settings opens to
-**Appearance**. With the LXQt panel, search for **App Store** or **Settings**
-under **Applications**.
+In the native shell, the top-left Luminux menu opens **About**, **Settings**,
+**App Store** and **Default Apps**. About describes the Linux guest.
+Settings opens to **Appearance**. With the LXQt panel, search for
+**App Store** or **Settings** under **Applications**.
+
+#### Default apps and file types
+
+After updating Luminux, end the previous session and start Cutefish again.
+Open **Settings → General → Default Apps** or choose **Default Apps** in
+the native shell menu. Set a web browser, email client or terminal and
+choose preferred apps for individual document, image, music and video
+formats. **Choose by file type…** lets you search for additional formats
+by extension, name or application. Select **Ask first** to clear a choice.
+The native **Ctrl+Alt+T** shortcut follows your terminal preference.
+
+The first time you open an unassigned document from Files, the desktop
+or the session’s `xdg-open`, choose a compatible installed application.
+**Open once** leaves your settings alone. **Always open** saves the choice
+for that file type. If you remove that application, the chooser returns.
+A selection of several files asks once for each unassigned type. Right-click
+a file and choose **Open With → Other** to try another app. Files also
+offers **Extract Here** for supported archives. Launch confirmations and
+special handling for programs, Windows installers and Mac apps still apply.
+
+The browser setting covers HTTP, HTTPS and HTML and is shared with the AI
+page of the App Store. Luminux uses the explicit desktop choices saved in
+`~/.config/mimeapps.list`. Each installation keeps its own Linux preferences.
+Apps using embedded viewers or their own opening rules can behave differently.
 
 Open **Settings → Dock & Desktop** in the native shell. Its position, size, visibility,
 magnification and appearance controls talk to the running compositor over the
@@ -364,7 +388,7 @@ shortcuts and automatic update preferences carry over. **Desktop apps**,
 **Web apps**, **Coding workspaces** and **Terminal tools** share this page.
 
 Choose **Web** to open a provider without downloading a desktop client.
-Use **AI → Browser…** to choose an installed Cutefish browser for HTTPS,
+Use **Settings → General → Default Apps** or **AI → Browser…** to choose a browser for HTTPS,
 HTTP and HTML. The setting persists in your Linux Home. Try **Firefox ESR**
 from **Internet** if Chromium or Brave cannot start on your phone. Restart
 any running AI tools after updating Luminux. In OpenCode, choose a provider,

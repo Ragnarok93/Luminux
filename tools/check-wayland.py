@@ -537,6 +537,19 @@ open("/tmp/login-returned", "w").close()
                 wait_for("firefox-login",lambda im: received.is_set() and (tmp/"login-returned").exists())
                 assert not profiles() and not (tmp/"luminux-browser.request").exists()
                 print("Verified local AI login in default Firefox ESR under shared-PID chroot",flush=True)
+        time.sleep(1.5)
+        # This profile actually has browsers installed. Exercise the same
+        # native settings shortcut from the shell, then inspect its choices.
+        click(26,16)
+        click(85,134)
+        wait_for("default-browser",lambda im: subprocess.run(
+            ["pgrep","-u",str(os.getuid()),"-f",r"(^|/)cutefish-settings( |$)"],
+            stdout=subprocess.DEVNULL).returncode==0)
+        page=Image.open(tmp/"wayland-default-browser.png").convert("RGB")
+        click(1035,133)
+        wait_for("default-browser-list",lambda im:
+                 sum(ImageChops.difference(page,im).crop((720,98,1100,305)).convert("L").histogram()[25:])>500)
+        print("Verified native browser list with Debian browsers",runtime,flush=True)
         return
 
     def final_pointer(previous,x,y):
@@ -678,6 +691,8 @@ open("/tmp/login-returned", "w").close()
         time.sleep(.1)
     assert (tmp/"files-exit").read_text().strip()=="0" and favorites()==defaults+[studio]
     print("Verified Files defaults, legacy pin, Favorites +, shortcuts, persistence and saved document",runtime,flush=True)
+    from check_defaults_live import check as check_defaults
+    check_defaults(tmp, home, runtime, type_command, point, frame, s)
 
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
@@ -819,7 +834,7 @@ open("/tmp/login-returned", "w").close()
             time.sleep(.1)
         raise AssertionError(("Missing Android request",name,runtime))
 
-    menu(141)
+    menu(167)
     lock=tmp/"lock-desktop.request"
     for _ in range(40):
         if lock.is_file():
@@ -833,9 +848,20 @@ open("/tmp/login-returned", "w").close()
                    sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
     click(630,310)
     confirm("device")
+    menu(134)
+    defaults_page=snapshot("default-apps",lambda im: running(r"(^|/)cutefish-settings( |$)") and
+                           ImageChops.difference(about,im).crop((460,110,995,595)).convert("L").getbbox())
+    click(608,275)
+    snapshot("default-types",lambda im: running(r"/tmp/luminux-defaults --settings") and
+             sum(ImageChops.difference(defaults_page,im).crop((460,110,915,590)).convert("L").histogram()[30:])>1500)
+    for pressed in (1,0):
+        s.sendall(struct.pack(">BBHI",4,pressed,0,0xff1b))
+        time.sleep(.15)
     menu(82)
     settings=snapshot("settings",lambda im: im.getpixel((530,313))[0]>210 and
                       im.getpixel((530,313))[1]<150 and im.getpixel((584,313))[1]>150)
+    assert ImageChops.difference(defaults_page,settings).crop((460,110,995,595)).convert("L").getbbox()
+    print("Verified Default Apps menu and Settings navigation",runtime,flush=True)
     assert ImageChops.difference(about,settings).crop((440,75,1030,420)).getbbox()
     click(640,150)
     check_menu_mark(snapshot("dark",lambda im: max(im.getpixel((915,155))[:3])<110))
