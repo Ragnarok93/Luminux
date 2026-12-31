@@ -137,11 +137,16 @@ static int browser_root_mount(int root) {
     return mounted;
 }
 
-static void private_mounts(int root, int temp, const char *render, int shared, int browser) {
+static void private_mounts(int root, int temp, const char *render, int shared, int browser, int kvm) {
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
     if (mount(source,target,NULL,MS_BIND,NULL)) fail("session directory");
+    if (kvm) {
+        fd_path(directory(root,"home"),target);
+        if (mount("tmpfs",target,"tmpfs",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,
+                  "mode=0000,size=1m")) fail("hide desktop Home");
+    }
     // Present an app-prepared account file only in the private mount namespace.
     int etc=directory(root,"etc");
     int original=openat(etc,"passwd",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
@@ -191,6 +196,18 @@ static void private_mounts(int root, int temp, const char *render, int shared, i
     if (fstat(dev,&st) || st.st_uid != 0 || (st.st_mode & 0022) || fchdir(dev)) _exit(125);
     // Create nodes only on the new, root-owned tmpfs. Never bind the host /dev tree.
     if (render) render_device(render);
+    if (kvm) {
+        // Linux misc major 10, KVM minor 232. Pin the actual device;
+        // disallow aliases and preserve its existing DAC and SELinux policy.
+        int device=open("/dev/kvm",O_PATH|O_NOFOLLOW|O_CLOEXEC);
+        if (device<0 || fstat(device,&st) || !S_ISCHR(st.st_mode) ||
+            st.st_rdev!=((10u<<8)|232u)) _exit(124);
+        fd_path(device,source);
+        int node=open("kvm",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if (node<0 || mount(source,"kvm",NULL,MS_BIND,NULL)) _exit(124);
+        close(node);
+        close(device);
+    }
     const char *nodes[] = {"null","zero","random","urandom"};
     for (size_t i=0; i<sizeof(nodes)/sizeof(*nodes); i++) {
         snprintf(source,sizeof(source),"/dev/%s",nodes[i]);
@@ -213,7 +230,7 @@ static void enter_browser_root(int root) {
 }
 
 // Close even inherited descriptors above a reduced RLIMIT_NOFILE. This
-// process is single-threaded and /proc is the verified PID-only mount.
+// process is single-threaded, using the PID-only or read-only proc mount.
 static void close_browser_fds(int notify) {
     DIR *fds=opendir("/proc/self/fd");
     if (!fds) fail("list browser supervisor descriptors");
@@ -314,7 +331,7 @@ static int drain_children(DIR *proc) {
     return -1;
 }
 
-static int supervise(char **env, int shared) {
+static int supervise(char **env, int shared, char **args) {
     int lease = open("/tmp/lease",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (lease<0 || !active(lease)) {
         fputs("No active Luminux session\n",stderr);
@@ -335,9 +352,8 @@ static int supervise(char **env, int shared) {
     pid_t desktop = fork();
     if (desktop < 0) fail("desktop fork");
     if (!desktop) {
-        char *args[] = {"/bin/sh","/tmp/desktop.sh",NULL};
         execve(args[0],args,env);
-        fail("start desktop");
+        fail("start supervised child");
     }
     int code=0;
     while (!stopping && active(lease)) {

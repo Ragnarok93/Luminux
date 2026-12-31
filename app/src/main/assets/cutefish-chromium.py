@@ -188,7 +188,10 @@ def prompt(browser_id, reason, can_retry, route):
     android = "Brave on Android" if browser.family == "brave" else "Android browser"
     paragraph(reason + " You can open your phone’s browser separately. No address will be sent.")
     buttons = QHBoxLayout()
-    if can_retry:
+    offer_kvm = can_retry and kvm_available()
+    if offer_kvm:
+        paragraph("Open Chromium in a temporary KVM guest. Your desktop profile and files stay in Cutefish.")
+    elif can_retry:
         paragraph("Opening once without the sandbox puts your Linux files and Luminux data at risk from malicious pages. "
                   "Use only trusted content. A temporary profile won’t protect your files.",
                   "color: #912f12; background: #ffede3; padding: 13px; border-radius: 12px; font-size: 14px")
@@ -210,7 +213,9 @@ def prompt(browser_id, reason, can_retry, route):
     cancel.setDefault(True)
     cancel.setFocus()
     buttons.addStretch()
-    if can_retry:
+    if offer_kvm:
+        action("KVM browser", 3, "#105ac5")
+    elif can_retry:
         once = action("Open once without sandbox", 2, "#993011")
         once.setEnabled(False)
         QTimer.singleShot(1200, lambda: once.setEnabled(True))
@@ -430,6 +435,16 @@ def default_browser(installed):
     return ""
 
 
+def kvm_available():
+    if os.getenv("LUMINUX_KVM") == "1":
+        try:
+            import kvm_session
+            return kvm_session.installed()
+        except (ImportError, OSError):
+            pass
+    return False
+
+
 def select_browser(installed, selected, reason="", android=False, first=False):
     from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
     from PyQt6.QtCore import Qt
@@ -463,6 +478,8 @@ def select_browser(installed, selected, reason="", android=False, first=False):
                              ("Ask to open in Android’s browser", "android"),
                              ("Try the Cutefish browser first", "linux")):
             mode.addItem(label, value)
+        if kvm_available():
+            mode.addItem("KVM browser · temporary Chromium", "kvm")
         mode.setCurrentIndex(max(0, mode.findData(ai_route())))
         box.addWidget(mode)
     if not installed or reason or os.getenv("LUMINUX_PIDS") != "private":
@@ -551,7 +568,7 @@ def valid_login(target, *, web=False):
 def ai_route(value=None):
     from PyQt6.QtCore import QSettings
     settings = QSettings("Luminux", "Browser")
-    if value in ("auto", "android", "linux"):
+    if value in ("auto", "android", "linux", "kvm"):
         settings.setValue("aiRoute", value)
         settings.sync()
     return settings.value("aiRoute", "auto")
@@ -643,6 +660,12 @@ def route_link(target, chat=""):
     mobile = bool(chat or auth)
     if mobile and os.getenv("LUMINUX_AI_BROWSER") == "1":
         mode = ai_route()
+        if mode == "kvm" and kvm_available() and target.startswith("https://"):
+            import kvm_session
+            if kvm_session.launch(target):
+                return 0
+            selected = select_browser(installed, selected, "KVM could not start. Choose another browser.", True)
+            mode = "linux"
         blocked = os.getenv("LUMINUX_PIDS") != "private" or os.getenv("LUMINUX_BROWSER_NS") == "unavailable"
         if mode == "android" or (mode != "linux" and blocked and
                 (not selected or ALIASES.get(selected, selected) in BROWSERS)):
@@ -861,7 +884,8 @@ def login(target):
         os.chdir(Path.home())
     except OSError:
         return 1
-    if os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target) and recovery_request(target):
+    if (os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target) and recovery_request(target)
+            and not (kvm_available() and ai_route() == "kvm")):
         # Keep a short-lived recovery window available in Cutefish while the
         # provider owns its real listener. No second URL on a command line.
         try:
@@ -933,6 +957,10 @@ def main():
         report(browser, "blocked" if blocked else "failed", route)
         print("Luminux", browser.label, reason, file=sys.stderr, flush=True)
         choice = prompt(browser_id, reason, blocked, route)
+        if choice == 3 and blocked and kvm_available():
+            import kvm_session
+            target = next((arg for arg in args if arg.startswith("https://") and valid_login(arg)), "")
+            return 0 if kvm_session.launch(target) else 1
         if choice == 1:
             try:
                 request_browser(browser)

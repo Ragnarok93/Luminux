@@ -374,6 +374,16 @@ class DesignReviewTest {
             ui.onNodeWithText("Cancel").performClick()
             ui.onNodeWithText("Open Android browser?").assertDoesNotExist()
             ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
+            val kvm=File(folder,"luminux-kvm.request").apply { createNewFile() }
+            ui.runOnIdle { inbox.offer(kvm.name,main) }
+            ui.onNodeWithText("Start the KVM browser?").assertIsDisplayed()
+            ui.onNodeWithText("1.5 GiB",substring=true).assertExists()
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("Start once").assertIsEnabled()
+            screen("kvm-approval",dialog=true)
+            roundTrip()
+            ui.onNodeWithText("Start the KVM browser?").assertDoesNotExist()
+            ui.runOnIdle { check(!checkNotNull(console.kvm).busy && lease.channel.isOpen) }
             val brave=File(folder,"luminux-brave.request").apply { createNewFile() }
             ui.runOnIdle { inbox.offer(brave.name,main) }
             ui.onNodeWithText("Open Brave on Android?").assertIsDisplayed()

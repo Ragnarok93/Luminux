@@ -1,0 +1,263 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The unprivileged end of Luminux's private virtio port. No RPC shell."""
+import http.server
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit, quote
+
+BROWSER = ["/usr/lib/chromium/chromium", "--ozone-platform=x11", "--disable-gpu",
+           "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+           "--disable-breakpad", "--start-maximized", "--user-data-dir=/home/agent/browser"]
+MAX = 32768
+WELCOME = "data:text/html;charset=utf-8," + quote("""<!doctype html><html lang="en"><meta charset="utf-8">
+<title>Luminux workspace</title>
+<style>
+:root{color-scheme:light dark}body{font:16px/1.55 'DejaVu Sans',sans-serif;margin:0;color:#1c2842;background:#f2f5fb}
+main{margin:14vh auto;max-width:37em;padding:0 6vw}header{color:#325fd4;font-weight:bold}
+h1{font-size:2rem;letter-spacing:-.04em;line-height:1.2;margin:.5em 0}p{max-width:34em}
+aside{margin:2.5em 0;padding-left:1em;border-left:3px solid #8872d6}small{opacity:.8}
+@media(prefers-color-scheme:dark){body{background:#161c2c;color:#e3e9fb}header{color:#8cabff}}
+</style><main><header>Luminux &nbsp; / &nbsp; KVM</header><h1>Temporary workspace</h1>
+<p>Use the address bar to browse, or start a sign-in from Cutefish. Keep the requesting app open.</p>
+<aside>Open <b>Terminal</b> above for Git, Python, curl and ripgrep. Guest files and the clipboard stay separate from Cutefish.</aside>
+<small>Stopping this session clears its files, cookies and sign-ins.</small></main></html>""")
+
+
+def isolated_renderer():
+    # Require a real Chromium renderer in a nested PID namespace under seccomp.
+    for pid in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"--type=renderer" not in (pid / "cmdline").read_bytes().replace(b"\0", b" ").split():
+                continue
+            status = dict(row.split(":", 1) for row in (pid / "status").read_text().splitlines() if ":" in row)
+            if (status["Seccomp"].strip() == "2" and status["NoNewPrivs"].strip() == "1"
+                    and len(status["NSpid"].split()) > 1):
+                return True
+        except (OSError, KeyError, UnicodeError):
+            continue
+    return False
+
+
+class LocalReturn(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        self.request.settimeout(3)
+        super().setup()
+
+    def do_GET(self):
+        base = self.server.endpoint
+        # Do not trust the browser to supply the callback authority.
+        if (self.headers.get("Host") != urlsplit(base).netloc or len(self.path) > 16384
+                or not self.path.isascii() or self.path.partition("?")[0] != urlsplit(base).path):
+            self.send_error(404)
+            return
+        # Only the host can compare this request against the original pending grant.
+        forwarded = self.server.handoff(self.path.partition("?")[2])
+        message = (b"Local app responded. Return to Cutefish to check sign-in." if forwarded else
+                   b"Could not confirm delivery. Return to Cutefish to check the app.")
+        self.send_response(200 if forwarded else 400)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(message)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(message)
+
+
+class Returns:
+    def __init__(self, endpoint, send):
+        self.listeners = []
+        self.result = threading.Event()
+        self.submitted = threading.Event()
+        self.success = False
+        self.lock = threading.Lock()
+        self.closed = False
+        self.send = send
+        parsed = urlsplit(endpoint)
+        if (parsed.scheme != "http" or parsed.hostname not in ("localhost", "127.0.0.1", "::1")
+                or not parsed.port or parsed.port < 1024):
+            raise ValueError()
+        for ip in (["127.0.0.1", "::1"] if parsed.hostname == "localhost" else [parsed.hostname]):
+            try:
+                class Server(http.server.ThreadingHTTPServer):
+                    address_family = socket.AF_INET6 if ipaddress.ip_address(ip).version == 6 else socket.AF_INET
+
+                    def handle_error(self, request, address):
+                        pass
+                server = Server((ip, parsed.port), LocalReturn)
+                server.endpoint = endpoint
+                server.handoff = self.handoff
+                self.listeners.append(server)
+                threading.Thread(target=server.serve_forever, args=(.1,), daemon=True).start()
+            except OSError:
+                continue
+        if not self.listeners:
+            raise OSError()
+        timer = threading.Timer(180, self.close)
+        timer.daemon = True
+        timer.start()
+
+    def handoff(self, query):
+        with self.lock:
+            if self.closed or self.submitted.is_set() or not query:
+                return False
+            self.submitted.set()
+            self.send(query)
+        return self.result.wait(12) and self.success
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for server in self.listeners:
+                server.shutdown()
+                server.server_close()
+            self.listeners.clear()
+
+
+def start_child(argv):
+    child = subprocess.Popen(argv)
+    threading.Thread(target=child.wait, daemon=True).start()
+
+
+APPS = {"chatgpt": ("ChatGPT", "codex"), "claude-desktop": ("claude-desktop", "claude"),
+        "freebuff-desktop": ("freebuff", ""), "antigravity": ("antigravity-app", "antigravity"),
+        "codex": ("codex", "")}
+
+
+def register_browser():
+    # All associations live inside the disposable guest account. A desktop
+    # client's own custom callback stays entirely in this VM.
+    apps = Path.home()/".local/share/applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    path = Path.home()/".config/mimeapps.list"
+    path.parent.mkdir(exist_ok=True)
+    defaults = ["[Default Applications]"]
+    def add(name, command, schemes):
+        handlers = ["x-scheme-handler/" + scheme for scheme in schemes]
+        (apps / (name + ".desktop")).write_text(
+            "[Desktop Entry]\nType=Application\nName=" + name + "\nExec=" + " ".join(command) +
+            " %u\nMimeType=" + ";".join(handlers) + ";\n")
+        defaults.extend(h + "=" + name + ".desktop;" for h in handlers)
+    # Some login clients exec BROWSER as one path, others use xdg-open.
+    wrapper = Path.home()/".local/bin/luminux-web"
+    wrapper.parent.mkdir(exist_ok=True)
+    wrapper.write_text('#!/bin/sh\nexec ' + shlex.join(BROWSER) + ' "$@"\n')
+    wrapper.chmod(0o700)
+    add("Chromium", [str(wrapper)], ["http", "https"])
+    for name, scheme in APPS.values():
+        program = "/opt/app/" + name
+        if scheme and os.access(program, os.X_OK):
+            add(name, [program, "--ozone-platform=x11", "--disable-gpu"], [scheme])
+    path.write_text("\n".join(defaults) + "\n")
+    os.environ.update(BROWSER=str(wrapper), AGY_CLI_DISABLE_AUTO_UPDATE="true",
+                      DISABLE_AUTOUPDATER="1", FREEBUFF_DISABLE_UPDATE_CHECK="1")
+
+
+def guest_program(key, send):
+    name, _ = APPS[key]
+    program = "/opt/app/" + name
+    if key == "codex":
+        args = ["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-geometry", "110x32", "-e", program]
+    else:
+        args = [program, "--ozone-platform=x11", "--disable-dev-shm-usage", "--disable-gpu",
+                "--gpu-sandbox-failures-fatal", "--gpu-sandbox-start-early"]
+    def watch():
+        try:
+            if os.access(program, os.X_OK) and subprocess.call(args) == 0:
+                return
+        except OSError:
+            pass
+        send("app-failed")
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def run(port):
+    def send(event, **data):
+        payload = (json.dumps(dict(event=event, **data)) + "\n").encode("ascii")
+        with write_lock:
+            while payload:
+                n = os.write(port, payload)
+                if not n:
+                    raise OSError()
+                payload = payload[n:]
+
+    write_lock = threading.Lock()
+    register_browser()
+    browser = subprocess.Popen([*BROWSER, WELCOME])
+    deadline = time.monotonic() + 100
+    while not isolated_renderer():
+        if browser.poll() is not None or time.monotonic() >= deadline:
+            send("browser-failed")
+            return 1
+        time.sleep(.4)
+    send("ready")
+    current = None
+    active = None
+    buf = bytearray()
+    while True:
+        chunk = os.read(port, 8192)
+        if not chunk:
+            return 0
+        buf.extend(chunk)
+        if len(buf) > MAX:
+            return 1
+        while b"\n" in buf:
+            line, _, buf = buf.partition(b"\n")
+            data = json.loads(line)
+            op = data.get("op")
+            key = data.get("id")
+            if op == "stop":
+                return 0
+            if op == "result" and current and key == active:
+                current.success = data.get("ok") is True
+                current.result.set()
+                current.close()
+                current = active = None
+                continue
+            if not re.fullmatch("[a-f0-9]{32}", key or ""):
+                return 1
+            if op == "app" and data.get("key") in APPS:
+                guest_program(data["key"], send)
+            elif op == "terminal":
+                start_child(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Temporary guest", "-geometry", "100x30"])
+            elif op == "tab":
+                start_child([*BROWSER, "about:blank"])
+            elif op == "open":
+                url = data["url"]
+                if not url.startswith("https://") or not url.isascii() or len(url) > 8192:
+                    return 1
+                endpoint = data.get("callback")
+                if endpoint:
+                    if current:
+                        current.close()
+                    try:
+                        current = Returns(endpoint, lambda q, k=key: send("return", id=k, query=q))
+                        active = key
+                    except (OSError, ValueError):
+                        send("failed", id=key)
+                        continue
+                start_child([*BROWSER, url])
+            elif op != "show":
+                return 1
+            send("opened", id=key)
+
+
+if __name__ == "__main__":
+    if os.getuid() != 1000:
+        sys.exit(1)
+    try:
+        sys.exit(run(os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)))
+    except (KeyError, ValueError, OSError, TypeError):
+        sys.exit(1)

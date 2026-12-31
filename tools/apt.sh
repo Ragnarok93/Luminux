@@ -697,6 +697,15 @@ PY
     case "$1" in
         check) store_refresh; reef_sync check; windows_sync check; brave_sync check ;;
         install-brave-browser) store_refresh; echo LUMINUX_STORE_INSTALL; brave_sync install ;;
+        install-luminux-kvm)
+            python3 -c 'import shutil,sys;sys.exit(102 if shutil.disk_usage("/opt").free < 5*1024**3 else 0)'
+            store_refresh
+            echo LUMINUX_STORE_INSTALL
+            install_apt --no-install-recommends qemu-system-arm squashfs-tools kmod cpio xz-utils zstd \
+                python3-gi gir1.2-gtk-vnc-2.0 gir1.2-gtk-3.0 ca-certificates
+            apt-get -q check
+            python3 -I /tmp/kvm_image.py
+            ;;
         install-luminux-coding-deps)
             # A fixed support set only. Publisher binaries are always fetched
             # separately by the desktop account, never by this package worker.
