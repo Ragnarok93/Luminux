@@ -31,6 +31,8 @@ internal enum class DeviceAction(val token:String,val title:String,val kind:Devi
     VPN("vpn-profiles","IKEv2 VPN",DeviceKind.CHOOSER),
     OUTPUT("audio-output","Desktop audio output",DeviceKind.CHOOSER),
     RATES("display-rates","Desktop display",DeviceKind.CHOOSER),
+    INPUT("input-method","Android keyboard",DeviceKind.CHOOSER),
+    POINTER("pointer-controls","Mouse and touchpad",DeviceKind.CHOOSER),
     UP("volume-up","Raise media volume",DeviceKind.MEDIA),
     DOWN("volume-down","Lower media volume",DeviceKind.MEDIA),
     MUTE("mute","Mute media",DeviceKind.MEDIA),
@@ -78,7 +80,7 @@ internal class DeviceAccess {
 private val publicFields=setOf("network","internet","vpn","metered","datasaver","wifi","bluetooth",
     "hotspot","input","output","display","volume","brightness","awake","adaptive","rotation","timeout",
     "saver","battery","thermal","clock","haptics","touchsound","write","patch","platform","lock",
-    "camera","microphone","seq","result")
+    "camera","microphone","speed","dns","proxy","seq","result")
 
 internal fun deviceRecord(chroot:Boolean,fields:Map<String,String>):String=buildString {
     appendLine(if(chroot) "mode=chroot" else "mode=proot")
@@ -90,12 +92,14 @@ internal fun deviceRecord(chroot:Boolean,fields:Map<String,String>):String=build
 
 internal fun Console.hostChroot()=mode==Mode.CHROOT && item.mode==Mode.CHROOT
 
-internal fun canChangeDevice(console:Console,activity:MainActivity,action:DeviceAction)=
+internal fun canUseControls(console:Console,activity:MainActivity)=
     activity.resumed && !activity.isFinishing && !activity.isDestroyed && Sessions.visible===console &&
         Sessions.live[console.item.folder]===console && console.showDesktop && console.desktop?.ready==true &&
         !console.ending && console.exit==null && !console.confirmEnd && !console.bulkOpen &&
-        !console.desktopLock.locked && !console.desktopLock.pending && console.cutefishInbox?.pending===action &&
-        action.available(console.hostChroot())
+        !console.desktopLock.locked && !console.desktopLock.pending
+
+internal fun canChangeDevice(console:Console,activity:MainActivity,action:DeviceAction)=
+    canUseControls(console,activity) && console.cutefishInbox?.pending===action && action.available(console.hostChroot())
 
 @Composable
 internal fun DeviceStatus(console:Console,activity:MainActivity,interactive:Boolean) {

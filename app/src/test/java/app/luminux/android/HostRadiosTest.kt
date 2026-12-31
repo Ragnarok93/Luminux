@@ -11,6 +11,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowWifiInfo
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
@@ -35,9 +36,25 @@ class HostRadiosTest {
         assertEquals("Not on this route",HostRadios.route(caps)["vpn"])
         val context=RuntimeEnvironment.getApplication()
         val snapshot=HostRadios.status(context)
-        assertEquals(setOf("wifi","network","internet","vpn","metered","datasaver","bluetooth"),snapshot.keys)
+        assertEquals(setOf("wifi","network","internet","vpn","metered","datasaver","bluetooth",
+            "dns","proxy","speed"),snapshot.keys)
         assertTrue(snapshot.values.all { it.length in 1..60 && it.all { c -> c in ' '..'~' && c!='=' } })
         HostRadios.watchHotspot(context) { fail("No tethering observer before API 36") }.close()
+    }
+
+    @Test fun metadataRequiresActiveWifiAndDistinguishesUnknownFromOff() {
+        val caps=ShadowNetworkCapabilities.newInstance()
+        val info=ShadowWifiInfo.newInstance()
+        shadowOf(info).setLinkSpeed(866)
+        shadowOf(caps).setTransportInfo(info)
+        assertEquals(mapOf("speed" to "Unavailable","dns" to "Unavailable","proxy" to "Unavailable"),
+            HostRadios.metadata(caps,null,null))
+        shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        assertEquals(mapOf("speed" to "866 Mbps","dns" to "Active","proxy" to "Yes"),
+            HostRadios.metadata(caps,true,true))
+        shadowOf(info).setLinkSpeed(-1)
+        assertEquals(mapOf("speed" to "Unavailable","dns" to "Inactive","proxy" to "No"),
+            HostRadios.metadata(caps,false,false))
     }
 
     @Test fun rootlessAndUnrecognizedRequestsNeverStartCommands()=runBlocking {

@@ -341,6 +341,12 @@ VPN details stay in Android dialogs. Never approve an unexpected request.
 * Only chroot offers direct Wi-Fi, Bluetooth and Battery Saver switches.
   Each change needs separate confirmation and root. Disabling a radio can
   disconnect your keyboard, headphones or network.
+* **Keyboard** opens Android's input method picker. **Mouse** and **Touchpad**
+  include desktop controls. In chroot under Android's primary user, root
+  can set pointer speed. Android 14 and later also offer touchpad speed,
+  natural scrolling and tap to click. These changes persist on the phone.
+  A lapdock may identify as a mouse or ignore touchpad settings even when
+  Android saves the preference.
 
 Use the Android shortcuts for advanced controls, tethering, security, input
 methods and settings your device restricts. The Camera and Microphone cards

@@ -1059,6 +1059,7 @@ open("/tmp/login-returned", "w").close()
     device=tmp/"luminux-device"
     assert not device.exists()
     readings=dict(mode=runtime,wifi="On",network="Wi-Fi",internet="Validated",metered="No",
+                  speed="866 Mbps",dns="Active",proxy="No",
                   vpn="Not on this route",datasaver="Off",bluetooth="On",input="Keyboard, Mouse",
                   output="HDMI",volume="55%",haptics="On",touchsound="Off",write="Ask",
                   display="1920x1080 120 Hz",brightness="Android default",awake="On",
@@ -1085,7 +1086,7 @@ open("/tmp/login-returned", "w").close()
         confirm("control-wifi-networks")
         # Observe the connection rows below the buttons. A pressed button,
         # transient feedback or changed clock cannot satisfy this check.
-        publish_device(wifi="Off",network="Mobile data",internet="Not validated",metered="Yes",
+        publish_device(wifi="Off",speed="Unavailable",network="Mobile data",internet="Not validated",metered="Yes",
                        result="Connection updated.",seq=1)
         snapshot("device-network-changed",lambda im: difference(wireless,im,(755,201,1040,310))>80)
         click(282,173)

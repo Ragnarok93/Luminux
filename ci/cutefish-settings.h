@@ -143,6 +143,7 @@ public:
             else
                 info("wifi", tr("Wi-Fi"));
             link(tr("Wi-Fi networks"), "wifi-networks");
+            info("speed", tr("Wi-Fi link speed"));
             info("network", tr("Active connection"));
             info("internet", tr("Internet access"));
             info("metered", tr("Metered connection"));
@@ -160,6 +161,8 @@ public:
             info("vpn", tr("VPN for Luminux"));
             info("metered", tr("Metered connection"));
             info("datasaver", tr("Data Saver"));
+            info("dns", tr("Private DNS"));
+            info("proxy", tr("Network proxy"));
         } else if (id == "vpn") {
             info("vpn", tr("VPN for Luminux"));
             link(tr("Manage IKEv2 VPN in Luminux"), "vpn-profiles");
@@ -211,6 +214,10 @@ public:
             m_help = tr("This Linux desktop has no direct camera or microphone input.");
         } else if (id == "keyboard" || id == "touchpad" || id == "mouse") {
             info("input", tr("Input devices"));
+            if (id == "keyboard")
+                link(tr("Choose an Android keyboard"), "input-method");
+            else
+                link(tr("Mouse and touchpad controls"), "pointer-controls");
             info("bluetooth", tr("Bluetooth"));
             link(tr("Nearby devices"), "bluetooth-devices");
         } else if (id == "touchscreen") {

@@ -46,6 +46,21 @@ class DeviceControlsTest {
         assertFalse(DeviceAction.entries.any(access::allows))
     }
 
+    @Test fun pointerChangesRequireOwnerChrootAndBoundedAndroidValues() {
+        for(field in PointerSetting.entries) {
+            assertNull(field.command(0,false,true,37))
+            assertNull(field.command(0,true,false,37))
+            assertNull(field.command(0,true,true,field.minimum-1))
+            assertNull(field.command(field.range.first-1,true,true,37))
+            assertNull(field.command(field.range.last+1,true,true,37))
+            for(value in field.range) {
+                val command=checkNotNull(field.command(value,true,true,field.minimum))
+                assertTrue(command.startsWith("/system/bin/settings --user 0 put system ${field.key} $value && "))
+                assertTrue(command.contains("/system/bin/settings --user 0 get system ${field.key}"))
+            }
+        }
+    }
+
     @Test fun publishNoIdentifiersOrExtraRecords() {
         val values=mapOf("wifi" to "On","ssid" to "private","password" to "never send",
             "mode" to "chroot","vpn" to "ok\nmode=chroot","result" to "a=b",

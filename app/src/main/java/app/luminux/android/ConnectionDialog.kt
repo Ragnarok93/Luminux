@@ -48,6 +48,8 @@ internal fun ConnectionDialog(activity:MainActivity,action:DeviceAction,console:
                     DeviceAction.VPN -> DeviceVpn(activity)
                     DeviceAction.OUTPUT -> DesktopOutputs(console.media)
                     DeviceAction.RATES -> DisplayOptions(console.desktop)
+                    DeviceAction.INPUT -> KeyboardOptionsPanel(activity)
+                    DeviceAction.POINTER -> PointerControls(activity,console)
                     else -> Unit
                 }
             }

@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TetheringInterface
 import android.net.TetheringManager
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -82,10 +83,22 @@ internal object HostRadios {
             "vpn" to if(vpn) "Active for Luminux" else "Not on this route")
     }
 
+    // Never inspect proxy addresses, DNS server names or Wi-Fi identifiers.
+    // Only the current transport's negotiated link speed is relevant here.
+    internal fun metadata(caps:NetworkCapabilities,privateDns:Boolean?,proxy:Boolean?):Map<String,String> {
+        val speed=if(Build.VERSION.SDK_INT>=31 && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+            runCatching { (caps.transportInfo as? WifiInfo)?.linkSpeed }.getOrNull() else null
+        return mapOf(
+            "speed" to (speed?.takeIf { it>0 }?.let { "$it Mbps" } ?: UNKNOWN),
+            "dns" to when(privateDns) { true -> "Active"; false -> "Inactive"; null -> UNKNOWN },
+            "proxy" to when(proxy) { true -> "Yes"; false -> "No"; null -> UNKNOWN }
+        )
+    }
+
     fun status(context:Context):Map<String,String> = buildMap {
         put("wifi",radio(context,"wifi"))
         put("bluetooth",radio(context,"bluetooth").let { if(it==BT_ACCESS) "Permission needed" else it })
-        for(key in listOf("network","internet","metered","vpn","datasaver")) put(key,UNKNOWN)
+        for(key in listOf("network","internet","metered","vpn","datasaver","speed","dns","proxy")) put(key,UNKNOWN)
         val manager=runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
             ?: return@buildMap
         put("datasaver",when(runCatching { manager.restrictBackgroundStatus }.getOrNull()) {
@@ -101,7 +114,16 @@ internal object HostRadios {
             put("network","Offline")
             put("internet","Offline")
             put("vpn","No default network")
-        } else runCatching { manager.getNetworkCapabilities(active) }.getOrNull()?.let { putAll(route(it)) }
+        } else runCatching { manager.getNetworkCapabilities(active) }.getOrNull()?.let { caps ->
+            val dns=if(Build.VERSION.SDK_INT>=28)
+                runCatching { manager.getLinkProperties(active)?.isPrivateDnsActive }.getOrNull() else null
+            // Android's global HTTP proxy overrides the link's own proxy.
+            val proxy=runCatching { manager.defaultProxy!=null }.getOrNull()
+            if(runCatching { manager.activeNetwork }.getOrNull()==active) {
+                putAll(route(caps))
+                putAll(metadata(caps,dns,proxy))
+            }
+        }
     }
 
     // An API 36 callback reports real Wi-Fi tethering, unlike the client
@@ -141,6 +163,11 @@ internal object HostRadios {
         "saver-on" to "exec /system/bin/cmd power set-mode 1",
         "saver-off" to "exec /system/bin/cmd power set-mode 0"
     )
+
+    suspend fun setPointer(setting:PointerSetting,value:Int,chroot:Boolean,owner:Boolean):Boolean {
+        val command=setting.command(value,chroot,owner,Build.VERSION.SDK_INT) ?: return false
+        return execute(command)
+    }
 
     private suspend fun execute(command:String):Boolean {
         currentCoroutineContext().ensureActive()
