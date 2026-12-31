@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 // Linux never supplies Android actions, extras or a command line. The only
-// variable inputs are a Debian package name or a private T3 loopback capability.
+// variable inputs are a Debian package name, a private T3 capability or
+// a separately validated, user-confirmed provider authorization request.
 internal sealed interface CutefishRequest {
     // An empty marker can open the Android-owned picker, never supply
     // a device name, choose a battery or change an Android preference.
@@ -98,7 +99,7 @@ internal sealed interface CutefishRequest {
 
     // A desktop shortcut can request only one of these public landing pages.
     // Android supplies the full URL, including the path, after confirmation.
-    enum class Chat(val token:String,val label:String,val url:String):Confirmation {
+    enum class Chat(val token:String,val label:String,val url:String):CutefishRequest {
         CHATGPT("chatgpt","ChatGPT","https://chatgpt.com/"),
         CLAUDE("claude-desktop","Claude","https://claude.ai/"),
         ANTIGRAVITY("antigravity","Antigravity","https://antigravity.google.com/"),
@@ -110,11 +111,6 @@ internal sealed interface CutefishRequest {
 
         fun intent()=Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
 
-        fun open(activity:MainActivity) {
-            if(!activity.resumed) return
-            if(runCatching { activity.startActivity(intent()) }.isFailure)
-                Toast.makeText(activity,"Couldn’t open $label. Visit $url in your Android browser.",Toast.LENGTH_LONG).show()
-        }
     }
 
     // Deliberately no data-class toString, Parcelable, saved state or external intent.
@@ -161,16 +157,17 @@ internal sealed interface CutefishRequest {
 // An event already queued on the main looper cannot survive a pause, an
 // overlapping request or a change to another installation.
 internal class CutefishInbox(private val directory:File,private val catalog:Boolean) {
-    @Volatile private var token:AtomicBoolean?=null
+    private class Ticket(val authOnly:Boolean) { val claimed=AtomicBoolean(false) }
+    @Volatile private var token:Ticket?=null
     var pending by mutableStateOf<CutefishRequest?>(null)
         private set
 
-    fun arm() { if(pending==null) token=AtomicBoolean(false) }
+    fun arm(authOnly:Boolean=false) { if(pending==null) token=Ticket(authOnly) }
     fun clear() { token=null; pending=null }
 
-    // The sole nonempty marker is consumed once from this session's private /tmp.
+    // The two nonempty markers are consumed once from this session's private /tmp.
     // Check the open descriptor, including owner, before reading even one byte.
-    private fun pairing(file:File):CutefishRequest.T3? = runCatching {
+    private fun privateRequest(file:File,auth:Boolean):CutefishRequest? = runCatching {
         // Android 8.0 uses the same ARM64 UAPI bit (02000000), but the
         // public OsConstants field first shipped on Android 8.1.
         val closeOnExec=if(Build.VERSION.SDK_INT>=27) OsConstants.O_CLOEXEC else 0x80000
@@ -179,21 +176,25 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
         try {
             val stat=Os.fstat(fd)
             if(!OsConstants.S_ISREG(stat.st_mode) || stat.st_uid!=android.os.Process.myUid() ||
-                stat.st_nlink!=1L || (stat.st_mode and 0x1ff)!=(OsConstants.S_IRUSR or OsConstants.S_IWUSR) || stat.st_size !in 1L..1100L)
+                stat.st_nlink!=1L || (stat.st_mode and 0x1ff)!=(OsConstants.S_IRUSR or OsConstants.S_IWUSR) ||
+                stat.st_size !in 1L..(if(auth) 8192L else 1100L))
                 return@runCatching null
             val bytes=ByteArray(stat.st_size.toInt()+1)
             if(Os.read(fd,bytes,0,bytes.size)!=bytes.size-1) return@runCatching null
+            val value=String(bytes,0,bytes.size-1,Charsets.US_ASCII)
+            val parsed=if(auth) BrowserAuth.parse(value) ?: return@runCatching null else CutefishRequest.T3.parse(value)
             val current=Os.lstat(file.path)
             if(current.st_dev!=stat.st_dev || current.st_ino!=stat.st_ino) return@runCatching null
             Files.delete(file.toPath())
-            CutefishRequest.T3.parse(String(bytes,0,bytes.size-1,Charsets.US_ASCII))
+            parsed
         } finally {
             Os.close(fd)
         }
     }.getOrNull()
 
     internal fun readMarker(filename:String):CutefishRequest? {
-        if(filename=="luminux-t3.request") return pairing(File(directory,filename))
+        if(filename=="luminux-t3.request") return privateRequest(File(directory,filename),false)
+        if(filename=="luminux-auth.request") return privateRequest(File(directory,filename),true)
         val request=CutefishRequest.parse(filename,catalog) ?: return null
         val attributes=runCatching {
             Files.readAttributes(File(directory,filename).toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)
@@ -204,14 +205,22 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
     // FileObserver thread. No symlinks are followed.
     fun offer(filename:String,main:Handler) {
         val current=token ?: return
-        if(current.get()) return
+        if(current.claimed.get() || current.authOnly && filename!="luminux-auth.request") return
         val request=readMarker(filename) ?: return
-        if(current.compareAndSet(false,true)) main.post {
+        if(current.claimed.compareAndSet(false,true)) main.post {
             if(token===current) {
                 token=null
                 pending=request
             }
         }
+    }
+
+    fun fromWorkspace(request:BrowserAuth):Boolean {
+        val current=token ?: return false
+        if(!current.authOnly || !current.claimed.compareAndSet(false,true)) return false
+        token=null
+        pending=request
+        return true
     }
 }
 
@@ -247,18 +256,27 @@ internal fun CutefishPrompt(console:Console) {
         }
         return
     }
-    active?.let {
-        T3Window(it) { active=null }
-        return
+    val inWorkspace=active!=null
+    active?.let { workspace ->
+        T3Window(workspace,{ activity.resumed && inbox.fromWorkspace(it) }) {
+            inbox.clear()
+            active=null
+        }
     }
     if(!activity.resumed) return
     // A quick trip through a Settings panel may pause and resume between
     // Compose frames. Re-arm even if no frame observed resumed=false.
-    DisposableEffect(inbox,activity.resumeEpoch) {
-        inbox.arm()
+    DisposableEffect(inbox,activity.resumeEpoch,inWorkspace) {
+        inbox.arm(inWorkspace)
         onDispose { inbox.clear() }
     }
-    fun dismiss() { inbox.clear(); inbox.arm() }
+    fun dismiss() { inbox.clear(); inbox.arm(inWorkspace) }
+    val link=inbox.pending
+    if(link is BrowserAuth || link is CutefishRequest.Chat) {
+        BrowserPrompt(activity,console,link,::dismiss)
+        return
+    }
+    if(inWorkspace) return
     val action=inbox.pending as? DeviceAction
     if(action!=null) {
         if(action.kind==DeviceKind.CHOOSER) {
@@ -300,7 +318,6 @@ internal fun CutefishPrompt(console:Console) {
         onDismissRequest=::dismiss,
         title={Text(when(request) {
             is CutefishRequest.T3 -> "Open T3 Code in Luminux?"
-            is CutefishRequest.Chat -> "Open ${request.label} on Android?"
             is CutefishRequest.Panel -> "Open Android ${request.label}?"
             is CutefishRequest.Browser -> if(request==CutefishRequest.Browser.BRAVE) "Open Brave on Android?" else "Open Android browser?"
             is CutefishRequest.Install -> when(request.name) {
@@ -319,8 +336,6 @@ internal fun CutefishPrompt(console:Console) {
         text={Text(when(request) {
             is CutefishRequest.T3 ->
                 "Connect to the local server requested by ${console.item.name}. Only open it if you just started T3 Code. Keep the Linux server running and choose Supervised permissions before working on a project."
-            is CutefishRequest.Chat ->
-                "Android will open ${request.url} in your browser or a linked app. Your Linux desktop will keep running. Luminux won’t send any chat messages or files."
             is CutefishRequest.Panel ->
                 "Cutefish asked to open ${request.label} on this device. Your desktop will keep running."
             is CutefishRequest.Browser ->
@@ -354,10 +369,6 @@ internal fun CutefishPrompt(console:Console) {
                         inbox.clear()
                         active=request
                     }
-                    is CutefishRequest.Chat -> {
-                        dismiss()
-                        request.open(activity)
-                    }
                     is CutefishRequest.Panel -> {
                         dismiss()
                         request.open(activity)
@@ -375,7 +386,6 @@ internal fun CutefishPrompt(console:Console) {
         },enabled=canConfirm && !Sessions.opening) {
             Text(when(request) {
                 is CutefishRequest.T3 -> "Open T3 Code"
-                is CutefishRequest.Chat -> "Open on Android"
                 is CutefishRequest.Panel -> "Open settings"
                 is CutefishRequest.Browser -> "Open browser"
                 is CutefishRequest.Install -> "Install"

@@ -41,6 +41,183 @@ def archive(*entries):
     return buffer.getvalue()
 
 
+class BrowserLogin(unittest.TestCase):
+    def setUp(self):
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader("login_browser", "/tmp/luminux-browser")
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        self.browser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.browser)
+        self.url = ("https://auth.openai.com/oauth/authorize?client_id=example&response_type=code&"
+                    "redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=example_state&"
+                    "code_challenge=" + "A"*43 + "&code_challenge_method=S256&originator=opencode")
+
+    def test_sign_in_uses_protected_browser_or_exact_private_request(self):
+        b = self.browser
+        with patch.dict(os.environ, LUMINUX_AI_BROWSER="1", LUMINUX_PIDS="shared"), \
+                patch.object(b, "installed_browsers", return_value={"chromium":"Chromium"}), \
+                patch.object(b, "default_browser", return_value="chromium") as preferred, \
+                patch.object(b, "ai_route", return_value="auto") as mode, \
+                patch.object(b, "request_auth", return_value=True) as handoff, \
+                patch.object(b, "launch_link", return_value="") as launch:
+            self.assertEqual(b.route_link(self.url), 0)
+            handoff.assert_called_once_with(self.url)
+            launch.assert_not_called()
+            for name in ("firefox-esr", "org.gnome.Epiphany"):
+                preferred.return_value = name
+                self.assertEqual(b.route_link(self.url), 0)
+                launch.assert_called_with(name, self.url)
+            mode.return_value = "android"
+            self.assertEqual(b.route_link(self.url), 0)
+            handoff.assert_called_with(self.url)
+            self.assertEqual(handoff.call_count, 2)
+            handoff.reset_mock()
+            for url in ("https://example.org", "http://localhost:1455/auth/callback?code=test",
+                        self.url+"&state=bad", self.url.replace("localhost","external.site"),
+                        self.url+"&access_token=test", self.url+"#fragment"):
+                self.assertFalse(b.auth_candidate(url))
+                self.assertEqual(b.route_link(url), 0)
+                launch.assert_called_with(name, url)
+            handoff.assert_not_called()
+            mode.return_value = "auto"
+            preferred.return_value = "chromium"
+            os.environ.update(LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready")
+            self.assertEqual(b.route_link(self.url), 0)
+            launch.assert_called_with("chromium",self.url)
+            handoff.assert_not_called()
+
+    def test_private_request_cleanup_and_exact_delivery(self):
+        b = self.browser
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp)/"luminux-auth.request"
+            b.AUTH_MARKER = marker
+            def consume(_):
+                self.assertEqual(stat.S_IMODE(marker.stat().st_mode),0o600)
+                self.assertEqual(marker.read_bytes(), self.url.encode())
+                marker.unlink()
+            with patch.object(b.time,"sleep",side_effect=consume):
+                self.assertTrue(b.request_auth(self.url))
+            with patch.object(b.time,"sleep"):
+                self.assertFalse(b.request_auth(self.url))
+                self.assertFalse(marker.exists())
+            other = Path(tmp)/"other"
+            other.write_text("user data")
+            marker.symlink_to(other)
+            self.assertFalse(b.request_auth(self.url))
+            self.assertTrue(marker.is_symlink())
+            self.assertEqual(other.read_text(),"user data")
+
+    def test_local_callback_end_to_end(self):
+        import http.server
+        import threading
+        import urllib.parse
+        captured = []
+        class Listener(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                captured.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+            def log_message(self,*args):
+                pass
+        with http.server.HTTPServer(("127.0.0.1",0),Listener) as server:
+            server.timeout = 4
+            thread = threading.Thread(target=server.handle_request,daemon=True)
+            thread.start()
+            origin = f"http://127.0.0.1:{server.server_port}"
+            target = self.url.replace("localhost%3A1455",urllib.parse.quote(origin[7:],safe=""))
+            spec = self.browser.recovery_request(target)
+            path = "/auth/callback?code=fixture%2Bonly&state=example_state"
+            resource = self.browser._recovery_path(spec,origin+path)
+            self.assertEqual(resource,path)
+            self.assertTrue(self.browser._send_local_return(spec,resource,time.monotonic()+5))
+            thread.join(5)
+            self.assertEqual(captured,[path])
+
+
+    def test_recovery_requires_a_single_loopback_redirect_and_state(self):
+        from urllib.parse import quote
+        spec = self.browser.recovery_request
+        auth = "https://auth.openai.com/oauth/authorize?state=attempt123&redirect_uri="
+        endpoint = "http://localhost:1455/auth/callback"
+        request = auth + quote(endpoint, safe="")
+        self.assertIsNotNone(spec(request))
+        self.assertNotIn("attempt123", repr(spec(request)))
+        for wrong in ("https://localhost:1455/auth/callback", "myapp://callback",
+                      "http://127.0.0.1:80/", "http://localhost/", "http://[::1]:65536/",
+                      "http://localhost:1455//other", "http://localhost:1455/a/../callback",
+                      "http://localhost:1455/?extra=1", "http://user@localhost:1455/",
+                      "http://localhost.example.org:1455/", "http://localhost:1455/%2f"):
+            self.assertIsNone(spec(auth + quote(wrong, safe="")))
+        for wrong in (request.replace("https://", "http://"), request + "#x",
+                      request.replace("state=attempt123&", ""), request.replace("attempt123", ""),
+                      request + "&%73tate=attempt123", request + "&redirect_uri=" + quote(endpoint)):
+            self.assertIsNone(spec(wrong))
+
+    def test_recovery_paste_must_match_the_original_request(self):
+        from urllib.parse import quote
+        browser = self.browser
+        auth = "https://auth.openai.com/oauth/authorize?state=a%2Bb%2F321&redirect_uri="
+        endpoint = "http://localhost:1455/auth/callback"
+        expected = browser.recovery_request(auth + quote(endpoint, safe=""))
+        query = "?code=one%2Btwo%2Fthree&state=a%2Bb%2F321&scope=openid+email"
+        pasted = endpoint + query
+        self.assertEqual(browser._recovery_path(expected, pasted), "/auth/callback" + query)
+        for wrong in (pasted.replace("localhost", "127.0.0.1"), pasted.replace("1455", "1456"),
+                      pasted.replace("http:", "https:"), pasted.replace("callback", "other"),
+                      pasted.replace("localhost", "localhost@evil.invalid"), pasted + "#fragment",
+                      pasted + "&state=wrong", pasted + "&%63ode=extra", pasted + "&error=denied",
+                      pasted + "&access_token=token", pasted.replace("a%2Bb", "a+b"),
+                      pasted.replace("state=", "other="), pasted.replace("code=", "other="),
+                      pasted + "&x=%ZZ", pasted + "&x=%0d%0a", pasted + "x" * 32769):
+            self.assertIsNone(browser._recovery_path(expected, wrong))
+
+    def test_recovery_uses_numeric_loopback_once_and_never_follows_redirects(self):
+        from unittest.mock import MagicMock, patch
+        from urllib.parse import quote
+        import time
+        browser = self.browser
+        for host in ("127.0.0.1", "[::1]", "localhost"):
+            endpoint = f"http://{host}:5123/callback"
+            expected = browser.recovery_request("https://auth.openai.com/oauth/authorize?state=abc123&redirect_uri="
+                                                + quote(endpoint, safe=""))
+            resource = browser._recovery_path(expected, endpoint + "?state=abc123&code=confirm")
+            with patch("http.client.HTTPConnection") as connect:
+                first, last = MagicMock(), MagicMock()
+                if host == "localhost":
+                    first.connect.side_effect = ConnectionRefusedError()
+                    connect.side_effect = [first, last]
+                else:
+                    connect.return_value = last
+                reply = last.getresponse.return_value.__enter__.return_value
+                reply.status = 302
+                reply.getheader.return_value = "https://example.invalid/"
+                self.assertFalse(browser._send_local_return(expected, resource, time.monotonic() - 1))
+                connect.assert_not_called()
+                self.assertTrue(browser._send_local_return(expected, resource, time.monotonic() + 60))
+                actual = [call.args[:2] for call in connect.call_args_list]
+                wanted = ["127.0.0.1", "::1"] if host == "localhost" else [host.strip("[]")]
+                self.assertEqual(actual, [(addr, 5123) for addr in wanted])
+                first.request.assert_not_called()
+                last.request.assert_called_once()
+                self.assertEqual(last.request.call_args.args, ("GET", resource))
+                self.assertEqual(last.request.call_args.kwargs["headers"]["Host"], host + ":5123")
+                last.close.assert_called_once()
+
+    def test_recovery_does_not_retry_when_delivery_uncertain(self):
+        from unittest.mock import patch
+        import time
+        browser = self.browser
+        expected = browser.recovery_request("https://auth.openai.com/oauth/authorize?state=attempt"
+                                            "&redirect_uri=http%3A%2F%2Flocalhost%3A9123%2Fcallback")
+        with patch("http.client.HTTPConnection") as connect:
+            connect.return_value.getresponse.side_effect = TimeoutError()
+            self.assertFalse(browser._send_local_return(expected, "/callback?code=test&state=attempt",
+                                                       time.monotonic() + 60))
+            connect.assert_called_once()
+            connect.return_value.request.assert_called_once()
+            connect.return_value.close.assert_called_once()
+
+
 class CodingTools(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -48,6 +225,7 @@ class CodingTools(unittest.TestCase):
         self.home = Path(tmp.name) / "Linux Home"
         self.home.mkdir()
         env = patch.dict(os.environ, HOME=str(self.home), XDG_DATA_HOME=str(self.home / "data"),
+                         XDG_CONFIG_HOME=str(self.home / ".config"),
                          XDG_RUNTIME_DIR=str(self.home / "run"), LUMINUX_PIDS="private")
         env.start()
         self.addCleanup(env.stop)
@@ -449,27 +627,72 @@ class CodingTools(unittest.TestCase):
             execute.assert_not_called()
             android.assert_not_called()
 
+    def test_browser_setup_preserves_unrelated_files_and_symlinks(self):
+        t = self.tools
+        config = Path(os.environ["XDG_CONFIG_HOME"])
+        config.mkdir()
+        override = config / "luminuxai-mimeapps.list"
+        prefs = config / "mimeapps.list"
+        prefs.write_text("custom desktop preferences")
+        override.write_text("custom provider preferences")
+        t.prepare_browser()
+        self.assertEqual(override.read_text(), "custom provider preferences")
+        override.unlink()
+        override.symlink_to(prefs)
+        t.prepare_browser()
+        self.assertTrue(override.is_symlink())
+        self.assertEqual(prefs.read_text(), "custom desktop preferences")
+        override.unlink()
+        alias = self.home / "config-link"
+        alias.symlink_to(config)
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(alias)):
+            t.prepare_browser()
+        self.assertFalse(override.exists())
+
     def test_guest_xdg_and_gio_resolve_private_handler(self):
+        for selected in (False, True):
+            with self.subTest(selected=selected):
+                self.check_guest_openers(selected)
+
+    def check_guest_openers(self, selected):
         # Exercise the actual guest utilities without a display, network or
         # browser. Replace only the two /tmp entry points with an argv recorder.
         t = self.tools
-        root = self.home.parent
+        root = self.home.parent / ("selected" if selected else "ask")
+        root.mkdir()
         capture = root / "capture"
         capture.write_text("#!/usr/bin/python3\nimport os, sys\nfrom pathlib import Path\n"
                            "Path(os.environ['RECORD']).write_bytes(b'\\0'.join(map(os.fsencode, sys.argv[1:])))\n")
         capture.chmod(0o700)
+        prefs = root / "config/mimeapps.list"
+        prefs.parent.mkdir()
+        desktop = root / "data/applications/fixture-browser.desktop"
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text("[Desktop Entry]\nType=Application\nName=Fixture browser\n"
+                           f"Exec={capture} --pinned-default %u\n"
+                           "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n")
+        handlers = "".join(f"x-scheme-handler/{scheme}={desktop.name};\n" for scheme in ("http", "https"))
+        desktop.with_name("mimeinfo.cache").write_text("[MIME Cache]\n" + handlers)
+        original = "[Default Applications]\n" + (handlers if selected else "")
+        prefs.write_text(original)
         with patch.dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"), XDG_CURRENT_DESKTOP="Cutefish",
                         XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
                         XDG_CONFIG_DIRS="/etc/xdg", XDG_DATA_DIRS="/usr/share", WAYLAND_DISPLAY="fixture"):
             t.wrappers()
+            regular = os.environ.copy()
             env = t.environment("opencode-desktop")
             opener = Path(env["BROWSER"])
             entry = t.browser_dir() / "applications/luminux-ai-browser.desktop"
             opener.write_text(opener.read_text().replace("/tmp/coding_tools.py", str(capture)))
             entry.write_text(entry.read_text().replace("/tmp/luminux-browser", str(capture)))
+        self.assertEqual(prefs.read_text(), original)
+        self.assertEqual(env["XDG_CONFIG_HOME"], regular["XDG_CONFIG_HOME"])
         for scheme in ("http", "https"):
-            mime = subprocess.check_output(["/usr/bin/gio", "mime", "x-scheme-handler/" + scheme],
-                                           env=env, text=True, timeout=8)
+            query = ["/usr/bin/gio", "mime", "x-scheme-handler/" + scheme]
+            if selected:
+                before = subprocess.check_output(query, env=regular, text=True, timeout=8)
+                self.assertIn(desktop.name, before.splitlines()[0])
+            mime = subprocess.check_output(query, env=env, text=True, timeout=8)
             self.assertIn(entry.name, mime.splitlines()[0])
         url = "https://example.invalid/oauth?state=a%2Fb&prompt=consent#next"
         for i, command in enumerate(([str(opener)], ["xdg-open"], ["/usr/bin/xdg-open"], ["/usr/bin/gio", "open"])):

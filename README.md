@@ -437,14 +437,39 @@ from **Internet** if Chromium or Brave cannot start on your phone. Restart
 any running AI tools after updating Luminux. In OpenCode, choose a provider,
 click **Open browser**, finish signing in and return to the desktop app.
 
-Managed AI tools use the guest desktop for external sign-ins. The launcher
-passes HTTPS and local HTTP login links intact, including the callback port
-and state. Keep the provider running while you sign in. Luminux never sends
-such links to a temporary profile or the Android browser. When a public web
-app fails to open, you can retry with another installed browser or choose
-**Use Android** and confirm the named site on your phone. Only the fixed
-service identifier crosses that boundary. In-app sign-in screens, copyable
-codes and provider-specific redirects remain under the app’s control.
+#### AI browser and return to the app
+
+**App Store → AI → Browser…** has a separate choice for supported AI sites
+and sign-ins. Automatic uses the Cutefish default where possible. If Chromium
+cannot be isolated on this kernel, it offers Android instead. Pick **Ask to
+open in Android’s browser** to use that path even with another Linux default.
+Desktop files and ordinary links keep their existing defaults. Restart the
+desktop after updating Luminux to load the new handlers.
+
+Keep the original app and Luminux open. Confirm the provider and browser on
+Android only for an attempt you started. The browser opens the original
+authorization request, which can include a login hint. The Linux app receives
+the redirect directly on the same phone and performs the token exchange.
+Luminux does not turn off the browser sandbox or move your project into a VM.
+Web chat and desktop or CLI accounts may require separate sign-ins.
+
+The handoff accepts specific OpenAI, Claude, Google and GitHub authorization
+requests with state and S256 PKCE, fixed device pages, and Freebuff's one-time
+local launch path. Other URLs and custom protocols stay in Linux. No generic
+Android intent, callback response or T3 pairing address is forwarded to an
+external browser. For public web apps, only a fixed site identifier is sent.
+Some vendors use other flows. An unsupported link may need a different
+Cutefish browser or the provider’s device-code option.
+
+If the browser **couldn’t reach the local callback**, look for **Sign-in help**
+in Cutefish. Within three minutes you can paste the failed local address
+there once. It must match this attempt’s host, port, path and state. The
+helper only contacts loopback and ignores redirects. Keep the address private
+and clear the clipboard afterward. Never paste it in a chat or issue report.
+If the provider already confirmed success, close the helper and check the
+app. Do not submit the address again. If it still waits, cancel the attempt
+and use a fresh device code where available. In Codex, choose **Sign in**
+and **Use a device code**. Terminal shows the code.
 
 For a desktop package, choose **Install** and review the publisher.
 The first installation may also
@@ -456,7 +481,7 @@ system, install those dependencies with its package manager.
 | --- | --- |
 | ChatGPT | The official [Linux ARM64 desktop app](https://learn.chatgpt.com/docs/linux/linux-app) from OpenAI. Codex has a separate installation. |
 | DeepSeek, Gemini, Grok and Perplexity | **Install** adds a desktop shortcut to the provider’s web app. Removing the shortcut leaves browser data untouched. There is no Linux package to update. |
-| T3 Code | Tries native Wayland in chroot. On a startup failure or in PRoot, it prefers the separately installed T3 Code Web server. Without that package it tries the bundled server. |
+| T3 Code | Tries native Wayland in compatible chroot sessions. Otherwise it prefers the separately installed T3 Code Web server, then the bundled server. |
 | T3 Code Web | Standalone Linux ARM64 server with a graphical workspace inside Luminux. Install this alongside T3 Code on phones where Electron cannot start. |
 | OpenAI Codex | The Luminux chat window uses the installed Codex CLI. **Sign in** opens Terminal. Choose a Git project and press Ctrl+Enter to send a message. Edit permission applies to one message. |
 | Antigravity | Google's desktop app. Install **Antigravity CLI** separately to supply `agy` to T3. |
@@ -486,7 +511,10 @@ terminal you can also enter a project directory and run `codex`, `claude`,
 `t3` command uses the standalone server. The desktop launchers stay separate.
 Close one T3 session before starting another. Keep the local server window
 open while you work. **Stop** or closing the window ends that server.
-T3 Code Web opens in the default Cutefish browser. Choose **Open browser**
+On systems without browser namespaces, T3 requests the local Luminux view.
+ChatGPT, Claude Desktop and Freebuff Desktop open their web alternatives.
+For Antigravity, use its CLI with T3. OpenCode Desktop stays native.
+On compatible systems T3 Code Web opens in the default Cutefish browser. Choose **Open browser**
 to reconnect. For a separate view, choose **Open in Luminux** and confirm
 **Open T3 Code** on Android. That view uses an isolated System WebView
 profile on this phone. Keep pairing links private.
@@ -627,7 +655,7 @@ Brave also accepts `brave://sandbox` and `brave://gpu`. A successful desktop
 GPU test alone cannot verify browser acceleration. SwiftShader and llvmpipe
 are software renderers.
 
-**If startup fails**, choose **Android browser** or **Brave on Android** and
+**If a normal browser launch fails**, choose **Android browser** or **Brave on Android** and
 confirm **Open browser**. The phone opens its own app while the desktop
 keeps running. If Android Brave is unavailable, Luminux requests the default
 browser. No address or profile is sent.

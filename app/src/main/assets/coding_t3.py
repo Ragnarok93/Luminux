@@ -549,7 +549,9 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
             expires = time.monotonic() + 60
             state.setText("Running on this phone at " + link.partition("/pair")[0])
             controls(True)
-            if can_browse:
+            if on_ready and env.get("LUMINUX_AI_BROWSER") == "1" and no_browser_namespaces(env):
+                open_window(link)
+            elif can_browse:
                 open_browser(link)
             else:
                 hint.setText("Choose Open in Luminux or copy a private pairing link." if on_ready else
@@ -630,6 +632,10 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
             page.unlink(missing_ok=True)
 
 
+def no_browser_namespaces(env):
+    return env.get("LUMINUX_PIDS") != "private" or env.get("LUMINUX_BROWSER_NS") == "unavailable"
+
+
 def launch(app, executable, env, *, standalone=None, on_ready=None):
     """Run T3 or its local web UI. on_ready may accept a private loopback URL."""
     if os.geteuid() == 0:
@@ -647,7 +653,9 @@ def launch(app, executable, env, *, standalone=None, on_ready=None):
     reason = ""
     launcher = app
     if app == "t3":
-        if env.get("LUMINUX_PIDS") in ("private", "shared"):
+        if env.get("LUMINUX_AI_BROWSER") == "1" and no_browser_namespaces(env):
+            reason = "Using a local workspace on this kernel."
+        elif env.get("LUMINUX_PIDS") in ("private", "shared"):
             try:
                 if _desktop(executable, env):
                     return

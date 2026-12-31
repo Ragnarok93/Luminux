@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Cutefish Wayland browser launcher and desktop web link routing."""
 import os
+import re
 from pathlib import Path
 import resource
 import stat
@@ -454,6 +455,16 @@ def select_browser(installed, selected, reason="", android=False, first=False):
         choices.setCurrentIndex(choices.findData(selected))
     if installed:
         box.addWidget(choices)
+    mode = None
+    if not reason and not first and os.getenv("LUMINUX_AI_BROWSER") == "1":
+        box.addWidget(QLabel("Supported AI sites and sign-ins"))
+        mode = QComboBox()
+        for label, value in (("Automatic · use Android if Chromium is blocked", "auto"),
+                             ("Ask to open in Android’s browser", "android"),
+                             ("Try the Cutefish browser first", "linux")):
+            mode.addItem(label, value)
+        mode.setCurrentIndex(max(0, mode.findData(ai_route())))
+        box.addWidget(mode)
     if not installed or reason or os.getenv("LUMINUX_PIDS") != "private":
         hint = QLabel("If this kernel blocks Chromium or Brave, try Firefox ESR from the App Store.")
         hint.setWordWrap(True)
@@ -473,7 +484,7 @@ def select_browser(installed, selected, reason="", android=False, first=False):
     buttons.addStretch()
     if android:
         action("Use Android", 3)
-    if installed:
+    if installed or mode:
         if first:
             action("Open once", 4)
         action("Always open" if first else "Open" if reason else "Set default", 1)
@@ -492,7 +503,9 @@ def select_browser(installed, selected, reason="", android=False, first=False):
         if result != 1:
             return ""
         selected = choices.currentData()
-        if (reason and not first) or all(mime(kind, selected) == selected for kind in WEB_TYPES):
+        if mode is not None:
+            ai_route(mode.currentData())
+        if not installed or (reason and not first) or all(mime(kind, selected) == selected for kind in WEB_TYPES):
             return selected
         info.setText("Couldn’t save all browser settings. Check your Home folder and try again.")
 
@@ -535,16 +548,119 @@ def valid_login(target, *, web=False):
         return False
 
 
+def ai_route(value=None):
+    from PyQt6.QtCore import QSettings
+    settings = QSettings("Luminux", "Browser")
+    if value in ("auto", "android", "linux"):
+        settings.setValue("aiRoute", value)
+        settings.sync()
+    return settings.value("aiRoute", "auto")
+
+
+# The host validates the complete request again. Never offer arbitrary
+# web addresses, callback responses, T3 pairing links or custom app schemes.
+AUTH_PAGES = {"https://auth.openai.com/codex/device", "https://github.com/login/device"}
+AUTH_ENDPOINTS = {
+    "https://auth.openai.com/oauth/authorize", "https://auth.openai.com/api/accounts/authorize",
+    "https://claude.com/cai/oauth/authorize", "https://claude.ai/oauth/authorize",
+    "https://platform.claude.com/oauth/authorize", "https://console.anthropic.com/oauth/authorize",
+    "https://accounts.google.com/o/oauth2/v2/auth", "https://accounts.google.com/o/oauth2/auth",
+    "https://github.com/login/oauth/authorize",
+}
+AUTH_MARKER = Path("/tmp/luminux-auth.request")
+
+
+def auth_candidate(target):
+    from urllib.parse import parse_qsl
+    if not target.isascii() or len(target) > 8192 or not valid_login(target) or "#" in target:
+        return False
+    if target in AUTH_PAGES:
+        return True
+    local = re.fullmatch(r"http://127[.]0[.]0[.]1:([1-9][0-9]{3,4})/auth/login/launch/[A-Za-z0-9_-]{43}", target)
+    if local:
+        return 1024 <= int(local[1]) <= 65535
+    endpoint, _, query = target.partition("?")
+    if endpoint not in AUTH_ENDPOINTS:
+        return False
+    try:
+        entries = parse_qsl(query, strict_parsing=True, keep_blank_values=True, max_num_fields=36)
+    except ValueError:
+        return False
+    args = dict(entries)
+    if (len(args) != len(entries) or not args.get("client_id") or not args.get("state")
+            or args.get("code_challenge_method") != "S256"
+            or not re.fullmatch("[A-Za-z0-9_-]{43}", args.get("code_challenge", ""))
+            or args.get("response_type", "code" if endpoint.startswith("https://github.com/") else "") != "code"
+            or any(name.lower() in ("token", "access_token", "id_token", "id_token_hint",
+                   "code_verifier", "client_secret", "password", "refresh_token") for name in args)
+            or ("code" in args and args["code"] != "true")):
+        return False
+    callback = args.get("redirect_uri", "")
+    if callback in ("https://platform.claude.com/oauth/code/callback", "https://console.anthropic.com/oauth/code/callback"):
+        return endpoint.startswith(("https://claude.", "https://platform.claude.com/", "https://console.anthropic.com/"))
+    match = re.fullmatch(r"http://(?:localhost|127[.]0[.]0[.]1|\[::1\]):([1-9][0-9]{3,4})(?:/|/auth/callback|/callback|/oauth2callback)?", callback)
+    return bool(match and 1024 <= int(match[1]) <= 65535)
+
+
+def request_auth(target):
+    # Android consumes the private, one-use file on CLOSE_WRITE only after
+    # validating the provider and redirect. No URL goes into status or logs.
+    if not auth_candidate(target):
+        return False
+    created = None
+    try:
+        fd = os.open(AUTH_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            created = os.fstat(fd)
+            if not stat.S_ISREG(created.st_mode) or created.st_nlink != 1:
+                return False
+            if stat.S_IMODE(created.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+            stream.write(target.encode("ascii"))
+        for _ in range(60):
+            try:
+                if not os.path.samestat(created, AUTH_MARKER.lstat()):
+                    return False
+            except FileNotFoundError:
+                return True
+            time.sleep(.05)
+        return False
+    except OSError:
+        return False
+    finally:
+        if created is not None:
+            try:
+                if os.path.samestat(created, AUTH_MARKER.lstat()):
+                    AUTH_MARKER.unlink()
+            except OSError:
+                pass
+
+
 def route_link(target, chat=""):
     installed = installed_browsers()
     selected = default_browser(installed)
+    auth = not chat and os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target)
+    mobile = bool(chat or auth)
+    if mobile and os.getenv("LUMINUX_AI_BROWSER") == "1":
+        mode = ai_route()
+        blocked = os.getenv("LUMINUX_PIDS") != "private" or os.getenv("LUMINUX_BROWSER_NS") == "unavailable"
+        if mode == "android" or (mode != "linux" and blocked and
+                (not selected or ALIASES.get(selected, selected) in BROWSERS)):
+            selected = ":android"
     if not selected:
         selected = select_browser(installed, "", "Choose an installed browser to open web links.",
-                                  bool(chat), first=True)
+                                  mobile, first=True)
     while True:
         if not selected:
             return 1
         if selected == ":android":
+            if auth:
+                if request_auth(target):
+                    return 0
+                selected = select_browser(installed, default_browser(installed),
+                    "The login request wasn’t accepted. Keep Luminux in front, close other prompts and try again, "
+                    "or choose an installed browser or a device code.", True)
+                continue
             if not chat:
                 return 1
             from coding_tools import Problem, request_chat
@@ -556,11 +672,180 @@ def route_link(target, chat=""):
         reason = launch_link(selected, target) if selected else "Choose an installed Linux browser to continue."
         if not reason:
             return 0
-        # Never retry a sign-in in a temporary session. Only a known public
-        # service may offer an explicit, independently confirmed Android action.
+        # Never retry a sign-in in a temporary session.
         alternate = next((n for n in ("firefox-esr", "firefox", *installed)
                           if n in installed and n != selected), selected)
-        selected = select_browser(installed, alternate, reason, bool(chat))
+        selected = select_browser(installed, alternate, reason, mobile)
+
+
+def _oauth_fields(query):
+    import re
+    from urllib.parse import parse_qsl
+    if ";" in query or re.search(r"%(?![0-9A-Fa-f]{2})", query):
+        raise ValueError
+    fields = {}
+    for key, value in parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                                errors="strict", max_num_fields=64):
+        if not key or key.lower() in fields or not key.isprintable() or not value.isprintable():
+            raise ValueError
+        if key.lower() in ("code", "state", "redirect_uri") and key != key.lower():
+            raise ValueError
+        fields[key.lower()] = value
+    return fields
+
+
+def recovery_request(target):
+    """Keep only the exact local redirect and a digest of this attempt's OAuth state."""
+    import hashlib
+    import re
+    from urllib.parse import urlsplit
+    if not target.startswith("https://") or "#" in target or not valid_login(target):
+        return None
+    try:
+        fields = _oauth_fields(urlsplit(target).query)
+        redirect, state = fields["redirect_uri"], fields["state"]
+        local = re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{3,4})(/[A-Za-z0-9._~/-]*)?", redirect)
+        if not local or not state.strip() or not 1024 <= int(local[2]) <= 65535:
+            return None
+        path = local[3] or "/"
+        if "//" in path or any(part in (".", "..") for part in path.split("/")):
+            return None
+        return local[1], int(local[2]), path, hashlib.sha256(state.encode()).digest()
+    except (KeyError, ValueError):
+        return None
+
+
+def _recovery_path(expected, pasted):
+    import hashlib
+    import hmac
+    host, port, path, digest = expected
+    if not pasted.isascii() or "#" in pasted or not valid_login(pasted):
+        return None
+    endpoint, _, query = pasted.partition("?")
+    if endpoint != f"http://{host}:{port}{path}":
+        return None
+    try:
+        fields = _oauth_fields(query)
+        if not fields.get("code", "").strip() or "error" in fields or any(
+                key.endswith("_token") or key in ("token", "redirect_uri") for key in fields):
+            return None
+        if hmac.compare_digest(digest, hashlib.sha256(fields["state"].encode()).digest()):
+            return path + "?" + query
+    except (KeyError, ValueError):
+        pass
+    return None
+
+
+def _send_local_return(expected, resource, deadline):
+    # Direct numeric connection. Never consult browser proxies, follow redirects,
+    # read a response body or try another address after a possible delivery.
+    import http.client
+    host, port, _, _ = expected
+    if host not in ("127.0.0.1", "[::1]", "localhost") or not 1024 <= port <= 65535:
+        return False
+    addresses = ("127.0.0.1", "::1") if host == "localhost" else (host.strip("[]"),)
+    for address in addresses:
+        if time.monotonic() >= deadline:
+            return False
+        conn = http.client.HTTPConnection(address, port, timeout=2)
+        try:
+            try:
+                conn.connect()
+            except OSError:
+                continue
+            if time.monotonic() >= deadline:
+                return False
+            conn.request("GET", resource, headers={"Host": f"{host}:{port}", "Connection": "close",
+                                                   "Cache-Control": "no-store"})
+            with conn.getresponse() as reply:
+                return 200 <= reply.status < 400
+        except (OSError, http.client.HTTPException, ValueError):
+            return False
+        finally:
+            conn.close()
+    return False
+
+
+def recovery_window(target):
+    """Optional single-use recovery in a detached child. No automatic clipboard access."""
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+    import queue
+    import threading
+    expected = recovery_request(target)
+    del target
+    if not expected:
+        return
+    deadline = time.monotonic() + 180
+    app = QApplication.instance() or QApplication(["luminux-browser"])
+    dialog = QDialog()
+    dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    dialog.setWindowTitle(f"Sign-in help · {expected[0]}:{expected[1]}")
+    dialog.setFixedWidth(420)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(20, 18, 20, 18)
+    layout.setSpacing(12)
+    note = QLabel("Finish signing in with your browser. If it says you signed in, close this window. "
+                  "Only recover if the browser couldn’t reach the local address and the app is still waiting.")
+    note.setWordWrap(True)
+    layout.addWidget(note)
+    address = QLineEdit()
+    address.setPlaceholderText("Paste the failed local address")
+    address.setEchoMode(QLineEdit.EchoMode.Password)
+    address.setInputMethodHints(Qt.InputMethodHint.ImhSensitiveData | Qt.InputMethodHint.ImhNoPredictiveText)
+    address.setAcceptDrops(False)
+    address.setMaxLength(32769)  # Truncation must still exceed valid_login's limit.
+    address.hide()
+    layout.addWidget(address)
+    row = QHBoxLayout()
+    layout.addLayout(row)
+    close = QPushButton("Close")
+    close.clicked.connect(dialog.reject)
+    close.setDefault(True)
+    row.addWidget(close)
+    row.addStretch()
+    recover = QPushButton("Browser couldn’t connect")
+    recover.setAutoDefault(False)
+    row.addWidget(recover)
+    result = queue.SimpleQueue()
+    timer = QTimer(dialog)
+
+    def check():
+        if time.monotonic() >= deadline:
+            dialog.reject()
+        elif not result.empty():
+            note.setText("Local app responded. Check sign-in in the app." if result.get() else
+                         "Delivery unconfirmed. Check the app. If needed, start a fresh sign-in.")
+
+    def submit():
+        if time.monotonic() >= deadline:
+            dialog.reject()
+            return
+        if address.isHidden():
+            note.setText("Copy the full local address from the failed browser tab. Paste it here only "
+                         "for the sign-in you just started. Keep it private. This expires after three minutes.")
+            address.show()
+            address.setFocus()
+            recover.setText("Send once to local app")
+            return
+        resource = _recovery_path(expected, address.text())
+        address.setText("")
+        if resource is None:
+            note.setText("This address doesn’t match the waiting sign-in. Check the failed browser tab.")
+            return
+        recover.setEnabled(False)
+        recover.hide()
+        address.hide()
+        note.setText("Sending to the local app…")
+        threading.Thread(target=lambda: result.put(_send_local_return(expected, resource, deadline)),
+                         daemon=True).start()
+
+    recover.clicked.connect(submit)
+    timer.timeout.connect(check)
+    timer.start(250)
+    dialog.exec()
+    timer.stop()
+    address.setText("")
 
 
 def login(target):
@@ -576,6 +861,16 @@ def login(target):
         os.chdir(Path.home())
     except OSError:
         return 1
+    if os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target) and recovery_request(target):
+        # Keep a short-lived recovery window available in Cutefish while the
+        # provider owns its real listener. No second URL on a command line.
+        try:
+            helper = subprocess.Popen([sys.executable, "/tmp/luminux-browser", "--recovery"],
+                                      stdin=subprocess.PIPE, start_new_session=True)
+            with helper.stdin:
+                helper.stdin.write(target.encode("ascii"))
+        except OSError:
+            pass
     os._exit(route_link(target))
 
 
@@ -597,6 +892,8 @@ def ai_action(args):
         return 64
     action, target = args
     if action == "--web" and valid_login(target, web=True):
+        if os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target):
+            return login(target)
         return route_link(target)
     if action == "--login" and valid_login(target):
         return login(target)
@@ -614,6 +911,14 @@ def ai_action(args):
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args = sys.argv[1:]
+    if args == ["--recovery"]:
+        if os.geteuid() == 0 or os.getenv("LUMINUX_AI_BROWSER") != "1":
+            return 64
+        target = sys.stdin.buffer.read(8193).decode("ascii", "replace")
+        if not auth_candidate(target):
+            return 64
+        recovery_window(target)
+        return 0
     if any(arg.partition("=")[0] in ("--choose", "--login", "--t3", "--ai", "--web") for arg in args):
         return ai_action(args)
     browser_id = "chromium"
