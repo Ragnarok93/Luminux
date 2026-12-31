@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, quote
 
 BROWSER = ["/usr/lib/chromium/chromium", "--ozone-platform=x11", "--disable-gpu",
            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
-           "--disable-breakpad", "--start-maximized", "--user-data-dir=/home/agent/browser"]
+           "--disable-breakpad", "--start-maximized", "--user-data-dir=/tmp/kvm-cache/browser"]
 MAX = 32768
 WELCOME = "data:text/html;charset=utf-8," + quote("""<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Luminux workspace</title>
@@ -27,10 +27,10 @@ main{margin:14vh auto;max-width:37em;padding:0 6vw}header{color:#325fd4;font-wei
 h1{font-size:2rem;letter-spacing:-.04em;line-height:1.2;margin:.5em 0}p{max-width:34em}
 aside{margin:2.5em 0;padding-left:1em;border-left:3px solid #8872d6}small{opacity:.8}
 @media(prefers-color-scheme:dark){body{background:#161c2c;color:#e3e9fb}header{color:#8cabff}}
-</style><main><header>Luminux &nbsp; / &nbsp; KVM</header><h1>Temporary workspace</h1>
+</style><main><header>Luminux &nbsp; / &nbsp; KVM</header><h1>Shared Home</h1>
 <p>Use the address bar to browse, or start a sign-in from Cutefish. Keep the requesting app open.</p>
-<aside>Open <b>Terminal</b> above for Git, Python, curl and ripgrep. Guest files and the clipboard stay separate from Cutefish.</aside>
-<small>Stopping this session clears its files, cookies and sign-ins.</small></main></html>""")
+<aside>Open <b>Terminal</b> above for Git, Python, curl and ripgrep. Your files in <b>/home/luminux</b> are the same files you use in Cutefish. Save your work before stopping.</aside>
+<small>Home changes persist. The browser profile is temporary. The clipboard stays separate.</small></main></html>""")
 
 
 def isolated_renderer():
@@ -137,11 +137,11 @@ APPS = {"chatgpt": ("ChatGPT", "codex"), "claude-desktop": ("claude-desktop", "c
 
 
 def register_browser():
-    # All associations live inside the disposable guest account. A desktop
-    # client's own custom callback stays entirely in this VM.
-    apps = Path.home()/".local/share/applications"
+    # The guest's desktop registrations and browser wrapper must never
+    # overwrite Cutefish's defaults or executable files in shared Home.
+    apps = Path(os.environ["XDG_DATA_HOME"])/"applications"
     apps.mkdir(parents=True, exist_ok=True)
-    path = Path.home()/".config/mimeapps.list"
+    path = Path(os.environ["XDG_CONFIG_HOME"])/"mimeapps.list"
     path.parent.mkdir(exist_ok=True)
     defaults = ["[Default Applications]"]
     def add(name, command, schemes):
@@ -151,7 +151,7 @@ def register_browser():
             " %u\nMimeType=" + ";".join(handlers) + ";\n")
         defaults.extend(h + "=" + name + ".desktop;" for h in handlers)
     # Some login clients exec BROWSER as one path, others use xdg-open.
-    wrapper = Path.home()/".local/bin/luminux-web"
+    wrapper = Path(os.environ["XDG_RUNTIME_DIR"])/"bin/luminux-web"
     wrapper.parent.mkdir(exist_ok=True)
     wrapper.write_text('#!/bin/sh\nexec ' + shlex.join(BROWSER) + ' "$@"\n')
     wrapper.chmod(0o700)
@@ -255,7 +255,7 @@ def run(port):
 
 
 if __name__ == "__main__":
-    if os.getuid() != 1000:
+    if os.getuid() < 10000 or os.getuid() != os.stat("/home/luminux").st_uid:
         sys.exit(1)
     try:
         sys.exit(run(os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)))

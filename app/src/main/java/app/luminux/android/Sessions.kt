@@ -275,6 +275,16 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         stopWatching()
         cmd.downloads?.stop()
         media?.stop()
+        if(!driveLost && cmd.lease!=null && kvm?.running==true) {
+            CoroutineScope(Dispatchers.Main.immediate).launch {
+                try { kvm.stopBeforeDesktop() }
+                finally {
+                    cmd.lease.close()
+                    if(exit==null) desktop?.stop()
+                }
+            }
+            return
+        }
         desktop?.stop()
         if(cmd.lease!=null) {
             cmd.lease.close()

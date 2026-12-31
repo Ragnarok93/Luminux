@@ -471,16 +471,17 @@ app. Do not submit the address again. If it still waits, cancel the attempt
 and use a fresh device code where available. In Codex, choose **Sign in**
 and **Use a device code**. Terminal shows the code.
 
-#### Temporary KVM workspace (experimental)
+#### KVM workspace with shared Home (experimental)
 
 On a catalog Debian 13 ARM64 **chroot** running Cutefish, restart the desktop
 after updating the APK. Open **App Store → AI → KVM browser… → Install**.
 Keep 5 GiB of internal space free during setup. The package worker uses PRoot
 to install QEMU and build a separate Debian guest. Choose **Rebuild** in the
 same dialog for current guest security updates or after changes to the guest
-software in Luminux. Updates to the outer desktop alone do not update this image.
+software in Luminux. Rebuild once if your older image used a temporary Home.
+Updates to the outer desktop alone do not update this image.
 
-1. Choose **KVM browser… → Chromium only → Open**. Review **Start once** in
+1. Choose **KVM browser… → Chromium only → Open**. Review **Start with Home** in
    Android. A separate worker uses the authorized root helper for private
    mounts, drops privileges and checks KVM API 12. It never changes SELinux
    or device permissions. QEMU requires hardware acceleration on the phone.
@@ -501,16 +502,31 @@ software in Luminux. Updates to the outer desktop alone do not update this image
    the session, then select Chromium plus an installed Codex CLI, ChatGPT,
    Claude Desktop, Freebuff Desktop or Antigravity. You can also choose
    **KVM…** beside the installed tool in **AI**. This copies one managed
-   release into a read-only disk and requires a separate sign-in. The Store
+   release into a read-only disk and may require a separate sign-in. The Store
    validates the release layout. Trust the installation and its files.
 
-Keep normal projects, builds and T3 servers in Cutefish. Only one temporary
-guest runs at a time, with two virtual CPUs, 1.5 GiB RAM, software graphics
-and a private 1280 × 720 display. It has Internet access. No Home, clipboard,
-GPU or host project directory is shared with the guest. Apps within the guest
-share one account. The outer desktop and worker still share the Luminux app
-identity. **Stop session** or closing the viewer discards the guest's files,
-sign-ins and cookies. Push any work you want to keep before stopping.
+**Guest apps can read and change your entire Cutefish Home** including
+private keys, shell startup files and saved credentials. Only run trusted
+software. Edits and deletions under `/home/luminux` persist in both systems.
+Keep normal builds and T3 servers running directly in Cutefish. Avoid opening
+the same database or editing the same file concurrently. Use separate Git
+worktrees for agents working on different branches.
+
+The guest gets a virtio-9p share of the open Home directory. Both sides use
+the same numeric user and the same files. If the share fails, the guest
+stops. There is no fallback to an empty Home. To move your files, save work,
+choose **Stop session**, end Cutefish and use **Storage settings → Move Home**.
+An external Home uses one encrypted `.lxhdb` volume mounted once by Cutefish.
+The VM follows the active volume on the next launch. The read-only Debian
+guest image and the download cache remain internal. Neither system opens
+the encrypted backing document as a second writable disk.
+
+One guest runs at a time with two virtual CPUs, 1.5 GiB RAM, software graphics
+and a private 1280 × 720 display. It has Internet access. The GPU, clipboard,
+Chromium profile and desktop defaults stay separate. Stopping the guest
+clears its browser cookies, temporary XDG directories and files outside Home.
+Close guest apps before stopping and leave external media attached until
+Luminux finishes shutting down. Back up important projects before testing.
 
 The [ARM64 check](.github/workflows/kvm.yml) uses QEMU software emulation
 only on GitHub Actions. The Galaxy S25 FE root probe reached VM and vCPU

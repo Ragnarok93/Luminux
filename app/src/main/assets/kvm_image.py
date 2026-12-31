@@ -27,7 +27,10 @@ gsettings-desktop-schemas bubblewrap xdg-utils libglib2.0-bin libasound2t64 liba
 libgbm1 libgtk-3-0t64 libnotify4 libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6 libpipewire-0.3-0t64
 x11-utils less jq diffutils findutils patch openssh-client
 """.split()
-DRIVERS = ("virtio_mmio", "virtio_blk", "virtio_net", "virtio_console", "virtio_rng", "squashfs")
+# modprobe --show-depends also brings in the matching 9pnet and netfs
+# dependencies. Nothing from the running Android kernel is used here.
+DRIVERS = ("virtio_mmio", "virtio_blk", "virtio_net", "virtio_console", "virtio_rng",
+           "squashfs", "9pnet_virtio", "9p")
 
 
 def fetch(work):
@@ -158,12 +161,12 @@ def ramdisk(root, stage, out, version):
 def configure(root):
     shutil.rmtree(root / "boot")
     shutil.rmtree(root / "usr/lib/modules")
-    for folder in ("opt/app", "usr/local/bin", "dev", "sys", "proc", "run", "home", "tmp", "var/lib/xkb", "var/tmp",
+    for folder in ("opt/app", "usr/local/bin", "dev", "sys", "proc", "run", "home/luminux", "tmp", "var/lib/xkb", "var/tmp",
                    "usr/local/lib", "usr/local/sbin", "etc/ssl/certs"):
         (root / folder).mkdir(parents=True, exist_ok=True)
     for filename, contents in {
-        "passwd": "root:x:0:0::/root:/bin/sh\nagent:x:1000:1000::/home/agent:/bin/bash\n",
-        "group": "root:x:0:\ntty:x:5:\nagent:x:1000:\n",
+        "passwd": "root:x:0:0::/root:/bin/sh\n",
+        "group": "root:x:0:\ntty:x:5:\n",
         "hosts": "127.0.0.1 localhost luminux-vm\n::1 localhost\n",
         "nsswitch.conf": "passwd: files\ngroup: files\nhosts: files dns\n",
         "resolv.conf": "nameserver 10.0.2.3\n",
@@ -214,6 +217,7 @@ def build():
         sp.run(["mksquashfs", root, out / "root.sqfs", "-noappend", "-no-progress",
                 "-all-root", "-no-xattrs", "-processors", "2", "-mem", "128M",
                 "-comp", "gzip", "-Xcompression-level", "2"], check=True)
+        (out / "home-v1").touch()
         name = "guest-" + os.urandom(12).hex()
         out.rename(BASE / name)
         (work / "new").symlink_to(name)

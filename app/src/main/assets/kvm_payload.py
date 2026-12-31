@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Snapshot one Store release. No host directory is ever mounted in the VM."""
+"""Snapshot one Store release as a separate read-only application disk."""
 import contextlib
 import json
 import os
@@ -152,7 +152,7 @@ def build(key, destination):
                 fd = os.open(destination.name, flags, 0o600, dir_fd=folder)
                 try:
                     subprocess.run(["/usr/bin/mksquashfs", "-", f"/proc/self/fd/{fd}", "-tar", "-noappend",
-                                    "-force-uid", "1000", "-force-gid", "1000", "-no-xattrs",
+                                    "-force-uid", str(os.geteuid()), "-force-gid", str(os.getegid()), "-no-xattrs",
                                     "-processors", "2", "-mem", "96M", "-comp", "gzip",
                                     "-Xcompression-level", "1", "-no-progress", "-exit-on-error"],
                                    stdin=stream, stdout=subprocess.DEVNULL,

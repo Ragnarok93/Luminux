@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Show one temporary guest display. The session owner stops QEMU when we exit."""
+"""Show one guest display. The session owner stops QEMU when we exit."""
 import os
 import resource
 import signal
@@ -35,13 +35,13 @@ class Viewer:
         self.spinner = Gtk.Spinner()
         self.spinner.start()
         bar.pack_start(self.spinner, False, False, 0)
-        self.status = Gtk.Label(label="Starting the isolated browser…", xalign=0, wrap=True)
+        self.status = Gtk.Label(label="Starting KVM with shared Home…", xalign=0, wrap=True)
         bar.pack_start(self.status, True, True, 0)
         self.tab = Gtk.Button(label="New tab", sensitive=False)
         self.tab.connect("clicked", self.launch, b"tab\n")
         bar.pack_start(self.tab, False, False, 0)
         self.shell = Gtk.Button(label="Terminal", sensitive=False)
-        self.shell.set_tooltip_text("Open a terminal inside the temporary guest")
+        self.shell.set_tooltip_text("Open a terminal in the VM with access to your Cutefish Home")
         self.shell.connect("clicked", self.launch, b"terminal\n")
         bar.pack_start(self.shell, False, False, 0)
         stop = Gtk.Button(label="Stop session")
@@ -74,7 +74,7 @@ class Viewer:
         self.cancel_timeout()
         self.spinner.stop()
         self.spinner.hide()
-        self.status.set_text("Temporary session · Changes won’t be saved")
+        self.status.set_text("Shared Home · Changes persist")
         try:
             if stat.S_ISFIFO(os.fstat(1).st_mode):
                 self.tab.set_sensitive(True)
@@ -103,8 +103,9 @@ class Viewer:
         if self.spinner.get_visible():
             return False
         ask = Gtk.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
-                                text="Stop this temporary session?")
-        ask.format_secondary_text("Closing the browser and terminal will discard unsaved work and guest files.")
+                                text="Stop the KVM session?")
+        ask.format_secondary_text("Changes saved in Home stay in Cutefish. Unsaved work, guest browser cookies "
+                                  "and files outside Home will be lost.")
         ask.add_button("Keep working", Gtk.ResponseType.CANCEL)
         ask.add_button("Stop session", Gtk.ResponseType.ACCEPT)
         ask.set_default_response(Gtk.ResponseType.CANCEL)

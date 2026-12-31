@@ -6,6 +6,9 @@ on:
       - '.github/workflows/kvm.yml'
       - 'ci/coding-kvm.py'
       - 'tools/check-kvm-*'
+      - 'tools/check-home-mount.py'
+      - 'tools/homefs/**'
+      - 'tools/home-mount.h'
       - 'app/src/main/assets/kvm_*'
       - 'app/src/main/assets/cutefish-chromium.py'
       - 'app/src/main/assets/cutefish-store.py'
@@ -29,6 +32,8 @@ jobs:
           sudo apt-get install -y libtalloc-dev gawk clang lld
           bash ci/build-proot.sh proot
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          test -c /dev/fuse
+          (cd tools/homefs && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/libluminux-homefs.so" .)
           bash tools/fixtures.sh 9ecb
       - name: Build the Store image and boot ARM64 with test-only TCG
         run: python3 -u ci/coding-kvm.py

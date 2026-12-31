@@ -34,9 +34,10 @@ def inspect(qt):
                 assert isinstance(dialog, QDialog) and dialog.windowTitle() == "KVM browser"
                 labels = " ".join(w.text() for w in dialog.findChildren(QLabel))
                 assert "1.5 GiB" in labels and "clipboard" in labels
+                assert "/home/luminux" in labels and "private keys" in labels
                 buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
                 combo = dialog.findChild(QComboBox)
-                if action == "Install":
+                if action in ("Install", "Rebuild"):
                     assert combo is None and "Open" not in buttons and "5 GiB" in labels
                 else:
                     assert "Rebuild" in buttons and "Install" not in buttons
@@ -72,6 +73,18 @@ def inspect(qt):
         choose("Open", "codex", direct=True)
         launch.assert_called_once_with("", "codex")
         launch.reset_mock()
+        marker_version = kvm_session.ROOT / "home-v1"
+        marker_version.unlink()
+        try:
+            assert not kvm_session.installed()
+            choose("Rebuild")
+            assert marker.read_bytes() == b""
+            marker.unlink()
+        finally:
+            marker_version.touch()
+        window.awaiting = 0
+        qt.processEvents()
+        entry = next(b for b in window.scroll.findChildren(QPushButton) if b.text() == "KVM browser…")
         with patch.object(kvm_session, "ROOT", Path("/tmp/missing-kvm-image")):
             choose("Install")
         launch.assert_not_called()
