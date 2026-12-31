@@ -246,7 +246,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Use this to test Mac apps. Linux browsers may fail to start. Turn this off before your next launch to restore ordinary PRoot.",
                                 style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                         }
-                        Text(if(storeReady==true) "Cutefish Settings includes Android device controls. Review phone changes in Luminux. Use the toolbar for touch typing."
+                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Review Android device changes in Luminux. Use the toolbar for touch typing."
                             else "Use the toolbar for touch typing.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
