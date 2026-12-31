@@ -1693,6 +1693,15 @@ def window(apps, updates=False, query=None, reef_office=False):
                 vm.setFixedHeight(30)
                 vm.clicked.connect(lambda: self.kvm_browser())
                 header.addWidget(vm)
+                system = QPushButton("Linux workspace…")
+                system.setAccessibleName("Linux workspace, x86 and containers")
+                def workspace():
+                    import kvm_workspace
+                    import kvm_session
+                    ready = kvm_session.installed() and (kvm_session.ROOT / "system-v1").is_file()
+                    kvm_workspace.ui(self, ready, kvm_session.launch)
+                system.clicked.connect(workspace)
+                header.addWidget(system)
             choose = QPushButton("Browser…")
             choose.setAccessibleName("Default browser")
             choose.setObjectName("action")

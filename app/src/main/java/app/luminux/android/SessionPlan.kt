@@ -8,6 +8,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.*
+import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.util.UUID
 
 enum class Task(val title:String) {
@@ -85,7 +86,7 @@ data class LaunchOptions(val mode:Mode,val resolution:DesktopSize=Resolution.HD.
                          val importProfile:DesktopProfile?=null,
                          val nativeCutefish:Boolean=false,val cutefishDirect:Boolean=true,
                          val includeReef:Boolean=true,val includeWindows:Boolean=true,
-                         val darlingProot:Boolean=false)
+                         val darlingProot:Boolean=false,val nativeApt:Boolean=false)
 
 internal fun nativeCutefishKey(id:String)="nativeCutefish-$id"
 internal fun cutefishDirectKey(id:String)="cutefishDirect-$id"
@@ -138,7 +139,7 @@ private fun stageIcd(context:Context,dir:File,choice:String,profile:DesktopProfi
     }
 }
 
-private fun openable(node:RenderNode):Boolean = runCatching {
+internal fun openable(node:RenderNode):Boolean = runCatching {
     val fd=android.system.Os.open(node.path, android.system.OsConstants.O_RDWR or
         closeOnExecFlag or android.system.OsConstants.O_NOFOLLOW or
         android.system.OsConstants.O_NONBLOCK,0)
@@ -161,7 +162,7 @@ data class Command(val args:List<String>,val env:List<String>,val screen:File? =
                    val downloads:AlpineMirror?=null,val gpuPath:String?=null,val refresh:Int=60,val wayland:Boolean=false,val direct:Boolean=false,
                    val environment:DesktopEnvironment=DesktopEnvironment.LXQT,val aptStage:File?=null,
                    val profile:DesktopProfile?=null,val nativeCutefish:Boolean=false,val zink:Boolean=true,
-                   val portableRoot:File?=null)
+                   val portableRoot:File?=null,val applyPackages:Command?=null)
 
 internal fun mappedAccount(passwd:String,uid:Int):String {
     require(uid%100000 >= 10000)
@@ -229,9 +230,22 @@ internal fun updateResolver(root:File, servers:List<String>) {
 // The name is a separate argument to sh, never part of the script.
 internal const val storePackageScript="live_store \"\$1\""
 
+internal fun Installed.canUseNativeApt(task:Task,op:String?=null):Boolean {
+    if(mode!=Mode.CHROOT) return false
+    if(task==Task.REFRESH) return op==null && catalogProfile in setOf(DesktopProfile.DEBIAN,DesktopProfile.UBUNTU)
+    if(task!=Task.INSTALL || catalogProfile!=DesktopProfile.DEBIAN || op==null) return false
+    return op=="check" || (op.startsWith("install-") && validStoreOperation(op) &&
+        op !in setOf("install-brave-browser","install-luminux-kvm","install-luminux-coding-deps",
+            "install-cutefish-reef","install-hangover-wine"))
+}
+
 internal fun plan(context:Context,item:Installed,task:Task,names:String,options:LaunchOptions?=null,
                   storeOp:String?=null,homeTicket:java.util.UUID?=null):Command {
     val mode=runtimeFor(item,task,options?.mode)
+    val nativeApt=options?.nativeApt==true
+    if(nativeApt) require(options?.mode==Mode.CHROOT && homeTicket==null && item.canUseNativeApt(task,storeOp)) {
+        "Choose an approved package operation for native chroot."
+    }
     val resolution=options?.resolution ?: Resolution.HD.standard
     val root=File(item.folder,"rootfs")
     val libs=File(context.applicationInfo.nativeLibraryDir)
@@ -439,7 +453,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && braveIcon.setReadOnly()) { "Could not stage the Brave icon." }
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
-                if(kvm) for(asset in listOf("kvm_session.py","kvm_viewer.py","kvm_payload.py")) {
+                if(kvm) for(asset in listOf("kvm_session.py","kvm_viewer.py","kvm_payload.py","kvm_bench.py","kvm_graphics.py","kvm_workspace.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
@@ -521,10 +535,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
     val packageTask=task==Task.SETUP || task==Task.REFRESH || task==Task.INSTALL
-    // Package maintenance runs in PRoot, including while chroot is live.
-    // It never writes to the internal mount point, nor does it need root.
+    // Package scripts always use simulated root. Keep Home out of both
+    // stages of native downloads, including when a desktop is live.
     fun packageHome(dir:File) {
-        if(liveHome || isPortable(storage.token)) {
+        if(nativeApt || liveHome || isPortable(storage.token)) {
             val isolated=File(dir,"package-home")
             check(isolated.mkdir())
             argv.addAll(listOf("-b",isolated.path+":/home/luminux"))
@@ -539,7 +553,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     }
     if(useApt || useMirror) PackageStaging.recover(context.cacheDir)
     val aptStage=if(useApt) {
-        val dir=Files.createTempDirectory(context.cacheDir.toPath(),"apt-").toFile()
+        val dir=if(nativeApt) Files.createDirectory(context.cacheDir.toPath().resolve("apt-$id"),
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toFile()
+            else Files.createTempDirectory(context.cacheDir.toPath(),"apt-").toFile()
         try {
             // Write new files in the private staging directory before sharing
             // it with PRoot. Never open a guest destination for writing.
@@ -554,6 +570,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageAsset("kvm_image.py")
                 stageAsset("kvm_init.sh")
                 stageAsset("kvm_agent.py")
+                for(file in listOf("kvm_system.sh","kvm_services.sh","kvm_graphics.sh",
+                    "kvm_graphics.py","kvm_bench.py","kvm_fex.sh","kvm_fex.py","kvm_apps.py")) stageAsset(file)
             }
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
@@ -565,7 +583,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             }
             // Test on app storage, before calling any package scripts. Use
             // ordinary dpkg whenever the filesystem permits hard links.
-            if(task!=Task.REFRESH && !canLink(dir)) stageAsset("guest/luminux-apt.so")
+            if(task!=Task.REFRESH && storeOp!="check" && !canLink(dir)) stageAsset("guest/luminux-apt.so")
             argv.addAll(listOf("-b","${dir.path}:/tmp"))
             packageHome(dir)
             dir
@@ -585,14 +603,39 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             throw e
         }
     } else null
-    val launch=if(mediaBinds.isEmpty()) run else portableStart(run)
+    val launch=when {
+        nativeApt -> "luminux_phase=apply\n"+checkNotNull(run)
+        mediaBinds.isEmpty() -> run
+        else -> portableStart(run)
+    }
     argv.addAll(if(launch==null) listOf("/bin/sh","-i") else listOf("/bin/sh","-ec",launch))
     if(storeOp!=null) argv.addAll(listOf("luminux-store",storeOp))
-    return Command(argv,listOf("PROOT_LOADER=${libs.path}/$proot-loader.so",
+    val regular=Command(argv,listOf("PROOT_LOADER=${libs.path}/$proot-loader.so",
         "PROOT_TMP_DIR=${context.cacheDir.path}","HOME=/home/luminux","TERM=xterm-256color",
         "LANG=C.UTF-8","SHELL=/bin/sh","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),tmp,mode,resolution,audio=audio,gpu=gpu,downloads=mirror,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
         environment=environment,aptStage=aptStage,profile=profile,nativeCutefish=nativeCutefish,zink=zink,
         portableRoot=portable?.activeRoot?.toFile())
+    if(!nativeApt) return regular
+    val dir=checkNotNull(aptStage)
+    try {
+        val install=storeOp!=null && storeOp!="check"
+        val prefix=buildString {
+            append("set -eu\n[ \"$(id -u)\" != 0 ] || exit 125\n")
+            if(storeOp!=null) {
+                // The package name is always data. The root manager sees
+                // only the helper, fixed action, installation path and UUID.
+                Files.write(dir.toPath().resolve("apt-operation"),storeOp.toByteArray(),CREATE_NEW)
+                append("set -- \"$(cat /tmp/apt-operation)\"\n")
+            }
+            if(install) append("luminux_phase=prepare\nLUMINUX_APT_CACHE=1\n")
+        }
+        Files.write(dir.toPath().resolve("passwd"),sessionAccount(root,uid).toByteArray(),CREATE_NEW)
+        Files.write(dir.toPath().resolve("apt-prepare.sh"),(prefix+checkNotNull(run)).toByteArray(),CREATE_NEW)
+        val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
+        return Command(manager.chroot(root,"apt",id),listOf("PATH=$path","TERM=xterm-256color"),
+            mode=Mode.CHROOT,environment=environment,profile=profile,aptStage=dir,lease=holdSession(dir),
+            applyPackages=if(install) regular else null)
+    } catch(e:Exception) { removeTree(dir); throw e }
 }
 
 

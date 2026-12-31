@@ -37,6 +37,14 @@ class CutefishRequestsTest {
         assertNull(CutefishInbox(dir,true,false).readMarker(name))
         assertNull(CutefishRequest.parse("luminux-install-luminux-kvm.request",true,false))
         assertNull(CutefishRequest.parse("luminux-kvm-extra.request",true,true))
+        for (suffix in listOf("system", "render")) {
+            val full="luminux-kvm-$suffix.request"
+            assertNull(CutefishRequest.parse(full,true,false))
+            assertNull(CutefishRequest.parse(full,false,true))
+            val request=CutefishRequest.parse(full,true,true) as CutefishRequest.Kvm
+            assertTrue(request.system)
+            assertEquals(suffix=="render",request.render)
+        }
         val inbox=CutefishInbox(dir,true,true)
         val main=Handler(Looper.getMainLooper())
         inbox.arm(authOnly=true)
@@ -82,6 +90,8 @@ class CutefishRequestsTest {
             runtime.chroot(root,"kvm",id))
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm") }
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm",id,RenderNode.FIRST) }
+        assertTrue(runtime.chroot(root,"kvm-system",id,RenderNode.SECOND).last().endsWith("$id 129"))
+        assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm-system",id,RenderNode.KGSL) }
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm",id,home=id) }
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm -e",id) }
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(File(root,".."),"kvm",id) }

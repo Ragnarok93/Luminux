@@ -28,7 +28,7 @@ internal object PackageStaging {
     }
 
     internal fun clean(parent:File) {
-        val stageName=Regex("(apt|alpine|darling)-[0-9]{1,20}")
+        val stageName=Regex("(apt|alpine|darling)-[0-9]{1,20}|apt-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         parent.listFiles().orEmpty().filter { stageName.matches(it.name) &&
             Files.isDirectory(it.toPath(),NOFOLLOW_LINKS) }.forEach { runCatching { removeTree(it) } }
     }

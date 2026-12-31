@@ -81,12 +81,69 @@ APT::Get::allow-downgrades "false";
 APT::Get::allow-change-held-packages "false";
 APT::Get::AllowUnauthenticated "false";
 ARCH
-    if [ "${luminux_live:-}" = 1 ]; then
+    # The native worker performed this transaction's signed refresh. Never
+    # retry it or change versions under an already downloaded archive.
+    if [ "${luminux_phase:-}" = apply ]; then
+        return 0
+    elif [ "${luminux_live:-}" = 1 ]; then
         echo LUMINUX_STORE_REFRESH
         refresh_apt || exit 101
     else
         refresh_apt
     fi
+}
+
+# Only the unprivileged native chroot downloads. A separate PRoot process
+# provides guest root to dpkg. Neither worker receives Android privileges.
+# Use the same operation-private /tmp and the existing verified APT cache.
+prepare_store_archives() {
+    [ "$(id -u)" != 0 ] || exit 125
+    apt-get -q check
+    if stage_apt_archives apt-get -o Dir::Cache::archives=/tmp/ -y --no-remove install "$@"; then
+        archives=/tmp
+    else
+        # Avoid late writes from an unavailable or slow cache.
+        archives=/tmp/native-archives
+        mkdir -m 700 "$archives"
+    fi
+    apt-get -o Dir::Cache::archives="$archives/" -o APT::Keep-Downloaded-Packages=true \
+        --download-only -y --no-remove install "$@"
+    printf '%s\n' "$requested:arm64=$version" > /tmp/luminux-prepared
+}
+
+apply_store_archives() {
+    [ "$(cat /tmp/luminux-prepared)" = "$requested:arm64=$version" ] || exit 100
+    archives=/tmp
+    if [ -d /tmp/native-archives ]; then archives=/tmp/native-archives; fi
+    # APT can reuse existing files by size alone. Ask the resolver for all
+    # expected SHA-256 hashes using an empty archive directory. Recheck the
+    # actual payload immediately before the one offline dpkg transaction.
+    mkdir -m 700 /tmp/verify-archives
+    apt-get -o Dir::Cache::archives=/tmp/verify-archives/ -o Acquire::ForceHash=SHA256 \
+        --print-uris -y --no-remove install "$@" > /tmp/verify-archives/plan
+    python3 -I - "$archives" <<'ARCHIVES'
+from pathlib import Path
+import hashlib, os, re, stat, sys
+root = Path(sys.argv[1])
+remaining = {p.name for p in root.glob("*.deb")}
+for line in Path("/tmp/verify-archives/plan").read_text().splitlines():
+    if not line.startswith("'"):
+        continue
+    record = re.fullmatch(r"'https?://[^'\s]+' ([a-z0-9][a-z0-9.+-]*_[A-Za-z0-9.+%~-]+_(?:arm64|all)\.deb) ([0-9]+) SHA256:([a-fA-F0-9]{64})", line)
+    if not record or record[1] not in remaining:
+        sys.exit(100)
+    remaining.remove(record[1])
+    fd = os.open(root / record[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as package:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != int(record[2]) or \
+                hashlib.file_digest(package, "sha256").hexdigest() != record[3].lower():
+            sys.exit(100)
+if remaining:
+    sys.exit(100)
+ARCHIVES
+    apt-get -o Dpkg::Use-Pty=0 -o Dir::Cache::archives="$archives/" \
+        -o APT::Keep-Downloaded-Packages=true --no-download -y --no-remove install "$@"
 }
 
 # APT supports names that can also be patterns or removal operations. Only
@@ -130,7 +187,12 @@ install_store_package() {
         libreoffice|libreoffice-writer|libreoffice-calc|libreoffice-impress|libreoffice-draw|libreoffice-math|libreoffice-base)
             set -- "$@" libreoffice-gtk3:arm64 ;;
     esac
-    install_apt --no-install-recommends "$@"
+    case "${luminux_phase:-}" in
+        prepare) prepare_store_archives --no-install-recommends "$@"; return ;;
+        apply) apply_store_archives --no-install-recommends "$@" ;;
+        '') install_apt --no-install-recommends "$@" ;;
+        *) exit 64 ;;
+    esac
     installed=$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$requested:arm64")
     if [ "$installed" != "installed arm64 $version" ]; then
         echo "Could not verify the installed ARM64 version of $requested." >&2
@@ -662,10 +724,22 @@ PY
     mv -Tf "$stage" "$state/versions"
 )
 
-# An independent PRoot worker owns this /tmp. A running desktop never gets
+# Independent package workers own this /tmp. A running desktop never gets
 # a root socket, an APT lock override or access to the Android archive cache.
 live_store() (
     [ "$#" = 1 ] || exit 64
+    # Native preparation is limited to checks and regular catalog binaries.
+    # Managed runtimes and scheduled updates keep their own PRoot paths.
+    case "${luminux_phase:-}" in
+        prepare|apply)
+            case "$1" in
+                install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
+                install-*) ;;
+                *) exit 64 ;;
+            esac ;;
+        '') ;;
+        *) exit 64 ;;
+    esac
     case "$1" in
         check|update|reef-update|windows-update|runtimes-update|debian-update|debian-reef-update|debian-windows-update|install-*) ;;
         *) exit 64 ;;
@@ -702,7 +776,8 @@ PY
             store_refresh
             echo LUMINUX_STORE_INSTALL
             install_apt --no-install-recommends qemu-system-arm squashfs-tools kmod cpio xz-utils zstd \
-                python3-gi gir1.2-gtk-vnc-2.0 gir1.2-gtk-3.0 ca-certificates
+                python3-gi gir1.2-gtk-vnc-2.0 gir1.2-gtk-3.0 ca-certificates \
+                e2fsprogs qemu-system-modules-opengl libegl1 libgl1-mesa-dri waypipe waffle-utils libgl1
             apt-get -q check
             python3 -I /tmp/kvm_image.py
             ;;
@@ -753,6 +828,7 @@ PY
             brave_sync update
             ;;
     esac
+    if [ "${luminux_phase:-}" = prepare ]; then exit 0; fi
     # The Store writes a complete SQLite database and atomically replaces
     # the old one so active readers can finish against their original index.
     echo LUMINUX_STORE_INDEX
@@ -806,7 +882,7 @@ setup_account() {
     fi
 }
 
-if [ -f /tmp/luminux-apt.so ]; then
+if [ "${luminux_phase:-}" != prepare ] && [ -f /tmp/luminux-apt.so ]; then
     # Unlike ld.so --preload, this reaches dpkg-divert and dpkg-statoverride
     # when maintainer scripts exec them, including by absolute path. Only
     # dpkg's guest process tree and setup account tools inherit the library.

@@ -52,7 +52,7 @@ static int storage_base(const char *user, int legacy) {
 }
 
 // Open each directory relative to a pinned parent, without following guest links.
-static int desktop_root(const char *path, const char *id, int *temp) {
+static int root_with_stage(const char *path, const char *id, int *temp, int apt) {
     // Mount targets must be opened inside the new mount namespace.
     if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC|MS_PRIVATE, NULL))
         fail("private mount namespace unavailable");
@@ -81,13 +81,17 @@ static int desktop_root(const char *path, const char *id, int *temp) {
     int systems = directory(directory(app, "no_backup"), "systems");
     snprintf(folder, sizeof(folder), "linux-%s", uuid);
     int root = directory(directory(systems, folder), "rootfs");
-    snprintf(folder, sizeof(folder), "display-%s", id);
-    *temp = directory(directory(app, "files"), folder);
+    snprintf(folder, sizeof(folder), "%s-%s", apt ? "apt" : "display", id);
+    *temp = directory(directory(app, apt ? "cache" : "files"), folder);
     struct stat a, b, c;
     if (fstat(app,&a) || fstat(root,&b) || fstat(*temp,&c) ||
         a.st_uid / 100000 != strtoul(user, NULL, 10) ||
         a.st_uid != b.st_uid || a.st_uid != c.st_uid || (c.st_mode & 0077)) _exit(125);
     return root;
+}
+
+static int desktop_root(const char *path, const char *id, int *temp) {
+    return root_with_stage(path,id,temp,0);
 }
 
 static void fd_path(int fd, char buf[64]) {
@@ -137,12 +141,12 @@ static int browser_root_mount(int root) {
     return mounted;
 }
 
-static void private_mounts(int root, int temp, const char *render, int shared, int browser, int kvm) {
+static void private_mounts(int root, int temp, const char *render, int shared, int browser, int hide_home) {
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
     if (mount(source,target,NULL,MS_BIND,NULL)) fail("session directory");
-    if (kvm) {
+    if (hide_home) {
         fd_path(directory(root,"home"),target);
         if (mount("tmpfs",target,"tmpfs",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,
                   "mode=0000,size=1m")) fail("hide desktop Home");
@@ -196,18 +200,6 @@ static void private_mounts(int root, int temp, const char *render, int shared, i
     if (fstat(dev,&st) || st.st_uid != 0 || (st.st_mode & 0022) || fchdir(dev)) _exit(125);
     // Create nodes only on the new, root-owned tmpfs. Never bind the host /dev tree.
     if (render) render_device(render);
-    if (kvm) {
-        // Linux misc major 10, KVM minor 232. Pin the actual device;
-        // disallow aliases and preserve its existing DAC and SELinux policy.
-        int device=open("/dev/kvm",O_PATH|O_NOFOLLOW|O_CLOEXEC);
-        if (device<0 || fstat(device,&st) || !S_ISCHR(st.st_mode) ||
-            st.st_rdev!=((10u<<8)|232u)) _exit(124);
-        fd_path(device,source);
-        int node=open("kvm",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if (node<0 || mount(source,"kvm",NULL,MS_BIND,NULL)) _exit(124);
-        close(node);
-        close(device);
-    }
     const char *nodes[] = {"null","zero","random","urandom"};
     for (size_t i=0; i<sizeof(nodes)/sizeof(*nodes); i++) {
         snprintf(source,sizeof(source),"/dev/%s",nodes[i]);

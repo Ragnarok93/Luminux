@@ -124,7 +124,10 @@ int main(int argc, char **argv) {
     if (argc < 3 || geteuid()!=0) return 125;
     int requested = !strcmp(argv[1],"desktop-browser");
     int desktop = requested || !strcmp(argv[1],"desktop");
-    int kvm = !strcmp(argv[1],"kvm");
+    int system_vm = !strcmp(argv[1],"kvm-system");
+    int kvm = !strcmp(argv[1],"kvm") || system_vm;
+    int accelerator=-1;
+    int apt = !strcmp(argv[1],"apt");
     int migration=!strcmp(argv[1],"home");
     int shell=!strcmp(argv[1],"shell");
     struct home_port port={0};
@@ -135,19 +138,19 @@ int main(int argc, char **argv) {
     if (migration && !port.name) return 125;
     // Never permit a host directory or mount descriptor to become guest
     // standard input/output, including when the caller closed a stream.
-    if (requested || kvm || port.name) for (int i=0;i<3;++i) {
+    if (requested || kvm || apt || port.name) for (int i=0;i<3;++i) {
         struct stat stream;
         if (fstat(i,&stream) || S_ISDIR(stream.st_mode)) return 125;
     }
     const char *render=NULL;
-    if (desktop && argc==5) {
+    if ((desktop || system_vm) && argc==5) {
         if (strcmp(argv[4],"128")==0) render="renderD128";
         else if (strcmp(argv[4],"129")==0) render="renderD129";
-        else if (strcmp(argv[4],"kgsl")==0) render="kgsl-3d0";
+        else if (desktop && strcmp(argv[4],"kgsl")==0) render="kgsl-3d0";
         else return 125;
-    } else if (argc != (desktop || kvm ? 4 : 3)) return 125;
+    } else if (argc != (desktop || kvm || apt ? 4 : 3)) return 125;
     int probe = !strcmp(argv[1], "probe");
-    if (!desktop && !kvm && !probe && !shell && !migration && strcmp(argv[1], "check")) return 125;
+    if (!desktop && !kvm && !apt && !probe && !shell && !migration && strcmp(argv[1], "check")) return 125;
     const char *path = argv[2];
     if (strncmp(path, "/data/user/", 11) != 0 && strncmp(path, "/data/data/", 11) != 0) return 125;
     if (!strstr(path, "/app.luminux.android/no_backup/systems/") || strstr(path, "/../")) return 125;
@@ -160,7 +163,8 @@ int main(int argc, char **argv) {
         if (shell && (unshare(CLONE_NEWNS) || mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)))
             fail("private terminal namespace");
     }
-    int fd=(desktop || kvm) ? desktop_root(path,argv[3],&temp) :
+    int fd=apt ? root_with_stage(path,argv[3],&temp,1) :
+        (desktop || kvm) ? desktop_root(path,argv[3],&temp) :
         port.name ? home_root(path,0,&st) : open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_DIRECTORY);
     if (fd<0) fail("open rootfs");
     if (port.name) {
@@ -191,10 +195,18 @@ int main(int argc, char **argv) {
             return result(status);
         }
         private_mounts(fd,temp,render,shared,notify>=0,0);
-    } else if (kvm) {
-        // One separate mount namespace per confirmation. Never add KVM
-        // to Cutefish's /dev, attach its GPU or mount its live Home.
+    } else if (apt) {
+        // APT index and download operations have their own lease, private
+        // scratch, read-only procfs and no access to Home or render nodes.
         private_mounts(fd,temp,NULL,1,0,1);
+    } else if (kvm) {
+        // The approved worker gets one capability, never a root process,
+        // changed device permissions or a device node in the desktop.
+        accelerator=open("/dev/kvm",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+        struct stat device;
+        if (accelerator<3 || fstat(accelerator,&device) || !S_ISCHR(device.st_mode) ||
+            device.st_rdev!=((10u<<8)|232u) || ioctl(accelerator,_IO(0xAE,0),0)!=12) return 124;
+        private_mounts(fd,temp,render,1,0,1);
     }
     int browser=notify>=0;
     if (port.name) {
@@ -207,26 +219,36 @@ int main(int argc, char **argv) {
     if (browser) enter_browser_root(fd);
     else if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
-    if (browser || kvm) close_browser_fds(notify);
+    if (browser || kvm || apt) close_browser_fds(kvm ? accelerator : notify);
     drop(&st);
     if (probe) {
         puts("LUMINUX_READY");
         return 0;
     }
     // No inherited root-manager descriptors or environment in the guest.
-    if (!browser && !kvm) {
+    if (!browser && !kvm && !apt) {
         long max = sysconf(_SC_OPEN_MAX);
         if (max < 0) return 125;
         for (long i=3; i<max; ++i) close((int)i);
     }
     char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                    "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL,NULL};
+    if (apt) {
+        if (!getuid() || !geteuid() || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) return 125;
+        env[0]="HOME=/tmp";
+        char *args[]={"/bin/sh","-ec",". /tmp/apt-prepare.sh",NULL};
+        return supervise(env,1,args);
+    }
     if (kvm) {
-        // Probe using the unprivileged worker's credentials. Never relax
-        // device permissions or retry the worker as Android root.
-        int device=open("/dev/kvm",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
-        if (device<0 || ioctl(device,_IO(0xAE,0),0)!=12) return 124;
-        close(device);
+        // Test the inherited file description again as the final worker.
+        // QEMU's -add-fd + kvm,device=/dev/fdset/1 needs no reopen.
+        if (ioctl(accelerator,_IO(0xAE,0),0)!=12 ||
+            fcntl(accelerator,F_SETFD,0)) return 124;
+        char inherited[48];
+        snprintf(inherited,sizeof(inherited),"LUMINUX_KVM_FD=%d",accelerator);
+        env[6]=inherited;
+        env[7]=system_vm ? (render ? "LUMINUX_VM=render" : "LUMINUX_VM=system") :
+                            "LUMINUX_VM=browser";
         if (chdir("/tmp")) fail("worker directory");
         env[0]="HOME=/tmp";
         char *args[]={"/usr/bin/python3","-I","/tmp/kvm_session.py","--worker",NULL};

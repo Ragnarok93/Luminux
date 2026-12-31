@@ -18,6 +18,13 @@ from urllib.parse import urlsplit, quote
 BROWSER = ["/usr/lib/chromium/chromium", "--ozone-platform=x11", "--disable-gpu",
            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
            "--disable-breakpad", "--start-maximized", "--user-data-dir=/tmp/kvm-cache/browser"]
+SYSTEM = os.getenv("LUMINUX_SYSTEM_GUEST") == "1"
+if SYSTEM:
+    # Forward the browser only after the guest Waypipe round trip.
+    BROWSER = [opt for opt in BROWSER if opt not in ("--disable-gpu", "--ozone-platform=x11",
+                                                    "--user-data-dir=/tmp/kvm-cache/browser")]
+    BROWSER.extend(["--ozone-platform=" + ("wayland" if os.getenv("WAYLAND_DISPLAY") else "x11"),
+                    "--user-data-dir=/var/lib/luminux/config/chromium"])
 MAX = 32768
 WELCOME = "data:text/html;charset=utf-8," + quote("""<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Luminux workspace</title>
@@ -195,13 +202,27 @@ def run(port):
 
     write_lock = threading.Lock()
     register_browser()
-    browser = subprocess.Popen([*BROWSER, WELCOME])
-    deadline = time.monotonic() + 100
-    while not isolated_renderer():
-        if browser.poll() is not None or time.monotonic() >= deadline:
-            send("browser-failed")
-            return 1
-        time.sleep(.4)
+    def ensure_browser():
+        if isolated_renderer():
+            return True
+        browser = subprocess.Popen([*BROWSER, "about:blank" if SYSTEM else WELCOME])
+        deadline = time.monotonic() + 100
+        while not isolated_renderer():
+            if browser.poll() is not None or time.monotonic() >= deadline:
+                return False
+            time.sleep(.4)
+        return True
+
+    if not SYSTEM and not ensure_browser():
+        send("browser-failed")
+        return 1
+    def benchmark():
+        try:
+            result = subprocess.check_output(["/usr/bin/python3", "-I", "/usr/local/lib/kvm_bench.py"],
+                                             timeout=90)
+            send("measure", values=json.loads(result))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            send("measure", values=[])
     send("ready")
     current = None
     active = None
@@ -228,13 +249,20 @@ def run(port):
                 continue
             if not re.fullmatch("[a-f0-9]{32}", key or ""):
                 return 1
-            if op == "app" and data.get("key") in APPS:
+            if op == "apps" and SYSTEM:
+                start_child(["/usr/bin/python3", "-I", "/usr/local/lib/kvm_apps.py"])
+            elif op == "bench" and SYSTEM:
+                threading.Thread(target=benchmark, daemon=True).start()
+            elif op == "app" and data.get("key") in APPS:
                 guest_program(data["key"], send)
             elif op == "terminal":
-                start_child(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Temporary guest", "-geometry", "100x30"])
+                start_child(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Linux workspace" if SYSTEM else "Temporary guest", "-geometry", "100x30"])
             elif op == "tab":
                 start_child([*BROWSER, "about:blank"])
             elif op == "open":
+                if SYSTEM and not ensure_browser():
+                    send("failed", id=key)
+                    continue
                 url = data["url"]
                 if not url.startswith("https://") or not url.isascii() or len(url) > 8192:
                     return 1

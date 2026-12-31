@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One disposable KVM browser per Cutefish desktop, with two private virtio ports."""
+"""One explicitly approved, unprivileged ARM64 guest per desktop."""
 import contextlib
 import fcntl
 import json
@@ -27,6 +27,40 @@ MARKER = Path("/tmp/luminux-kvm.request")
 STOP = Path("/tmp/luminux-kvm.stop")
 GUEST = Path("/usr/bin/qemu-system-aarch64")
 MAX = 32768
+SYSTEM = re.compile(r"system-([012])-([01])-([01])")
+
+
+def component(name):
+    return runpy.run_path(str(Path(__file__).parent / (name + ".py")))
+
+
+def kvm_fd():
+    # The executable started by Android has verified the device before
+    # and after dropping privileges. Inherit only into the actual VM.
+    fd = int(os.environ["LUMINUX_KVM_FD"])
+    os.set_inheritable(fd, False)
+    st = os.fstat(fd)
+    if fd < 3 or not stat.S_ISCHR(st.st_mode) or st.st_rdev != os.makedev(10, 232):
+        raise PermissionError()
+    return fd
+
+
+def configure_device(cmd, fd):
+    cmd[cmd.index("-accel")+1] = "kvm,device=/dev/fdset/1"
+    cmd.extend(["-add-fd", f"fd={fd},set=1,opaque=luminux-kvm"])
+
+
+def system_options(cmd, home, state, profile, windows, render, env):
+    api = component("kvm_workspace")
+    api["check_disk"](state)
+    cpu, mb = api["PROFILES"][profile]
+    cmd[cmd.index("-smp")+1] = str(cpu)
+    cmd[cmd.index("-m")+1] = f"{mb}M"
+    cmd[cmd.index("-append")+1] += " luminux.system=1 net.ifnames=0"
+    cmd.extend(["-drive", f"file=/proc/self/fd/{state},if=none,id=state,format=raw,cache=writeback",
+                "-device", "virtio-blk-device,drive=state,serial=luminux-state"])
+    return component("kvm_graphics")["configure"](cmd, RUN, gpu=render, windows=windows, env=env)
+
 
 
 def launch(url, app=""):
@@ -160,12 +194,26 @@ def private_directory():
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
 
 
+def disk_handoff(lease):
+    data, fds, flags, _ = socket.recv_fds(lease, 4, 2, socket.MSG_CMSG_CLOEXEC)
+    try:
+        if (len(data) != 3 or data[:1] != b"D" or flags & socket.MSG_CTRUNC or
+                len(fds) != 1 or data[1] > 2 or data[2] > 1):
+            raise ValueError("Malformed workspace handshake")
+        return fds.pop(), data[1], bool(data[2])
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def worker():
     # Only this branch runs in the extra chroot with the KVM device.
     # The controller supplies a directory handle, never QEMU options.
     if not private_directory() or not installed():
         return 1
     with contextlib.ExitStack() as stack:
+        accelerator = kvm_fd()
+        stack.callback(os.close, accelerator)
         lease = stack.enter_context(connect("guard"))
         home = receive_home(lease)
         stack.callback(os.close, home)
@@ -180,11 +228,22 @@ def worker():
             if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
                     or not 0 < st.st_size <= 2048 * 1024**2):
                 return 1
-        extra = (home,) if payload is None else (home, payload)
-        with subprocess.Popen(qemu_command(payload, home_fd=home), pass_fds=extra,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
-                                                               "LANG": "C.UTF-8"}) as proc:
+        extra = [home, accelerator]
+        cmd = qemu_command(payload, home_fd=home)
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"}
+        mode = os.environ["LUMINUX_VM"]
+        if mode in ("system", "render"):
+            if payload is not None:
+                return 1
+            state, profile, windows = disk_handoff(lease)
+            stack.callback(os.close, state)
+            extra.append(state)
+            system_options(cmd, home, state, profile, windows, mode == "render", env)
+        elif payload is not None:
+            extra.append(payload)
+        configure_device(cmd, accelerator)
+        with subprocess.Popen(cmd, pass_fds=extra, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env) as proc:
             try:
                 while proc.poll() is None:
                     if select.select([lease], [], [], .25)[0]:
@@ -265,10 +324,10 @@ class LaunchError(Exception):
     pass
 
 
-def wait_for_worker(server):
+def wait_for_worker(server, marker=MARKER):
     deadline = time.monotonic() + 100
     STATUS.unlink(missing_ok=True)
-    fd = os.open(MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     os.close(fd)
     try:
         while time.monotonic() < deadline:
@@ -281,11 +340,11 @@ def wait_for_worker(server):
                                    b"busy":"busy"}.get(state, "start"))
         raise LaunchError("timeout")
     finally:
-        MARKER.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
 
 
 def attach(lease):
-    deadline = time.monotonic() + 18
+    deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
         if select.select([lease], [], [], .05)[0]:
             break
@@ -329,9 +388,21 @@ def session(first, app):
     bridge = Bridge(browser)
     with contextlib.ExitStack() as scope:
         guard = scope.enter_context(listen("guard"))
-        lease = scope.enter_context(wait_for_worker(guard))
+        system = SYSTEM.fullmatch(app)
+        marker = MARKER
+        if system:
+            profile, gpu, windows = map(int, system.groups())
+            marker = MARKER.with_name("luminux-kvm-render.request" if gpu else "luminux-kvm-system.request")
+            try:
+                state = scope.enter_context(component("kvm_workspace")["disk"]())
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise LaunchError("disk") from exc
+        lease = scope.enter_context(wait_for_worker(guard, marker))
         try:
             send_home(lease)
+            if system:
+                if socket.send_fds(lease, [bytes((68, profile, windows))], [state]) != 3:
+                    raise ConnectionError()
         except OSError as exc:
             raise LaunchError("home") from exc
         guest = scope.enter_context(attach(lease))
@@ -340,12 +411,19 @@ def session(first, app):
         confirm_login(first)
         env = {k: os.environ[k] for k in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "LANG") if k in os.environ}
         env.update(GDK_BACKEND="wayland", PATH="/usr/bin:/bin")
+        if system:
+            env["LUMINUX_SYSTEM_VIEW"] = "1"
+            if windows:
+                component("kvm_graphics")["windows"](scope, RUN)
         viewer = scope.enter_context(subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_viewer.py",
-                          str(RUN / "rfb")], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+                          str(RUN / "rfb")], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
         scope.callback(finish, viewer)
         scope.callback(shutdown, guest, lease)
+        launched = time.monotonic()
+        elapsed = 0
+        measuring = None
         lines = Lines()
-        deadline = time.monotonic() + 145
+        deadline = time.monotonic() + (1200 if system else 145)
         queue = None
         while not os.path.lexists(STOP):
             if viewer.poll() is not None:
@@ -359,13 +437,37 @@ def session(first, app):
                 raise LaunchError("boot")
             if viewer.stdout in active:
                 for command in os.read(viewer.stdout.fileno(), 512).splitlines():
-                    if command in (b"terminal", b"tab") and queue:
+                    if command == b"bench" and system and queue and not measuring:
+                        measuring = time.monotonic()
+                        send(guest, {"op": "bench", "id": secrets.token_hex(16)})
+                    if command in (b"terminal", b"tab", b"apps") and queue:
                         send(guest, {"op": command.decode(), "id": secrets.token_hex(16)})
             if guest in active:
                 for message in lines.read(guest):
                     event = message.get("event")
-                    if event == "ready" and not queue:
-                        if app:
+                    if event == "measure" and measuring and system:
+                        measuring = None
+                        # Only bounded integer timings pass into the host UI.
+                        values = message.get("values")
+                        try:
+                            component("kvm_bench")["report"]([1]*3, values, elapsed)
+                        except ValueError:
+                            values = []
+                        viewer.stdin.write(json.dumps({"values":values, "boot":elapsed}).encode("ascii") + b"\n")
+                        viewer.stdin.flush()
+                    elif event == "stage" and system:
+                        stage = message.get("stage")
+                        if stage not in ("installing", "starting", "desktop"):
+                            raise LaunchError("system")
+                        viewer.stdin.write(stage.encode("ascii") + b"\n")
+                        viewer.stdin.flush()
+                    elif event == "ready" and not queue:
+                        elapsed = time.monotonic()-launched
+                        if system:
+                            viewer.stdin.write(b"ready\n")
+                            viewer.stdin.flush()
+                            send(guest, {"op":"apps", "id":secrets.token_hex(16)})
+                        elif app:
                             send(guest, {"op":"app", "key":app, "id":secrets.token_hex(16)})
                         else:
                             send(guest, bridge.request(first))
@@ -428,7 +530,7 @@ def show(url, app):
         disk = RUN / "app.sqfs"
         disk.unlink(missing_ok=True)
         try:
-            if app:
+            if app and not SYSTEM.fullmatch(app):
                 prepare_app(app, disk)
             session(url, app)
         finally:
@@ -485,7 +587,7 @@ def main():
             raise LaunchError("app")
         if sys.argv[1:] == ["--port-error"]:
             raise LaunchError("port")
-        if not installed():
+        if not installed() or (SYSTEM.fullmatch(key) and not (ROOT / "system-v1").is_file()):
             raise LaunchError("install")
         url = sys.stdin.buffer.read(8193).decode("ascii") if sys.argv[1:] == ["--open"] else ""
         show(url, key)
@@ -499,13 +601,15 @@ def main():
     from PyQt6.QtWidgets import QApplication, QMessageBox
     app = QApplication.instance() or QApplication(["kvm-browser"])
     message = {
+        "disk": "Couldn’t open the workspace disk. Check for a transfer in progress and keep 4 GiB free for first boot.",
+        "system": "Debian could not finish setup. Rebuild the guest image and retry. Your disk is preserved.",
         "active": "Stop the existing guest before opening another app. Save any work in it first.",
         "app": "The selected app stopped. Chromium is still available in the temporary guest.",
         "package": "Couldn’t prepare the app. Check internal storage and reinstall the AI app in Cutefish.",
         "install": "Install or rebuild the KVM browser in App Store → AI for shared Home support.",
         "home": "Couldn’t share your active Home. Check the storage connection and restart Cutefish.",
         "busy": "A browser is starting or a sign-in is pending. Finish it before starting another.",
-        "unavailable": "The Linux worker couldn’t access KVM API 12 after dropping root. No VM was started.",
+        "unavailable": "KVM API 12 was unavailable to the approved worker. No VM was started.",
         "start": "KVM wasn’t approved or is unavailable to this session. Check root access and /dev/kvm.",
         "timeout": "Start timed out. Keep Luminux in front and confirm the KVM request.",
         "display": "The guest display couldn’t connect. Check the installed KVM packages.",

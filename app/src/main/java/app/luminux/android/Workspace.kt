@@ -48,7 +48,7 @@ private fun RuntimeUpdates(item:Installed,runtime:ManagedRuntime) {
 }
 
 @Composable
-private fun SettingSwitch(title:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {
+internal fun SettingSwitch(title:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
         .toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=onChange),
         verticalAlignment=Alignment.CenterVertically) {
@@ -130,6 +130,8 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     var dock by rememberSaveable(keyName) { mutableStateOf(prefs.getString(DOCK_SYSTEM,null)==item.folder.name) }
     var names by remember { mutableStateOf("") }
     var action by rememberSaveable(keyName) { mutableStateOf<Task?>(null) }
+    val canRefreshNatively=action==Task.REFRESH && item.canUseNativeApt(Task.REFRESH)
+    var nativeRefresh by rememberSaveable(keyName,action) { mutableStateOf(true) }
     var launchX11Direct by rememberSaveable(x11Key,action,x11Direct) { mutableStateOf(x11Direct) }
     val nativeKey=nativeCutefishKey(id)
     var nativeShell by rememberSaveable(nativeKey,action) {
@@ -179,9 +181,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             }.apply()
         val hz=if(task==Task.DESKTOP) streamTarget(launchView.display?.rates(),null,0) else 60
         val direct=if(wayland) waylandDirect else useHardwareFrames(android.os.Build.VERSION.SDK_INT,false,driver,launchX11Direct)
-        Sessions.open(context,item,task,names,LaunchOptions(mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
+        val nativeApt=task==Task.REFRESH && canRefreshNatively && nativeRefresh
+        Sessions.open(context,item,task,names,LaunchOptions(if(nativeApt) Mode.CHROOT else mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
             environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect,includeReef=includeReef,
-            includeWindows=includeWindows,darlingProot=showDarlingProot && darlingProot))
+            includeWindows=includeWindows,darlingProot=showDarlingProot && darlingProot,nativeApt=nativeApt))
     }
     val selected=action
     val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
@@ -293,7 +296,10 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         style=MaterialTheme.typography.bodySmall)
                     if(!cutefish) Text("Upgrading an existing desktop? Run ${Task.SETUP.label(environment)} once to add the desktop tools.",style=MaterialTheme.typography.bodyMedium)
                 } else {
-                    Text("Luminux uses PRoot for maintenance on this installation. Package scripts can change Linux files without Android root. Keep Luminux open until it finishes.")
+                    if(canRefreshNatively) SettingSwitch("Refresh in native chroot",nativeRefresh) { nativeRefresh=it }
+                    if(canRefreshNatively && nativeRefresh)
+                        Text("Luminux requests root to set up private mounts, then refreshes the signed package lists as the app user. If that fails, turn this off to try PRoot.")
+                    else Text("Luminux uses PRoot for maintenance on this installation. Package scripts can change Linux files without Android root. Keep Luminux open until it finishes.")
                     if(selected==Task.REFRESH && cutefish) Text("Also updates the Debian catalog in the Cutefish App Store when available.")
                     if(item.mode==Mode.CHROOT) Text("Your terminal stays in chroot. Apps use the same files in whichever runtime you select at desktop launch.",fontWeight=FontWeight.Medium)
                 }

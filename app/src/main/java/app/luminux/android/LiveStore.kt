@@ -105,42 +105,57 @@ internal fun publishStoreStatus(dir:File,status:String) {
     } finally { Files.deleteIfExists(tmp) }
 }
 
-private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(String)->Unit):Int {
-    val cmd=plan(app,item,Task.INSTALL,"",LaunchOptions(Mode.PROOT,environment=DesktopEnvironment.CUTEFISH),storeOp=op)
+// Native preparation and the one simulated-root commit share a private
+// archive directory. A failed phase never starts another worker.
+internal suspend fun executeStorePlan(cmd:Command,run:suspend (Command)->Int):Int {
+    val apply=cmd.applyPackages
+    if(apply!=null) check(cmd.mode==Mode.CHROOT && cmd.lease!=null &&
+        apply.mode==Mode.PROOT && apply.aptStage==cmd.aptStage && apply.lease==null)
+    val status=run(cmd)
+    if(status!=0 || apply==null) return status
+    if(cmd.lease?.channel?.isOpen!=true) return 125
+    return run(apply)
+}
+
+private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(String)->Unit,native:Boolean=false):Int {
+    val mode=if(native) Mode.CHROOT else Mode.PROOT
+    val cmd=plan(app,item,Task.INSTALL,"",LaunchOptions(mode,environment=DesktopEnvironment.CUTEFISH,
+        nativeApt=native),storeOp=op)
     val dir=checkNotNull(cmd.aptStage)
     var result=-1
     var cache:AptCache?=null
     try {
-        check(cmd.mode==Mode.PROOT && cmd.screen==null && cmd.lease==null)
-        val builder=ProcessBuilder(cmd.args).directory(app.filesDir).redirectErrorStream(true)
-        builder.environment().apply {
-            clear()
-            for(pair in cmd.env) put(pair.substringBefore('='),pair.substringAfter('='))
-            // The Brave worker creates a private local archive. There is
-            // no Android HTTP cache exchange to observe for this install.
-            if(op!="check" && op!=BRAVE_INSTALL) {
-                cache=runCatching { AptCache(app,dir,item).also { it.start() } }.getOrNull()
-                if(cache!=null) put("LUMINUX_APT_CACHE","1")
+        check(cmd.mode==mode && cmd.screen==null && (cmd.lease!=null)==native)
+        if(op!="check" && op!=BRAVE_INSTALL)
+            cache=runCatching { AptCache(app,dir,item).also { it.start() } }.getOrNull()
+        result=executeStorePlan(cmd) { phase ->
+            val builder=ProcessBuilder(phase.args).directory(app.filesDir).redirectErrorStream(true)
+            builder.environment().apply {
+                clear()
+                for(pair in phase.env) put(pair.substringBefore('='),pair.substringAfter('='))
+                if(!native && cache!=null) put("LUMINUX_APT_CACHE","1")
             }
-        }
-        val process=builder.start()
-        try {
-            process.outputStream.close()
-            coroutineScope {
-                val output=launch(Dispatchers.IO) {
-                    runCatching { process.inputStream.use { readStoreProgress(it,emit) } }
+            val process=builder.start()
+            try {
+                process.outputStream.close()
+                coroutineScope {
+                    val output=launch(Dispatchers.IO) {
+                        runCatching { process.inputStream.use { readStoreProgress(it,emit) } }
+                    }
+                    // An upgrade can already be replacing system libraries.
+                    // Let dpkg finish after logout and keep draining output.
+                    val status=process.waitFor()
+                    output.join()
+                    status
                 }
-                // A slow upgrade may already be replacing system libraries.
-                // Keep draining output and let dpkg finish even after logout.
-                result=process.waitFor()
-                output.join()
+            } finally {
+                if(process.isAlive) process.destroyForcibly().waitFor()
+                process.inputStream.close()
             }
-        } finally {
-            if(process.isAlive) process.destroyForcibly().waitFor()
-            process.inputStream.close()
         }
         return result
     } finally {
+        runCatching { cmd.lease?.close() }
         runCatching { cache?.finish(result==0) }
         runCatching { removeTree(dir) }
     }
@@ -150,10 +165,14 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
 // All state transitions run on the main thread. I/O has its own private /tmp.
 internal class LiveStore(app:Context,item:Installed,dir:File,
     private val clock:()->Long=System::currentTimeMillis,
+    private val nativeDesktop:Boolean=false,
+    private val executeNative:suspend (String,(String)->Unit)->Int={ op,emit -> runStoreJob(app,item,op,emit,true) },
     private val execute:suspend (String,(String)->Unit)->Int={ op,emit ->
         if(op=="darling") prepareDarling(app,item,dir,emit) else runStoreJob(app,item,op,emit)
     }
 ) {
+    private val installation=item
+    fun supportsNative(op:String)=nativeDesktop && installation.canUseNativeApt(Task.INSTALL,op)
     private val prefs=app.getSharedPreferences("cutefish-updates",Context.MODE_PRIVATE)
     private val key=item.folder.name
     private val last="last-$key"
@@ -223,10 +242,11 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
         report(op,"cancelled")
     }
 
-    fun submit(action:CutefishRequest.PackageAction) {
+    fun submit(action:CutefishRequest.PackageAction,native:Boolean=false) {
         if(stopped || busy) return
         val op=action.operation
-        if(action!=CutefishRequest.Maintenance.CHECK && prompt!=op) return
+        if(native && !supportsNative(op)) return
+        if((native || action!=CutefishRequest.Maintenance.CHECK) && prompt!=op) return
         prompt=null
         when(action) {
             CutefishRequest.Maintenance.ENABLE, CutefishRequest.Maintenance.DISABLE -> {
@@ -235,11 +255,11 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 report(op,"done")
                 if(enabled) run(UpdatePlan.DEBIAN.operation)
             }
-            else -> run(op)
+            else -> run(op,native)
         }
     }
 
-    private fun run(operation:String) {
+    private fun run(operation:String,native:Boolean=false) {
         check(operation=="darling" || validStoreOperation(operation))
         busy=true
         onlyDownloading=operation=="darling"
@@ -257,7 +277,8 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
             var phase=if(op==BRAVE_INSTALL) "start" else "refresh"
             val exit=try {
                 withContext(Dispatchers.IO) {
-                    execute(operation) { step ->
+                    val worker=if(native) executeNative else execute
+                    worker(operation) { step ->
                         if(step!=phase && (op==BRAVE_INSTALL || step !in braveStages.values)) {
                             phase=step
                             scope.launch { if(busy) report(op,step) }
