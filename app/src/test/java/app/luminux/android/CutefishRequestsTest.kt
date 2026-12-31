@@ -7,6 +7,11 @@ import android.os.Looper
 import android.provider.Settings as AndroidSettings
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -80,6 +85,28 @@ class CutefishRequestsTest {
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm",id,home=id) }
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm -e",id) }
         assertThrows(IllegalArgumentException::class.java) { runtime.chroot(File(root,".."),"kvm",id) }
+    }
+
+    @Test fun kvmDrainWaitsForExitAndBoundsAnUnresponsiveWorker() = runBlocking {
+        val dir=temp.newFolder()
+        val marker=File(dir,"luminux-kvm.stop")
+        val active=Job()
+        val stopped=launch {
+            withTimeout(5_000) { while(!marker.exists()) delay(5) }
+            assertEquals(0L,marker.length())
+            active.complete()
+        }
+        drainKvm(dir,active,5_000)
+        assertTrue(active.isCompleted)
+        stopped.join()
+        assertTrue(marker.delete())
+        val keep=temp.newFile().apply { writeText("keep") }
+        Files.createSymbolicLink(marker.toPath(),keep.toPath())
+        val stuck=Job()
+        withTimeout(5_000) { drainKvm(dir,stuck,20) }
+        assertTrue(stuck.isActive)
+        stuck.cancel()
+        assertEquals("keep",keep.readText())
     }
 
     @Test fun kvmStatusDoesNotWriteThroughAnUntrustedLink() {

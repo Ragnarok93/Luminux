@@ -180,8 +180,19 @@ with subprocess.Popen(args, pass_fds=extra, stdin=subprocess.DEVNULL, stdout=sub
                     if select.select([control], [], [], 1)[0]:
                         for message in lines.read(control):
                             raise AssertionError(message.get("event"))
-            kvm["send"](control, {"op":"stop"})
-            assert proc.wait(timeout=25) == 0
+            # The controller must keep the export pinned until QEMU has
+            # exited. Only the real KVM worker is replaced on the runner.
+            lease, guard = socket.socketpair()
+            with lease, guard:
+                def reap():
+                    proc.wait(timeout=25)
+                    guard.close()
+                watcher = threading.Thread(target=reap, daemon=True)
+                watcher.start()
+                kvm["shutdown"](control, lease)
+                assert proc.returncode == 0
+                watcher.join(timeout=2)
+                assert not watcher.is_alive()
             reader.join(timeout=5)
             assert not reader.is_alive() and not shutdown_errors, shutdown_errors
             assert defaults.read_bytes() == original_defaults

@@ -29,6 +29,7 @@ internal class KvmWorker(private val app:Context,private val item:Installed,
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private var worker:Job?=null
     val busy get()=reserved.get()
+    val running get()=worker?.isActive==true
 
     // Admission and teardown are serialized on Android's main thread.
     fun decline(busy:Boolean=false) {
@@ -81,10 +82,25 @@ internal class KvmWorker(private val app:Context,private val item:Installed,
         }
     }
 
+    suspend fun stopBeforeDesktop() {
+        val active=worker ?: return
+        drainKvm(dir,active)
+    }
+
     suspend fun finish() {
         worker?.join()
         scope.cancel()
     }
+}
+
+// Ask this display's controller to flush and unmount Home. Do not close
+// the shared lease until QEMU has exited or the shutdown deadline expires.
+internal suspend fun drainKvm(dir:File,worker:Job,timeoutMs:Long=20_000L) {
+    if(!worker.isActive) return
+    withContext(Dispatchers.IO) {
+        runCatching { Files.createFile(dir.toPath().resolve("luminux-kvm.stop")) }
+    }
+    withTimeoutOrNull(timeoutMs) { worker.join() }
 }
 
 // Replace the entry instead of following a guest-created status symlink.

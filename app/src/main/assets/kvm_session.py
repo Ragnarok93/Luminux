@@ -24,6 +24,7 @@ ROOT = Path("/opt/luminux-cutefish/kvm/current")
 RUN = Path("/tmp/luminux-kvm")
 STATUS = Path("/tmp/luminux-kvm.status")
 MARKER = Path("/tmp/luminux-kvm.request")
+STOP = Path("/tmp/luminux-kvm.stop")
 GUEST = Path("/usr/bin/qemu-system-aarch64")
 MAX = 32768
 
@@ -188,7 +189,7 @@ def worker():
                 while proc.poll() is None:
                     if select.select([lease], [], [], .25)[0]:
                         return 0
-                return 1
+                return 0 if proc.returncode == 0 else 1
             finally:
                 finish(proc)
 
@@ -313,6 +314,14 @@ def confirm_login(url):
         raise LaunchError("cancelled")
 
 
+def shutdown(guest, lease):
+    # The guard connection keeps the worker and the Home export alive
+    # until the guest has stopped writers, synced and powered off.
+    with contextlib.suppress(OSError):
+        send(guest, {"op": "stop"})
+        select.select([lease], [], [], 30)
+
+
 def session(first, app):
     # Called from a normal desktop process. Only the guard connection keeps
     # QEMU alive. The guest sees neither Wayland nor the controller socket.
@@ -334,17 +343,14 @@ def session(first, app):
         viewer = scope.enter_context(subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_viewer.py",
                           str(RUN / "rfb")], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
         scope.callback(finish, viewer)
+        scope.callback(shutdown, guest, lease)
         lines = Lines()
         deadline = time.monotonic() + 145
         queue = None
-        while True:
+        while not os.path.lexists(STOP):
             if viewer.poll() is not None:
                 if viewer.returncode:
                     raise LaunchError("display")
-                if queue:
-                    with contextlib.suppress(OSError):
-                        send(guest, {"op":"stop"})
-                        select.select([lease], [], [], 30)
                 return
             if not queue and time.monotonic() > deadline:
                 raise LaunchError("boot")

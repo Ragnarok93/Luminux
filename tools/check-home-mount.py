@@ -77,6 +77,16 @@ def mounted(control, conn, document, phase, credentials):
     directory, = struct.unpack("i", payload)
     try:
         assert os.fstat(directory).st_uid == uid
+        if phase == "kvm":
+            # Like the worker, this process is outside the original mount
+            # namespace. Reopen the descriptor using QEMU's procfs path.
+            reopened = os.open(f"/proc/self/fd/{directory}", os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                assert os.path.samestat(os.fstat(reopened), os.fstat(directory))
+                with os.fdopen(os.open("profile", os.O_RDONLY, dir_fd=reopened), "rb") as f:
+                    assert f.read() == b"from-android\n"
+            finally:
+                os.close(reopened)
         if phase == "lost-client":
             # The Android watchdog shuts down the control connection if a
             # stalled transfer holds the private directory open. The broker
