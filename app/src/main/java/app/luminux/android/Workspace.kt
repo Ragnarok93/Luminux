@@ -756,7 +756,7 @@ fun Workspace(console:Console) {
     val canExpand=phone && (cutefish || externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand,externalHost) { mutableStateOf(false) }
     val immersive=canExpand && !controls
-    if((externalHost || cutefish) && canExpand && activity!=null) DisposableEffect(activity,console) {
+    if((externalHost || cutefish) && canExpand && activity!=null) DisposableEffect(activity,console,externalHost) {
         val host=activity.window
         val previous=checkNotNull(host.callback)
         val shortcut=DesktopShortcut(previous) { controls=!controls }
@@ -825,7 +825,7 @@ fun Workspace(console:Console) {
                 onReset=null,onRelease={if(screen===it) screen=null},
                 modifier=Modifier.weight(1f).fillMaxWidth(),update={
                     it.fillOutput=externalHost && console.dock.fillExternal
-                    it.onTopEdge=if(externalHost && immersive) ({ controls=true }) else null
+                    it.onTopEdge=if(externalHost && !cutefish && immersive) ({ controls=true }) else null
                     link.revision
                     it.refresh()
                 }) }

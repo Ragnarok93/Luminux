@@ -743,7 +743,8 @@ open("/tmp/login-returned", "w").close()
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
-    # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    # labels. Both runtimes start with the same 1280 x 720 fixture. The
+    # desktop includes Reef and Windows Apps, with no host transfer tile.
     # Check the blue equals key as well as the native Calculator background.
     # Replacing both shell icons with the same monogram must fail the test.
     def calculator_keys(im,x,y,side):
@@ -751,6 +752,12 @@ open("/tmp/login-returned", "w").close()
         return im.getpixel((x-3,y))[2]>200 and r<145 and g>90 and b>220
     assert not any(icons.glob("*-cutefish-calculator.png"))
     reef_tile=shell_tile("cutefish-reef")
+    windows_tile=shell_tile("luminux-windows")
+    launcher_rows=(
+        ("App Store","Calculator","Calendar","Clock","Files","Preview"),
+        ("Reef","Settings","System Monitor","Terminal","Text Editor","Video Player"),
+        ("Windows Apps",),
+    )
     point(348,h-48)
     point(348,h-48,1)
     point(348,h-48)
@@ -759,15 +766,22 @@ open("/tmp/login-returned", "w").close()
         point(100+attempt,300)
         grid=frame()
         grid.save(tmp/"wayland-launchpad.png")
-        labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
-                for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
-        if (min(labels)>32 and calculator_keys(grid,385,152,82) and
-                matches_tile(grid,reef_tile,((385,y) for y in range(306,330,2)),82)):
-            print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
+        labels={}
+        for row,names in enumerate(launcher_rows):
+            for column,name in enumerate(names):
+                x,y=215+170*column,195+169*row
+                labels[name]=sharp_edges(grid.crop((x-65,y,x+65,y+25)))
+        artwork={
+            "Calculator": calculator_keys(grid,385,152,82),
+            "Reef": matches_tile(grid,reef_tile,((215,y) for y in range(310,332,2)),82),
+            "Windows Apps": matches_tile(grid,windows_tile,((215,y) for y in range(480,502,2)),82),
+        }
+        if min(labels.values())>32 and all(artwork.values()):
+            print("Verified Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
     else:
-        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
+        raise AssertionError(("Missing Cutefish Launchpad entries",labels,artwork))
 
     import subprocess
     point(385,150)

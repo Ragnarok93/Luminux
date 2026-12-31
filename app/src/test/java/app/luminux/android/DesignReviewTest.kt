@@ -612,8 +612,14 @@ class DesignReviewTest {
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText(shell).assertIsOn()
         ui.waitUntil(5000) {
-            ui.onAllNodesWithText("Cutefish Settings apply",substring=true).fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithText("Trust this Cutefish desktop").fetchSemanticsNodes().isNotEmpty()
         }
+        ui.onNodeWithText("Apps, sign-ins and settings stay in Cutefish",substring=true)
+            .performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Trust this Cutefish desktop").performScrollTo().assertIsOn()
+        ui.onNodeWithText("Trust and start").assertExists()
+        ui.onNodeWithText("Trust this Cutefish desktop").performClick().assertIsOff()
+        ui.onNodeWithText("Continue").assertExists()
         ui.onNodeWithText(upgrade,substring=true).assertDoesNotExist()
         ui.onNodeWithText(frames).performScrollTo().assertIsOff()
         ui.onNodeWithText("Cancel").performClick()

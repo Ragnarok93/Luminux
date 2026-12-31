@@ -99,6 +99,10 @@ if [ -c "$port" ] && [ -r "$port" ] && [ -w "$port" ]; then
     fi
 fi
 
+# The temporary session has no workspace diagnostics dashboard. Skip the
+# extra rendering probes once the compositor check has selected a route.
+[ "${LUMINUX_INTEGRATED:-}" != 1 ] || exit 0
+
 renderer() {
     result=$(timeout -k 1 3 "$@" 2>/dev/null | sed -n 's/^OpenGL renderer string: //p' | head -c 100)
     case "$result" in

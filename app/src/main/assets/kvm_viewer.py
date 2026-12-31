@@ -123,7 +123,10 @@ class Viewer:
                 elif line == b"direct":
                     self.window.hide()
                     self.cancel_timeout()
-                continue
+                else:
+                    continue
+                # An app receives exactly one route for this display.
+                return False
             if line.startswith(b"{"):
                 threading.Thread(target=self.compare, args=(line,), daemon=True).start()
             if line == b"ready":

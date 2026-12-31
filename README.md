@@ -1165,9 +1165,9 @@ the installation and home directory in place.
   Choose **Fit 16:9** to keep the original proportions with margins. Switch
   at any time without changing the guest resolution or the phone view.
 - In Samsung DeX, maximize the Luminux window. The toolbar hides when the
-  desktop is ready. Press **Ctrl+M**, use **Back** or pause the pointer at
-  the top edge of the desktop to reveal the controls. **Ctrl+M** hides them
-  again. Android can still reserve space for window controls.
+  desktop is ready. Press **Ctrl+M** or use **Back** to reveal the controls.
+  **Ctrl+M** hides them again. Moving the pointer over the Cutefish panel
+  leaves the toolbar hidden. Android can still reserve space for window controls.
 - **GPU → Live resolution** switches the running Wayland output among 720p,
   900p and 1080p. **Desktop scale** adjusts logical size separately.
   X11 keeps its launch resolution and supports live DPI changes. Some X11

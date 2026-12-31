@@ -52,18 +52,10 @@ if [ "${1:-}" = session ]; then
     # Exercise the real unprivileged user/PID/network namespace path.
     unshare --user --map-root-user --pid --fork --net /usr/bin/true
     echo LUMINUX_GUEST_NAMESPACES
-    if grep -qw 'luminux.integrated=1' /proc/cmdline; then
-        export LUMINUX_INTEGRATED=1
-        /bin/sh /usr/local/lib/luminux/kvm_graphics.sh session || :
-        if [ -f "$XDG_RUNTIME_DIR/luminux-windows" ]; then
-            export WAYLAND_DISPLAY=wayland-luminux XDG_SESSION_TYPE=wayland
-            export GDK_BACKEND=wayland,x11 ELECTRON_OZONE_PLATFORM_HINT=auto
-        fi
-    fi
     socket=$XDG_RUNTIME_DIR/screen
-    Xtigervnc :1 -geometry 1280x720 -depth 24 -nolisten tcp -rfbport -1 \
-        -rfbunixpath "$socket" -SecurityTypes None -AcceptCutText=0 -SendCutText=0 \
-        -SetPrimary=0 -SendPrimary=0 -noreset &
+    # Share the workspace's software retry if an advertised render node
+    # cannot initialize a display. Keep the private X11 path for X-only apps.
+    /bin/sh /usr/local/lib/luminux/kvm_graphics.sh display &
     xpid=$!
     for i in $(seq 300); do
         kill -0 "$xpid"
@@ -72,6 +64,14 @@ if [ "${1:-}" = session ]; then
     done
     [ -S "$socket" ] && xdpyinfo >/dev/null || exit 1
     echo LUMINUX_GUEST_X11
+    if grep -qw 'luminux.integrated=1' /proc/cmdline; then
+        export LUMINUX_INTEGRATED=1
+        /bin/sh /usr/local/lib/luminux/kvm_graphics.sh session || :
+        if [ -f "$XDG_RUNTIME_DIR/luminux-windows" ]; then
+            export WAYLAND_DISPLAY=wayland-luminux XDG_SESSION_TYPE=wayland
+            export GDK_BACKEND=wayland,x11 ELECTRON_OZONE_PLATFORM_HINT=auto
+        fi
+    fi
     socat "OPEN:$3,rdwr" "UNIX-CONNECT:$socket" &
     openbox >/dev/null 2>&1 &
     exec /usr/bin/python3 -I /usr/local/lib/kvm_agent.py "$2" </dev/null >/dev/null 2>&1

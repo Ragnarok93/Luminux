@@ -64,6 +64,43 @@ def smoke(path):
     assert captured == [(960, 540, True, True, False, False, False)], captured
 
 
+def app_window(path, mode):
+    # As in the controller, stdin announces the route only after setup.
+    saved = os.dup(0)
+    reader, writer = os.pipe()
+    visible = []
+    try:
+        os.dup2(reader, 0)
+        os.close(reader)
+        os.environ["LUMINUX_APP_TITLE"] = "T3 Code"
+        instance = runpy.run_path(sys.argv[1] if len(sys.argv) > 1 else str(viewer))["Viewer"]()
+        assert instance.window.get_title() == "T3 Code"
+        assert instance.window.get_child().get_children() == [instance.display]
+        def announce():
+            visible.append(instance.window.get_visible())
+            os.write(writer, mode + b"\n")
+            return False
+        def inspect():
+            if instance.timer is not None:
+                return True
+            if mode == b"embedded" and not instance.display.get_pixbuf():
+                return True
+            visible.append(instance.window.get_visible())
+            instance.window.destroy()
+            return False
+        GLib.timeout_add(100, announce)
+        GLib.timeout_add(300, inspect)
+        deadline = GLib.timeout_add_seconds(10, instance.failed)
+        assert instance.run(path, timeout=8) == 0
+        GLib.source_remove(deadline)
+        assert visible == [False, mode == b"embedded"], visible
+    finally:
+        os.environ.pop("LUMINUX_APP_TITLE", None)
+        os.close(writer)
+        os.dup2(saved, 0)
+        os.close(saved)
+
+
 with tempfile.TemporaryDirectory() as folder:
     # A live QEMU socket alone must not count as a working guest display.
     stalled = folder + "/no-frame"
@@ -84,6 +121,8 @@ with tempfile.TemporaryDirectory() as folder:
                 time.sleep(.05)
             assert Path(path).is_socket()
             smoke(path)
+            app_window(path, b"direct")
+            app_window(path, b"embedded")
         finally:
             server.terminate()
             try:

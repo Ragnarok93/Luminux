@@ -317,7 +317,7 @@ internal fun DockControls(console:Console) {
         }
     }
     Text(when {
-        monitor==null && onExternal -> "External desktop window · Press Ctrl+M or pause the pointer at the top edge for session controls."
+        monitor==null && onExternal -> "External desktop window · Press Ctrl+M or Back for session controls."
         monitor==null -> "No monitor connected. The phone stays available until you connect one."
         dock.failed -> "Monitor unavailable. Select the screen again to retry."
         dock.active -> "${monitor.width} × ${monitor.height} monitor · One shared Linux desktop"
