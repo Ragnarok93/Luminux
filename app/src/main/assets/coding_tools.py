@@ -348,8 +348,8 @@ def browser_dir():
 
 
 def prepare_browser():
-    # Keep URL handlers private to providers. No default application, shell
-    # command or MIME setting in the user's Home is created or changed.
+    # Only managed providers set XDG_CURRENT_DESKTOP=LuminuxAI:… and can
+    # resolve the session-local desktop entry. Leave Cutefish defaults alone.
     folder = directory(browser_dir())
     apps = directory(folder / "applications")
     handlers = ("x-scheme-handler/http=luminux-ai-browser.desktop;\n"
@@ -366,6 +366,22 @@ def prepare_browser():
     for path, content in files.items():
         if read(path) != content:
             atomic(path, content, 0o700 if path.name == "xdg-open" else 0o600)
+
+    # GIO checks the user's mimeapps.list before *any* XDG_CONFIG_DIRS
+    # fallback. Put the provider-specific association in the higher priority
+    # desktop-specific slot. Keep XDG_CONFIG_HOME itself intact so apps see
+    # their regular profiles. Never replace an existing file or symlink.
+    config = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+    if config.is_absolute():
+        with contextlib.suppress(OSError, Problem):
+            parent = os.open(directory(config), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                name = "luminuxai-mimeapps.list"
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+                with os.fdopen(fd, "w", encoding="ascii") as out:
+                    out.write(files[folder / name])
+            finally:
+                os.close(parent)
 
 
 def browser_environment(env, *, enable):
@@ -762,6 +778,15 @@ def desktop(key):
         elif key == "codex":
             import coding_chat
             coding_chat.launch(executable(key), environment(key))
+        elif (key in ("chatgpt", "claude-desktop", "freebuff-desktop") and
+              os.getenv("LUMINUX_AI_BROWSER") == "1" and coding_t3.no_browser_namespaces(os.environ)):
+            # Use the provider's web interface when Electron cannot sandbox
+            # its renderers. The web session is independent of CLI accounts.
+            open_web(key)
+        elif (key == "antigravity" and os.getenv("LUMINUX_AI_BROWSER") == "1" and
+              coding_t3.no_browser_namespaces(os.environ)):
+            raise Problem("This kernel can’t isolate the Antigravity desktop app. "
+                          "Use Antigravity CLI in T3 Code Web for a local graphical workspace.")
         else:
             native_app(key, executable(key), environment(key))
         return 0

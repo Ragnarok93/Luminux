@@ -9,11 +9,13 @@ import subprocess
 
 from PyQt6.QtCore import QProcess, QProcessEnvironment, QSettings, QTimer, Qt
 from PyQt6.QtGui import QKeySequence, QShortcut, QTextCharFormat, QTextCursor
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                              QPlainTextEdit, QPushButton, QSizePolicy, QTextEdit,
                              QVBoxLayout, QWidget)
 
 TERMINAL = "/opt/luminux-cutefish/current/usr/bin/cutefish-terminal"
+BROWSER = "/tmp/luminux-browser"
+DEVICE_PAGE = "https://auth.openai.com/codex/device"
 THREAD = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 SANDBOX = "Codex could not sandbox a command. Check bubblewrap and user namespaces. In PRoot, try native chroot."
 LOGIN = "Open Sign in and finish in Terminal, then send your message again."
@@ -103,7 +105,7 @@ class Chat(QWidget):
         header.addWidget(title, 1)
         self.reset = QPushButton("New chat")
         self.login = QPushButton("Sign in")
-        self.login.setToolTip("Sign in to OpenAI in Cutefish Terminal")
+        self.login.setToolTip("Choose device code or browser sign-in")
         header.addWidget(self.reset)
         header.addWidget(self.login)
         folder = QHBoxLayout()
@@ -124,7 +126,13 @@ class Chat(QWidget):
         self.status = QLabel("Read-only by default. Sign in if you haven’t used Codex here.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        instructions = QHBoxLayout()
+        instructions.addWidget(self.status, 1)
+        self.device_page = QPushButton("Open device page")
+        self.device_page.setToolTip(DEVICE_PAGE)
+        self.device_page.hide()
+        instructions.addWidget(self.device_page)
+        layout.addLayout(instructions)
         self.prompt = QPlainTextEdit()
         self.prompt.setAccessibleName("Message to Codex")
         self.prompt.setPlaceholderText("Ask Codex…   Ctrl+Enter to send")
@@ -143,7 +151,30 @@ class Chat(QWidget):
         buttons.addWidget(self.send)
         self.choose.clicked.connect(self.pick)
         self.reset.clicked.connect(self.new_chat)
-        self.login.clicked.connect(self.sign_in)
+        self.methods = QDialog(self)
+        self.methods.setWindowTitle("Sign in to Codex")
+        options = QVBoxLayout(self.methods)
+        explanation = QLabel("Device code works without a browser redirect. Your ChatGPT security settings "
+                             "or workspace must allow device code login. If unavailable, use browser sign-in.")
+        explanation.setWordWrap(True)
+        options.addWidget(explanation)
+        self.device = QPushButton("Use a device code")
+        self.browser = QPushButton("Sign in with browser")
+        first, other = ((self.browser, self.device) if env.get("LUMINUX_PIDS") == "private"
+                        else (self.device, self.browser))
+        options.addWidget(first)
+        options.addWidget(other)
+        cancel = QPushButton("Cancel")
+        options.addWidget(cancel)
+        first.setObjectName("preferred")
+        first.setDefault(True)
+        first.setFocus()
+        self.methods.resize(384, 220)
+        self.login.clicked.connect(self.methods.open)
+        self.device.clicked.connect(lambda: self.sign_in(True))
+        self.browser.clicked.connect(lambda: self.sign_in(False))
+        cancel.clicked.connect(self.methods.reject)
+        self.device_page.clicked.connect(self.open_device_page)
         self.stop.clicked.connect(self.cancel)
         self.send.clicked.connect(self.submit)
         self.prompt.textChanged.connect(self.controls)
@@ -164,13 +195,13 @@ class Chat(QWidget):
             QPushButton, QTextEdit, QPlainTextEdit {{ background:{card}; padding:8px 12px;
                 border:1px solid {rim}; border-radius:12px; }}
             QPushButton:hover, QPushButton:focus, QPlainTextEdit:focus {{ border-color:#4183ed; }}
-            #send:enabled {{ background:#0964d4; color:white; padding:8px 20px; }}
+            #send:enabled, #preferred:enabled {{ background:#0964d4; color:white; padding:8px 20px; }}
             QPushButton:disabled, QCheckBox:disabled {{ color:{muted}; background:{bg}; }}
         """)
 
     def controls(self):
         idle = self.job is None
-        for control in (self.choose, self.login, self.reset, self.prompt):
+        for control in (self.choose, self.login, self.device_page, self.reset, self.prompt):
             control.setEnabled(idle)
         self.write.setEnabled(idle and self.project is not None)
         self.send.setEnabled(idle and self.project is not None and bool(self.prompt.toPlainText().strip()))
@@ -194,6 +225,7 @@ class Chat(QWidget):
             self.new_chat()
 
     def new_chat(self):
+        self.device_page.hide()
         self.thread_id = ""
         self.history.clear()
         self.prompt.clear()
@@ -202,16 +234,40 @@ class Chat(QWidget):
         self.controls()
         self.prompt.setFocus()
 
-    def sign_in(self):
+    def sign_in(self, device):
+        self.methods.accept()
+        self.device_page.hide()
         # The terminal needs Cutefish's relocated libraries. The managed
         # launcher restores the provider's ordinary Linux environment.
+        args = ["run", "codex", "login"]
+        if device:
+            args.append("--device-auth")
         try:
             subprocess.Popen([TERMINAL, "-e", "/usr/bin/python3", str(Path(__file__).with_name("coding_tools.py")),
-                              "run", "codex", "login"], cwd=Path.home(), start_new_session=True,
+                              *args], cwd=Path.home(), start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.status.setText("Complete sign-in in Terminal. Return here to send your message.")
         except OSError:
-            self.status.setText("Could not open Cutefish Terminal. Run codex login there and retry.")
+            self.status.setText("Could not open Cutefish Terminal. Run " + " ".join(args[1:]) + " there.")
+            return
+        if device:
+            can_open = os.access(BROWSER, os.X_OK)
+            alternative = " or use the device page button" if can_open else ""
+            self.status.setText(f"Keep Terminal open. When it shows your code, open {DEVICE_PAGE} "
+                                f"on Android{alternative}. Enter only your own code.")
+            self.device_page.setVisible(can_open)
+        else:
+            self.status.setText("Keep Terminal open while signing in. If the browser can’t return, try a device code.")
+
+    def open_device_page(self):
+        # Only on request, after the user sees a code. The CLI owns the
+        # terminal and polling. Never capture its output or forward a code.
+        self.device_page.hide()
+        try:
+            subprocess.Popen([BROWSER, "--login", DEVICE_PAGE], cwd=Path.home(), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.status.setText(f"Enter the code from Terminal at {DEVICE_PAGE}. Keep Terminal open until signed in.")
+        except OSError:
+            self.status.setText(f"Open {DEVICE_PAGE} in your Android browser and enter your own code from Terminal.")
 
     def message(self, author, text):
         cursor = QTextCursor(self.history.document())
@@ -226,6 +282,7 @@ class Chat(QWidget):
     def submit(self):
         if not self.send.isEnabled():
             return
+        self.device_page.hide()
         prompt = self.prompt.toPlainText().strip()
         if len(prompt.encode()) > 65536:
             self.status.setText("Shorten this message to 64 KiB or less.")

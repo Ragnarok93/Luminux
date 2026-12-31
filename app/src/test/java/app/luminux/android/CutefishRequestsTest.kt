@@ -168,6 +168,42 @@ class CutefishRequestsTest {
         }
     }
 
+    @Test fun signInIsExplicitAndT3AcceptsNoUnrelatedDesktopRequests() {
+        val request=checkNotNull(BrowserAuth.parse("https://auth.openai.com/codex/device"))
+        val browser=android.content.ComponentName("org.example.browser","org.example.browser.Browse")
+        val probe=AndroidBrowser.probe()
+        assertEquals("https://browser.invalid/",probe.dataString)
+        for(link in listOf(request,CutefishRequest.Chat.CHATGPT)) {
+            val intent=AndroidBrowser.intent(link,browser)
+            assertEquals(browser,intent.component)
+            assertEquals(Intent.ACTION_VIEW,intent.action)
+            assertEquals(if(link===request) request.url else CutefishRequest.Chat.CHATGPT.url,intent.dataString)
+            assertNull(intent.extras)
+            assertNull(intent.clipData)
+            assertNull(intent.selector)
+        }
+        val dir=temp.newFolder()
+        val inbox=CutefishInbox(dir,true)
+        val blocked="luminux-control-wifi-off.request"
+        assertTrue(File(dir,blocked).createNewFile())
+        val main=Handler(Looper.getMainLooper())
+        assertFalse(inbox.fromWorkspace(request))
+        inbox.arm(authOnly=true)
+        inbox.offer(blocked,main)
+        shadowOf(main.looper).idle()
+        assertNull(inbox.pending)
+        assertTrue(inbox.fromWorkspace(request))
+        assertFalse(inbox.fromWorkspace(request))
+        assertSame(request,inbox.pending)
+        inbox.clear()
+        inbox.arm()
+        assertFalse(inbox.fromWorkspace(request))
+        val name="luminux-auth.request"
+        assertNull(CutefishRequest.parse(name,true))
+        Files.createSymbolicLink(File(dir,name).toPath(),temp.newFile().toPath())
+        assertNull(inbox.readMarker(name))
+    }
+
     @Test fun aiShortcutsRejectGuestAddressesAndStaleRequests() {
         val dir=temp.newFolder()
         val inbox=CutefishInbox(dir,true)

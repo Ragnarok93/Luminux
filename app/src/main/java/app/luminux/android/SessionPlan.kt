@@ -355,7 +355,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     "Run ${Task.SETUP.label(environment)} once to add Wayland support. Your files are preserved."
                 }
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
-            val catalog=if(cutefish) "export LUMINUX_T3_WINDOW=1\nexport LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
+            val catalog=if(cutefish) "export LUMINUX_T3_WINDOW=1 LUMINUX_AI_BROWSER=1\nexport LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
             val darling=if(mode==Mode.PROOT) "export LUMINUX_DARLING_PROOT=${if(prootAccount!=null) 1 else 0}\n" else ""
             target.scriptHeader(environment)+catalog+darling+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+

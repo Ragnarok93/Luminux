@@ -148,16 +148,69 @@ class ChatTests(unittest.TestCase):
             self.assertIn("Stopped", self.window.status.text())
             self.assertEqual(self.window.isVisible(), not close)
 
-    def test_sign_in(self):
+    def test_browser_sign_in(self):
         with patch.object(chat.subprocess, "Popen") as spawn:
             self.window.login.click()
+            self.assertTrue(self.window.methods.isVisible())
+            spawn.assert_not_called()
+            self.window.browser.click()
+            spawn.assert_called_once()
             args = spawn.call_args.args[0]
             self.assertEqual(args[:2], [chat.TERMINAL, "-e"])
             self.assertEqual(args[-3:], ["run", "codex", "login"])
             self.assertNotIn("shell", spawn.call_args.kwargs)
+            self.assertFalse(self.window.device_page.isVisible())
             spawn.side_effect = OSError
             self.window.login.click()
+            self.window.browser.click()
             self.assertIn("Could not open", self.window.status.text())
+
+    def test_device_code_preferred_without_private_pids(self):
+        for mode in (None, "shared", "private"):
+            window = chat.Chat(self.program, {"LUMINUX_PIDS": mode} if mode else {})
+            try:
+                with patch.object(chat.subprocess, "Popen") as spawn:
+                    window.login.click()
+                    self.assertEqual(window.device.isDefault(), mode != "private")
+                    self.assertEqual(window.browser.isDefault(), mode == "private")
+                    window.methods.reject()
+                    spawn.assert_not_called()
+            finally:
+                window.close()
+
+    def test_device_code_stays_in_terminal_and_browser_requires_another_click(self):
+        window = self.window
+        with patch.object(chat.subprocess, "Popen") as spawn, patch.object(chat.os, "access", return_value=True):
+            window.login.click()
+            window.device.click()
+            spawn.assert_called_once()
+            args = spawn.call_args.args[0]
+            self.assertEqual(args[:2], [chat.TERMINAL, "-e"])
+            self.assertEqual(args[-4:], ["run", "codex", "login", "--device-auth"])
+            for stream in ("stdin", "stdout", "stderr"):
+                self.assertEqual(spawn.call_args.kwargs[stream], chat.subprocess.DEVNULL)
+            self.assertFalse(window.methods.isVisible())
+            self.assertTrue(window.device_page.isVisible())
+            self.assertIn("https://auth.openai.com/codex/device", window.status.text())
+            window.device_page.click()
+            self.assertEqual(spawn.call_count, 2)
+            self.assertEqual(spawn.call_args.args[0], ["/tmp/luminux-browser", "--login",
+                                                       "https://auth.openai.com/codex/device"])
+            self.assertFalse(window.device_page.isVisible())
+            self.assertFalse(window.history.toPlainText())
+
+    def test_device_manual_fallback(self):
+        window = self.window
+        with patch.object(chat.subprocess, "Popen") as spawn, patch.object(chat.os, "access", return_value=False):
+            window.login.click()
+            window.device.click()
+            self.assertFalse(window.device_page.isVisible())
+            self.assertIn("https://auth.openai.com/codex/device", window.status.text())
+            spawn.side_effect = OSError
+            window.login.click()
+            window.device.click()
+            self.assertIn("codex login --device-auth", window.status.text())
+            self.assertFalse(window.device_page.isVisible())
 
     def test_partial_events_and_invalid_thread(self):
         turn = chat.Turn()
