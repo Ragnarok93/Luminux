@@ -285,6 +285,25 @@ indicators. Use the Android shortcuts for phone settings such as device
 information, clock, battery saver, input methods and security. Use the
 Store's Updates page for installed Linux software.
 
+The native Cutefish menu bar shows the **phone battery** beside Control
+Center. Click it for the charge and charging state, or right-click to toggle
+the percentage. To restore a hidden indicator, use **Settings → Menu Bar →
+Battery**. End a previous session and restart Cutefish after updating the APK.
+
+On Android 12 or later, open **Settings → Power → Lapdock battery** in
+Cutefish or **Session details → Lapdock battery** in Luminux. **Automatic**
+shows a second labeled reading for a recognized lapdock when Android reports
+its charge. For a generic USB name, compare the level against the lapdock's
+own display, select that source and save. **Phone only** hides the second
+reading. The choice is stored per installation. Disconnecting the source
+removes its reading.
+
+A USB-C connection can provide video, power, keyboard and trackpad input
+without a battery report. If Android shows no level for the lapdock, use
+its built-in indicator. Luminux never estimates its level from phone charging.
+Only percentages and charging states go into the session. This feature
+requires no root access or USB permission.
+
 **Lock desktop** in Session details or the native Cutefish menu asks for
 confirmation. It hides the desktop on the phone and the connected display.
 Choose **Unlock desktop** and enter your Android PIN, pattern or password in

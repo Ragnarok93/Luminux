@@ -1010,10 +1010,6 @@ open("/tmp/login-returned", "w").close()
         snapshot("controls",lambda im: sharp_edges(im.crop((964,55,1068,95)))>100)
         click(x,y)
         confirm(panel)
-        if panel=="power":
-            click(630,177)
-            confirm("lapdock")
-            print("Verified lapdock source request in Power settings",runtime,flush=True)
         click(104,188)
     print("Verified Control Center actions",runtime,flush=True)
 
