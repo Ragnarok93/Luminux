@@ -165,6 +165,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         }
     }
 
+    internal val deviceAccess=DeviceAccess()
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
     }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN) }
@@ -181,6 +182,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
 
     internal fun pauseRequests() {
+        deviceAccess.revoke()
         cutefishInbox?.clear()
         desktopLock.pause()
     }

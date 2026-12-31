@@ -11,6 +11,7 @@ def adapt(path, anchor, replacement):
     if source.count(anchor) != 1 or source.count(include) != 1:
         raise ValueError(f"Unexpected Cutefish Settings source in {path}")
     feature = {
+        "window/pagelist.cpp": "#define LUMINUX_DEVICE_PANEL\n",
         "pages/sound/soundpage.cpp": "#define LUMINUX_SOUND_PAGE\n",
         "pages/display/displaypage.cpp": "#define LUMINUX_DISPLAY_PAGE\n",
     }.get(path, "")
@@ -54,7 +55,7 @@ adapt("window/pagelist.cpp", "            const auto it = registrations().find(p
                     auto result = std::make_unique<Page>(window, cutefish::i18n::tr(title.c_str()));
                     luminux::addPanel(*result, panel);
                     if (std::string_view(panel.page) == "power")
-                        luminux::addPanel(*result, luminux_android::screen);
+                        luminux::addPanel(*result, luminux_android::screen, false);
                     return result;
                 };
                 break;
@@ -89,7 +90,7 @@ adapt("pages/datetime/datetimepage.cpp", "note->setVisible(!m_time.canNtp());",
         luminux::addPanel(*this, luminux_android::clock);""")
 adapt("pages/keyboard/keyboardpage.cpp", 'Section* inputMethods = content()->addChild<Section>(tr("Input method"));',
       """luminux::addPanel(*this, luminux_android::keyboard);
-        luminux::addPanel(*this, luminux_android::ime);
+        luminux::addPanel(*this, luminux_android::ime, false);
         Section* inputMethods = content()->addChild<Section>(tr("Input method"));""")
 
 def change(path, anchor, replacement):
@@ -105,7 +106,13 @@ def change(path, anchor, replacement):
 change("pages/menubar/menubarpage.cpp", "        if (!page->watchAvailability)",
        '        if (pageId == "battery" || !page->watchAvailability)')
 change("window/pagelist.cpp", 'trNoop("energy, performance, power saving, sleep, turn off display")',
-       'trNoop("battery, lapdock, charging, energy, performance, power saving, sleep, turn off display")')
+       'trNoop("battery, lapdock, charging, energy, thermal, battery saver, performance, power saving, sleep, turn off display")')
+change("window/pagelist.cpp", 'trNoop("VPN, proxy, hotspot, tethering, internet")',
+       'trNoop("VPN, IKEv2, proxy, hotspot, tethering, internet, data saver, metered")')
+change("window/pagelist.cpp", 'trNoop("audio, volume, speakers, headphones, microphone, input, output")',
+       'trNoop("audio, volume, speakers, headphones, microphone, input, output, haptics, touch sounds, mute")')
+change("window/pagelist.cpp", 'trNoop("monitor, screen, resolution, refresh rate, scaling, brightness, rotation")',
+       'trNoop("monitor, screen, resolution, refresh rate, scaling, brightness, rotation, timeout, keep awake")')
 
 # The Debian guest uses the private PulseAudio sink, without PipeWire.
 adapt("pages/sound/soundpage.cpp", "return std::make_unique<SoundPage>(window);",

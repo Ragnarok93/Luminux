@@ -141,6 +141,8 @@ internal sealed interface CutefishRequest {
         fun valid(name:String)=binaryName.matches(name)
 
         fun parse(filename:String,catalog:Boolean):CutefishRequest? {
+            if(filename.startsWith("luminux-control-"))
+                return DeviceAction.entries.firstOrNull { filename=="luminux-control-${it.token}.request" }
             if(filename=="luminux-lapdock.request") return Lapdock
             if(filename=="luminux-browser.request") return Browser.DEFAULT
             if(filename=="luminux-brave.request") return Browser.BRAVE
@@ -237,6 +239,14 @@ internal fun CutefishPrompt(console:Console) {
     if(Sessions.visible!==console || console.desktop?.ready!=true ||
         console.exit!=null || console.ending || console.confirmEnd) return
     var active by remember(inbox) { mutableStateOf<CutefishRequest.T3?>(null) }
+    var chooser by remember(inbox) { mutableStateOf<DeviceAction?>(null) }
+    chooser?.let {
+        ConnectionDialog(activity,it,console) {
+            console.deviceAccess.report("Device controls closed")
+            chooser=null
+        }
+        return
+    }
     active?.let {
         T3Window(it) { active=null }
         return
@@ -249,6 +259,18 @@ internal fun CutefishPrompt(console:Console) {
         onDispose { inbox.clear() }
     }
     fun dismiss() { inbox.clear(); inbox.arm() }
+    val action=inbox.pending as? DeviceAction
+    if(action!=null) {
+        if(action.kind==DeviceKind.CHOOSER) {
+            LaunchedEffect(action) {
+                if(canChangeDevice(console,activity,action)) {
+                    inbox.clear()
+                    chooser=action
+                } else dismiss()
+            }
+        } else DeviceApproval(console,activity,action,::dismiss)
+        return
+    }
     if(inbox.pending==CutefishRequest.Lapdock) {
         val battery=console.batteries
         if(battery==null) LaunchedEffect(inbox) { dismiss() }

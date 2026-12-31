@@ -246,7 +246,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Use this to test Mac apps. Linux browsers may fail to start. Turn this off before your next launch to restore ordinary PRoot.",
                                 style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                         }
-                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Confirm device requests in Luminux to open Android settings. Use the toolbar for touch typing."
+                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Review Android device changes in Luminux. Use the toolbar for touch typing."
                             else "Use the toolbar for touch typing.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
@@ -524,6 +524,8 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
                 if(console.item.catalogProfile==DesktopProfile.DEBIAN)
                     ManagedRuntime.entries.forEach { RuntimeUpdates(console.item,it) }
                 CutefishDeviceControls(console.batteries)
+                if(console.deviceAccess.hasPermission)
+                    OutlinedButton({ console.deviceAccess.revoke() }) { Text("Revoke desktop controls") }
             }
             if(link?.wayland==true) {
                 Text(if(media.nativeCutefish) "Outer Wayland compositor" else "Wayland compositor",style=MaterialTheme.typography.titleMedium)
@@ -697,6 +699,9 @@ fun Workspace(console:Console) {
     val request=gate.prompt
     val interactive=activity?.resumed==true && Sessions.visible===console && !details &&
         !console.confirmEnd && !console.bulkOpen && console.exit==null
+    if(activity!=null && console.cutefishInbox!=null && console.showDesktop && !console.ending && console.exit==null) {
+        DeviceStatus(console,activity,interactive && request==null && link?.ready==true)
+    }
     if(interactive && request==null && console.showDesktop && link?.ready==true && console.cutefishInbox?.pending==null)
         DisposableEffect(gate,activity?.resumeEpoch) {
             gate.arm()
