@@ -735,6 +735,9 @@ open("/tmp/login-returned", "w").close()
     # Open the Apps tile and drain any queued frames before checking the
     # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
     calculator_tile=shell_tile("cutefish-calculator")
+    # A same-color monogram on both surfaces must not hide lost theme art.
+    calc=calculator_tile[0]
+    assert any(r<145 and g>90 and b>220 for r,g,b in calc.getdata()), "Missing blue calculator keys"
     point(348,h-48)
     point(348,h-48,1)
     point(348,h-48)

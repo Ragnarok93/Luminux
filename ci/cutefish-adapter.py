@@ -373,9 +373,8 @@ change(applications + ".cpp", "    m_applications = m_registry.applications();",
         entry = copy;
         m_storeEntries.emplace(entry->id, entry);
 
-        // The offline launcher execs its private binary. Brave's Wayland
-        // app ID can differ from its package ID. Match only exact programs
-        // when the registry cannot associate the window with a launcher.
+        // Offline apps all run a binary named "app". The registry can
+        // otherwise group these under the Store that launched them.
         constexpr std::string_view offline = "luminux-store-";
         if (entry->id.starts_with(offline)) {
             const std::string program = base::paths::dataHome() + "/luminux-store/"
@@ -391,9 +390,11 @@ change(applications + ".cpp", "return path.empty() ? nullptr : m_registry.byPath
        "return path.empty() ? nullptr : withStoreIcon(m_registry.byPath(path));")
 change(applications + ".cpp",
        "    return m_registry.resolveWindow(appId, windowClass, executablePath, executableName);",
-       '''    if (auto entry = m_registry.resolveWindow(appId, windowClass, executablePath, executableName))
+       '''    const auto it = m_storePrograms.find(executablePath);
+    if (it != m_storePrograms.end() && it->second->id.starts_with("luminux-store-"))
+        return it->second;
+    if (auto entry = m_registry.resolveWindow(appId, windowClass, executablePath, executableName))
         return withStoreIcon(entry);
-    const auto it = m_storePrograms.find(executablePath);
     return it == m_storePrograms.end() ? nullptr : it->second;''')
 
 # Terminal always advertises "cutefish-terminal". Associate only the exact

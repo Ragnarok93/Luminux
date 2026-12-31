@@ -1077,6 +1077,18 @@ def runtime_art():
     return {REEF: reef_icon, HANGOVER: windows_icon}
 
 
+def application_art(key):
+    """Use the same exact app SVG as the shell even without Qt's platform theme."""
+    from PyQt6.QtGui import QIcon
+
+    if not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,160}", key):
+        return QIcon()
+    theme = BUNDLE / "usr/share/icons/Cutefish/apps/scalable" / (key + ".svg")
+    if theme.is_file():
+        return QIcon(str(theme))
+    return QIcon.fromTheme(key) if QIcon.hasThemeIcon(key) else QIcon()
+
+
 def app_icon(app, size, *, runtime_icons=None):
     from PyQt6.QtGui import QIcon
 
@@ -1089,7 +1101,7 @@ def app_icon(app, size, *, runtime_icons=None):
             # Prefer exact Cutefish theme matches. A dashed package name
             # must not accidentally select a generic prefix icon.
             key = app.icon if app.bundled else app.id
-            icon = QIcon.fromTheme(key) if QIcon.hasThemeIcon(key) else QIcon()
+            icon = application_art(key)
             if icon.isNull() and path.startswith("/"):
                 icon = QIcon(path)
             if icon.isNull() and app.repo and (launcher := launcher_for(app.id)):
@@ -1097,8 +1109,7 @@ def app_icon(app, size, *, runtime_icons=None):
                 try:
                     desktop.read(launcher, encoding="utf-8")
                     key = desktop.get("Desktop Entry", "Icon", fallback="")
-                    if re.fullmatch(r"[A-Za-z0-9_+.-]{1,96}", key) and QIcon.hasThemeIcon(key):
-                        icon = QIcon.fromTheme(key)
+                    icon = application_art(key)
                 except (OSError, UnicodeError, configparser.Error):
                     pass
             if icon.isNull() and app.id in {"brave-browser-beta", "brave-browser-nightly"}:
@@ -1158,6 +1169,11 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
             except (OSError, StoreError):
                 continue  # Missing, user-edited or concurrently removed.
             if not entry or not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,186}", entry.stem):
+                continue
+            # Keep the shell's live time/date, and let it handle a partial
+            # theme itself if Qt can't decode the installed artwork.
+            if app.bundled and (app.id in {"clock", "calendar"}
+                                or application_art(app.icon).pixmap(128, 128).isNull()):
                 continue
             buffer = QBuffer()
             buffer.open(QIODevice.OpenModeFlag.WriteOnly)
