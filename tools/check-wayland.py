@@ -707,10 +707,34 @@ open("/tmp/login-returned", "w").close()
     from check_defaults_live import check as check_defaults
     check_defaults(tmp, home, runtime, type_command, point, frame, s)
 
+    # Check rendered shell pixels against the Store tile, allowing for
+    # different resampling filters and excluding transparent corners.
+    icons=tmp/"luminux-icons"
+    def shell_tile(stem):
+        files=list(icons.glob("*-"+stem+".png"))
+        assert len(files)==1, ("Missing or duplicate shell icon",stem,files)
+        with Image.open(files[0]) as image:
+            assert image.size==(128,128)
+            thumb=image.convert("RGBA").resize((12,12))
+        mask=thumb.getchannel("A").point(lambda a: 255 if a>230 else 0)
+        assert mask.histogram()[255]>100, ("Empty shell icon",stem)
+        return thumb.convert("RGB"),mask
+
+    def matches_tile(im,tile,centers,size):
+        expected,mask=tile
+        radius=size//2
+        for x,y in centers:
+            patch=im.resize(expected.size,box=(x-radius,y-radius,x+radius,y+radius))
+            delta=ImageChops.difference(expected,patch).convert("L")
+            if sum(delta.histogram(mask)[30:])<=15:
+                return True
+        return False
+
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
     # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    calculator_tile=shell_tile("cutefish-calculator")
     point(348,h-48)
     point(348,h-48,1)
     point(348,h-48)
@@ -721,7 +745,7 @@ open("/tmp/login-returned", "w").close()
         grid.save(tmp/"wayland-launchpad.png")
         labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
                 for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
-        if min(labels)>32 and grid.getpixel((380,154))[2]>200:
+        if min(labels)>32 and matches_tile(grid,calculator_tile,((385,y) for y in range(140,161,2)),82):
             print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
@@ -940,6 +964,11 @@ open("/tmp/login-returned", "w").close()
     assert dock.getint("IconSize")==50 and dock.getint("MagnifiedIconSize")==72,dict(dock)
     assert dock.getfloat("GlassTint")==.75 and not dock.getboolean("MinimizedArea"),dict(dock)
     assert dock.getint("MinimizeEffect")==1 and dock.getint("Direction")==1,dict(dock)
+    # The dock recenters as running apps appear and disappear.
+    def in_dock(im,tile):
+        return matches_tile(im,tile,((x,y) for y in range(h-49,h-40,2) for x in range(50,w-50,2)),
+                            dock.getint("IconSize"))
+    assert in_dock(calculator,calculator_tile), "Missing pinned Calculator tile in dock"
     click(282,333)
     initial=snapshot("dock-settings",lambda im: True)
     side=(0,80,72,h-80)
@@ -1061,6 +1090,8 @@ open("/tmp/login-returned", "w").close()
     time.sleep(.8)
     print("Verified automatic update controls",runtime,flush=True)
     print("Verified featured and searched Debian install requests",runtime,flush=True)
+    feather="luminux-store-featherpad"
+    assert not any(icons.glob("*-"+feather+".png")), "Uninstalled FeatherPad has a shell icon"
     click(225,212)
     snapshot("offline",lambda im:True)
     click(1055,161)
@@ -1073,6 +1104,21 @@ open("/tmp/login-returned", "w").close()
                 sum(delta.histogram()[30:])>18000)
     last=snapshot("featherpad",launched)
     print("Verified installation and launch of FeatherPad from App Store",runtime,flush=True)
+
+    # No explicit refresh here. Wait for the live registry change and
+    # compare both surfaces, including the unpinned running application.
+    snapshot("featherpad-icon",lambda im: any(icons.glob("*-"+feather+".png")),attempts=100)
+    tile=shell_tile(feather)
+    def in_grid(im):
+        # Same 6-column fixture as the launch and label check above.
+        return matches_tile(im,tile,((x,y+row*167) for row in range(3) for x in range(215,w-100,170)
+                                      for y in range(140,161,2)),82)
+    assert not in_dock(installed,tile) and not in_grid(grid), "Matched an unrelated icon before launch"
+    snapshot("featherpad-dock",lambda im: in_dock(im,tile))
+    (tmp/"show-launchpad").touch()
+    snapshot("featherpad-launchpad",in_grid)
+    tap(0xff1b)
+    print("Verified the installed FeatherPad tile in Launchpad and the running dock",runtime,flush=True)
 
     # Exercise Files' open request in the running desktop. The chooser must
     # import a disk image with spaces and mixed case without starting the app.

@@ -248,12 +248,14 @@ def check_brave_row(proot, shell, installed):
     # Use a fresh desktop account process at each end of the real install.
     script = r"""
 export QT_QPA_PLATFORM=offscreen LUMINUX_CATALOG_INSTALL=1
-export XDG_DATA_DIRS=/opt/luminux-cutefish/current/usr/share:/usr/share
+export XDG_DATA_DIRS=/opt/luminux-cutefish/current/usr/share:/usr/local/share:/usr/share
+python3 /tmp/luminux-store --sync-icons
 python3 - "$1" <<'PY'
+import hashlib
 from pathlib import Path
 import runpy, sys
 from unittest.mock import patch
-from PyQt6.QtGui import QIcon
+from PyQt6.QtGui import QIcon, QImage
 from PyQt6.QtWidgets import QApplication, QPushButton, QLabel
 store = runpy.run_path("/tmp/luminux-store")
 apps = store["catalog"]()
@@ -273,6 +275,20 @@ def review(qt):
     art = QIcon(brave.icon_path)
     expected = store["render_app_icon"](art, brave.name, brave.id, 44).toImage()
     assert any(w.pixmap() and w.pixmap().toImage() == expected for w in labels)
+    # Use the actual Debian desktop ID and the same artwork as the Store.
+    # A catalog offer alone must not create a shell icon for an absent app.
+    files = list(Path("/tmp/luminux-icons").glob("*-brave-browser.png"))
+    if brave.installed:
+        desktop = Path(store["launcher_for"](brave.id))
+        tile, = files
+        digest = hashlib.sha256(tile.read_bytes()).hexdigest()
+        assert tile.name == f"{digest}-{desktop.stem}.png"
+        image = QImage(str(tile))
+        assert image.width() == image.height() == 128
+        fmt = QImage.Format.Format_RGBA8888
+        assert image.convertToFormat(fmt) == store["app_icon"](brave, 128).toImage().convertToFormat(fmt)
+    else:
+        assert not files, files
     for size in (44, 64):
         image = store["app_icon"](brave, size).toImage()
         assert image.pixelColor(0, 0).alpha() < 32
@@ -846,6 +862,9 @@ CHECK_CODING
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
+    while [ ! -f /tmp/show-launchpad ]; do sleep .2; done
+    dbus-send --session --print-reply --reply-timeout=3000 --dest=org.cutefish.Launchpad \
+      /Launchpad org.cutefish.Launchpad.show >/dev/null || exit 1
     while [ ! -f /tmp/reef-import ]; do sleep .2; done
     cutefish-filemanager "$HOME/Mac Downloads/Reef fixture.DmG"
     while [ ! -f /tmp/reef-test ]; do sleep .2; done

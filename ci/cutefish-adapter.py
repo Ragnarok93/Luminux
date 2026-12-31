@@ -248,6 +248,154 @@ change(launcher, "    base::mimeapps::openUri(uri, token, [uri, token](bool star
     }
     base::mimeapps::openUri(uri, token, [uri, token](bool started) {''')
 
+# Launchpad, dock pins and TaskManager share this view of the registry. Keep
+# desktop IDs, launch commands and the registry's own immutable entries intact.
+# A new PNG digest changes the icon name in all three models, including windows
+# that were already open when the Store finished rendering the artwork.
+applications = "src/shell/common/applications"
+change(applications + ".h", "#include <memory>", "#include <map>\n#include <memory>\n#include \"base/thread_pool.h\"")
+change(applications + ".h", "    void scheduleIconReload();", '''    void scheduleIconReload();
+    void loadStoreIcons();
+    DesktopEntryPtr withStoreIcon(DesktopEntryPtr entry) const;
+    std::map<std::string, std::string> m_storeIcons;
+    std::map<std::string, DesktopEntryPtr> m_storeEntries;
+    std::map<std::string, DesktopEntryPtr> m_storePrograms;
+    std::unique_ptr<base::Timer> m_storeSync;
+    base::FileWatch m_packageWatch;
+    base::Job m_storeRead;''')
+change(applications + ".cpp", "#include <filesystem>",
+       '''#include <filesystem>
+#include <cstdlib>
+#include <string_view>
+#include "base/process.h"
+#include "shell/common/file_thread.h"''')
+# The user registry can see a new launcher before dpkg marks its package
+# installed. Coalesce both notifications. Do not start a new renderer on
+# cache writes or keep Qt running between installations.
+change(applications + ".cpp", "        m_iconReloadTimer = std::make_unique<base::Timer>(loop);",
+       '''        if (std::getenv("LUMINUX_STORE_ICONS")) {
+            m_storeSync = std::make_unique<base::Timer>(loop);
+            m_storeSync->setSingleShot(true);
+            m_storeSync->onTimeout = [] {
+                base::Process::startDetached("/usr/bin/env",
+                    {"-u", "LD_LIBRARY_PATH", "--", "/usr/bin/python3", "/tmp/luminux-store", "--sync-icons"});
+            };
+            m_packageWatch = base::FileWatch::directory("/var/lib/dpkg", [this](const std::string &name) {
+                if (name.empty() || name == "status")
+                    m_storeSync->start(std::chrono::milliseconds(600));
+            }, loop);
+            m_storeSync->start(std::chrono::milliseconds(300));
+        }
+        m_iconReloadTimer = std::make_unique<base::Timer>(loop);''')
+change(applications + ".cpp", "    m_changed = m_registry.changed.connect([this] {",
+       '''    m_changed = m_registry.changed.connect([this] {
+        if (m_storeSync)
+            m_storeSync->start(std::chrono::milliseconds(600));''')
+change(applications + ".cpp", '''            ui::reloadThemeIcons();
+            changed();
+        };
+        watchIconDirectories();''', '''            ui::reloadThemeIcons();
+            loadStoreIcons();
+        };
+        watchIconDirectories();
+        loadStoreIcons();''')
+change(applications + ".cpp", '    watchTree(base::paths::dataHome() + "/icons", 3);',
+       '''    addWatch("/tmp/luminux-icons");
+    watchTree(base::paths::dataHome() + "/icons", 3);''')
+change(applications + ".cpp", "void RegistryApplications::update()", '''void RegistryApplications::loadStoreIcons()
+{
+    m_storeRead = runOnFileThread([] {
+        namespace fs = std::filesystem;
+        std::map<std::string, std::string> icons;
+        std::error_code error;
+        constexpr auto root = "/tmp/luminux-icons";
+        if (!fs::is_directory(fs::symlink_status(root, error)))
+            return icons;
+        for (fs::directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+            const std::string name = it->path().filename().string();
+            // <64 hex digits>-<desktop ID>.png. Ignore staging files and links.
+            if (name.size() <= 69 || name.find_first_not_of("0123456789abcdef") != 64
+                || name[64] != '-' || !name.ends_with(".png"))
+                continue;
+            std::error_code statusError;
+            if (fs::is_regular_file(it->symlink_status(statusError)))
+                icons.emplace(name.substr(65, name.size() - 69), it->path().string());
+        }
+        return icons;
+    }, [this](std::map<std::string, std::string> icons) {
+        m_storeIcons = std::move(icons);
+        update();
+        changed();
+    });
+}
+
+static bool storeLauncher(const base::DesktopEntry &entry)
+{
+    const std::string &id = entry.id;
+    const std::string file = id + ".desktop";
+    const std::string &path = entry.path;
+    if (path == "/usr/share/applications/" + file
+        || path == "/opt/luminux-cutefish/current/usr/share/applications/" + file)
+        return true;
+    // An identically named personal launcher must keep its own Icon key.
+    // The Store checks the generated entries and links before publishing.
+    if (id.starts_with("cutefish-") && (path == "/opt/luminux-cutefish/current/launchers/" + file
+                                        || path == "/tmp/luminux-share/applications/" + file))
+        return true;
+    if ((id == "cutefish-reef" && path == "/tmp/luminux-reef.desktop")
+        || (id == "luminux-windows" && path == "/tmp/luminux-windows.desktop"))
+        return true;
+    return (id.starts_with("luminux-store-") || id.starts_with("luminux-coding-")
+            || id.starts_with("cutefish-") || id == "luminux-windows")
+           && path == base::paths::dataHome() + "/applications/" + file;
+}
+
+DesktopEntryPtr RegistryApplications::withStoreIcon(DesktopEntryPtr entry) const
+{
+    if (entry) {
+        const auto it = m_storeEntries.find(entry->id);
+        if (it != m_storeEntries.end() && it->second->path == entry->path)
+            return it->second;
+    }
+    return entry;
+}
+
+void RegistryApplications::update()''')
+change(applications + ".cpp", "    m_applications = m_registry.applications();", '''    m_applications = m_registry.applications();
+    m_storeEntries.clear();
+    m_storePrograms.clear();
+    for (DesktopEntryPtr &entry : m_applications) {
+        const auto icon = m_storeIcons.find(entry->id);
+        if (icon == m_storeIcons.end() || entry->bundle || !storeLauncher(*entry))
+            continue;
+        auto copy = std::make_shared<base::DesktopEntry>(*entry);
+        copy->icon = icon->second;
+        entry = copy;
+        m_storeEntries.emplace(entry->id, entry);
+
+        // The offline launcher execs its private binary. Brave's Wayland
+        // app ID can differ from its package ID. Match only exact programs
+        // when the registry cannot associate the window with a launcher.
+        constexpr std::string_view offline = "luminux-store-";
+        if (entry->id.starts_with(offline)) {
+            const std::string program = base::paths::dataHome() + "/luminux-store/"
+                                        + entry->id.substr(offline.size()) + "/app";
+            m_storePrograms.emplace(program, entry);
+        } else if (entry->id == "brave-browser") {
+            m_storePrograms.emplace("/opt/brave.com/brave/brave", entry);
+        }
+    }''')
+change(applications + ".cpp", "return id.empty() ? nullptr : m_registry.byId(id);",
+       "return id.empty() ? nullptr : withStoreIcon(m_registry.byId(id));")
+change(applications + ".cpp", "return path.empty() ? nullptr : m_registry.byPath(path);",
+       "return path.empty() ? nullptr : withStoreIcon(m_registry.byPath(path));")
+change(applications + ".cpp",
+       "    return m_registry.resolveWindow(appId, windowClass, executablePath, executableName);",
+       '''    if (auto entry = m_registry.resolveWindow(appId, windowClass, executablePath, executableName))
+        return withStoreIcon(entry);
+    const auto it = m_storePrograms.find(executablePath);
+    return it == m_storePrograms.end() ? nullptr : it->second;''')
+
 # Terminal always advertises "cutefish-terminal". Associate only the exact
 # managed -e invocations with their installed dock entries. Use the command
 # already read by ProcessCommand, without retaining arguments or changing
