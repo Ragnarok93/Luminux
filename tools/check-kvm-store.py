@@ -25,7 +25,7 @@ def inspect(qt):
     entry = next(b for b in window.scroll.findChildren(QPushButton) if b.text() == "KVM browser…")
     assert entry.isVisible() and entry.isEnabled()
 
-    def choose(action, key=""):
+    def choose(action, key="", *, direct=False):
         errors = []
 
         def interact():
@@ -41,7 +41,8 @@ def inspect(qt):
                 else:
                     assert "Rebuild" in buttons and "Install" not in buttons
                     assert combo.accessibleName() == "Temporary guest app"
-                    assert combo.currentText() == "Chromium only" and combo.currentData() == ""
+                    assert combo.itemText(0) == "Chromium only"
+                    assert combo.currentData() == (key if direct else "")
                     assert combo.itemText(combo.findData("codex")) == "Chromium + OpenAI Codex"
                     combo.setCurrentIndex(combo.findData(key))
                 assert buttons[action].isEnabled()
@@ -52,7 +53,11 @@ def inspect(qt):
                     dialog.reject()
 
         QTimer.singleShot(0, interact)
-        entry.click()
+        if direct:
+            next(b for b in window.scroll.findChildren(QPushButton)
+                 if b.accessibleName() == "KVM… OpenAI Codex").click()
+        else:
+            entry.click()
         if errors:
             raise errors[0]
 
@@ -64,6 +69,9 @@ def inspect(qt):
             choose("Open", key)
             launch.assert_called_once_with("", key)
             launch.reset_mock()
+        choose("Open", "codex", direct=True)
+        launch.assert_called_once_with("", "codex")
+        launch.reset_mock()
         with patch.object(kvm_session, "ROOT", Path("/tmp/missing-kvm-image")):
             choose("Install")
         launch.assert_not_called()

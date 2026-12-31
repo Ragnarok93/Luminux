@@ -499,7 +499,8 @@ software in Luminux. Updates to the outer desktop alone do not update this image
 4. **Terminal** opens a shell in the guest with Git, Python, curl, ripgrep,
    jq, scrot and xdotool. For tools that themselves need namespaces, stop
    the session, then select Chromium plus an installed Codex CLI, ChatGPT,
-   Claude Desktop, Freebuff Desktop or Antigravity. This copies one managed
+   Claude Desktop, Freebuff Desktop or Antigravity. You can also choose
+   **KVM…** beside the installed tool in **AI**. This copies one managed
    release into a read-only disk and requires a separate sign-in. The Store
    validates the release layout. Trust the installation and its files.
 

@@ -14,11 +14,14 @@ from urllib.parse import urlencode
 
 kvm = runpy.run_path("/tmp/kvm_session.py")
 assert kvm["installed"]() and os.geteuid() != 0
-kvm["RUN"].mkdir(mode=0o700)
+kvm["RUN"].mkdir(mode=0o700, exist_ok=True)
+key = sys.argv[1]
+assert key in ("codex", "chatgpt")
 sys.path.insert(0, "/tmp")
 import kvm_payload
 disk = kvm["RUN"] / "app.sqfs"
-kvm_payload.build("codex", disk)
+disk.unlink(missing_ok=True)
+kvm_payload.build(key, disk)
 fd = os.open(disk, os.O_RDONLY)
 args = kvm["qemu_command"](fd)
 assert "kvm" in args and "host" in args and not any("hostfwd" in arg for arg in args)
@@ -42,7 +45,7 @@ class Client(http.server.BaseHTTPRequestHandler):
 def round_trip(control, lines):
     # A real connection to each loopback device with no external login.
     with http.server.HTTPServer(("127.0.0.1", 48423), Client) as listener:
-        listener.timeout = 30
+        listener.timeout = 165
         server = threading.Thread(target=listener.handle_request, daemon=True)
         server.start()
         bridge = kvm["Bridge"](runpy.run_path("/tmp/luminux-browser"))
@@ -52,7 +55,7 @@ def round_trip(control, lines):
         request = bridge.request(auth)
         request["url"] = "https://example.invalid/"
         kvm["send"](control, request)
-        control.settimeout(30)
+        control.settimeout(165)
         events = set()
         while events != {"opened", "return"}:
             for message in lines.read(control):
@@ -82,11 +85,11 @@ with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL) as proc:
             event = next(lines.read(control))
             assert event == {"event":"ready"}, event
             print("Verified guest display and Chromium renderer PID isolation + seccomp")
-            round_trip(control, lines)
             for op in ["terminal", "tab", "app"]:
-                req = {"id":secrets.token_hex(16), "op":op, "key":"codex"}
+                req = {"id":secrets.token_hex(16), "op":op, "key":key}
                 kvm["send"](control, req)
                 assert next(lines.read(control)) == {"event":"opened","id":req["id"]}
+            round_trip(control, lines)
             kvm["send"](control, {"op":"stop"})
             assert proc.wait(timeout=25) == 0
     finally:

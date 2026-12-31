@@ -1616,7 +1616,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             if not started:
                 self.hint("Restart Cutefish to refresh the browser launcher.")
 
-        def kvm_browser(self):
+        def kvm_browser(self, key=""):
             import kvm_session
             installed = kvm_session.installed()
             dialog = QDialog(self)
@@ -1627,7 +1627,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             box.setSpacing(12)
             box.addWidget(label("Chromium in a temporary workspace", "groupHeading", True))
             for text in (
-                "Run Chromium and a terminal on a separate Linux kernel. Your AI apps and projects stay in Cutefish.",
+                "Run Chromium and a terminal on a separate Linux kernel. Your original apps and projects stay in Cutefish.",
                 "Each launch needs approval and uses 1.5 GiB of memory. Home and the clipboard stay separate. "
                 "Closing the viewer clears guest files, cookies and sign-ins.",
                 ("Choose Browser… to route supported AI links here. Rebuild periodically for Debian security updates."
@@ -1641,8 +1641,14 @@ def window(apps, updates=False, query=None, reef_office=False):
                 targets = QComboBox()
                 targets.setAccessibleName("Temporary guest app")
                 targets.addItem("Chromium only", "")
-                for key, name in kvm_payload.available().items():
-                    targets.addItem("Chromium + " + name, key)
+                for ident, name in kvm_payload.available().items():
+                    targets.addItem("Chromium + " + name, ident)
+                if key:
+                    index = targets.findData(key)
+                    if index < 0:
+                        self.hint("Couldn’t verify the installed app. Check for updates or reinstall it.")
+                        return
+                    targets.setCurrentIndex(index)
                 box.addWidget(targets)
                 detail = label("Optionally include one installed Linux app. Sign in separately inside the guest. "
                                "Stop the current session before changing apps.", "sub")
@@ -1679,7 +1685,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 vm = QPushButton("KVM browser…")
                 vm.setObjectName("action")
                 vm.setFixedHeight(30)
-                vm.clicked.connect(self.kvm_browser)
+                vm.clicked.connect(lambda: self.kvm_browser())
                 header.addWidget(vm)
             choose = QPushButton("Browser…")
             choose.setAccessibleName("Default browser")
@@ -2106,6 +2112,11 @@ def window(apps, updates=False, query=None, reef_office=False):
                     toggle.clicked.connect(lambda on: self.run_tool("auto-on" if on else "auto-off", app))
                     controls.addWidget(toggle)
                     controls.addStretch()
+                    if os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file():
+                        import kvm_payload
+                        import kvm_session
+                        if app.tool.key in kvm_payload.PROGRAMS and kvm_session.installed():
+                            controls.addWidget(self.action(app, "KVM…"))
                     if app.tool.terminal and (app.tool.desktop or app.tool.opens):
                         controls.addWidget(self.action(app, "Terminal"))
                     controls.addWidget(self.action(app, "Remove"))
@@ -2154,6 +2165,9 @@ def window(apps, updates=False, query=None, reef_office=False):
                 button.setEnabled(False)
             elif title == "Installed" or (app.repo and title == "Install" and self.working()):
                 button.setEnabled(False)
+            elif title == "KVM…":
+                button.setToolTip(f"Open {app.name} in a temporary virtual machine")
+                button.clicked.connect(lambda: self.kvm_browser(app.tool.key))
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))
             else:
