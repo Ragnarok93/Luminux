@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cutefish frontend for Android-confirmed downloads and guest-only installation."""
+"""Cutefish frontend for download approval and guest-only installation."""
 import os
 from pathlib import Path
 import re
@@ -7,7 +7,7 @@ import stat
 import time
 
 from PyQt6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer
-from PyQt6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout
 
 TMP = Path("/tmp")
 CANCEL = "luminux-darling.cancel"
@@ -121,7 +121,7 @@ class SetupDialog(QDialog):
         except OSError:
             return self.finish("Couldn’t contact Luminux. Restart the desktop and try again.")
         self.waiting = True
-        self.message.setText("Waiting for Luminux…")
+        self.message.setText("Waiting for the package service…")
         self.deadline = time.monotonic() + 20
         self.timer.start(300)
 
@@ -139,7 +139,7 @@ class SetupDialog(QDialog):
         try:
             marker(CANCEL)
         except OSError:
-            self.finish("Couldn’t cancel the download. Check the request in Luminux.")
+            self.finish("Couldn’t cancel the download. Wait for it to finish or retry.")
             return False
         return True
 
@@ -161,7 +161,7 @@ class SetupDialog(QDialog):
                     return self.finish("The download is incomplete. Reopen setup to try again.")
                 return self.extract()
             if phase == "confirm":
-                self.message.setText("Confirm the Darling download in Luminux.")
+                self.message.setText("Preparing the Darling download…")
                 self.deadline = time.monotonic() + 180
             elif phase == "refresh":
                 self.message.setText("Checking the Darling download…")
@@ -172,7 +172,7 @@ class SetupDialog(QDialog):
                 self.bar.setValue(int(phase[8:]))
                 self.deadline = time.monotonic() + 300
         if time.monotonic() >= self.deadline and self.cancel_download():
-            self.finish("No response from Luminux. Return to the desktop and reopen setup to retry.")
+            self.finish("No response from the package service. Reopen setup to retry.")
 
     def extract(self):
         self.waiting = False
@@ -235,6 +235,11 @@ class SetupDialog(QDialog):
 
 
 def setup(parent):
+    if QMessageBox.question(parent, "Set up experimental Darling?",
+            "Download 355 MB or reuse verified downloads. Allow 6 GiB free. Darling and app data stay in Home. Only open apps you trust.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+        return False
     dialog = SetupDialog(parent)
     dialog.begin()
     try:

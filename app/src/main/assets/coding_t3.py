@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native T3 Code packages and local session control for Debian ARM64."""
 import errno
-import fcntl
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -293,105 +292,31 @@ def _handoff(folder, url):
     return Path(page.name)
 
 
-def valid_browser_target(target):
-    """Accept only a token-free T3 origin or our private redirect page."""
+def browser_target(target):
+    """Return the private pairing link, an empty string for an origin, or None."""
     match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})", target)
     if match:
-        return 1024 <= int(match[1]) <= 65535
+        return "" if 1024 <= int(match[1]) <= 65535 else None
     name = target.rsplit("/", 1)[-1]
     if not re.fullmatch(r"luminux-t3-[a-z0-9_]{8}\.html", name):
-        return False
+        return None
     try:
         path = _private_session(os.environ["XDG_RUNTIME_DIR"]) / name
         if path.as_uri() != target:
-            return False
+            return None
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or
                     info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > 2048):
-                return False
+                return None
             data = stream.read(2049)
         url = data.decode("ascii").removeprefix(PAGE_HEADER).removesuffix('">')
-        return data == _page_contents(url)
+        return url if data == _page_contents(url) else None
     except (KeyError, OSError, ValueError):
-        return False
+        return None
 
 
-WINDOW_REQUEST = Path("/tmp/luminux-t3.request")
-WINDOW_URL = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})/pair#token=[A-Za-z0-9._~-]{8,1024}")
-_requests = {}
-
-
-def _request_lock():
-    # Serialize publishers and expiry in the same session. Lock the
-    # private session directory so we don't need a second marker file.
-    directory = os.open(WINDOW_REQUEST.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return directory
-    except OSError:
-        os.close(directory)
-        raise
-
-
-def _expire_requests(force=False):
-    if not _requests:
-        return
-    try:
-        directory = _request_lock()
-    except OSError:
-        return
-    try:
-        for fd, deadline in list(_requests.items()):
-            try:
-                # An O_PATH handle pins the inode even after Android
-                # consumes it, without delaying its CLOSE_WRITE event.
-                if os.path.samestat(WINDOW_REQUEST.lstat(), os.fstat(fd)):
-                    if not force and time.monotonic() < deadline:
-                        continue
-                    WINDOW_REQUEST.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                if not force:
-                    continue
-            del _requests[fd]
-            os.close(fd)
-    finally:
-        os.close(directory)
-
-
-def request_window(url):
-    """Queue one protected, session-local URL for confirmation by Luminux."""
-    match = WINDOW_URL.fullmatch(url)
-    if not match or not 1024 <= int(match[1]) <= 65535:
-        return False
-    _expire_requests()
-    try:
-        directory = _request_lock()
-    except OSError:
-        return False
-    try:
-        fd = os.open(WINDOW_REQUEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                     os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, "wb") as marker:
-            info = os.fstat(fd)
-            ref = os.open(WINDOW_REQUEST, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
-            if not os.path.samestat(info, os.fstat(ref)):
-                os.close(ref)
-                return False
-            _requests[ref] = time.monotonic() + 60
-            if stat.S_IMODE(info.st_mode) != 0o600:
-                os.fchmod(fd, 0o600)
-            marker.write(url.encode("ascii"))
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(directory)
-
-
-def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
+def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
     from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
     from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -417,13 +342,9 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
     instructions = label("Keep this window open while working. Closing it stops the server. "
                          "Choose Supervised permissions in T3 Code before starting a thread.")
     hint = label("Use a sandboxed browser. A pairing link gives access to your projects. Keep it private.")
-    android = QPushButton("Open in Luminux", window)
-    layout.addWidget(android)
-    if on_ready is None:
-        android.hide()
     row = QHBoxLayout()
     layout.addLayout(row)
-    browse = QPushButton("Open browser")
+    browse = QPushButton("Open T3 Code")
     browse.setToolTip("Use the default browser in Cutefish")
     copy = QPushButton("Copy pairing link")
     store = QPushButton("Find T3 Code Web")
@@ -452,7 +373,6 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
     pairing.setStandardErrorFile(QProcess.nullDevice())
 
     def controls(ready):
-        android.setEnabled(ready and on_ready is not None)
         browse.setEnabled(ready and can_browse)
         copy.setEnabled(ready)
 
@@ -478,33 +398,21 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
                 page.unlink(missing_ok=True)
                 pages.discard(page)
 
-            QTimer.singleShot(20000, clear)
+            QTimer.singleShot(60000, clear)
         except (KeyError, OSError, ValueError):
             pass  # Leave the origin available for an already-paired browser.
         opened = detached(BROWSER, ["--t3", target])
         if opened and target.startswith("file:"):
             expires = 0
-        status = ("Opening your default Cutefish browser." if opened else "Couldn’t start the browser.")
-        hint.setText(status + (" If the workspace stays closed, choose Open in Luminux."
-                               if on_ready else " Copy a private pairing link if prompted."))
+        if opened:
+            hint.setText("Choose Open T3 Code to reconnect. Stop closes the local server.")
+            window.showMinimized()
+        else:
+            hint.setText("Couldn’t open T3 Code. Check your default browser in the App Store.")
 
     def copy_link(url):
         qt.clipboard().setText(url)
-        hint.setText("Private link copied in Linux. Paste it into your browser’s address bar. To use "
-                     "Android, transfer it through Clipboard and files first.")
-
-    def open_window(url):
-        nonlocal expires
-        expires = 0
-        try:
-            accepted = on_ready(url)
-        except Exception:
-            # The callback can hold a credential. Never log its error.
-            accepted = False
-        if accepted:
-            hint.setText("Confirm the T3 Code window in Luminux. Choose Open in Luminux to request a fresh link.")
-        else:
-            hint.setText("Check Luminux for a pending request. Try again in a minute or copy a private pairing link.")
+        hint.setText("Private link copied. Paste it into your Cutefish browser and keep it private.")
 
     def fresh(action):
         nonlocal expires, pairing_action
@@ -549,20 +457,16 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
             expires = time.monotonic() + 60
             state.setText("Running on this phone at " + link.partition("/pair")[0])
             controls(True)
-            if on_ready and env.get("LUMINUX_AI_BROWSER") == "1" and no_browser_namespaces(env):
-                open_window(link)
-            elif can_browse:
+            if can_browse:
                 open_browser(link)
             else:
-                hint.setText("Choose Open in Luminux or copy a private pairing link." if on_ready else
-                             "Copy a private pairing link for a trusted browser.")
+                hint.setText("Copy a private pairing link for a trusted browser in Cutefish.")
 
     def finished(code, status):
-        _expire_requests(force=True)
         if closing:
             return
+        window.showNormal()
         controls(False)
-        android.hide()
         browse.hide()
         copy.hide()
         stop.setText("Close")
@@ -597,12 +501,24 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
     # An idle Qt event loop otherwise defers Python signal delivery until
     # new output or a click. Never let cancellation escape a Qt callback.
     pulse = QTimer(window)
-    pulse.timeout.connect(_expire_requests)
+    # Keep the local server alive if its browser disappears. The launcher
+    # remains available in the dock for reconnecting or stopping it.
+    active = False
+    def monitor():
+        nonlocal active
+        if env.get("LUMINUX_KVM") != "1" or not link:
+            return
+        connected = Path("/tmp/luminux-kvm/t3-active").is_file()
+        if active and not connected and server.state() == QProcess.ProcessState.Running:
+            hint.setText("The window disconnected. Choose Open T3 Code to reconnect.")
+            window.showNormal()
+        active = connected
+
+    pulse.timeout.connect(monitor)
     pulse.start(500)
     controls(False)
     browse.clicked.connect(lambda: fresh(open_browser))
     copy.clicked.connect(lambda: fresh(copy_link))
-    android.clicked.connect(lambda: fresh(open_window))
     store.clicked.connect(find_web)
     stop.clicked.connect(window.close)
     pairing.finished.connect(paired)
@@ -620,7 +536,6 @@ def _web(cli, env, reason, *, on_ready=None, bundled=False, launcher="t3-web"):
         closing = True
         window.hide()
         pulse.stop()
-        _expire_requests(force=True)
         signal.signal(signal.SIGTERM, previous)
         for proc in (pairing, server):
             if proc.state() != QProcess.ProcessState.NotRunning:
@@ -636,8 +551,8 @@ def no_browser_namespaces(env):
     return env.get("LUMINUX_PIDS") != "private" or env.get("LUMINUX_BROWSER_NS") == "unavailable"
 
 
-def launch(app, executable, env, *, standalone=None, on_ready=None):
-    """Run T3 or its local web UI. on_ready may accept a private loopback URL."""
+def launch(app, executable, env, *, standalone=None):
+    """Open T3 in the desktop session, using the local server when necessary."""
     if os.geteuid() == 0:
         raise RuntimeError("Start T3 Code as your regular desktop user.")
     if app not in TARGETS:
@@ -653,9 +568,9 @@ def launch(app, executable, env, *, standalone=None, on_ready=None):
     reason = ""
     launcher = app
     if app == "t3":
-        if env.get("LUMINUX_AI_BROWSER") == "1" and no_browser_namespaces(env):
+        if env.get("LUMINUX_PIDS") == "shared" or env.get("LUMINUX_BROWSER_NS") == "unavailable":
             reason = "Using a local workspace on this kernel."
-        elif env.get("LUMINUX_PIDS") in ("private", "shared"):
+        elif env.get("LUMINUX_PIDS") == "private":
             try:
                 if _desktop(executable, env):
                     return
@@ -673,4 +588,4 @@ def launch(app, executable, env, *, standalone=None, on_ready=None):
             reason += " Trying T3 Code Web."
         else:
             reason += " Trying the bundled server."
-    _web(command(app, executable), env, reason, on_ready=on_ready, bundled=app == "t3", launcher=launcher)
+    _web(command(app, executable), env, reason, bundled=app == "t3", launcher=launcher)

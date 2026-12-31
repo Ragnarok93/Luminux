@@ -323,6 +323,9 @@ class DesignReviewTest {
             check("Cube · Not run" !in summary && "Gears · Not run" !in summary)
             activity.setContent { androidx.compose.material3.MaterialTheme { Workspace(console) } }
         }
+        ui.onNodeWithText("GPU").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Show session controls").assertDoesNotExist()
+        ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("GPU").performClick()
         ui.onNodeWithText("Software EGL · llvmpipe · Zink startup failed",substring=true).assertIsDisplayed()
         ui.onNodeWithText("Display statistics · Direct Cutefish frames").performScrollTo().assertIsDisplayed()
@@ -341,7 +344,7 @@ class DesignReviewTest {
         ui.runOnIdle { console.stop() }
     }
 
-    @Test fun cutefishApprovesPackagesWithoutClosingTheDesktopOrReplayingOnResume() {
+    @Test fun cutefishCannotOpenHostPromptsOrReplayRequestsOnResume() {
         val activity=ui.activity
         val folder=File(activity.filesDir,"linux-fish-requests").apply { mkdirs() }
         val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
@@ -365,56 +368,22 @@ class DesignReviewTest {
                 ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
                 ui.runOnIdle { check(activity.resumeEpoch>epoch && inbox.pending==null) }
             }
-            val browser=File(folder,"luminux-browser.request").apply { createNewFile() }
-            ui.runOnIdle { inbox.offer(browser.name,main) }
-            ui.onNodeWithText("Open Android browser?").assertIsDisplayed()
-            ui.onNodeWithText("Your desktop will keep running",substring=true).assertExists()
-            ui.onNodeWithText("Open settings").assertDoesNotExist()
-            ui.onNodeWithText("Install").assertDoesNotExist()
-            ui.onNodeWithText("Cancel").performClick()
+            ui.runOnIdle {
+                check(!console.desktopServices && console.kvm==null && console.store==null)
+                for(file in listOf("browser","brave","t3","auth","ai-chatgpt","wifi","kvm","kvm-show","install-hangover-wine")) {
+                    val legacy=File(folder,"luminux-$file.request").apply { createNewFile() }
+                    inbox.offer(legacy.name,main)
+                }
+                inbox.offer(marker.name,main)
+                console.desktopRequest("bulk-files.request")
+                console.desktopRequest("end-session.request")
+            }
             ui.onNodeWithText("Open Android browser?").assertDoesNotExist()
-            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
-            val kvm=File(folder,"luminux-kvm.request").apply { createNewFile() }
-            ui.runOnIdle { inbox.offer(kvm.name,main) }
-            ui.onNodeWithText("Start the KVM browser?").assertIsDisplayed()
-            ui.onNodeWithText("1.5 GiB",substring=true).assertExists()
-            ui.mainClock.advanceTimeBy(600)
-            ui.onNodeWithText("private keys and credentials",substring=true).assertExists()
-            ui.onNodeWithText("Start with Home").assertIsEnabled()
-            screen("kvm-approval",dialog=true)
-            roundTrip()
             ui.onNodeWithText("Start the KVM browser?").assertDoesNotExist()
-            ui.runOnIdle { check(!checkNotNull(console.kvm).busy && lease.channel.isOpen) }
-            val brave=File(folder,"luminux-brave.request").apply { createNewFile() }
-            ui.runOnIdle { inbox.offer(brave.name,main) }
-            ui.onNodeWithText("Open Brave on Android?").assertIsDisplayed()
-            ui.onNodeWithText("default browser",substring=true).assertExists()
-            ui.onNodeWithText("Install").assertDoesNotExist()
-            ui.onNodeWithText("Cancel").performClick()
-            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
-            val windows=File(folder,"luminux-install-hangover-wine.request").apply { createNewFile() }
-            ui.runOnIdle { inbox.offer(windows.name,main) }
-            ui.onNodeWithText("Install Windows Apps?").assertIsDisplayed()
-            ui.onNodeWithText("3 GiB",substring=true).assertExists()
-            ui.onNodeWithText("trusted Windows programs",substring=true).assertExists()
-            ui.mainClock.advanceTimeBy(600)
-            screen("36-windows", dialog = true)
-            ui.onNodeWithText("Cancel").performClick()
-            ui.runOnIdle { check(!console.ending && lease.channel.isOpen && inbox.pending==null) }
-            // A request that has not been approved expires on pause.
-            ui.runOnIdle { inbox.offer(marker.name,main) }
-            ui.onNodeWithText("Install kate?").assertIsDisplayed()
-            ui.onNodeWithText("chroot desktop will stay open",substring=true).assertExists()
-            ui.onNodeWithText("ARM64 package and its dependencies in Debian",substring=true).assertExists()
-            ui.onNodeWithText("Package scripts run in PRoot without Android root",substring=true).assertExists()
-            roundTrip()
+            ui.onNodeWithText("Open T3 Code in Luminux?").assertDoesNotExist()
             ui.onNodeWithText("Install kate?").assertDoesNotExist()
-            ui.runOnIdle { inbox.offer(marker.name,main) }
-            ui.onNodeWithText("Install kate?").assertIsDisplayed()
-            ui.mainClock.advanceTimeBy(600)
-            ui.onNodeWithText("Install").assertIsEnabled().performClick()
+            ui.runOnIdle { check(!console.bulkOpen && !console.confirmEnd && inbox.pending==null) }
             roundTrip()
-            ui.onNodeWithText("Install kate?").assertDoesNotExist()
             ui.runOnIdle {
                 Sessions.resume()
                 check(Sessions.visible===console && console.showDesktop)
@@ -594,7 +563,7 @@ class DesignReviewTest {
         ui.onNodeWithText(autoWindows).performScrollTo()
         screen("43-windows-setup")
         ui.onNodeWithText("a searchable catalog of ARM64 Debian packages",substring=true).performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("Wi-Fi and Bluetooth open Android settings",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Wi-Fi and Bluetooth status appear in Cutefish Settings",substring=true).performScrollTo().assertIsDisplayed()
         screen("22-cutefish-nightly")
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
@@ -643,8 +612,14 @@ class DesignReviewTest {
         ui.onNodeWithText("Start Cutefish preview").performScrollTo().performClick()
         ui.onNodeWithText(shell).assertIsOn()
         ui.waitUntil(5000) {
-            ui.onAllNodesWithText("Cutefish Settings apply",substring=true).fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithText("Trust this Cutefish desktop").fetchSemanticsNodes().isNotEmpty()
         }
+        ui.onNodeWithText("Apps, sign-ins and settings stay in Cutefish",substring=true)
+            .performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Trust this Cutefish desktop").performScrollTo().assertIsOn()
+        ui.onNodeWithText("Trust and start").assertExists()
+        ui.onNodeWithText("Trust this Cutefish desktop").performClick().assertIsOff()
+        ui.onNodeWithText("Continue").assertExists()
         ui.onNodeWithText(upgrade,substring=true).assertDoesNotExist()
         ui.onNodeWithText(frames).performScrollTo().assertIsOff()
         ui.onNodeWithText("Cancel").performClick()

@@ -15,6 +15,7 @@ on:
       - 'app/src/main/assets/coding_*.py'
       - 'tools/apt.sh'
       - 'tools/chroot.c'
+      - 'tools/kvm-device.c'
       - 'tools/desktop.h'
 permissions:
   contents: read
@@ -30,6 +31,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libtalloc-dev gawk clang lld
+          python3 -I tools/check-kvm-device.py
           bash ci/build-proot.sh proot
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
           test -c /dev/fuse

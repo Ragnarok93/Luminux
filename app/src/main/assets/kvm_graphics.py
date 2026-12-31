@@ -183,10 +183,17 @@ def relay(wire, endpoint, listener=None):
                     latest = key
                     # A missing local Waypipe client terminates the bridge.
                     # Never follow a path or address from the other end.
-                    s = socket.socket(socket.AF_UNIX)
+                    # The only TCP variant is selected locally for T3. Neither
+                    # a virtual port nor a connection frame supplies an address.
+                    if isinstance(endpoint, tuple):
+                        if endpoint[0] != "127.0.0.1" or not 1024 <= endpoint[1] <= 65535:
+                            raise ValueError("Invalid local endpoint")
+                        s = socket.socket(socket.AF_INET)
+                    else:
+                        s = socket.socket(socket.AF_UNIX)
                     try:
                         s.settimeout(1)
-                        s.connect(str(endpoint))
+                        s.connect(endpoint if isinstance(endpoint, tuple) else str(endpoint))
                         add(key, s)
                     except OSError:
                         s.close()
@@ -235,7 +242,7 @@ def waypipe(path, server=False):
         args.append("--no-gpu")
     if server:
         return args + ["--display", "wayland-luminux", "server", "--", "/usr/bin/sleep", "infinity"]
-    return args + ["--title-prefix", "[KVM] ", "client"]
+    return args + ["client"]
 
 
 def windows(scope, run):

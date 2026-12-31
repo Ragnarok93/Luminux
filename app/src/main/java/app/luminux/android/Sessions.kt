@@ -123,6 +123,11 @@ object Sessions {
     }
 }
 
+// Cutefish confirms logout in its own compositor or compatibility panel.
+// Keep the terminal available for failures and all other tasks.
+internal fun isCutefishLogout(task:Task,environment:DesktopEnvironment,status:Int)=
+    task==Task.DESKTOP && environment==DesktopEnvironment.CUTEFISH && status==0
+
 class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command,
               private val options:LaunchOptions?=null):
     TerminalSessionClient,TerminalViewClient {
@@ -165,36 +170,46 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         }
     }
 
-    internal val deviceAccess=DeviceAccess()
+    internal val desktopServices=options?.cutefishServices==true && item.catalogProfile==DesktopProfile.DEBIAN &&
+        task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
+    internal val deviceAccess=DeviceAccess().apply {
+        if(desktopServices) { allow(DeviceAction.UP); allow(DeviceAction.BRIGHTER) }
+    }
     internal val kvm=cmd.screen?.takeIf {
-        task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH &&
-            cmd.profile==DesktopProfile.DEBIAN && item.catalogProfile==DesktopProfile.DEBIAN &&
-            mode==Mode.CHROOT && item.mode==Mode.CHROOT && cmd.lease!=null
-    }?.let { KvmWorker(app,item,it,checkNotNull(cmd.lease)) }
+        desktopServices && mode==Mode.CHROOT && item.mode==Mode.CHROOT && cmd.lease!=null
+    }?.let { KvmWorker(app,item,it,checkNotNull(cmd.lease),cmd.gpu) }
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
-    }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN,kvm!=null) }
+    }?.let { CutefishInbox(it,desktopServices,kvm!=null) }
     internal val batteries=cmd.screen?.takeIf { cmd.nativeCutefish }?.let {
         DesktopBattery(app,it,item.folder.name)
     }
-    internal val store=cmd.screen?.takeIf { cutefishInbox!=null && item.catalogProfile==DesktopProfile.DEBIAN }
+    internal val store=cmd.screen?.takeIf { desktopServices }
         ?.let { LiveStore(app,item,it,nativeDesktop=mode==Mode.CHROOT && cmd.lease!=null) }
 
-    internal fun performStoreAction(request:CutefishRequest.PackageAction,native:Boolean=false) {
+    internal fun performStoreAction(request:CutefishRequest.PackageAction) {
         if(cutefishInbox?.pending!==request || Sessions.live[item.folder]!==this ||
             Sessions.visible!==this || exit!=null || ending || confirmEnd || !showDesktop) return
-        store?.submit(request,native)
+        // Only PRoot transactions may originate in a desktop. An Android
+        // root permission request is never part of an App Store download.
+        store?.let { queue ->
+            if(!queue.busy) {
+                queue.prompt(request.operation)
+                queue.submit(request)
+            }
+        }
     }
 
     internal fun pauseRequests() {
-        deviceAccess.revoke()
         cutefishInbox?.clear()
         desktopLock.pause()
     }
 
     // Existing end-session requests only ask for a confirmation.
     internal fun desktopRequest(name:String?,ticket:Any?=null) {
-        if(desktopLock.locked || desktopLock.pending) return
+        // Cutefish owns logout. Host lock, transfer and shutdown controls
+        // are reachable only through a deliberate host toolbar action.
+        if(cmd.environment==DesktopEnvironment.CUTEFISH || desktopLock.locked || desktopLock.pending) return
         if(name=="lock-desktop.request" && ticket!=null && Sessions.visible===this && showDesktop &&
             desktop?.ready==true && exit==null && !ending && !confirmEnd && !bulkOpen &&
             cutefishInbox?.pending==null) desktopLock.receive(ticket)
@@ -221,7 +236,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
                                 !ending && !confirmEnd && cutefishInbox?.pending==null) action.run()
                         }
                     }
-                } else if(path=="lock-desktop.request") {
+                } else if(path=="lock-desktop.request" && cmd.environment!=DesktopEnvironment.CUTEFISH) {
                     val ticket=desktopLock.claim() ?: return
                     main.post { desktopRequest(path,ticket) }
                 } else if(path=="end-session.request" || path=="bulk-files.request")
@@ -319,17 +334,22 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     override fun onSessionFinished(finishedSession:TerminalSession) {
         homeWatch?.close()
         stopWatching()
-        cmd.lease?.close()
-        releaseDownloads(!ending && finishedSession.exitStatus==0)
+        val requested=ending
+        val logout=isCutefishLogout(task,cmd.environment,finishedSession.exitStatus)
+        ending=true
+        releaseDownloads(!requested && finishedSession.exitStatus==0)
         showDesktop=false
         media?.stop()
         desktop?.stop()
         // A package job owns a different /tmp and process tree. Keep this
         // installation reserved until dpkg and cache cleanup have finished.
-        val requested=ending
-        ending=true
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
+            // A local logout can race the independent worker. Keep the
+            // shared lease until it has released Home or the deadline passes.
+            try {
+                if(logout && !requested && !driveLost) kvm?.stopBeforeDesktop()
+            } finally { cmd.lease?.close() }
             kvm?.finish()
             store?.finish()
             val release=runCatching { Homes.release(item) }.getOrDefault(HomeRelease.UNCONFIRMED)
@@ -353,7 +373,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
             exit=finishedSession.exitStatus
             ending=false
             cmd.screen?.let { dir -> launch(Dispatchers.IO) { runCatching { removeTree(dir) } } }
-            if(requested || storageFailed) {
+            if(requested || logout || storageFailed) {
                 if(Sessions.live[item.folder]===this@Console) Sessions.live.remove(item.folder)
                 if(Sessions.visible===this@Console) Sessions.visible=null
             }

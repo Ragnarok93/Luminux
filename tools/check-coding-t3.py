@@ -63,20 +63,14 @@ def live_pair(cli):
                         fresh = t3._pairing(second.stdout)
                         if second.returncode or not fresh or fresh == link or not fresh.startswith(origin + "/"):
                             raise AssertionError("T3 could not refresh the loopback pairing link")
-                        # Both PRoot and chroot must preserve private mode
-                        # and allow the launcher to expire an unread marker.
                         for value in (link, fresh):
+                            page = t3._handoff(env["XDG_RUNTIME_DIR"], value)
                             try:
-                                if not t3.request_window(value):
-                                    raise AssertionError("Could not queue a private T3 window")
-                                if (stat.S_IMODE(t3.WINDOW_REQUEST.stat().st_mode) != 0o600 or
-                                        t3.WINDOW_REQUEST.read_bytes() != value.encode("ascii")):
-                                    raise AssertionError("Incorrect T3 window handoff")
+                                if t3.browser_target(page.as_uri()) != value or value in page.as_uri():
+                                    raise AssertionError("Could not pair in Cutefish")
                             finally:
-                                t3._expire_requests(force=True)
-                            if t3.WINDOW_REQUEST.exists():
-                                raise AssertionError("T3 did not clean up a private window request")
-                        print("Verified T3 loopback pairing, private marker, expiry and refresh", flush=True)
+                                page.unlink(missing_ok=True)
+                        print("Verified T3 loopback pairing, private Cutefish handoff and refresh", flush=True)
                         return
                     del pending[:-32768]
             raise AssertionError("T3 did not issue a loopback-only pairing URL within 60 seconds")
@@ -274,47 +268,12 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         deadline.stop()
         self.assertEqual(history, ["", url + "startup", url + "fresh"])
 
-    def test_window_marker_is_private_exclusive_temporary_and_identity_checked(self):
-        url = "http://127.0.0.1:3773/pair#token=EXAMPLE-Token_2"
-        with tempfile.TemporaryDirectory() as tmp, patch.object(t3, "WINDOW_REQUEST", Path(tmp) / "request"):
-            marker = t3.WINDOW_REQUEST
-            for invalid in (url + "\n", url + "&query=extra", url.replace("3773", "1023"),
-                            url.replace("3773", "65536"), url.replace("3773", "03773"),
-                            url.replace("127.0.0.1", "example.com"), url.replace("127.0.0.1", "127.0.0.1@host"),
-                            url.replace("EXAMPLE", "%20"), url.partition("=")[0] + "=short"):
-                self.assertFalse(t3.request_window(invalid))
-                self.assertFalse(marker.exists())
-            self.assertTrue(t3.request_window(url))
-            self.assertEqual(marker.read_bytes(), url.encode("ascii"))
-            self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
-            self.assertFalse(t3.request_window(url + "another"))
-            self.assertEqual(marker.read_bytes(), url.encode("ascii"))
-            with patch("time.monotonic", return_value=time.monotonic() + 61):
-                t3._expire_requests()
-            self.assertFalse(marker.exists())
-            self.assertTrue(t3.request_window(url))
-            marker.unlink()  # Simulate Android acknowledging this request.
-            marker.write_text("another window")
-            t3._expire_requests(force=True)
-            self.assertEqual(marker.read_text(), "another window")
-            marker.unlink()
-            marker.symlink_to(Path(tmp) / "elsewhere")
-            self.assertFalse(t3.request_window(url))
-            self.assertTrue(marker.is_symlink())
-            self.assertFalse(marker.exists())
-            marker.unlink()
-            self.assertTrue(t3.request_window(url))
-            t3._expire_requests(force=True)
-            self.assertFalse(marker.exists())
-            self.assertFalse(t3._requests)
-
     @unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Requires the Cutefish Qt packages")
-    def test_cutefish_browser_first_and_explicit_luminux_retry(self):
+    def test_cutefish_browser_and_fresh_private_retry(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         from PyQt6.QtCore import QProcess, QTimer
         from PyQt6.QtWidgets import QApplication, QPushButton
         qt = QApplication.instance() or QApplication(["handoff-test"])
-        ready = Mock(return_value=True)
         fixture = """
 import sys, time
 if sys.argv[1] == "start":
@@ -329,17 +288,17 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
 """
         launches = []
         def opened(program, args):
-            launches.append((program, args, ready.call_count, t3.valid_browser_target(args[1])))
+            launches.append((program, args, t3.browser_target(args[1])))
             return True
 
         def retry():
-            if ready.called:
+            if len(launches) == 2:
                 qt.quit()
             elif launches:
                 for window in qt.topLevelWidgets():
                     if window.isVisible() and window.windowTitle() == "T3 Code · Local server":
                         for button in window.findChildren(QPushButton):
-                            if button.text() == "Open in Luminux" and button.isVisible() and button.isEnabled():
+                            if button.text() == "Open T3 Code" and button.isVisible() and button.isEnabled():
                                 button.click()
 
         poll = QTimer()
@@ -352,20 +311,17 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_RUNTIME_DIR=tmp), \
                 patch.object(t3, "BROWSER", sys.executable), patch.object(QProcess, "startDetached", opened):
             t3._web([sys.executable, "-c", fixture], dict(XDG_RUNTIME_DIR=tmp, LUMINUX_PIDS="shared"),
-                    "", on_ready=ready)
+                    "")
             self.assertFalse(list(Path(tmp).glob("luminux-t3-*.html")))
         poll.stop()
         deadline.stop()
-        self.assertEqual(len(launches), 1)
-        program, args, queued, valid = launches[0]
-        self.assertEqual(program, sys.executable)
-        self.assertEqual(queued, 0)
-        self.assertTrue(valid)
-        self.assertEqual(args[0], "--t3")
-        self.assertTrue(args[1].startswith("file:"))
-        self.assertNotIn("startuplink", str(args))
-        self.assertEqual([call.args[0] for call in ready.call_args_list],
-                         ["http://127.0.0.1:3344/pair#token=freshlink"])
+        self.assertEqual(len(launches), 2)
+        for (program, args, pairing), expected in zip(launches, ["startuplink", "freshlink"]):
+            self.assertEqual(program, sys.executable)
+            self.assertEqual(args[0], "--t3")
+            self.assertTrue(args[1].startswith("file:"))
+            self.assertNotIn(expected, str(args))
+            self.assertEqual(pairing, "http://127.0.0.1:3344/pair#token=" + expected)
         self.assertEqual(qt.clipboard().text(), "")
 
     @unittest.skipUnless(importlib.util.find_spec("PyQt6"), "Requires the Cutefish Qt packages")
@@ -411,27 +367,27 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
     def test_only_private_t3_browser_targets(self):
         origin = "http://127.0.0.1:3773"
         pairing = origin + "/pair#token=privatelink"
-        self.assertTrue(t3.valid_browser_target(origin))
+        self.assertEqual(t3.browser_target(origin), "")
         for target in (pairing, "file:///etc/passwd", "--no-sandbox", origin + "@host",
                        origin + "?query", origin.replace("3773", "65536"), origin.replace("3773", "0321")):
-            self.assertFalse(t3.valid_browser_target(target))
+            self.assertFalse(t3.browser_target(target))
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_RUNTIME_DIR=tmp):
             page = t3._handoff(tmp, pairing)
             uri = page.as_uri()
-            self.assertTrue(t3.valid_browser_target(uri))
-            self.assertFalse(t3.valid_browser_target(uri + "?query"))
+            self.assertTrue(t3.browser_target(uri))
+            self.assertFalse(t3.browser_target(uri + "?query"))
             page.chmod(0o644)
-            self.assertFalse(t3.valid_browser_target(uri))
+            self.assertFalse(t3.browser_target(uri))
             page.chmod(0o600)
             data = page.read_text()
             page.write_text(data + "<script></script>")
-            self.assertFalse(t3.valid_browser_target(uri))
+            self.assertFalse(t3.browser_target(uri))
             page.write_text(data.replace("127.0.0.1", "example.org"))
-            self.assertFalse(t3.valid_browser_target(uri))
+            self.assertFalse(t3.browser_target(uri))
             page.write_text(data)
             target = page.rename(Path(tmp) / "other.html")
             page.symlink_to(target)
-            self.assertFalse(t3.valid_browser_target(uri))
+            self.assertFalse(t3.browser_target(uri))
 
     def test_private_handoff_and_diagnostics(self):
         url = "http://127.0.0.1:3773/pair#token=secret"
@@ -456,12 +412,11 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
     @patch.object(t3, "_desktop")
     def test_standalone_after_electron_startup_failure(self, native, web, uid):
         server = Path("/home/user/standalone/t3")
-        ready = Mock()
-        env = dict(LUMINUX_PIDS="shared", T3CODE_HOST="0.0.0.0", T3CODE_DEV_ALLOWED_ORIGINS="*",
+        env = dict(LUMINUX_PIDS="private", T3CODE_HOST="0.0.0.0", T3CODE_DEV_ALLOWED_ORIGINS="*",
                    ELECTRON_NO_ASAR="1", ELECTRON_DISABLE_SANDBOX="1")
         for failure in (OSError("/private/path"), t3.DesktopUnavailable("Browser sandbox unavailable.")):
             native.side_effect = failure
-            t3.launch("t3", APP, env, standalone=server, on_ready=ready)
+            t3.launch("t3", APP, env, standalone=server)
             cli, values, reason = web.call_args.args
             self.assertEqual(cli, [str(server)])
             self.assertNotIn("/private", reason)
@@ -469,7 +424,6 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
             self.assertNotIn("T3CODE_DEV_ALLOWED_ORIGINS", values)
             self.assertNotIn("ELECTRON_NO_ASAR", values)
             self.assertNotIn("ELECTRON_DISABLE_SANDBOX", values)
-            self.assertIs(web.call_args.kwargs["on_ready"], ready)
             self.assertFalse(web.call_args.kwargs["bundled"])
         native.reset_mock()
         t3.launch("t3", APP, {}, standalone=server)

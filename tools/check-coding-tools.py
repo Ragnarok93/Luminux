@@ -52,60 +52,92 @@ class BrowserLogin(unittest.TestCase):
                     "redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=example_state&"
                     "code_challenge=" + "A"*43 + "&code_challenge_method=S256&originator=opencode")
 
-    def test_sign_in_uses_protected_browser_or_exact_private_request(self):
+    def test_sign_in_stays_in_cutefish_even_with_old_phone_preferences(self):
         b = self.browser
-        with patch.dict(os.environ, LUMINUX_AI_BROWSER="1", LUMINUX_PIDS="shared"), \
+        vm = SimpleNamespace(installed=lambda: True, launch=Mock(return_value=True))
+        with patch.dict(os.environ, LUMINUX_AI_BROWSER="1", LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
+                patch.dict(sys.modules, kvm_session=vm), \
                 patch.object(b, "installed_browsers", return_value={"chromium":"Chromium"}), \
                 patch.object(b, "default_browser", return_value="chromium") as preferred, \
-                patch.object(b, "ai_route", return_value="auto") as mode, \
-                patch.object(b, "request_auth", return_value=True) as handoff, \
                 patch.object(b, "launch_link", return_value="") as launch:
             self.assertEqual(b.route_link(self.url), 0)
-            handoff.assert_called_once_with(self.url)
+            vm.launch.assert_called_once_with(self.url)
             launch.assert_not_called()
+            vm.launch.reset_mock()
             for name in ("firefox-esr", "org.gnome.Epiphany"):
                 preferred.return_value = name
                 self.assertEqual(b.route_link(self.url), 0)
-                launch.assert_called_with(name, self.url)
-            mode.return_value = "android"
-            self.assertEqual(b.route_link(self.url), 0)
-            handoff.assert_called_with(self.url)
-            self.assertEqual(handoff.call_count, 2)
-            handoff.reset_mock()
+                launch.assert_called_with(name, self.url, t3=False)
             for url in ("https://example.org", "http://localhost:1455/auth/callback?code=test",
                         self.url+"&state=bad", self.url.replace("localhost","external.site"),
                         self.url+"&access_token=test", self.url+"#fragment"):
                 self.assertFalse(b.auth_candidate(url))
                 self.assertEqual(b.route_link(url), 0)
-                launch.assert_called_with(name, url)
-            handoff.assert_not_called()
-            mode.return_value = "auto"
+                launch.assert_called_with(name, url, t3=False)
             preferred.return_value = "chromium"
             os.environ.update(LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready")
             self.assertEqual(b.route_link(self.url), 0)
-            launch.assert_called_with("chromium",self.url)
-            handoff.assert_not_called()
+            launch.assert_called_with("chromium", self.url, t3=False)
+            vm.launch.assert_not_called()
 
-    def test_private_request_cleanup_and_exact_delivery(self):
+    def test_t3_pairing_opens_only_in_a_protected_window(self):
+        import coding_t3
         b = self.browser
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = Path(tmp)/"luminux-auth.request"
-            b.AUTH_MARKER = marker
-            def consume(_):
-                self.assertEqual(stat.S_IMODE(marker.stat().st_mode),0o600)
-                self.assertEqual(marker.read_bytes(), self.url.encode())
-                marker.unlink()
-            with patch.object(b.time,"sleep",side_effect=consume):
-                self.assertTrue(b.request_auth(self.url))
-            with patch.object(b.time,"sleep"):
-                self.assertFalse(b.request_auth(self.url))
-                self.assertFalse(marker.exists())
-            other = Path(tmp)/"other"
-            other.write_text("user data")
-            marker.symlink_to(other)
-            self.assertFalse(b.request_auth(self.url))
-            self.assertTrue(marker.is_symlink())
-            self.assertEqual(other.read_text(),"user data")
+        url = "http://127.0.0.1:3773/pair#token=fixture_link"
+        vm = SimpleNamespace(installed=lambda: True, launch=Mock(return_value=True))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, kvm_session=vm), \
+                patch.dict(os.environ, XDG_RUNTIME_DIR=tmp, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
+                patch.object(b, "installed_browsers", return_value={"chromium":"Chromium"}), \
+                patch.object(b, "default_browser", return_value="chromium"), \
+                patch.object(b, "protected_launch", return_value=("", "ok", "software")) as native:
+            target = coding_t3._handoff(tmp, url).as_uri()
+            self.assertEqual(b.ai_action(["--t3", url]), 64)
+            vm.launch.assert_not_called()
+            self.assertEqual(b.ai_action(["--t3", target]), 0)
+            vm.launch.assert_called_once_with(url)
+            native.assert_not_called()
+            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready"):
+                self.assertEqual(b.ai_action(["--t3", target]), 0)
+                native.assert_called_once_with(b.BROWSERS["chromium"],
+                                               ["--class=luminux-coding-t3", "--app=" + target])
+                self.assertNotIn("fixture_link", str(native.call_args))
+
+    def test_codex_private_input_requires_a_known_provider_and_grant(self):
+        b = self.browser
+        with patch.object(b, "login", return_value=0) as launch:
+            for url in (self.url, "https://auth.openai.com/codex/device"):
+                with patch.object(b.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(url.encode()))):
+                    self.assertEqual(b.ai_action(["--codex"]), 0)
+                    launch.assert_called_with(url)
+            launch.reset_mock()
+            for url in (self.url + "&state=another", self.url.replace("localhost", "example.org"),
+                        self.url.replace("auth.openai.com", "example.org"), self.url + "#fragment",
+                        "https://github.com/login/device", self.url + "x" * 8193):
+                with patch.object(b.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(url.encode()))):
+                    self.assertEqual(b.ai_action(["--codex"]), 64)
+            launch.assert_not_called()
+
+    def test_codex_finishes_on_the_same_loopback_address_without_forwarding_query(self):
+        import http.server
+        import threading
+        captured = []
+        class Callback(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                captured.append(self.path)
+                self.send_response(302 if self.path.startswith("/auth/") else 200)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/success?discard=secret")
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        with http.server.HTTPServer(("127.0.0.1",0),Callback) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                expected = ("127.0.0.1", server.server_port, "/auth/callback", None)
+                resource = "/auth/callback?state=fixture&code=synthetic"
+                self.assertTrue(self.browser._send_local_return(expected, resource, time.monotonic()+5))
+                self.assertEqual(captured, [resource, "/success"])
+            finally:
+                server.shutdown()
 
     def test_local_callback_end_to_end(self):
         import http.server
@@ -554,7 +586,6 @@ class CodingTools(unittest.TestCase):
 
     def test_web_targets_are_fixed_and_request_no_guest_payload(self):
         t = self.tools
-        t.REQUEST_DIR = self.home
         with patch.object(os, "geteuid", return_value=1000), patch.object(t.subprocess, "Popen") as launch:
             for args in (["web", "codex"], ["web", "chatgpt", "other"], ["web", "../claude"],
                          ["web", "https://example.org"], ["console", "gemini"], ["run", "grok"],
@@ -562,26 +593,15 @@ class CodingTools(unittest.TestCase):
                 self.assertEqual(t.main(args), 64)
             with patch.object(t, "browser_ready", return_value=False):
                 for key in t.CHAT_URLS:
-                    self.assertEqual(t.main(["web", key]), 0)
-                    marker = self.home / ("luminux-ai-" + key + ".request")
-                    self.assertEqual(marker.read_bytes(), b"")
-                    marker.write_text("preserve")
-                    with self.assertRaises(t.Problem):
-                        t.request_chat(key)
-                    self.assertEqual(marker.read_text(), "preserve")
-                    marker.unlink()
-                    marker.symlink_to(self.home / "other")
-                    with self.assertRaises(OSError):
-                        t.request_chat(key)
+                    with self.assertRaisesRegex(t.Problem, "Cutefish browser"):
+                        t.main(["web", key])
                 launch.assert_not_called()
-            with patch.object(t.os, "access", side_effect=lambda path, mode: path == "/tmp/luminux-browser"), \
-                    patch.object(t, "request_chat") as android:
+            with patch.object(t.os, "access", side_effect=lambda path, mode: path == "/tmp/luminux-browser"):
                 for pids in ("private", "shared", ""):
                     with patch.dict(os.environ, LUMINUX_PIDS=pids, LUMINUX_BROWSER_NS="unavailable"):
                         for key in t.CHAT_URLS:
                             self.assertEqual(t.main(["web", key]), 0)
                             self.assertEqual(launch.call_args.args[0][1:], ["/tmp/luminux-browser", "--ai", key])
-                android.assert_not_called()
         t.manifest.assert_not_called()
 
     def test_login_handlers_are_scoped_to_providers(self):
@@ -601,7 +621,7 @@ class CodingTools(unittest.TestCase):
             with patch.dict(os.environ, env):
                 self.assertEqual(t.environment("opencode-desktop")["PATH"], env["PATH"])
         with patch.dict(os.environ, env), patch.object(t.os, "geteuid", return_value=1000), \
-                patch.object(t.os, "execve") as execute, patch.object(t, "request_chat") as android:
+                patch.object(t.os, "execve") as execute:
             for target in ("https://example.invalid/oauth?state=a%2Fb%3D&redirect_uri=http%3A%2F%2Flocalhost#next",
                            "http://localhost/callback?code=a+b", "http://[::1]:1234/", "http://127.0.0.1:3773/",
                            "https://example.invalid/?data=$(uname)&a='x'", "http://remote.invalid/"):
@@ -625,7 +645,6 @@ class CodingTools(unittest.TestCase):
                          ["https://example.invalid", "--no-sandbox"], ["http://localhost/\n--other"]):
                 self.assertEqual(t.main(["xdg-open", *args]), 64)
             execute.assert_not_called()
-            android.assert_not_called()
 
     def test_browser_setup_preserves_unrelated_files_and_symlinks(self):
         t = self.tools
@@ -762,6 +781,57 @@ class CodingTools(unittest.TestCase):
             self.assertEqual(t.main(["console", "codex"]), 0)
             self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", "codex"])
             self.assertEqual(t.main(["console", "t3-web"]), 64)
+
+    def test_unsupported_electron_uses_installed_compatibility_automatically(self):
+        t = self.tools
+        vm = SimpleNamespace(installed=Mock(return_value=True), launch=Mock(return_value=True))
+        with patch.dict(os.environ, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
+                patch.dict(sys.modules, kvm_session=vm), patch.object(t, "executable"), \
+                patch.object(t.subprocess, "Popen") as spawn:
+            for name in ("chatgpt", "claude-desktop", "antigravity", "freebuff-desktop", "codex"):
+                t.open_tool(name, terminal=name == "codex")
+                vm.launch.assert_called_once_with("", name)
+                vm.launch.reset_mock()
+            spawn.assert_not_called()
+            for name in ("t3", "t3-web", "opencode-desktop"):
+                t.open_tool(name)
+                self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", name])
+            vm.launch.assert_not_called()
+            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready"):
+                t.open_tool("chatgpt")
+                vm.launch.assert_not_called()
+            vm.launch.return_value = False
+            spawn.reset_mock()
+            with self.assertRaises(t.Problem):
+                t.open_tool("chatgpt")
+            spawn.assert_not_called()
+
+    def test_codex_gui_uses_an_idle_guest_only_with_shared_pids(self):
+        t = self.tools
+        vm = SimpleNamespace(RUN=self.home / "kvm", installed=Mock(return_value=True), launch=Mock(return_value=True))
+        with patch.dict(os.environ, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
+                patch.dict(sys.modules, kvm_session=vm), patch.object(t, "executable"), \
+                patch.object(t.subprocess, "Popen") as spawn:
+            t.open_tool("codex")
+            vm.launch.assert_called_once_with("", "codex-gui")
+            vm.launch.reset_mock()
+            spawn.assert_not_called()
+            vm.RUN.mkdir()
+            with (vm.RUN / "lock").open("wb") as lock:
+                t.fcntl.flock(lock, t.fcntl.LOCK_EX)
+                t.open_tool("codex")
+                self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "codex"])
+                vm.launch.assert_not_called()
+            # A stale unlocked file must not prevent starting a guest.
+            t.open_tool("codex")
+            vm.launch.assert_called_once_with("", "codex-gui")
+            vm.launch.reset_mock()
+            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="unavailable"):
+                t.open_tool("codex")
+            vm.installed.return_value = False
+            t.open_tool("codex")
+            self.assertEqual(spawn.call_count, 3)
+            vm.launch.assert_not_called()
 
     def test_managed_agents_only_on_command_path(self):
         t = self.tools

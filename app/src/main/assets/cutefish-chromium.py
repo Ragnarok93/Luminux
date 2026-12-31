@@ -5,7 +5,6 @@ import os
 import re
 from pathlib import Path
 import resource
-import stat
 import subprocess
 import sys
 import tempfile
@@ -149,19 +148,6 @@ def run(browser, args, env, route):
     return f"The browser stopped during startup (exit {status}).", "error"
 
 
-def request_browser(browser):
-    # Android requires its own confirmation. No guest URI or command crosses.
-    path = "/tmp/luminux-brave.request" if browser.family == "brave" else "/tmp/luminux-browser.request"
-    fd = os.open(path,
-                 os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size or info.st_nlink != 1:
-            raise OSError("Invalid request")
-    finally:
-        os.close(fd)
-
-
 def prompt(browser_id, reason, can_retry, route):
     browser = BROWSERS[browser_id]
     from PyQt6.QtCore import QTimer, Qt
@@ -185,12 +171,13 @@ def prompt(browser_id, reason, can_retry, route):
         box.addWidget(label)
 
     paragraph(browser.label + " couldn’t open", "font-size: 21px; font-weight: 600")
-    android = "Brave on Android" if browser.family == "brave" else "Android browser"
-    paragraph(reason + " You can open your phone’s browser separately. No address will be sent.")
+    paragraph(reason)
     buttons = QHBoxLayout()
     offer_kvm = can_retry and kvm_available()
     if offer_kvm:
-        paragraph("Open Chromium in a temporary KVM guest. Your desktop profile and files stay in Cutefish.")
+        paragraph("Open a sandboxed Chromium window in Cutefish. It shares your Home folder.")
+    elif can_retry and os.getenv("LUMINUX_KVM") == "1":
+        paragraph("Set up App compatibility in the App Store to use Chromium in Cutefish.")
     elif can_retry:
         paragraph("Opening once without the sandbox puts your Linux files and Luminux data at risk from malicious pages. "
                   "Use only trusted content. A temporary profile won’t protect your files.",
@@ -214,12 +201,13 @@ def prompt(browser_id, reason, can_retry, route):
     cancel.setFocus()
     buttons.addStretch()
     if offer_kvm:
-        action("KVM browser", 3, "#105ac5")
+        action("Open Chromium", 3, "#105ac5")
+    elif can_retry and os.getenv("LUMINUX_KVM") == "1":
+        action("Set up compatibility…", 4, "#105ac5")
     elif can_retry:
         once = action("Open once without sandbox", 2, "#993011")
         once.setEnabled(False)
         QTimer.singleShot(1200, lambda: once.setEnabled(True))
-    action(android, 1, "#105ac5")
     return dialog.exec()
 
 
@@ -445,7 +433,7 @@ def kvm_available():
     return False
 
 
-def select_browser(installed, selected, reason="", android=False, first=False):
+def select_browser(installed, selected, reason="", *, first=False):
     from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
     from PyQt6.QtCore import Qt
     qt = QApplication.instance() or QApplication(["luminux-browser"])
@@ -470,20 +458,10 @@ def select_browser(installed, selected, reason="", android=False, first=False):
         choices.setCurrentIndex(choices.findData(selected))
     if installed:
         box.addWidget(choices)
-    mode = None
-    if not reason and not first and os.getenv("LUMINUX_AI_BROWSER") == "1":
-        box.addWidget(QLabel("Supported AI sites and sign-ins"))
-        mode = QComboBox()
-        for label, value in (("Automatic · use Android if Chromium is blocked", "auto"),
-                             ("Ask to open in Android’s browser", "android"),
-                             ("Try the Cutefish browser first", "linux")):
-            mode.addItem(label, value)
-        if kvm_available():
-            mode.addItem("KVM browser · temporary Chromium", "kvm")
-        mode.setCurrentIndex(max(0, mode.findData(ai_route())))
-        box.addWidget(mode)
-    if not installed or reason or os.getenv("LUMINUX_PIDS") != "private":
-        hint = QLabel("If this kernel blocks Chromium or Brave, try Firefox ESR from the App Store.")
+    setup = (reason or first) and needs_compatibility(selected) and os.getenv("LUMINUX_KVM") == "1" and not kvm_available()
+    if setup or not installed or reason:
+        hint = QLabel("Set up App compatibility to use Chromium here, or install Firefox ESR."
+                      if setup else "If Chromium cannot open here, try Firefox ESR from the App Store.")
         hint.setWordWrap(True)
         box.addWidget(hint)
     buttons = QHBoxLayout()
@@ -499,9 +477,9 @@ def select_browser(installed, selected, reason="", android=False, first=False):
     if "firefox-esr" not in installed:
         action("Find Firefox ESR", 2)
     buttons.addStretch()
-    if android:
-        action("Use Android", 3)
-    if installed or mode:
+    if setup:
+        action("Set up compatibility…", 3)
+    if installed:
         if first:
             action("Open once", 4)
         action("Always open" if first else "Open" if reason else "Set default", 1)
@@ -513,25 +491,34 @@ def select_browser(installed, selected, reason="", android=False, first=False):
             except OSError:
                 info.setText("Search for Firefox ESR in App Store → Internet.")
                 continue
-        if result == 3 and android:
-            return ":android"
+        if result == 3 and setup:
+            if not open_setup():
+                info.setText("Choose App Store → AI → App compatibility…")
+                continue
         if first and result == 4:
             return choices.currentData()
         if result != 1:
             return ""
         selected = choices.currentData()
-        if mode is not None:
-            ai_route(mode.currentData())
         if not installed or (reason and not first) or all(mime(kind, selected) == selected for kind in WEB_TYPES):
             return selected
         info.setText("Couldn’t save all browser settings. Check your Home folder and try again.")
 
 
-def launch_link(name, target):
+def open_setup():
+    try:
+        subprocess.Popen(["/tmp/luminux-store", "--compatibility"], start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def launch_link(name, target, *, t3=False):
     key = ALIASES.get(name, name)
     if key in BROWSERS:
         browser = BROWSERS[key]
-        reason, failure, route = protected_launch(browser, [target])
+        args = ["--class=luminux-coding-t3", "--app=" + target] if t3 else [target]
+        reason, failure, route = protected_launch(browser, args)
         if reason:
             report(browser, "blocked" if failure == "sandbox" else "failed", route)
         return reason
@@ -565,17 +552,8 @@ def valid_login(target, *, web=False):
         return False
 
 
-def ai_route(value=None):
-    from PyQt6.QtCore import QSettings
-    settings = QSettings("Luminux", "Browser")
-    if value in ("auto", "android", "linux", "kvm"):
-        settings.setValue("aiRoute", value)
-        settings.sync()
-    return settings.value("aiRoute", "auto")
-
-
-# The host validates the complete request again. Never offer arbitrary
-# web addresses, callback responses, T3 pairing links or custom app schemes.
+# Only known authorization endpoints can receive a one-use local callback
+# in the compatibility browser. Ordinary web links have no callback rights.
 AUTH_PAGES = {"https://auth.openai.com/codex/device", "https://github.com/login/device"}
 AUTH_ENDPOINTS = {
     "https://auth.openai.com/oauth/authorize", "https://auth.openai.com/api/accounts/authorize",
@@ -584,7 +562,6 @@ AUTH_ENDPOINTS = {
     "https://accounts.google.com/o/oauth2/v2/auth", "https://accounts.google.com/o/oauth2/auth",
     "https://github.com/login/oauth/authorize",
 }
-AUTH_MARKER = Path("/tmp/luminux-auth.request")
 
 
 def auth_candidate(target):
@@ -619,86 +596,37 @@ def auth_candidate(target):
     return bool(match and 1024 <= int(match[1]) <= 65535)
 
 
-def request_auth(target):
-    # Android consumes the private, one-use file on CLOSE_WRITE only after
-    # validating the provider and redirect. No URL goes into status or logs.
-    if not auth_candidate(target):
-        return False
-    created = None
-    try:
-        fd = os.open(AUTH_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            created = os.fstat(fd)
-            if not stat.S_ISREG(created.st_mode) or created.st_nlink != 1:
-                return False
-            if stat.S_IMODE(created.st_mode) != 0o600:
-                os.fchmod(fd, 0o600)
-            stream.write(target.encode("ascii"))
-        for _ in range(60):
-            try:
-                if not os.path.samestat(created, AUTH_MARKER.lstat()):
-                    return False
-            except FileNotFoundError:
-                return True
-            time.sleep(.05)
-        return False
-    except OSError:
-        return False
-    finally:
-        if created is not None:
-            try:
-                if os.path.samestat(created, AUTH_MARKER.lstat()):
-                    AUTH_MARKER.unlink()
-            except OSError:
-                pass
+def needs_compatibility(selected):
+    blocked = os.getenv("LUMINUX_PIDS") != "private" or os.getenv("LUMINUX_BROWSER_NS") == "unavailable"
+    return blocked and (not selected or ALIASES.get(selected, selected) in BROWSERS)
 
 
-def route_link(target, chat=""):
+def route_link(target, *, pairing=""):
     installed = installed_browsers()
     selected = default_browser(installed)
-    auth = not chat and os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target)
-    mobile = bool(chat or auth)
-    if mobile and os.getenv("LUMINUX_AI_BROWSER") == "1":
-        mode = ai_route()
-        if mode == "kvm" and kvm_available() and target.startswith("https://"):
-            import kvm_session
-            if kvm_session.launch(target):
+    # Existing phone-browser preferences are deliberately ignored. An explicit
+    # working Linux default still owns its profile and every sign-in.
+    if needs_compatibility(selected) and kvm_available():
+        import kvm_session
+        remote = pairing or target
+        if pairing or (remote.startswith("https://") and remote.isascii() and len(remote) <= 8192
+                       and (not recovery_request(remote) or auth_candidate(remote))):
+            if kvm_session.launch(remote):
                 return 0
-            selected = select_browser(installed, selected, "KVM could not start. Choose another browser.", True)
-            mode = "linux"
-        blocked = os.getenv("LUMINUX_PIDS") != "private" or os.getenv("LUMINUX_BROWSER_NS") == "unavailable"
-        if mode == "android" or (mode != "linux" and blocked and
-                (not selected or ALIASES.get(selected, selected) in BROWSERS)):
-            selected = ":android"
+            selected = select_browser(installed, selected, "Couldn’t start Chromium. Choose another browser.")
+            if not selected:
+                return 1
     if not selected:
-        selected = select_browser(installed, "", "Choose an installed browser to open web links.",
-                                  mobile, first=True)
-    while True:
-        if not selected:
-            return 1
-        if selected == ":android":
-            if auth:
-                if request_auth(target):
-                    return 0
-                selected = select_browser(installed, default_browser(installed),
-                    "The login request wasn’t accepted. Keep Luminux in front, close other prompts and try again, "
-                    "or choose an installed browser or a device code.", True)
-                continue
-            if not chat:
-                return 1
-            from coding_tools import Problem, request_chat
-            try:
-                request_chat(chat)
-                return 0
-            except (OSError, Problem):
-                return 1
-        reason = launch_link(selected, target) if selected else "Choose an installed Linux browser to continue."
+        selected = select_browser(installed, "", "Choose an installed browser to open web links.", first=True)
+    while selected:
+        reason = launch_link(selected, target, t3=bool(pairing))
         if not reason:
             return 0
-        # Never retry a sign-in in a temporary session.
+        # Never retry a sign-in or pairing link without sandbox protection.
         alternate = next((n for n in ("firefox-esr", "firefox", *installed)
                           if n in installed and n != selected), selected)
-        selected = select_browser(installed, alternate, reason, mobile)
+        selected = select_browser(installed, alternate, reason)
+    return 1
 
 
 def _oauth_fields(query):
@@ -760,8 +688,8 @@ def _recovery_path(expected, pasted):
 
 
 def _send_local_return(expected, resource, deadline):
-    # Direct numeric connection. Never consult browser proxies, follow redirects,
-    # read a response body or try another address after a possible delivery.
+    # Use numeric loopback only. Never follow a server-chosen URL, pass on
+    # its query, or retry a callback after a possible delivery.
     import http.client
     host, port, _, _ = expected
     if host not in ("127.0.0.1", "[::1]", "localhost") or not 1024 <= port <= 65535:
@@ -770,7 +698,7 @@ def _send_local_return(expected, resource, deadline):
     for address in addresses:
         if time.monotonic() >= deadline:
             return False
-        conn = http.client.HTTPConnection(address, port, timeout=2)
+        conn = http.client.HTTPConnection(address, port, timeout=8)
         try:
             try:
                 conn.connect()
@@ -781,94 +709,29 @@ def _send_local_return(expected, resource, deadline):
             conn.request("GET", resource, headers={"Host": f"{host}:{port}", "Connection": "close",
                                                    "Cache-Control": "no-store"})
             with conn.getresponse() as reply:
-                return 200 <= reply.status < 400
+                delivered = 200 <= reply.status < 400
+                location = reply.getheader("Location", "")
+                # Codex waits for GET /success before closing its listener.
+                # Only signal that fixed endpoint on the original address,
+                # regardless of the contents of the response query string.
+                finish = (expected[2] == "/auth/callback" and reply.status in (301, 302, 303)
+                          and isinstance(location, str) and location.partition("?")[0] in
+                          ("/success", f"http://{host}:{port}/success"))
+            if not finish:
+                return delivered
+            conn.close()
+            if time.monotonic() >= deadline:
+                return False
+            conn = http.client.HTTPConnection(address, port, timeout=2)
+            conn.request("GET", "/success", headers={"Host": f"{host}:{port}", "Connection": "close",
+                                                   "Cache-Control": "no-store"})
+            with conn.getresponse() as reply:
+                return 200 <= reply.status < 300
         except (OSError, http.client.HTTPException, ValueError):
             return False
         finally:
             conn.close()
     return False
-
-
-def recovery_window(target):
-    """Optional single-use recovery in a detached child. No automatic clipboard access."""
-    from PyQt6.QtCore import QTimer, Qt
-    from PyQt6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
-    import queue
-    import threading
-    expected = recovery_request(target)
-    del target
-    if not expected:
-        return
-    deadline = time.monotonic() + 180
-    app = QApplication.instance() or QApplication(["luminux-browser"])
-    dialog = QDialog()
-    dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-    dialog.setWindowTitle(f"Sign-in help · {expected[0]}:{expected[1]}")
-    dialog.setFixedWidth(420)
-    layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(20, 18, 20, 18)
-    layout.setSpacing(12)
-    note = QLabel("Finish signing in with your browser. If it says you signed in, close this window. "
-                  "Only recover if the browser couldn’t reach the local address and the app is still waiting.")
-    note.setWordWrap(True)
-    layout.addWidget(note)
-    address = QLineEdit()
-    address.setPlaceholderText("Paste the failed local address")
-    address.setEchoMode(QLineEdit.EchoMode.Password)
-    address.setInputMethodHints(Qt.InputMethodHint.ImhSensitiveData | Qt.InputMethodHint.ImhNoPredictiveText)
-    address.setAcceptDrops(False)
-    address.setMaxLength(32769)  # Truncation must still exceed valid_login's limit.
-    address.hide()
-    layout.addWidget(address)
-    row = QHBoxLayout()
-    layout.addLayout(row)
-    close = QPushButton("Close")
-    close.clicked.connect(dialog.reject)
-    close.setDefault(True)
-    row.addWidget(close)
-    row.addStretch()
-    recover = QPushButton("Browser couldn’t connect")
-    recover.setAutoDefault(False)
-    row.addWidget(recover)
-    result = queue.SimpleQueue()
-    timer = QTimer(dialog)
-
-    def check():
-        if time.monotonic() >= deadline:
-            dialog.reject()
-        elif not result.empty():
-            note.setText("Local app responded. Check sign-in in the app." if result.get() else
-                         "Delivery unconfirmed. Check the app. If needed, start a fresh sign-in.")
-
-    def submit():
-        if time.monotonic() >= deadline:
-            dialog.reject()
-            return
-        if address.isHidden():
-            note.setText("Copy the full local address from the failed browser tab. Paste it here only "
-                         "for the sign-in you just started. Keep it private. This expires after three minutes.")
-            address.show()
-            address.setFocus()
-            recover.setText("Send once to local app")
-            return
-        resource = _recovery_path(expected, address.text())
-        address.setText("")
-        if resource is None:
-            note.setText("This address doesn’t match the waiting sign-in. Check the failed browser tab.")
-            return
-        recover.setEnabled(False)
-        recover.hide()
-        address.hide()
-        note.setText("Sending to the local app…")
-        threading.Thread(target=lambda: result.put(_send_local_return(expected, resource, deadline)),
-                         daemon=True).start()
-
-    recover.clicked.connect(submit)
-    timer.timeout.connect(check)
-    timer.start(250)
-    dialog.exec()
-    timer.stop()
-    address.setText("")
 
 
 def login(target):
@@ -884,17 +747,6 @@ def login(target):
         os.chdir(Path.home())
     except OSError:
         return 1
-    if (os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target) and recovery_request(target)
-            and not (kvm_available() and ai_route() == "kvm")):
-        # Keep a short-lived recovery window available in Cutefish while the
-        # provider owns its real listener. No second URL on a command line.
-        try:
-            helper = subprocess.Popen([sys.executable, "/tmp/luminux-browser", "--recovery"],
-                                      stdin=subprocess.PIPE, start_new_session=True)
-            with helper.stdin:
-                helper.stdin.write(target.encode("ascii"))
-        except OSError:
-            pass
     os._exit(route_link(target))
 
 
@@ -908,6 +760,14 @@ def ai_action(args):
         if key in ("BROWSER", "LD_PRELOAD", "LD_LIBRARY_PATH", "QTWEBENGINE_DISABLE_SANDBOX",
                    "QTWEBENGINE_CHROMIUM_FLAGS") or (key.startswith("MOZ_DISABLE_") and "SANDBOX" in key):
             os.environ.pop(key)
+    if args == ["--codex"]:
+        # The Codex app-server owns the state and the callback. Pass its
+        # authorization URL over a pipe, never as a second process argument.
+        target = sys.stdin.buffer.read(8193).decode("ascii", "replace")
+        if (not auth_candidate(target) or not target.startswith("https://auth.openai.com/") or
+                (target not in AUTH_PAGES and not recovery_request(target))):
+            return 64
+        return login(target)
     if args == ["--choose"]:
         installed = installed_browsers()
         select_browser(installed, default_browser(installed))
@@ -916,34 +776,27 @@ def ai_action(args):
         return 64
     action, target = args
     if action == "--web" and valid_login(target, web=True):
-        if os.getenv("LUMINUX_AI_BROWSER") == "1" and auth_candidate(target):
+        if auth_candidate(target):
             return login(target)
         return route_link(target)
     if action == "--login" and valid_login(target):
         return login(target)
     if action == "--t3":
-        from coding_t3 import valid_browser_target
-        if valid_browser_target(target):
-            return route_link(target)
+        from coding_t3 import browser_target
+        pairing = browser_target(target)
+        if pairing is not None:
+            return route_link(target, pairing=pairing)
     if action == "--ai":
         from coding_tools import CHAT_URLS
         if target in CHAT_URLS:
-            return route_link(CHAT_URLS[target], target)
+            return route_link(CHAT_URLS[target])
     return 64
 
 
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args = sys.argv[1:]
-    if args == ["--recovery"]:
-        if os.geteuid() == 0 or os.getenv("LUMINUX_AI_BROWSER") != "1":
-            return 64
-        target = sys.stdin.buffer.read(8193).decode("ascii", "replace")
-        if not auth_candidate(target):
-            return 64
-        recovery_window(target)
-        return 0
-    if any(arg.partition("=")[0] in ("--choose", "--login", "--t3", "--ai", "--web") for arg in args):
+    if any(arg.partition("=")[0] in ("--choose", "--login", "--codex", "--t3", "--ai", "--web") for arg in args):
         return ai_action(args)
     browser_id = "chromium"
     if args and args[0].startswith("--browser="):
@@ -951,7 +804,12 @@ def main():
     if browser_id not in BROWSERS:
         return 64
     browser = BROWSERS[browser_id]
-    reason, failure, route = protected_launch(browser, standard_args(args))
+    links = standard_args(args)
+    if browser_id == "chromium" and needs_compatibility(browser_id) and kvm_available() and (
+            not links or len(links) == 1 and links[0].startswith("https://") and valid_login(links[0])):
+        import kvm_session
+        return 0 if kvm_session.launch(links[0] if links else "") else 1
+    reason, failure, route = protected_launch(browser, links)
     while reason:
         blocked = failure == "sandbox"
         report(browser, "blocked" if blocked else "failed", route)
@@ -961,13 +819,8 @@ def main():
             import kvm_session
             target = next((arg for arg in args if arg.startswith("https://") and valid_login(arg)), "")
             return 0 if kvm_session.launch(target) else 1
-        if choice == 1:
-            try:
-                request_browser(browser)
-                report(browser, "android", route)
-                return 0
-            except OSError:
-                return 1
+        if choice == 4 and blocked and os.getenv("LUMINUX_KVM") == "1":
+            return 0 if open_setup() else 1
         if choice != 2 or not blocked:
             return 1
         try:

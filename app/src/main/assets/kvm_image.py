@@ -28,6 +28,8 @@ fonts-dejavu-core fonts-liberation xfonts-base xterm ncurses-base git curl ripgr
 gsettings-desktop-schemas bubblewrap xdg-utils libglib2.0-bin libasound2t64 libatspi2.0-0t64
 libgbm1 libgtk-3-0t64 libnotify4 libnss3 libsecret-1-0 libuuid1 libxss1 libxtst6 libpipewire-0.3-0t64
 x11-utils less jq diffutils findutils patch openssh-client
+waypipe wayland-utils libegl1 libgles2 libgl1-mesa-dri waffle-utils
+python3-pyqt6 qt6-wayland qt6-qpa-plugins libxcb-cursor0
 """.split()
 # Full guest packages are installed on the ext4 disk by the guest itself.
 # Keep the Android-side installer free of maintainer scripts from this image.
@@ -42,7 +44,7 @@ ca-certificates gpgv socat xdg-utils xauth procps e2fsprogs less iputils-ping
 # modprobe --show-depends also brings in the matching 9pnet and netfs
 # dependencies. Nothing from the running Android kernel is used here.
 DRIVERS = ("virtio_mmio", "virtio_blk", "virtio_net", "virtio_console", "virtio_rng",
-           "squashfs", "9pnet_virtio", "9p", "ext4")
+           "squashfs", "9pnet_virtio", "9p", "ext4", "virtio_balloon", "virtio_gpu")
 
 
 def fetch(work):
@@ -176,7 +178,7 @@ def configure(root, work, apt):
     # They live on the replaceable, read-only guest disk, never in Android.
     seed = root / "opt/seed"
     seed.mkdir(parents=True)
-    for asset in ("kvm_system.sh", "kvm_services.sh", "kvm_graphics.py", "kvm_graphics.sh",
+    for asset in ("kvm_t3.py", "kvm_system.sh", "kvm_services.sh", "kvm_graphics.py", "kvm_graphics.sh",
                   "kvm_apps.py", "kvm_bench.py", "kvm_fex.py", "kvm_fex.sh", "kvm_agent.py"):
         shutil.copyfile(ASSETS / asset, seed / asset)
     # The same Debian 13 ARM64 image and pin as the Android catalog.
@@ -226,6 +228,10 @@ def configure(root, work, apt):
     shutil.copyfile(ASSETS / "kvm_init.sh", init)
     init.chmod(0o755)
     shutil.copyfile(ASSETS / "kvm_agent.py", root / "usr/local/lib/kvm_agent.py")
+    shutil.copyfile(ASSETS / "coding_chat.py", root / "usr/local/lib/coding_chat.py")
+    (root / "usr/local/lib/luminux").mkdir()
+    for asset in ("kvm_graphics.sh", "kvm_graphics.py", "kvm_t3.py"):
+        shutil.copyfile(ASSETS / asset, root / "usr/local/lib/luminux" / asset)
     # No post-install scripts ran when unpacking the archives. Use the
     # installed Cutefish GLib tool to generate the guest schema cache.
     sp.run(["/usr/lib/aarch64-linux-gnu/glib-2.0/glib-compile-schemas",
@@ -259,6 +265,7 @@ def build():
         sp.run(["mksquashfs", root, out / "root.sqfs", "-noappend", "-no-progress",
                 "-all-root", "-no-xattrs", "-processors", "2", "-mem", "128M",
                 "-comp", "gzip", "-Xcompression-level", "2"], check=True)
+        (out / "integrated-v1").touch()
         (out / "home-v1").touch()
         (out / "system-v1").touch()
         name = "guest-" + os.urandom(12).hex()

@@ -6,23 +6,35 @@ umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 node=/dev/dri/renderD128
 port=
+t3=
 for item in /sys/class/virtio-ports/vport*; do
     [ -r "$item/name" ] || continue
     if [ "$(cat "$item/name")" = org.luminux.windows ]; then
         port=/dev/${item##*/}
-        break
+    elif [ "$(cat "$item/name")" = org.luminux.t3 ]; then
+        t3=/dev/${item##*/}
     fi
 done
 
-if [ "${1:-}" = provision ]; then
+if [ "${1:-}" = provision ] || [ "${1:-}" = temporary ]; then
     [ "$(id -u)" = 0 ] || exit 64
     uid=$(id -u luminux)
     [ "$uid" -ge 10000 ] && [ "${2:-}" = luminux ] || exit 64
-    grep -qw 'luminux[.]system=1' /proc/cmdline && grep -qw "luminux[.]uid=$uid" /proc/cmdline || exit 64
+    grep -qw "luminux[.]uid=$uid" /proc/cmdline || exit 64
+    if [ "$1" = provision ]; then
+        grep -qw 'luminux[.]system=1' /proc/cmdline || exit 64
+    else
+        [ "$(cat /proc/1/comm)" = kvm-init ] || [ -f /usr/local/sbin/kvm-init ] || exit 64
+    fi
+    if [ -c "$t3" ] && [ ! -L "$t3" ]; then
+        chown "$uid" "$t3" && chmod 0600 "$t3"
+    fi
     # This runs after udev enumerates virtio ports and before the user starts.
     # Never grant access to a physical DRM adapter or a primary (card*) node.
-    modprobe virtio_gpu 2>/dev/null || :
-    udevadm settle --timeout=3 2>/dev/null || :
+    if [ "$1" = provision ]; then
+        modprobe virtio_gpu 2>/dev/null || :
+        udevadm settle --timeout=3 2>/dev/null || :
+    fi
     if [ -c "$port" ] && [ ! -L "$port" ]; then
         chown "$uid" "$port" && chmod 0600 "$port"
     fi
@@ -86,6 +98,10 @@ if [ -c "$port" ] && [ -r "$port" ] && [ -w "$port" ]; then
         wait "$bridge" 2>/dev/null || :
     fi
 fi
+
+# The temporary session has no workspace diagnostics dashboard. Skip the
+# extra rendering probes once the compositor check has selected a route.
+[ "${LUMINUX_INTEGRATED:-}" != 1 ] || exit 0
 
 renderer() {
     result=$(timeout -k 1 3 "$@" 2>/dev/null | sed -n 's/^OpenGL renderer string: //p' | head -c 100)

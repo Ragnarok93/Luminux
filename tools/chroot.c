@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
         if (fstat(i,&stream) || S_ISDIR(stream.st_mode)) return 125;
     }
     const char *render=NULL;
-    if ((desktop || system_vm) && argc==5) {
+    if ((desktop || kvm) && argc==5) {
         if (strcmp(argv[4],"128")==0) render="renderD128";
         else if (strcmp(argv[4],"129")==0) render="renderD129";
         else if (desktop && strcmp(argv[4],"kgsl")==0) render="kgsl-3d0";

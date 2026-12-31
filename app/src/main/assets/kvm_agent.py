@@ -7,6 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import secrets
+import select
 import shlex
 import socket
 import subprocess
@@ -19,14 +22,18 @@ BROWSER = ["/usr/lib/chromium/chromium", "--ozone-platform=x11", "--disable-gpu"
            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
            "--disable-breakpad", "--start-maximized", "--user-data-dir=/tmp/kvm-cache/browser"]
 SYSTEM = os.getenv("LUMINUX_SYSTEM_GUEST") == "1"
-if SYSTEM:
-    # Forward the browser only after the guest Waypipe round trip.
-    BROWSER = [opt for opt in BROWSER if opt not in ("--disable-gpu", "--ozone-platform=x11",
-                                                    "--user-data-dir=/tmp/kvm-cache/browser")]
-    BROWSER.extend(["--ozone-platform=" + ("wayland" if os.getenv("WAYLAND_DISPLAY") else "x11"),
-                    "--user-data-dir=/var/lib/luminux/config/chromium"])
-DISPLAY_FLAGS = ([opt for opt in BROWSER if opt.startswith("--ozone-platform=")] if SYSTEM
-                 else ["--ozone-platform=x11", "--disable-gpu"])
+INTEGRATED = os.getenv("LUMINUX_INTEGRATED") == "1"
+WAYLAND = bool(os.getenv("WAYLAND_DISPLAY")) and (SYSTEM or INTEGRATED)
+if SYSTEM or INTEGRATED:
+    BROWSER = [opt for opt in BROWSER if not opt.startswith(("--ozone-platform=", "--user-data-dir=", "--start-maximized"))]
+    BROWSER.extend(["--ozone-platform=" + ("wayland" if WAYLAND else "x11"), "--disable-background-mode",
+                    "--user-data-dir=" + ("/var/lib/luminux/config/chromium" if SYSTEM else "/tmp/kvm-cache/browser")])
+    if os.access("/dev/dri/renderD128", os.R_OK | os.W_OK):
+        BROWSER.remove("--disable-gpu")
+        BROWSER.append("--gpu-sandbox-failures-fatal")
+    if not WAYLAND:
+        BROWSER.append("--start-maximized")
+DISPLAY_FLAGS = [opt for opt in BROWSER if opt.startswith(("--ozone-platform=", "--disable-gpu", "--start-maximized"))]
 MAX = 32768
 WELCOME = "data:text/html;charset=utf-8," + quote("""<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Luminux workspace</title>
@@ -76,8 +83,8 @@ class LocalReturn(http.server.BaseHTTPRequestHandler):
             return
         # Only the host can compare this request against the original pending grant.
         forwarded = self.server.handoff(self.path.partition("?")[2])
-        message = (b"Local app responded. Return to Cutefish to check sign-in." if forwarded else
-                   b"Could not confirm delivery. Return to Cutefish to check the app.")
+        message = (b"Sign-in delivered. You can close this tab." if forwarded else
+                   b"Sign-in was not delivered. Start a new sign-in from your app.")
         self.send_response(200 if forwarded else 400)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(message)))
@@ -144,7 +151,7 @@ def start_child(argv):
 
 APPS = {"chatgpt": ("ChatGPT", "codex"), "claude-desktop": ("claude-desktop", "claude"),
         "freebuff-desktop": ("freebuff", ""), "antigravity": ("antigravity-app", "antigravity"),
-        "codex": ("codex", "")}
+        "codex": ("codex", ""), "codex-gui": ("codex", "")}
 
 
 def register_browser():
@@ -176,10 +183,12 @@ def register_browser():
                       DISABLE_AUTOUPDATER="1", FREEBUFF_DISABLE_UPDATE_CHECK="1")
 
 
-def guest_program(key, send):
+def guest_program(key, send, running):
     name, _ = APPS[key]
     program = "/opt/app/" + name
-    if key == "codex":
+    if key == "codex-gui":
+        args = ["/usr/bin/python3", "-I", "/usr/local/lib/coding_chat.py"]
+    elif key == "codex":
         args = ["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-geometry", "110x32", "-e", program]
     else:
         args = [program, *DISPLAY_FLAGS, "--disable-dev-shm-usage",
@@ -191,7 +200,9 @@ def guest_program(key, send):
         except OSError:
             pass
         send("app-failed")
-    threading.Thread(target=watch, daemon=True).start()
+    thread = threading.Thread(target=watch, daemon=True)
+    running.append(thread)
+    thread.start()
 
 
 def run(port):
@@ -206,18 +217,44 @@ def run(port):
 
     write_lock = threading.Lock()
     register_browser()
-    def ensure_browser():
-        if isolated_renderer():
-            return True
-        browser = subprocess.Popen([*BROWSER, "about:blank" if SYSTEM else WELCOME])
+    if INTEGRATED:
+        os.environ["QT_QPA_PLATFORM"] = "wayland" if WAYLAND else "xcb"
+    running = []
+    t3_endpoint = None
+
+    def ensure_browser(url="", t3=False):
+        # Display a local page while the first sandboxed renderer starts.
+        # Neither an OAuth request nor a pairing token goes into argv.
+        page = Path(os.environ["XDG_RUNTIME_DIR"]) / (secrets.token_hex(16) + ".html")
+        if url:
+            page.write_text('<!doctype html><meta http-equiv="refresh" content="1">'
+                            '<title>Opening…</title><style>body{color-scheme:light dark}</style>')
+            page.chmod(0o600)
+        target = page.as_uri() if url else ("about:blank" if SYSTEM or INTEGRATED else WELCOME)
+        args = ["--class=luminux-coding-t3", "--app=" + target] if t3 else [target]
+        browser = subprocess.Popen([*BROWSER, *args])
+        running.append(browser)
         deadline = time.monotonic() + 100
         while not isolated_renderer():
             if browser.poll() is not None or time.monotonic() >= deadline:
+                page.unlink(missing_ok=True)
                 return False
-            time.sleep(.4)
+            time.sleep(.35)
+        if url:
+            # A redirect through an unguessable private file avoids putting
+            # secrets into process lists or sending them as a Referer.
+            safe = json.dumps(url).replace("<", "\\u003c")
+            pending = page.with_suffix(".pending")
+            pending.write_text('<!doctype html><meta name="referrer" content="no-referrer">'
+                               '<script>location.replace(' + safe + ')</script>')
+            pending.chmod(0o600)
+            pending.replace(page)
+            timer = threading.Timer(120, lambda: page.unlink(missing_ok=True))
+            timer.daemon = True
+            timer.start()
         return True
 
-    if not SYSTEM and not ensure_browser():
+    if not SYSTEM and not INTEGRATED and not ensure_browser():
         send("browser-failed")
         return 1
     def benchmark():
@@ -227,11 +264,25 @@ def run(port):
             send("measure", values=json.loads(result))
         except (ValueError, OSError, subprocess.SubprocessError):
             send("measure", values=[])
-    send("ready")
+    send("ready", **({"wayland": WAYLAND} if INTEGRATED else {}))
     current = None
     active = None
     buf = bytearray()
+    used = False
+    idle = None
     while True:
+        # The last application owns the temporary session. Give Chromium
+        # time to hand a launch to an existing instance before powering off.
+        if INTEGRATED and used and not select.select([port], [], [], 2)[0]:
+            running = [p for p in running if (p.poll() is None if isinstance(p, subprocess.Popen) else p.is_alive())]
+            if running or isolated_renderer():
+                idle = None
+            elif idle is None:
+                idle = time.monotonic()
+            elif time.monotonic() - idle >= 6:
+                send("idle")
+                used = False
+            continue
         chunk = os.read(port, 8192)
         if not chunk:
             return 0
@@ -253,20 +304,33 @@ def run(port):
                 continue
             if not re.fullmatch("[a-f0-9]{32}", key or ""):
                 return 1
+            used = True
+            idle = None
             if op == "apps" and SYSTEM:
                 start_child(["/usr/bin/python3", "-I", "/usr/local/lib/kvm_apps.py"])
             elif op == "bench" and SYSTEM:
                 threading.Thread(target=benchmark, daemon=True).start()
             elif op == "app" and data.get("key") in APPS:
-                guest_program(data["key"], send)
+                guest_program(data["key"], send, running)
             elif op == "terminal":
                 start_child(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Linux workspace" if SYSTEM else "Temporary guest", "-geometry", "100x30"])
             elif op == "tab":
                 start_child([*BROWSER, "about:blank"])
-            elif op == "open":
-                if SYSTEM and not ensure_browser():
-                    send("failed", id=key)
+            elif op == "t3":
+                try:
+                    t3 = runpy.run_path("/usr/local/lib/luminux/kvm_t3.py")
+                    url = data["url"]
+                    if t3_endpoint is None:
+                        t3_endpoint = t3["guest"](url)
+                    if t3_endpoint != t3["target"](url):
+                        raise ValueError()
+                except (OSError, ValueError, KeyError):
+                    send("t3-failed", id=key)
                     continue
+                if not ensure_browser(url, True):
+                    send("browser-failed")
+                    continue
+            elif op == "open":
                 url = data["url"]
                 if not url.startswith("https://") or not url.isascii() or len(url) > 8192:
                     return 1
@@ -280,8 +344,14 @@ def run(port):
                     except (OSError, ValueError):
                         send("failed", id=key)
                         continue
-                start_child([*BROWSER, url])
-            elif op != "show":
+                if not ensure_browser(url):
+                    send("browser-failed")
+                    continue
+            elif op == "show":
+                if not ensure_browser():
+                    send("browser-failed")
+                    continue
+            else:
                 return 1
             send("opened", id=key)
 

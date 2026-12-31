@@ -146,9 +146,17 @@ class ExternalDisplayTest {
         ui.onNodeWithText("Stop").assertIsDisplayed()
         ui.onNodeWithContentDescription("Full screen").performClick()
         ui.runOnIdle { external.value=false }
+        // Cutefish also starts edge-to-edge on the phone. The shortcut
+        // must control the current display after changing DeX hosts.
+        ui.onNodeWithText("Stop").assertDoesNotExist()
+        shortcut()
+        ui.onNodeWithText("Stop").assertIsDisplayed()
+        shortcut()
+        ui.onNodeWithText("Stop").assertDoesNotExist()
+        ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Stop").assertIsDisplayed()
         ui.runOnIdle {
-            assertFalse(activity.window.callback is DesktopShortcut)
+            assertTrue(activity.window.callback is DesktopShortcut)
             console.desktop?.stop()
         }
     }

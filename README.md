@@ -93,9 +93,17 @@ Chromium package.
    Debian keeps its APT sources, login manager, OS identity and PulseAudio.
 3. Choose **Start Cutefish preview**. Leave the LXQt panel selected for the
    compatibility session, or enable **Native Cutefish shell and dock**.
-   Luminux remembers the choice for this system at launch. Use the toolbar
-   for touch typing and the Android session controls to end the session.
-   To recover from a failed shell launch, turn off the switch and start again.
+   Luminux remembers the choice for this system at launch. To recover from
+   a failed shell launch, turn off the native shell switch and start again.
+4. With the current Store on a catalog Debian installation, review **Trust
+   this Cutefish desktop** before starting. **Trust and start** lets apps
+   in this desktop request package changes, downloads, media volume and
+   window adjustments. Native chroot also allows KVM workers with access
+   to your Linux Home, including credentials. Only grant this to software
+   you trust. Any app running as your desktop user can make these requests.
+   Turn the switch off to start without those services. The choice is saved
+   separately for each installation and runtime. After updating, launch
+   manually once to set up services for monitor auto-start.
 
 #### Reef for Mac applications
 
@@ -103,7 +111,7 @@ New Cutefish setups select **Include Reef for Mac apps** by default. Setup
 downloads the closed-source ARM64 runtime directly from Cutefish, together
 with WebKit, Toolkit and Debian dependencies. Clear that option to skip it.
 Existing Debian catalog installations can open **App Store → Cutefish →
-Reef → Install** or search for Reef. Confirm once in Luminux. The desktop
+Reef → Install** or search for Reef. Confirm once in Cutefish. The desktop
 stays open. If the ARM64 Store is missing, rerun **Install Cutefish preview**.
 Imported images can install Reef during setup. The live package worker and
 automatic updates are restricted to catalog Debian systems.
@@ -177,7 +185,7 @@ direct ARM64 dependencies without executing it. The report distinguishes
 required and weak imports. Indirect and dynamically loaded dependencies
 can still keep an app from working.
 
-1. Open **Reef → Set up Darling**. Confirm the download in Android.
+1. Open **Reef → Set up Darling**. Confirm the download in Cutefish.
    The two [upstream archives](https://downloads.darlinghq.org/#/nightly/)
    total 355 MB. Keep 6 GiB free on internal storage for staging, setup and
    first launch. Use internal Home for the first test. If setup is interrupted,
@@ -289,8 +297,8 @@ Center. Click it for the charge and charging state, or right-click to toggle
 the percentage. To restore a hidden indicator, use **Settings → Menu Bar →
 Battery**. End a previous session and restart Cutefish after updating the APK.
 
-On Android 12 or later, open **Settings → Power → Lapdock battery** in
-Cutefish or **Session details → Lapdock battery** in Luminux. **Automatic**
+On Android 12 or later, open **Session details → Device controls →
+More device options → Lapdock battery** in Luminux. **Automatic**
 shows a second labeled reading for a recognized lapdock when Android reports
 its charge. For a generic USB name, compare the level against the lapdock's
 own display, select that source and save. **Phone only** hides the second
@@ -303,7 +311,7 @@ its built-in indicator. Luminux never estimates its level from phone charging.
 Only percentages and charging states go into the session. This feature
 requires no root access or USB permission.
 
-**Lock desktop** in Session details or the native Cutefish menu asks for
+**Lock desktop** in Luminux Session details asks for
 confirmation. It hides the desktop on the phone and the connected display.
 Choose **Unlock desktop** and enter your Android PIN, pattern or password in
 the system prompt. Canceling keeps the desktop locked. Set up a secure Android
@@ -312,46 +320,30 @@ screen, so the nested shell no longer starts one on idle. Android's own
 screen lock and timeout still apply. The desktop lock protects only the
 Luminux view. It does not encrypt the running guest or lock other apps.
 
-#### Android controls in Cutefish Settings
+#### Device settings
 
-Restart the Linux session after updating. Open a Settings page and look for
-**Android device**. Luminux refreshes status while the desktop is visible.
-Both PRoot and chroot use Android APIs without Shizuku. Linux apps can
-request a control and see basic phone status. Device names, passwords and
-VPN details stay in Android dialogs. Never approve an unexpected request.
+Cutefish Settings and Control Center stay inside the desktop. Network,
+Bluetooth and power pages show phone status while the desktop is visible.
+On a trusted desktop, **Display** and **Sound** also adjust the session
+brightness, screen wake and media volume. Revoke access to those controls
+in Session details. A monitor may have independent brightness controls.
 
-* **Wi-Fi** and **Bluetooth** also open from Control Center. On Android 11
-  or later, enter a personal Wi-Fi network or scan with precise location
-  permission and Location enabled. Android confirms saving it and decides
-  when to connect. For Bluetooth, allow Nearby devices to list paired
-  accessories, discover devices and start pairing. Older Android versions
-  require location for discovery.
-* **Network → VPN** shows the connection visible to Luminux. On Android 11
-  or later, manage a Luminux IKEv2 profile with Android consent. Connecting
-  may replace an active VPN. Manage other providers in their own apps.
-* **Display** and **Sound** offer session brightness, screen wake, desktop
-  frame rate, desktop audio routing and Android media volume. Android may
-  override output selection. External panels can have independent brightness.
-  You can allow repeated media or window changes until you leave Luminux.
-  Revoke this access in session details.
-* Phone-wide auto-rotate, adaptive brightness, timeout, touch feedback,
-  touch sounds and clock format require Android's **Modify system settings**
-  access. Grant access if desired, then choose the control again. Android
-  or a device policy can reject a change. These settings persist after exit.
-* Only chroot offers direct Wi-Fi, Bluetooth and Battery Saver switches.
-  Each change needs separate confirmation and root. Disabling a radio can
-  disconnect your keyboard, headphones or network.
-* **Keyboard** opens Android's input method picker. **Mouse** and **Touchpad**
-  include desktop controls. In chroot under Android's primary user, root
-  can set pointer speed. Android 14 and later also offer touchpad speed,
-  natural scrolling and tap to click. These changes persist on the phone.
-  A lapdock may identify as a mouse or ignore touchpad settings even when
-  Android saves the preference.
+To change the phone itself, open the Luminux toolbar with **Back** or
+**Ctrl+M** and choose **GPU → Device controls**. Wi-Fi and Bluetooth
+pairing are available here. **More device options** includes VPN, desktop
+audio and display, input and phone settings. Device names and passwords
+stay on the phone. Permission prompts only appear when you choose these
+actions yourself from Luminux.
 
-Use the Android shortcuts for advanced controls, tethering, security, input
-methods and settings your device restricts. The Camera and Microphone cards
-do not pass camera or microphone input into Linux. Some Linux controls
-require services unavailable in a nested desktop.
+* Wi-Fi scanning requires precise location and Location enabled. Bluetooth
+  discovery may require Nearby devices or location permission. Connecting
+  an IKEv2 VPN can replace an active VPN.
+* Phone-wide rotation, brightness, timeout, touch feedback, sounds and
+  clock format require **Modify system settings** access. Changes persist
+  after exit.
+* Direct radio and Battery Saver switches need chroot and a separate root
+  approval. Disabling a radio can disconnect your keyboard or network.
+  Pointer controls depend on Android version, permissions and device.
 
 Clock alarms and Calendar reminders run only while this desktop is active.
 Alarm audio still needs a device check. Save your work before confirming
@@ -380,8 +372,8 @@ integration for x86 and x64 Windows programs.
   Search for installed command-line packages by name.
 
 **Install while you work.** In a Debian 13 installation from the Luminux
-catalog, choose **Install** in the Store and confirm the package name in
-Luminux. If you are using **Monitor**, check the phone for confirmation.
+catalog, start with **Trust this Cutefish desktop** enabled. Choose **Install**
+and confirm the package in the Store window on the active display.
 Cutefish stays open while Luminux refreshes Debian's package lists, installs
 the ARM64 version and its dependencies, and updates the catalog. Choose
 **Open** when the app is ready. Some packages require a terminal, X11 or
@@ -399,19 +391,10 @@ confirm once to update immediately and then daily while Cutefish runs.
 If the desktop is closed when a check is due, Luminux checks on the next
 launch. Updates can use mobile data. You can turn them off in **Updates**.
 
-In native chroot, Android offers **Use native chroot for downloads** for
-ordinary Debian installs and manual update checks. The helper requests
-root to prepare private mounts, then drops to the app UID before running
-APT. Package lists refresh and archives download without PRoot. Luminux
-checks the archives against signed package metadata before a separate
-PRoot process installs them with downloads disabled. Package scripts run
-with simulated root. If preparation fails, check the log and turn the switch
-off to retry in PRoot. Luminux never replays a failed install automatically.
-
-**Update all**, automatic upgrades and special installs such as Brave,
-Reef, Windows Apps and KVM still use PRoot. Your desktop keeps its selected
-runtime. Let the current package operation finish before closing Luminux.
-Browsing and search still work offline after setup.
+Store requests run in the background under PRoot, including on a native
+chroot desktop. Your desktop keeps its selected runtime. Let the current
+package operation finish before closing Luminux. Browsing and search still
+work offline after setup.
 
 Offline apps stay in `~/.local/share/luminux-store` with launchers in
 `~/.local/share/applications`
@@ -448,45 +431,45 @@ from **Internet** if Chromium or Brave cannot start on your phone. Restart
 any running AI tools after updating Luminux. In OpenCode, choose a provider,
 click **Open browser**, finish signing in and return to the desktop app.
 
-#### AI browser and return to the app
+#### Sign in from Cutefish
 
-**App Store → AI → Browser…** has a separate choice for supported AI sites
-and sign-ins. Automatic uses the Cutefish default where possible. If Chromium
-cannot be isolated on this kernel, it offers Android instead. Pick **Ask to
-open in Android’s browser** to use that path even with another Linux default.
-Desktop files and ordinary links keep their existing defaults. Restart the
-desktop after updating Luminux to load the new handlers.
+Sign-ins and web apps use the Cutefish browser. Older preferences for opening
+the phone’s browser are ignored. If the kernel cannot isolate Chromium and
+**App compatibility** is installed, Luminux can open a sandboxed Chromium
+window in Cutefish. A working Linux default such as Firefox ESR keeps its
+own profile. Restart Cutefish after updating to load the new handlers.
 
-Keep the original app and Luminux open. Confirm the provider and browser on
-Android only for an attempt you started. The browser opens the original
-authorization request, which can include a login hint. The Linux app receives
-the redirect directly on the same phone and performs the token exchange.
-Luminux does not turn off the browser sandbox or move your project into a VM.
-Web chat and desktop or CLI accounts may require separate sign-ins.
+On systems with shared process IDs, opening Codex starts the Cutefish chat
+window and CLI together in the installed compatibility environment when it
+is idle. Browser sign-in then runs in the same environment. If another app
+already uses it, Codex runs locally and can use the running browser for
+sign-in. Commands in that local chat still depend on host sandbox support.
 
-The handoff accepts specific OpenAI, Claude, Google and GitHub authorization
-requests with state and S256 PKCE, fixed device pages, and Freebuff's one-time
-local launch path. Other URLs and custom protocols stay in Linux. No generic
-Android intent, callback response or T3 pairing address is forwarded to an
-external browser. For public web apps, only a fixed site identifier is sent.
-Some vendors use other flows. An unsupported link may need a different
-Cutefish browser or the provider’s device-code option.
+In Codex, select **Sign in** and choose a browser or a device code. For a
+device code, choose **Open device page** and enter the code shown in Codex.
+Your account or workspace must allow device-code sign-in. The browser opens
+the device page without receiving your code automatically. Keep the code private.
 
-If the browser **couldn’t reach the local callback**, look for **Sign-in help**
-in Cutefish. Within three minutes you can paste the failed local address
-there once. It must match this attempt’s host, port, path and state. The
-helper only contacts loopback and ignores redirects. Keep the address private
-and clear the clipboard afterward. Never paste it in a chat or issue report.
-If the provider already confirmed success, close the helper and check the
-app. Do not submit the address again. If it still waits, cancel the attempt
-and use a fresh device code where available. In Codex, choose **Sign in**
-and **Use a device code**. Terminal shows the code.
+Keep Codex open while you sign in. Its
+[app server](https://developers.openai.com/codex/app-server/) owns the
+credentials and reports the result to the chat window. **Signed in to Codex**
+appears when the server confirms that specific attempt. **Stop** cancels it.
+If the attempt expires or your provider rejects the request, start a new
+attempt using the other sign-in method. Web chat and CLI accounts can
+require separate sign-ins.
+
+The compatibility browser can return a supported OpenAI, Claude, Google or
+GitHub authorization response once to the original local listener. It checks
+the provider, state, PKCE challenge and callback address. For Codex it can
+also signal completion at the same local listener’s fixed `/success` path.
+Other providers may require a native Linux browser or a device code. Keep
+login links and callback addresses out of chat, screenshots and issue reports.
 
 #### Direct FEX in Cutefish (experimental)
 
 For a trusted standalone x86-64 Linux executable, first try **App Store →
-AI → Linux workspace… → Set up direct FEX** on a 4 KiB-page ARM64 Debian
-chroot. The Cutefish terminal downloads and verifies the pinned FEX build,
+AI → App compatibility… → Advanced Linux workspace… → Set up direct FEX**
+on a 4 KiB-page ARM64 Debian chroot. The Cutefish terminal downloads and verifies the pinned FEX build,
 extracts a private set of signed Debian amd64 libraries and runs Debian's
 `hello`. Allow at least 256 MiB for setup. Choose **Run x86-64 file…** for
 an executable with the execute permission. No guest image is needed.
@@ -497,39 +480,44 @@ handlers and the desktop's package database unchanged. Programs that start
 other x86 binaries or need additional libraries, kernel features or a package
 manager should use the full workspace. ARM64 programs still run directly.
 
-#### KVM with shared Home (experimental)
+#### App compatibility and shared Home (experimental)
 
-On a catalog Debian 13 ARM64 **chroot** running Cutefish, restart the desktop
-after updating the APK. Keep compatible ARM64 apps in Cutefish. For apps
-that need another kernel, open **App Store → AI → KVM browser… → Install**.
-Keep 5 GiB of internal space free during setup. PRoot installs QEMU and
-builds a shared boot image for the two options below. Choose **Rebuild**
-for an older image, a new guest kernel or updated Luminux guest tools.
-This keeps the workspace disk. Updating Cutefish alone leaves the image
-and installed workspace packages unchanged.
+On the catalog Debian 13 ARM64 chroot, restart Cutefish after updating
+the APK. Use **App Store → AI → App compatibility… → Install** or
+**Rebuild** for an older image. Keep 5 GiB of internal space free. This
+replaces the boot image and preserves Home and the workspace disk. An APK
+update alone cannot update the Linux kernel or tools inside an older image.
 
-**Both options give trusted guest software live read and write access to
-your entire Cutefish Home**, including private keys, startup files and
-credentials. Back up your files first. Avoid editing one file or opening
-one database in both systems at once. Only one VM can run at a time.
-Review **Start with Home** in Android for each launch. The authorized root
-helper prepares private mounts and opens KVM. QEMU runs as the app UID.
-The phone must support KVM API 12 and allow this access. Luminux leaves
-SELinux and device permissions unchanged.
+Open the app from Cutefish as usual. When the Android kernel cannot
+provide browser namespaces, supported apps can use an isolated Linux
+kernel in the background. The first launch asks in Cutefish for permission
+to share Home with that image. Only approve trusted software. **Apps can
+read and change all of Home**, including private keys, startup files and
+credentials. Avoid opening one database in both systems at the same time.
 
-| Choose in **App Store → AI** | Use for | What survives **Stop session** |
-| --- | --- | --- |
-| **KVM browser…** | Chromium sign-ins or one supported AI tool, 2 vCPUs and 1.5 GiB RAM | Changes in Home. Chromium profile and temporary system state are discarded. |
-| **Linux workspace…** | Debian 13 with systemd and optional package services | Home, installed apps and workspace data including its separate Chromium profile |
+The chroot helper opens the KVM device before dropping privileges.
+QEMU runs as the installation user. Its ARM CPU probe uses a duplicate
+of the approved descriptor. The desktop never receives a device node.
+The device must support KVM API 12 and allow the worker to use it.
+Luminux leaves Android permissions and SELinux unchanged.
 
-##### Linux workspace
+CPU count follows the worker's allowed CPUs and KVM limits. Memory starts
+within a budget based on available physical RAM, with headroom for other
+apps. Guest memory can shrink and recover within this ceiling using the
+virtio balloon. Where permitted, sustained CPU contention narrows the
+vCPU scheduling set until the pressure subsides. Resource monitoring uses
+a private descriptor pair. No management socket is published.
 
-1. Keep another 4 GiB free for first boot. Choose **Linux workspace…**,
-   then 2 vCPUs and 1.5 GiB, 4 and 2 GiB (default), or 6 and 3 GiB.
-   Leave headroom for Android and Cutefish. Choose **Apps dashboard only**
-   or add one installed ARM64 tool. Select **Start** and confirm on Android.
+##### Advanced Linux workspace
+
+1. In **App compatibility…**, choose **Advanced Linux workspace…** only
+   for a full Debian system, disk backups or x86 support. Keep another
+   4 GiB free for first boot. Choose **Apps dashboard only** or add an
+   installed ARM64 tool. Select **Start**.
 2. Wait for Debian to install the staged packages on a private 12 GiB ext4
-   disk. It grows as data is written. Leave Luminux open through first boot.
+   disk. It allocates blocks on demand and can return discarded blocks.
+   Low space slows writes to the disk. Its logical capacity stays fixed.
+   Leave Luminux open through first boot.
    Use **Apps** to reopen the dashboard and **Terminal** for a guest shell.
 3. Select a source and choose **Set up**. This downloads extra software
    on demand. Choose **Install** or **Pull image**, then **List installed**,
@@ -560,14 +548,13 @@ Translation adds overhead. Package conflicts, unsupported instructions,
 drivers and kernel requirements can still prevent launch. The dashboard
 accepts individual Debian package names and excludes i386 and local .deb files.
 
-**Graphics.** The default viewer shows a private 1280 × 720 X11 desktop
-without clipboard sync. **Try virtual GPU acceleration** lets QEMU probe a
-render node and attempt VirGL. Check the guest renderer for each display
-path at the bottom of **Apps**. A virtual GPU alone cannot prove hardware
-acceleration.
-**Show Wayland apps in Cutefish** uses Waypipe for separate windows after
-a compositor check. These windows may share the Cutefish clipboard.
-Keep the viewer available for X11 apps and software rendering.
+**Graphics.** Luminux checks the selected DRM render node, the GL
+renderer and QEMU's VirGL device before enabling acceleration. Check the
+renderer at the bottom of **Apps** for the advanced workspace. Software
+rendering remains available. Waypipe opens individual app windows after a
+successful Wayland compositor check. These windows may use the Cutefish
+clipboard. X11 apps use a private 1280 × 720 display. The advanced workspace
+retains a viewer with terminal and benchmark controls.
 
 **Transfer.** Save work and choose **Stop session** before **Export** or
 **Restore**. Export writes a verified `.ext4.gz` disk archive in Home.
@@ -576,33 +563,22 @@ Restore only your own trusted archive. The old disk stays in internal
 storage, so allow room for both copies. Verification checks the copy and
 cannot establish who created it.
 
-##### Temporary KVM browser
+##### Opening apps and signing in
 
-1. Choose **KVM browser… → Chromium only → Open** and confirm on Android.
-2. Wait for the welcome page. The guest runs its own kernel, so it can
-   create user, PID and network namespaces even when Android lacks them.
-   Luminux checks for a Chromium renderer in a nested PID namespace with
-   seccomp filtering and no new privileges before sending a requested URL.
-3. To reuse this window for supported HTTPS sign-ins and AI sites, choose
-   **AI → Browser… → KVM browser · temporary Chromium**. Start a fresh login
-   in the original tool. Confirm the provider in Cutefish. The guest reserves
-   the requested loopback port and can return one matching response within
-   three minutes. The Linux app exchanges the code. Other local services,
-   custom app protocols and arbitrary ports are not forwarded. The Android
-   T3 window keeps its own link handling. Use **Automatic** to restore the
-   previous browser policy.
-4. **Terminal** opens a shell in the guest with Git, Python, curl, ripgrep,
-   jq, scrot and xdotool. For tools that themselves need namespaces, stop
-   the session, then select Chromium plus an installed Codex CLI, ChatGPT,
-   Claude Desktop, Freebuff Desktop or Antigravity. You can also choose
-   **KVM…** beside the installed tool in **AI**. This copies one managed
-   release into a read-only disk and may require a separate sign-in. The Store
-   validates the release layout. Trust the installation and its files.
+The temporary guest supports Chromium, T3 Code's local web app, Codex,
+ChatGPT, Claude Desktop, Freebuff Desktop and Antigravity. It can load
+one managed application snapshot at a time alongside browser windows.
+Close those windows before opening a different snapshot. Closing the last
+app releases the temporary guest after a short delay. Files in Home persist.
+Cookies and guest files outside Home are temporary.
 
-**Use KVM for supported AI apps missing a native sandbox** in **Linux
-workspace…** lets supported launchers request KVM when browser namespaces
-are unavailable. The preference takes effect when toggled. Android still
-asks before a new VM starts. Keep builds and T3 servers in Cutefish.
+T3 runs its local server in Cutefish. A dedicated virtio port carries
+browser and WebSocket traffic to the selected loopback server. No Android
+WebView or Android browser participates. The browser checks for a
+sandboxed renderer before loading a forwarded sign-in or pairing link.
+Sign-in returns have a short lifetime and must match the request.
+For X11 fallback, the app occupies one Cutefish window without workspace
+controls. **Open Chromium** is available for a standalone browser.
 
 ##### Shared storage and device checks
 
@@ -619,7 +595,7 @@ Keep external storage connected until shutdown finishes. The
 [ARM64 workflow](.github/workflows/kvm.yml) uses software emulation for
 CI. Verify the following on a rooted phone before relying on the workspace.
 
-- Record phone, Android and app versions, KVM access, resource profile,
+- Record phone, Android and app versions, KVM access, CPU and RAM budget,
   renderer and Home location. Test denial, startup, input, sign-in, clean
   shutdown and relaunch. Check a disposable Home file in both directions.
 - Try **Benchmark** after first boot and again after restart. It reports
@@ -631,24 +607,24 @@ CI. Verify the following on a rooted phone before relying on the workspace.
   Test Wayland and X11, software fallback, disk export and restore, and
   recovery with low storage. Keep credentials and login links out of logs.
 
-If KVM is unavailable, select Android or a compatible Linux browser in
+If KVM is unavailable, select a compatible Linux browser in
 **Browser…**. The phone has no software CPU emulation fallback for this VM.
 
 #### Install a desktop package
 
-For a desktop package, choose **Install** and review the publisher.
-The first installation may also
-ask for confirmation in Luminux to install Git, ripgrep, Bubblewrap and desktop
-libraries from Debian. Keep the Store open through that step. For an imported
-system, install those dependencies with its package manager.
+For a desktop package, choose **Install** and review the publisher and
+dependencies in Cutefish. The first installation may also install Git,
+ripgrep, Bubblewrap and desktop libraries from Debian. Keep the Store open
+through that step. For an imported system, install the dependencies with
+its package manager.
 
 | Tool | How it opens |
 | --- | --- |
 | ChatGPT | The official [Linux ARM64 desktop app](https://learn.chatgpt.com/docs/linux/linux-app) from OpenAI. Codex has a separate installation. |
 | DeepSeek, Gemini, Grok and Perplexity | **Install** adds a desktop shortcut to the provider’s web app. Removing the shortcut leaves browser data untouched. There is no Linux package to update. |
 | T3 Code | Tries native Wayland in compatible chroot sessions. Otherwise it prefers the separately installed T3 Code Web server, then the bundled server. |
-| T3 Code Web | Standalone Linux ARM64 server with a graphical workspace inside Luminux. Install this alongside T3 Code on phones where Electron cannot start. |
-| OpenAI Codex | The Luminux chat window uses the installed Codex CLI. **Sign in** opens Terminal. Choose a Git project and press Ctrl+Enter to send a message. Edit permission applies to one message. |
+| T3 Code Web | Standalone Linux ARM64 server with a graphical workspace inside Cutefish. Install this alongside T3 Code on phones where Electron cannot start. |
+| OpenAI Codex | The Cutefish chat window uses the installed Codex CLI. **Sign in** offers browser and device-code options. Choose a Git project and press Ctrl+Enter to send a message. Edit permission applies to one message. |
 | Antigravity | Google's desktop app. Install **Antigravity CLI** separately to supply `agy` to T3. |
 | Claude Desktop | Anthropic's desktop app. Install **Claude Code** separately to use its CLI or T3 provider. |
 | OpenCode Desktop | Graphical OpenCode client. The terminal package has its own installation and updates. |
@@ -674,15 +650,17 @@ Open an installed tool from the Store or its desktop shortcut. In a Cutefish
 terminal you can also enter a project directory and run `codex`, `claude`,
 `freebuff`, `opencode`, `agy` or `t3`. If both T3 packages are installed, the
 `t3` command uses the standalone server. The desktop launchers stay separate.
-Close one T3 session before starting another. Keep the local server window
-open while you work. **Stop** or closing the window ends that server.
-On systems without browser namespaces, T3 requests the local Luminux view.
-With KVM routing off, ChatGPT, Claude Desktop and Freebuff Desktop open their web alternatives.
-For Antigravity, use its CLI with T3. OpenCode Desktop stays native.
-On compatible systems T3 Code Web opens in the default Cutefish browser. Choose **Open browser**
-to reconnect. For a separate view, choose **Open in Luminux** and confirm
-**Open T3 Code** on Android. That view uses an isolated System WebView
-profile on this phone. Keep pairing links private.
+Close one T3 session before starting another. When T3 uses the local server,
+its controls minimize to the dock after opening the workspace. Restore the
+controls and choose **Open T3 Code** to reconnect with a fresh pairing link.
+Choose **Stop** or close the controls to end the server. Keep pairing links
+private. T3’s loopback server stays in Cutefish even when a compatibility
+window displays the workspace.
+
+If the kernel lacks browser namespaces, supported desktop apps automatically
+use the installed compatibility image. Without the image, ChatGPT, Claude
+Desktop and Freebuff Desktop open their web alternatives. For Antigravity,
+use its CLI with T3. OpenCode Desktop stays native.
 
 **Compatibility.** Try native chroot first on a rooted phone. PRoot uses the
 same ARM64 executables. Linux namespace support depends on the Android kernel
@@ -715,7 +693,7 @@ and removed binaries are reclaimed on the next Cutefish session.
 
 **Include Windows Apps** is on by default during **Install Cutefish preview**.
 Existing catalog Debian 13 systems can open **App Store → Cutefish → Windows
-Apps → Install** in the native shell. Confirm in Luminux. The desktop stays
+Apps → Install** in the native shell. Confirm in Cutefish. The desktop stays
 open. Allow 3 GiB free for this step plus space for your programs. The two
 verified downloads from GitHub total 335 MB before Debian dependencies.
 On an imported Debian 13 image, use desktop setup to install or update the
@@ -772,7 +750,7 @@ a shared browser window keep the browser’s icon on that window.
 #### Chromium, Brave and Vivaldi
 
 On a managed Debian 13 desktop choose **App Store → Internet → Brave** and
-confirm the installation in Luminux. Keep 2 GiB free. The package worker
+review the installation in Cutefish. Keep 2 GiB free. The package worker
 uses Brave’s signed ARM64 stable index without requiring sudo, run0 or
 a running systemd. It installs the browser and icons without adding a
 permanent repository, scheduled jobs or a setuid helper. **Updates** checks
@@ -820,14 +798,14 @@ Brave also accepts `brave://sandbox` and `brave://gpu`. A successful desktop
 GPU test alone cannot verify browser acceleration. SwiftShader and llvmpipe
 are software renderers.
 
-**If a normal browser launch fails**, choose **Android browser** or **Brave on Android** and
-confirm **Open browser**. The phone opens its own app while the desktop
-keeps running. If Android Brave is unavailable, Luminux requests the default
-browser. No address or profile is sent.
+**If a normal browser launch fails**, use **Set up compatibility…** on a
+supported chroot, or install **Firefox ESR** from the App Store and select it
+in **Default Apps**. Browser choices stay inside Cutefish.
 
-**Security warning.** Only after a sandbox error, **Open once without sandbox**
-offers a fresh temporary profile. The local start page tests WebGL 1 and 2
-automatically. Each test draws a triangle and checks pixels inside and
+**Security warning.** On systems without App compatibility, an explicit
+browser launch that fails its sandbox check can offer **Open once without
+sandbox**. This creates a fresh temporary profile. Its start page tests
+WebGL 1 and 2 automatically. Each test draws a triangle and checks pixels inside and
 outside it. **Draw passed** confirms rendering. Look for **Xclipse reported**
 or **Adreno reported** to identify the GPU. A hidden or unrecognized renderer
 leaves hardware acceleration unconfirmed. **Copy results** copies the two
@@ -836,7 +814,7 @@ you type in the keyboard test field.
 
 Even with this profile, malicious pages could access Linux
 files, Luminux data and any exposed GPU device. Avoid signing in, entering
-private information or visiting untrusted sites. Use the Android browser for
+private information or visiting untrusted sites. Use a sandboxed Cutefish browser for
 everyday browsing. Close all browser windows to let the launcher delete the
 temporary profile. The next launch tries the sandbox again.
 
@@ -953,8 +931,12 @@ to match the phone. Start a fresh session to apply this setting. On a 2340 ×
 phone keeps this aspect ratio in portrait too. See **Docking, files and
 clipboard** for external display sizing.
 
-On wide phones, tap **GPU** in the right margin for session details and the
-Vulkan test. The arrow above **GPU** reveals the toolbar. Tap **Full screen**
+Cutefish hides the Luminux toolbar and side buttons. Use **Back** or
+**Ctrl+M** to reveal the toolbar, then choose **GPU** for session details.
+Use **Log Out** in Cutefish to end the desktop.
+
+For other desktops on wide phones, tap **GPU** in the right margin for
+session details and the Vulkan test. The arrow above **GPU** reveals the toolbar. Tap **Full screen**
 to hide it again. The power button below **GPU** ends the session after
 confirmation. Narrower windows keep the toolbar visible. Use the toolbar's
 back arrow to minimize without stopping Linux.
@@ -963,7 +945,7 @@ back arrow to minimize without stopping Linux.
 
 Save your work, then tap the power button, **Stop** in the toolbar, or
 **End session** under the installed system. Minimized sessions also have a
-power button under **Desktops → Sessions**. LXQt's **Shut Down** and
+power button under **Desktops → Sessions**. Outside Cutefish, LXQt's **Shut Down** and
 **Log Out** menu entries request the same confirmation. In Xfce or Plasma, look
 under **Applications → System** for **End Luminux session**. Choose **Cancel**
 to keep working or **End session** to close that session and all its apps.
@@ -1183,9 +1165,9 @@ the installation and home directory in place.
   Choose **Fit 16:9** to keep the original proportions with margins. Switch
   at any time without changing the guest resolution or the phone view.
 - In Samsung DeX, maximize the Luminux window. The toolbar hides when the
-  desktop is ready. Press **Ctrl+M**, use **Back** or pause the pointer at
-  the top edge of the desktop to reveal the controls. **Ctrl+M** hides them
-  again. Android can still reserve space for window controls.
+  desktop is ready. Press **Ctrl+M** or use **Back** to reveal the controls.
+  **Ctrl+M** hides them again. Moving the pointer over the Cutefish panel
+  leaves the toolbar hidden. Android can still reserve space for window controls.
 - **GPU → Live resolution** switches the running Wayland output among 720p,
   900p and 1080p. **Desktop scale** adjusts logical size separately.
   X11 keeps its launch resolution and supports live DPI changes. Some X11
@@ -1222,8 +1204,8 @@ In the native Cutefish shell, tap a field or click it with the primary
 mouse button. Luminux checks for a text cursor or a focused Wayland text
 input at the tapped line. On X11 it checks the text cursor sent by Xvnc.
 Some apps use custom cursors or respond slowly. If the keyboard stays
-closed, use **Show keyboard** below the side arrow in immersive landscape
-or on the toolbar. This button also works in the LXQt Wayland session.
+closed, reveal the toolbar and choose **Show keyboard**. This button
+also works in the LXQt Wayland session.
 Android's Back gesture dismisses the keyboard. The desktop fits above it.
 Linux owns the selection and cursor. Suggestions and fullscreen text editing
 are disabled and some input methods or complex scripts may have limitations.
@@ -1688,8 +1670,8 @@ PRoot needs neither Android root nor Shizuku.
 
 **Uninstalling Luminux or clearing its data destroys the private key needed
 to read external Home.** Keep separate backups of important files. To share
-individual files outside the encrypted folder, open **Luminux File Transfer**
-or **Session details → Clipboard and files → File transfer**. Save files from
+individual files outside the encrypted folder, open **Session details →
+Clipboard and files → File transfer**. Save files from
 `~/Android` or Android's file picker, and copy them back to `~/Android`.
 Existing manual exports remain in their original folder.
 
@@ -1728,7 +1710,8 @@ pinned archives for extraction and metadata tests, builds the native executables
 with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
-13 guests. It checks T3 loopback pairing, icon migration, the native Wayland
+13 guests. It checks simulated Codex sign-in completion, cancellation,
+T3 loopback pairing, icon migration, the native Wayland
 windows of T3 Code, Codex, ChatGPT, Claude Desktop, Freebuff Desktop, OpenCode Desktop and Antigravity, the
 restricted command probe and a disposable Codex workspace write in chroot.
 The PRoot run hides the host boot ID, tests both T3 servers and reports

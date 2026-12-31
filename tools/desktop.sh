@@ -745,6 +745,7 @@ mkdir -p /tmp/.ICE-unix
 cd "$HOME"
 # Session launcher only. No Linux filename or URI crosses this request.
 mkdir -p /tmp/luminux-share/applications
+if [ "$environment" != cutefish ]; then
 cat > /tmp/luminux-share/applications/luminux-lock.desktop <<'LOCK'
 [Desktop Entry]
 Type=Application
@@ -763,6 +764,28 @@ Categories=Utility;
 Exec=/bin/sh -c ": > /tmp/bulk-files.request"
 Terminal=false
 BULK
+fi
+cutefish_logout() {
+  # Keep the controller alive while it flushes the guest. The KVM worker
+  # is independent of this compositor, but its controller is a child here.
+  if [ "${LUMINUX_KVM:-}" = 1 ] && [ -f /tmp/luminux-kvm/lock ]; then
+    timeout -k 1 22 /usr/bin/python3 -I - <<'DRAIN' || true
+import fcntl, os, stat
+fd = os.open("/tmp/luminux-kvm/lock", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+if stat.S_ISREG(os.fstat(fd).st_mode):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            os.close(os.open("/tmp/luminux-kvm.stop", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+        fcntl.flock(fd, fcntl.LOCK_EX)
+DRAIN
+  fi
+  kill "$server" 2>/dev/null || true
+  exit 0
+}
 prepare_cutefish() {
   mkdir -p Desktop /tmp/luminux-bin "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
   # Share the desktop document policy with guest commands without replacing
@@ -820,7 +843,11 @@ LIBREOFFICE
     if [ -e "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then ln -sT "$1" "$2"; fi
   }
   link_default "$cf/share/icons/Cutefish" "$XDG_DATA_HOME/icons/Cutefish"
-  link_default /tmp/luminux-share/applications/luminux-bulk.desktop "$XDG_DATA_HOME/applications/luminux-bulk.desktop"
+  # Retire only the exact host chooser link created by older releases.
+  entry="$XDG_DATA_HOME/applications/luminux-bulk.desktop"
+  if [ -L "$entry" ] && [ "$(readlink "$entry")" = /tmp/luminux-share/applications/luminux-bulk.desktop ]; then
+    rm -f -- "$entry"
+  fi
   # Cutefish's bundle registry looks for an application/x-apple-app handler
   # in the home directory even when XDG_DATA_DIRS includes the private tree.
   # Expose the handler only in a session with our unprivileged launcher.
@@ -1051,8 +1078,7 @@ if [ "${native_cutefish:-off}" = on ]; then
     # this private bridge only, leaving the Android device running.
     if wait "$nested"; then
       echo "Cutefish logged out."
-      kill "$server" 2>/dev/null || true
-      exit 0
+      cutefish_logout
     fi
     echo "Native Cutefish stopped. Turn off Native Cutefish shell and dock to use the panel." >&2
     exit 1
@@ -1187,6 +1213,22 @@ case "${1:-}" in
   *) exit 1 ;;
 esac
 LEAVE
+if [ "$environment" = cutefish ]; then
+  # The LXQt compatibility panel has no login manager. Confirm locally
+  # and have this desktop’s own shell stop its server.
+  cat > /tmp/luminux-bin/lxqt-leave <<'LEAVE'
+#!/usr/bin/python3
+import os, sys
+from PyQt6.QtWidgets import QApplication, QMessageBox
+if sys.argv[1:] not in ([], ["--logout"], ["--shutdown"]):
+    sys.exit(1)
+application = QApplication(sys.argv[:1])
+if QMessageBox.question(None, "Log out of Cutefish?", "All desktop apps will close. Save your work first.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+    os.close(os.open("/tmp/cutefish-logout", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+LEAVE
+fi
 chmod 700 /tmp/luminux-bin/lxqt-leave
 export PATH="/tmp/luminux-bin:$PATH"
 export XDG_DATA_DIRS="/tmp/luminux-share:$XDG_DATA_DIRS"
@@ -1194,8 +1236,14 @@ export XDG_DATA_DIRS="/tmp/luminux-share:$XDG_DATA_DIRS"
 # launchers on filesystems that restrict direct execution of scripts.
 for action in shutdown logout leave lockscreen; do
   entry="lxqt-$action.desktop"
+  if [ "$environment" = cutefish ] && [ "$action" = lockscreen ]; then
+    printf '%s\n' '[Desktop Entry]' 'Hidden=true' > "/tmp/luminux-share/applications/$entry"
+    continue
+  fi
   if [ -f "/usr/share/applications/$entry" ]; then
-    sed 's|^Exec=.*lxqt-leave|Exec=/bin/sh /tmp/luminux-bin/lxqt-leave|' \
+    interpreter=/bin/sh
+    if [ "$environment" = cutefish ]; then interpreter=/usr/bin/python3; fi
+    sed "s|^Exec=.*lxqt-leave|Exec=$interpreter /tmp/luminux-bin/lxqt-leave|" \
       "/usr/share/applications/$entry" > "/tmp/luminux-share/applications/$entry"
   fi
 done
@@ -1294,7 +1342,9 @@ PANEL_BACKGROUND
         vivaldi-snapshot)
           package=$id; command='(/usr/bin/)?vivaldi-snapshot|/opt/vivaldi-snapshot/vivaldi-(snapshot|bin)' ;;
       esac
-      if [ -x "$cf/bin/luminux-browser" ]; then
+      if [ -x /tmp/luminux-browser ]; then
+        launcher="/tmp/luminux-browser --browser=$package"
+      elif [ -x "$cf/bin/luminux-browser" ]; then
         launcher="$cf/bin/luminux-browser --browser=$package"
       elif [ "$id" = chromium ] && [ -x "$cf/bin/luminux-chromium" ]; then
         launcher="$cf/bin/luminux-chromium"
@@ -1324,6 +1374,12 @@ PANEL_BACKGROUND
     sleep 2
     kill -0 "$manager" || { echo "Cutefish desktop failed to start." >&2; exit 1; }
     cutefish-terminal &
+    while kill -0 "$server" 2>/dev/null; do
+      if [ -f /tmp/cutefish-logout ] && [ ! -L /tmp/cutefish-logout ]; then
+        cutefish_logout
+      fi
+      sleep .5
+    done
     wait "$server"
     exit $?
   fi

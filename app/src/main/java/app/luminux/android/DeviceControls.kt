@@ -17,8 +17,8 @@ import kotlinx.coroutines.*
 
 internal enum class DeviceKind { MEDIA, WINDOW, SYSTEM, ROOT, CHOOSER }
 
-// This is the entire guest vocabulary. All parameters, including the timeout
-// presets, are Android-owned constants. No guest-provided values cross over.
+// Only repeatable controls are available from Cutefish. System changes,
+// radio controls and permission-bearing pickers are host toolbar actions.
 internal enum class DeviceAction(val token:String,val title:String,val kind:DeviceKind):CutefishRequest {
     WIFI_ON("wifi-on","Turn on Wi-Fi",DeviceKind.ROOT),
     WIFI_OFF("wifi-off","Turn off Wi-Fi",DeviceKind.ROOT),
@@ -80,7 +80,7 @@ internal class DeviceAccess {
 private val publicFields=setOf("network","internet","vpn","metered","datasaver","wifi","bluetooth",
     "hotspot","input","output","display","volume","brightness","awake","adaptive","rotation","timeout",
     "saver","battery","thermal","clock","haptics","touchsound","write","patch","platform","lock",
-    "camera","microphone","speed","dns","proxy","seq","result")
+    "camera","microphone","speed","dns","proxy","seq","result","controls")
 
 internal fun deviceRecord(chroot:Boolean,fields:Map<String,String>):String=buildString {
     appendLine(if(chroot) "mode=chroot" else "mode=proot")
@@ -99,14 +99,14 @@ internal fun canUseControls(console:Console,activity:MainActivity)=
         !console.desktopLock.locked && !console.desktopLock.pending
 
 internal fun canChangeDevice(console:Console,activity:MainActivity,action:DeviceAction)=
-    canUseControls(console,activity) && console.cutefishInbox?.pending===action && action.available(console.hostChroot())
+    canUseControls(console,activity) && !action.repeatable && action.available(console.hostChroot())
 
 @Composable
 internal fun DeviceStatus(console:Console,activity:MainActivity,interactive:Boolean) {
     val directory=console.exchangeDir ?: return
     val access=console.deviceAccess
     DisposableEffect(console,activity) {
-        onDispose { access.revoke(); HostPreferences.restore(activity) }
+        onDispose { HostPreferences.restore(activity) }
     }
     if(!interactive) return
     val app=activity.applicationContext
@@ -117,7 +117,8 @@ internal fun DeviceStatus(console:Console,activity:MainActivity,interactive:Bool
     }
     // Only sample while the desktop is on screen. Skip identical records and
     // resample immediately after an interaction or a tethering change.
-    LaunchedEffect(console,activity.resumeEpoch,access.sequence,hotspot) {
+    LaunchedEffect(console,activity.resumeEpoch,access.sequence,hotspot,access.hasPermission) {
+        val controls=if(access.hasPermission) "on" else "off"
         val tethering=hotspot
         val result=access.result
         val seq=access.sequence
@@ -135,7 +136,7 @@ internal fun DeviceStatus(console:Console,activity:MainActivity,interactive:Bool
                         false -> "Not configured"
                         null -> "Unavailable"
                     },
-                    "result" to result, "seq" to seq.toString())
+                    "result" to result, "seq" to seq.toString(), "controls" to controls)
                 values.putAll(runCatching { HostRadios.status(app) }.getOrDefault(emptyMap()))
                 values.putAll(runCatching { HostPreferences.status(activity) }.getOrDefault(emptyMap()))
                 ensureActive()
@@ -152,9 +153,8 @@ internal fun DeviceStatus(console:Console,activity:MainActivity,interactive:Bool
 @Composable
 internal fun DeviceApproval(console:Console,activity:MainActivity,action:DeviceAction,dismiss:()->Unit) {
     val access=console.deviceAccess
-    var approved by remember(action) { mutableStateOf(access.allows(action)) }
+    var approved by remember(action) { mutableStateOf(false) }
     var ready by remember(action) { mutableStateOf(false) }
-    var rememberChoice by remember(action) { mutableStateOf(false) }
     val root=console.hostChroot()
     val grant=action.kind==DeviceKind.SYSTEM && !runCatching { Settings.System.canWrite(activity) }.getOrDefault(false)
     fun cancel() { access.report("Canceled"); dismiss() }
@@ -180,7 +180,7 @@ internal fun DeviceApproval(console:Console,activity:MainActivity,action:DeviceA
         catch(_:Exception) { "Change unavailable on this device" }
         if(!canChangeDevice(console,activity,action)) return@LaunchedEffect
         when(result) {
-            "bluetooth-access" -> access.report("Open Nearby devices and allow Bluetooth access first.")
+            "bluetooth-access" -> access.report("Allow Bluetooth access in Nearby devices first.")
             "write-access" -> access.report("Allow system changes and try again.")
             else -> access.report(result)
         }
@@ -193,16 +193,9 @@ internal fun DeviceApproval(console:Console,activity:MainActivity,action:DeviceA
                 DeviceKind.ROOT -> "Luminux will request root for this one change on your phone. It can interrupt connections or disconnect your keyboard or mouse."
                 DeviceKind.MEDIA -> "The media volume changes for Android apps and the desktop."
                 DeviceKind.WINDOW -> "This affects the Luminux window while the desktop is open. Your external display may have its own controls."
-                else -> if(grant) "Allow Luminux to modify system settings in Android. Return to Cutefish and choose this change again."
+                else -> if(grant) "Allow Luminux to modify system settings in Android. Return to Session details and choose this change again."
                     else "This changes the phone setting for all apps. It stays in effect after the desktop closes."
             })
-            if(action.repeatable) {
-                Row {
-                    Checkbox(rememberChoice,{ rememberChoice=it })
-                    Text(if(action.kind==DeviceKind.WINDOW) "Allow all apps in this desktop to control window brightness and sleep until you leave Luminux."
-                         else "Allow all apps in this desktop to control media volume until you leave Luminux.")
-                }
-            }
         }
     },confirmButton={Button({
         if(canChangeDevice(console,activity,action)) {
@@ -212,10 +205,46 @@ internal fun DeviceApproval(console:Console,activity:MainActivity,action:DeviceA
                     "After granting access, choose the setting again." else "System settings access is unavailable.")
                 dismiss()
             } else {
-                if(rememberChoice) access.allow(action)
                 approved=true
             }
         }
     },enabled=ready){Text(if(grant) "Review access" else "Apply")}},
         dismissButton={TextButton(::cancel){Text("Cancel")}})
+}
+
+// Only called from the manager's Session details button. A guest marker
+// cannot select these actions or cause a host dialog to be displayed.
+@Composable
+internal fun CutefishDeviceControls(console:Console) {
+    val activity=androidx.activity.compose.LocalActivity.current as? MainActivity ?: return
+    var selected by remember(console) { mutableStateOf<DeviceAction?>(null) }
+    var extra by remember(console) { mutableStateOf(false) }
+    val batteries=console.batteries
+    Text("Device controls",style=MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        for((name,action) in listOf("Wi-Fi" to DeviceAction.WIFI,"Bluetooth" to DeviceAction.BLUETOOTH))
+            OutlinedButton({selected=action},Modifier.weight(1f).heightIn(min=48.dp),
+                contentPadding=PaddingValues(horizontal=6.dp)) { Text(name) }
+    }
+    OutlinedButton({extra=!extra},Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+        Text(if(extra) "Hide device options" else "More device options")
+    }
+    if(extra) {
+        if(batteries!=null) {
+            var showing by remember(batteries) { mutableStateOf(false) }
+            OutlinedButton({ showing=true },Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("Lapdock battery") }
+            if(showing) LapdockDialog(batteries) { showing=false }
+        }
+        for(action in DeviceAction.entries) {
+            if(action.repeatable || action==DeviceAction.WIFI || action==DeviceAction.BLUETOOTH ||
+                !action.available(console.hostChroot())) continue
+            OutlinedButton({ selected=action },Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text(action.title) }
+        }
+        if(console.deviceAccess.result.isNotEmpty()) Text(console.deviceAccess.result)
+    }
+    selected?.let { action ->
+        if(action.kind==DeviceKind.CHOOSER) ConnectionDialog(activity,action,console) { selected=null }
+        else DeviceApproval(console,activity,action) { selected=null }
+    }
+    HorizontalDivider()
 }

@@ -562,13 +562,13 @@ change(menu, '''    menu.addItem(tr("Settings"), [shell] { shell->openSettings()
 change("src/shell/dock/dock_model.cpp", '"cutefish-settings",     "cutefish-clock",',
        '"cutefish-settings",     "luminux-store",        "cutefish-clock",')
 
-# Use the same Luminux pickers as the Settings pages. Older sessions
-# without a device status feed keep their Android panel shortcut.
+# Open the same Cutefish Settings pages from Control Center. Never fall
+# through to a host picker, including on an older installation.
 center = "src/shell/controlcenter/control_center_view.cpp"
 change(center, '#include "shell/controlcenter/control_center_view.h"',
-       '#include "shell/controlcenter/control_center_view.h"\n#include "luminux_request.h"')
+       '#include "shell/controlcenter/control_center_view.h"\n#include "base/process.h"')
 for card, panel, old_handler, detail in [
-    ("wireless", "wifi", "m_services.enableWireless(!m_wireless->isChecked());", "Wireless"),
+    ("wireless", "wlan", "m_services.enableWireless(!m_wireless->isChecked());", "Wireless"),
     ("bluetooth", "bluetooth", "m_services.setBluetoothEnabled(!m_services.bluetoothEnabled());", "Bluetooth")
 ]:
     change(center, f'''    m_{card}->onClicked = [this] {{ {old_handler} }};
@@ -579,12 +579,9 @@ for card, panel, old_handler, detail in [
             on{detail}Detail();
     }};''', f'''    m_{card}->setHasDetail(true);
     m_{card}->onClicked = m_{card}->onDetail = [this] {{
-        struct stat info {{}};
-        const bool integrated = ::lstat("/tmp/luminux-device", &info) == 0 && S_ISREG(info.st_mode);
-        const bool requested = integrated
-            ? luminux_android::requestMarker("/tmp/luminux-control-{'wifi-networks' if panel == 'wifi' else 'bluetooth-devices'}.request")
-            : luminux_android::requestPanel(luminux_android::{panel});
-        m_{card}->setStatus(requested ? tr("Android") : tr("Unavailable"));
+        if (cutefish::base::Process::startDetached("/usr/bin/env",
+                {{"-u", "LUMINUX_REQUIRE_ZINK", "LIBGL_ALWAYS_SOFTWARE=1", "/tmp/cutefish-settings", "-m", "{panel}"}}, {{}}, {{}}) <= 0)
+            m_{card}->setStatus(tr("Unavailable"));
     }};''')
 
 change(center, '''    m_wireless->setChecked(m_services.wirelessHardwareEnabled() && m_services.wirelessEnabled());
@@ -593,8 +590,8 @@ change(center, '''    m_wireless->setChecked(m_services.wirelessHardwareEnabled(
 
     m_bluetooth->setChecked(m_services.bluetoothEnabled());
     m_bluetooth->setStatus(m_bluetooth->isChecked() ? tr("On") : tr("Off"));''',
-       '''    m_wireless->setStatus(tr("Android"));
-    m_bluetooth->setStatus(tr("Android"));''')
+       '''    m_wireless->setStatus(tr("Settings"));
+    m_bluetooth->setStatus(tr("Settings"));''')
 change(center, '''    const bool bluetooth = m_services.bluetoothAvailable();
     m_bluetooth->setVisible(bluetooth);
     if (m_separate) {
@@ -620,13 +617,14 @@ for device in ("camera", "microphone"):
     change(center,
            f"m_{device}->onClicked = [this] {{ m_services.set{device.title()}Enabled(!m_{device}->isChecked()); }};",
            f"""m_{device}->onClicked = [this] {{
-        m_{device}->setStatus(luminux_android::requestPanel(luminux_android::privacy)
-                ? tr("Android") : tr("Unavailable"));
+        if (cutefish::base::Process::startDetached("/usr/bin/env",
+                {{"-u", "LUMINUX_REQUIRE_ZINK", "LIBGL_ALWAYS_SOFTWARE=1", "/tmp/cutefish-settings", "-m", "privacy"}}, {{}}, {{}}) <= 0)
+            m_{device}->setStatus(tr("Unavailable"));
     }};""")
     change(center,
            f'''    m_{device}->setChecked(m_services.{device}Enabled());
     m_{device}->setStatus(m_{device}->isChecked() ? tr("On") : tr("Off"));''',
-           f'    m_{device}->setStatus(tr("Android"));')
+           f'    m_{device}->setStatus(tr("No access"));')
 
 # The nested session has neither the phone's UPower service nor a system
 # bus controlling its power profiles. Feed Cutefish's existing Battery

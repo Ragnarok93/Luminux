@@ -11,13 +11,15 @@ class DeviceControlsTest {
         assertEquals(actions.size,actions.map { it.token }.distinct().size)
         val dir=Files.createTempDirectory("controls")
         try {
-            val inbox=CutefishInbox(dir.toFile(),false)
+            val inbox=CutefishInbox(dir.toFile(),true)
             for(action in actions) {
                 val name="luminux-control-"+action.token+".request"
                 val file=dir.resolve(name)
                 assertNull(inbox.readMarker(name))
                 Files.createFile(file)
-                assertSame(action,inbox.readMarker(name))
+                assertNull(CutefishInbox(dir.toFile(),false).readMarker(name))
+                if(action.repeatable) assertSame(action,inbox.readMarker(name))
+                else assertNull(inbox.readMarker(name))
                 Files.write(file,byteArrayOf(1))
                 assertNull(inbox.readMarker(name))
                 Files.delete(file)

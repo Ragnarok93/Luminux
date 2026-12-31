@@ -17,8 +17,6 @@ BASE = Path("/opt/luminux-cutefish/kvm")
 DISK = BASE / "workspace.ext4"
 SIZE = 12 * 1024**3
 BLOCK = 1024**2
-PROFILES = ((2, 1536), (4, 2048), (6, 3072))
-POLICY = Path.home() / ".config/luminux/virtualize-unsupported"
 
 
 def owned(path, writable=False):
@@ -198,13 +196,8 @@ def ui(parent, ready, launch):
     note("Open a full Debian system for Flatpak, Snap, containers and x86-64 packages.")
     note("The private 12 GiB disk grows as needed. Keep 4 GiB free for first boot. Files in Home are live in both systems. Only run trusted apps.")
     if not ready:
-        note("Install or rebuild the image under KVM browser… first. Rebuilding keeps your workspace disk.")
-    cpu = QComboBox()
-    cpu.setAccessibleName("Workspace resources")
-    for count, ram in PROFILES:
-        cpu.addItem(f"{count} virtual CPUs · {ram / 1024:g} GiB")
-    cpu.setCurrentIndex(1)
-    layout.addWidget(cpu)
+        note("Install or rebuild App compatibility first. Rebuilding keeps your workspace disk.")
+    note("CPU time and memory adjust automatically. Cutefish keeps room for other apps.")
     import kvm_payload
     payload = QComboBox()
     payload.setAccessibleName("Open an installed ARM64 application in the workspace")
@@ -213,26 +206,11 @@ def ui(parent, ready, launch):
         for key, title in kvm_payload.available().items():
             payload.addItem("Apps dashboard + " + title, key)
     layout.addWidget(payload)
-    gpu = QCheckBox("Try virtual GPU acceleration")
-    windows = QCheckBox("Show Wayland apps in Cutefish · may share clipboard")
-    route = QCheckBox("Use KVM for supported AI apps missing a native sandbox")
-    route.setChecked(POLICY.is_file())
-    for option in (gpu, windows, route):
+    gpu = QCheckBox("Use graphics acceleration when available")
+    windows = QCheckBox("Open Wayland apps in Cutefish and allow clipboard sharing")
+    for option in (gpu, windows):
+        option.setChecked(True)
         layout.addWidget(option)
-    def change_route(checked):
-        try:
-            POLICY.parent.mkdir(parents=True, exist_ok=True)
-            if checked:
-                with POLICY.open("xb") as f:
-                    f.write(b"1")
-            else:
-                POLICY.unlink(missing_ok=True)
-        except OSError:
-            route.blockSignals(True)
-            route.setChecked(POLICY.is_file())
-            route.blockSignals(False)
-            QMessageBox.warning(dialog, "Routing", "Couldn’t save the routing preference.")
-    route.toggled.connect(change_route)
     note("Transfer a stopped disk through Home. Keep the archive private. Back up Home files separately.")
     actions = QHBoxLayout()
     layout.addLayout(actions)
@@ -286,7 +264,7 @@ def ui(parent, ready, launch):
         button.clicked.connect(action)
         actions.addWidget(button)
     if dialog.exec() and ready:
-        key = f"system-{cpu.currentIndex()}-{int(gpu.isChecked())}-{int(windows.isChecked())}"
+        key = f"system-1-{int(gpu.isChecked())}-{int(windows.isChecked())}"
         if payload.currentData():
             key += "/" + payload.currentData()
         if not launch("", key):

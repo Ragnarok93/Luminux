@@ -145,6 +145,11 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
     val storeReady=if(action==Task.DESKTOP && cutefish) produceState<Boolean?>(null,item.folder) {
         value=withContext(Dispatchers.IO) { item.hasCutefishStore() }
     }.value else null
+    val serviceKey=cutefishServicesKey(id,mode)
+    var desktopServices by rememberSaveable(serviceKey,action) {
+        mutableStateOf(prefs.getBoolean(serviceKey,true))
+    }
+    val allowDesktopServices=cutefish && known && storeReady==true && desktopServices
     val darlingKey=darlingProotKey(id)
     val showDarlingProot=storeReady==true && item.canSelectDarlingProot(mode,environment)
     var darlingProot by rememberSaveable(darlingKey,action) {
@@ -167,6 +172,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
             .putBoolean("zink-"+item.folder.name,zink).apply {
                 if(!wayland && launchX11Direct!=x11Direct) putBoolean(x11Key,launchX11Direct)
                 if(cutefish) putBoolean(nativeKey,nativeCutefish)
+                if(cutefish && known && storeReady==true) putBoolean(serviceKey,desktopServices)
                 if(nativeCutefish) putBoolean(cutefishFramesKey,cutefishDirect)
                 if(showDarlingProot) putBoolean(darlingKey,darlingProot)
                 if(dock) {
@@ -184,10 +190,15 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
         val nativeApt=task==Task.REFRESH && canRefreshNatively && nativeRefresh
         Sessions.open(context,item,task,names,LaunchOptions(if(nativeApt) Mode.CHROOT else mode,size,audio,gpu,zink,hz,wayland,direct,compositor,
             environment,importProfile,nativeCutefish=nativeCutefish,cutefishDirect=cutefishDirect,includeReef=includeReef,
-            includeWindows=includeWindows,darlingProot=showDarlingProot && darlingProot,nativeApt=nativeApt))
+            includeWindows=includeWindows,darlingProot=showDarlingProot && darlingProot,nativeApt=nativeApt,
+            cutefishServices=allowDesktopServices))
     }
     val selected=action
-    val valid=selected!=Task.INSTALL || runCatching { packages(alpine,names) }.isSuccess
+    val valid=when(selected) {
+        Task.INSTALL -> runCatching { packages(alpine,names) }.isSuccess
+        Task.DESKTOP -> !cutefish || !known || storeReady!=null
+        else -> true
+    }
     fun back() { if(selected==null) dismiss() else action=null }
     BackHandler { back() }
     Box(Modifier.fillMaxSize().imePadding().padding(horizontal=18.dp,vertical=8.dp),
@@ -219,6 +230,12 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         Text(if(mode==Mode.CHROOT) "Root sets up private mounts. ${environment.label} runs as the app user. If the kernel lacks private process IDs, Linux shares Android’s process IDs."
                             else "PRoot will use this chroot installation’s files without Android root. Your terminal stays in chroot.")
                     } else Text("${environment.label} runs in PRoot without Android root.")
+                    if(cutefish && known && storeReady==true) {
+                        SettingSwitch("Trust this Cutefish desktop",desktopServices) { desktopServices=it }
+                        Text("While visible, desktop apps can adjust media volume, brightness and sleep, and manage Linux packages through PRoot."+
+                            if(mode==Mode.CHROOT) " Apps can also start KVM using existing root access. They can read and change all of Home, including credentials." else "",
+                            style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                    }
                     Text("Display server",style=MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         if(!cutefish) FilterChip(!wayland,{preferWayland=false},label={Text("X11")})
@@ -249,8 +266,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Use this to test Mac apps. Linux browsers may fail to start. Turn this off before your next launch to restore ordinary PRoot.",
                                 style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                         }
-                        Text(if(storeReady==true) "Cutefish Settings apply to this desktop. Review Android device changes in Luminux. Use the toolbar for touch typing."
-                            else "Use the toolbar for touch typing.",
+                        Text("Press Back or Ctrl+M to show session controls. Apps, sign-ins and settings stay in Cutefish.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     else if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
@@ -339,7 +355,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         }
                         Text(if(known) "The App Store includes offline apps and a searchable catalog of ARM64 Debian packages. Online installs keep the desktop open."
                             else "The App Store includes offline apps. Use the terminal for repository packages on a custom image.")
-                        Text("Wi-Fi and Bluetooth open Android settings after confirmation. Other system services may be unavailable.",
+                        Text("Wi-Fi and Bluetooth status appear in Cutefish Settings. Device pairing stays in Session details.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     else if(!alpine) Text("Packages come from ${profile.label} through APT. "+if(supportsWayland) "Choose X11 or Wayland at launch." else "GPU acceleration on X11 is optional.")
@@ -419,7 +435,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                   TextButton(dismiss) { Text("Close") }
               } else {
                   TextButton({back()}) { Text("Cancel") }
-                  Button({open(selected)},enabled=valid){Text("Continue")}
+                  Button({open(selected)},enabled=valid){Text(if(allowDesktopServices) "Trust and start" else "Continue")}
               }
           }
         }
@@ -529,7 +545,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             if(console.cutefishInbox!=null) {
                 if(console.item.catalogProfile==DesktopProfile.DEBIAN)
                     ManagedRuntime.entries.forEach { RuntimeUpdates(console.item,it) }
-                CutefishDeviceControls(console.batteries)
+                CutefishDeviceControls(console)
                 if(console.deviceAccess.hasPermission)
                     OutlinedButton({ console.deviceAccess.revoke() }) { Text("Revoke desktop controls") }
             }
@@ -714,7 +730,7 @@ fun Workspace(console:Console) {
             onDispose { gate.disarm() }
         }
     if(request!=null && interactive) LockDesktopPrompt(console,request)
-    else if(!details && !console.bulkOpen && console.showDesktop) CutefishPrompt(console)
+    else if(!details && !console.bulkOpen && console.showDesktop) CutefishServices(console)
     if(request!=null && !interactive) SideEffect { gate.dismiss(request) }
     DisposableEffect(gate) { onDispose { gate.pause() } }
     if(console.bulkOpen && !console.confirmEnd && console.exit==null) {
@@ -736,10 +752,11 @@ fun Workspace(console:Console) {
     // Only the phone reserves a margin for session buttons. A DeX window
     // gets the entire available desktop even on a 16:9 or 16:10 monitor.
     val margin=with(LocalDensity.current) { ((window.width-window.height*16/9)/2).toDp() }
-    val canExpand=phone && (externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
+    val cutefish=console.cutefishInbox!=null
+    val canExpand=phone && (cutefish || externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand,externalHost) { mutableStateOf(false) }
     val immersive=canExpand && !controls
-    if(externalHost && canExpand && activity!=null) DisposableEffect(activity,console) {
+    if((externalHost || cutefish) && canExpand && activity!=null) DisposableEffect(activity,console,externalHost) {
         val host=activity.window
         val previous=checkNotNull(host.callback)
         val shortcut=DesktopShortcut(previous) { controls=!controls }
@@ -808,7 +825,7 @@ fun Workspace(console:Console) {
                 onReset=null,onRelease={if(screen===it) screen=null},
                 modifier=Modifier.weight(1f).fillMaxWidth(),update={
                     it.fillOutput=externalHost && console.dock.fillExternal
-                    it.onTopEdge=if(externalHost && immersive) ({ controls=true }) else null
+                    it.onTopEdge=if(externalHost && !cutefish && immersive) ({ controls=true }) else null
                     link.revision
                     it.refresh()
                 }) }
@@ -844,7 +861,7 @@ fun Workspace(console:Console) {
                     color=Color.White,style=MaterialTheme.typography.labelMedium)
             }
         }
-        if(immersive && !externalHost) {
+        if(immersive && !externalHost && !cutefish) {
             Column(Modifier.align(Alignment.CenterEnd).width(margin).verticalScroll(rememberScrollState()),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 FilledTonalIconButton({controls=true},Modifier.size(48.dp)) {

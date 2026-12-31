@@ -24,15 +24,16 @@ from gi.repository import GLib, Gtk, GtkVnc
 
 
 SYSTEM = os.getenv("LUMINUX_SYSTEM_VIEW") == "1"
+APP = os.getenv("LUMINUX_APP_TITLE", "")
 
 
 class Viewer:
     def __init__(self):
-        self.window = Gtk.Window(title="Luminux · KVM")
+        self.window = Gtk.Window(title=APP or "Linux workspace")
         monitor = self.window.get_display().get_monitor(0)
         area = monitor.get_workarea() if monitor else None
         width = min(1280, int(area.width * .9), int(area.height * 1.4)) if area else 960
-        self.window.set_default_size(width, width * 9 // 16 + 50)
+        self.window.set_default_size(width, width * 9 // 16 + (0 if APP else 50))
         self.window.connect("destroy", self.stop)
         self.window.connect("delete-event", self.request_stop)
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -62,7 +63,12 @@ class Viewer:
         stop = Gtk.Button(label="Stop session")
         stop.connect("clicked", lambda *_: self.window.close())
         bar.pack_end(stop, False, False, 0)
-        frame.pack_start(bar, False, False, 0)
+        if APP:
+            # No nested desktop toolbar for individual applications. Wait
+            # for the guest's compositor round trip before showing anything.
+            GLib.io_add_watch(0, GLib.IO_IN | GLib.IO_HUP, self.progress)
+        else:
+            frame.pack_start(bar, False, False, 0)
 
         # GtkVnc handles the keyboard and transforms pointer coordinates when
         # scaling. Never accept remote window titles or sync either clipboard.
@@ -110,6 +116,17 @@ class Viewer:
         labels = {b"installing": "Installing Debian packages on the private disk…",
                   b"starting": "Starting systemd…", b"desktop": "Connecting to the Linux desktop…"}
         for line in os.read(0, 512).splitlines():
+            if APP:
+                if line == b"embedded":
+                    self.window.show_all()
+                    self.display.grab_focus()
+                elif line == b"direct":
+                    self.window.hide()
+                    self.cancel_timeout()
+                else:
+                    continue
+                # An app receives exactly one route for this display.
+                return False
             if line.startswith(b"{"):
                 threading.Thread(target=self.compare, args=(line,), daemon=True).start()
             if line == b"ready":
@@ -154,6 +171,8 @@ class Viewer:
         return True
 
     def request_stop(self, *_):
+        if APP:
+            return False
         starting = self.spinner.get_visible()
         if starting and not SYSTEM:
             return False
@@ -200,7 +219,8 @@ class Viewer:
             if not self.display.open_fd(channel.fileno()):
                 return 1
             channel.detach()  # GVnc owns the connected file descriptor.
-        self.window.show_all()
+        if not APP:
+            self.window.show_all()
         present = GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.present)
         self.timer = GLib.timeout_add_seconds(1200 if SYSTEM else timeout, self.failed)
         Gtk.main()

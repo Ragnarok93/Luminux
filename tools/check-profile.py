@@ -1232,12 +1232,10 @@ assert "VK_DRIVER_FILES" not in calls[1][-1]
 # The session-only Store module supplies the allowlist. Exercise app routing
 # with a local fixture, no external site or account is needed.
 from types import SimpleNamespace
-handoffs = []
-service = SimpleNamespace(CHAT_URLS={"deepseek": "https://chat.deepseek.com/"},
-                          Problem=ValueError, request_chat=handoffs.append)
+service = SimpleNamespace(CHAT_URLS={"deepseek": "https://chat.deepseek.com/"})
 sample = "https://example.org/login?code=a%2Bz&state=x%26y#intact"
 local = "http://127.0.0.1:3773"
-t3 = SimpleNamespace(valid_browser_target=lambda url: url == local)
+t3 = SimpleNamespace(browser_target=lambda url: "" if url == local else None)
 with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
         os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready", BROWSER="ignored"), patch.dict(
         api, installed_browsers=lambda: {"chromium": "Chromium", "brave-browser": "Brave"},
@@ -1255,10 +1253,10 @@ with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
                 "https://site.test/\n", "https://", "https://site.test/ --no-sandbox", "https://x/"+"a"*33000):
         sys.argv = [launcher, "--login", bad]
         assert browser["main"]() == 64
-    assert not calls and not handoffs
+    assert not calls
     sys.argv = [launcher, "--ai", "deepseek"]
     with patch.object(os, "geteuid", return_value=0):
-        assert browser["main"]() == 64 and not calls and not handoffs
+        assert browser["main"]() == 64 and not calls
     assert browser["main"]() == 0 and [c[2] for c in calls] == ["vulkan", "retry"]
     assert all(c[0] == "chromium" and c[1] == [service.CHAT_URLS["deepseek"]] and "BROWSER" not in c[3]
                for c in calls)
@@ -1274,19 +1272,14 @@ with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
         firefox.return_value.returncode = 0
         assert browser["main"]() == 0
         assert firefox.call_args.args[0] == ["/usr/bin/firefox-esr", sample]
-    def cancel(installed, selected, reason, android):
-        assert reason == "sandbox failure" and not android
+    def cancel(installed, selected, reason):
+        assert reason == "sandbox failure"
         return ""
     with patch.dict(api, run=lambda *args: ("sandbox failure", "sandbox"), select_browser=cancel):
         assert browser["main"]() == 1
-        assert not handoffs
         sys.argv = [launcher, "--ai", "deepseek"]
-        api["select_browser"] = lambda *args: ":android"
-        assert browser["main"]() == 0 and handoffs == ["deepseek"]
-        def unavailable(key):
-            raise ValueError("No Android marker")
-        service.request_chat = unavailable
         assert browser["main"]() == 1
+        assert not Path("/tmp/luminux-ai-deepseek.request").exists()
 sys.argv = [launcher]
 api["run"] = lambda *args: ("sandbox failure", "sandbox")
 api["prompt"] = lambda *args: 0
@@ -1296,10 +1289,10 @@ api["prompt"] = lambda *args: 2
 assert browser["main"]() == 1
 assert not Path("/tmp/luminux-browser.request").exists()
 api["prompt"] = lambda *args: 1
-assert browser["main"]() == 0 and Path("/tmp/luminux-browser.request").read_bytes() == b""
+assert browser["main"]() == 1 and not Path("/tmp/luminux-browser.request").exists()
 sys.argv = [launcher, "--browser=brave-browser"]
-assert browser["main"]() == 0 and Path("/tmp/luminux-brave.request").read_bytes() == b""
-print("Verified browser routing, privacy, sandbox-first arguments, protected GPU retry and Android requests")
+assert browser["main"]() == 1 and not Path("/tmp/luminux-brave.request").exists()
+print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments and protected GPU retry")
 """
             subprocess.run([*proot, "-i", "1000:1000", "-b", stage + ":/tmp", *shell,
                             "-ec", "python3 - <<'PY'\n" + validate + "\nPY"], check=True, timeout=60)

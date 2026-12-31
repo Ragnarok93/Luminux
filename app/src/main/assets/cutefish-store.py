@@ -70,10 +70,10 @@ CODING = {
            "Try the Wayland app in chroot. PRoot and failed desktop launches use the local server. "
            "T3 Code Web takes priority over the bundled server when installed. Choose Supervised permissions."),
     "t3-web": ("T3 Tools · GitHub", "Standalone local server with a web interface.",
-               "Keep the server window open while using T3 in Luminux or a browser. This edition works "
+               "Leave the server running while using T3 in Cutefish. This edition works "
                "independently of T3 Code. Keep pairing links private and choose Supervised permissions."),
-    "codex": ("OpenAI · npm", "ChatGPT coding assistant in a Luminux window.",
-              "Choose a Git project and sign in through Cutefish Terminal. Each message starts read-only "
+    "codex": ("OpenAI · npm", "ChatGPT coding assistant in Cutefish.",
+              "Choose a Git project. Sign in using a browser or a device code. Each message starts read-only "
               "unless you allow edits. Codex needs Linux namespaces for sandboxed commands. "
               "Choose Terminal to use the Codex CLI directly."),
     "antigravity": ("Google · Debian package", "Open the Antigravity desktop app.",
@@ -563,7 +563,7 @@ def operation_message(status):
             return "Free at least 2 GiB on this device and try installing Brave again."
     if status.action == "darling":
         return {
-            "confirm": "Confirm the Darling download in Luminux.",
+            "confirm": "Preparing the Darling download…",
             "refresh": "Downloading and verifying Darling…",
             "done": "Darling download complete.",
             "cancelled": "Darling download cancelled.",
@@ -571,10 +571,10 @@ def operation_message(status):
         }.get(status.phase, "Darling download failed. Check setup in Reef.")
     if status.action == KVM_INSTALL:
         hint = {
-            "install": "Building the Debian KVM browser. Keep Luminux open while packages are verified and unpacked…",
-            "space": "Free 5 GiB of internal storage before setting up the KVM browser.",
-            "failed": "KVM setup failed. Check Debian updates and storage, then retry.",
-            "done": "KVM browser ready. Choose Browser… to use it for AI sign-ins.",
+            "install": "Setting up app compatibility. Keep Luminux open while packages are verified and unpacked…",
+            "space": "Free 5 GiB of internal storage before setting up app compatibility.",
+            "failed": "App compatibility setup failed. Check Debian updates and storage, then retry.",
+            "done": "Compatibility is ready. Open the app or start a fresh sign-in.",
         }.get(status.phase)
         if hint:
             return hint
@@ -589,7 +589,7 @@ def operation_message(status):
             "runtimes-update": "Reef and Windows Apps updates finished.", "check": "Package lists refreshed.", "update": "Update finished. Reopen updated apps to use their new versions.",
             "auto-on": "Daily updates are on.", "auto-off": "Daily updates are off."}
     return {
-        "confirm": "Confirm the request in Luminux. Cutefish will stay open.",
+        "confirm": "Preparing the package operation…",
         "refresh": f"Checking repositories for {name}…" if name else "Refreshing Debian package lists…",
         "install": f"Installing {name or 'packages'} and dependencies…",
         "reef": "Checking signed Reef packages…" if status.action == "check" else "Verifying and installing Reef components…",
@@ -1198,7 +1198,7 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
         os.close(lock)
 
 
-def window(apps, updates=False, query=None, reef_office=False):
+def window(apps, updates=False, query=None, reef_office=False, compatibility=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -1358,6 +1358,8 @@ def window(apps, updates=False, query=None, reef_office=False):
     allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
     tools = coding_manager()
     initial = "Updates" if updates and allow_install else "Discover"
+    if compatibility and tools and os.getenv("LUMINUX_KVM") == "1":
+        initial = "AI"
     with package_db() as db:
         index_ready = db is not None
 
@@ -1532,7 +1534,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                     self.awaiting = None
                     self.pending_tool = None
                     self.redraw()
-                    self.hint("No response from Luminux. Return to the desktop and retry.")
+                    self.hint("The package service did not respond. Retry while Cutefish is active.")
                     self.expire.start(9000)
                 return
             old, self.state = self.state, new
@@ -1580,10 +1582,17 @@ def window(apps, updates=False, query=None, reef_office=False):
             if self.working() or self.job:
                 self.hint("Finish the current request first.")
                 return
+            choices = {
+                "update": ("Update all packages?", "Upgrade installed Debian packages and managed tools. Reopen updated apps to use the new versions."),
+                "auto-on": ("Enable automatic updates?", "Update Debian packages now and daily while Cutefish is open. Downloads can use mobile data."),
+                "auto-off": ("Turn off automatic updates?", "You can still update Debian packages manually. This leaves other app schedules unchanged."),
+            }
+            if operation in choices and not self.approve_package(*choices[operation]):
+                return
             try:
                 send_request(operation)
             except (StoreError, OSError):
-                self.hint("Couldn’t contact Luminux. Try again.")
+                self.hint("Couldn’t contact the package service. Try again.")
                 return
             self.awaiting = time.monotonic() + 12
             # Do not destroy the emitting button inside its click handler.
@@ -1616,50 +1625,37 @@ def window(apps, updates=False, query=None, reef_office=False):
             if not started:
                 self.hint("Restart Cutefish to refresh the browser launcher.")
 
-        def kvm_browser(self, key=""):
+        def kvm_browser(self):
             import kvm_session
+            import kvm_workspace
             installed = kvm_session.installed()
             outdated = not installed and (kvm_session.ROOT / "root.sqfs").is_file()
             dialog = QDialog(self)
-            dialog.setWindowTitle("KVM browser")
+            dialog.setWindowTitle("App compatibility")
             dialog.setFixedWidth(450)
             box = QVBoxLayout(dialog)
             box.setContentsMargins(24, 20, 24, 20)
             box.setSpacing(12)
-            box.addWidget(label("Chromium with shared Home", "groupHeading", True))
+            box.addWidget(label("Open apps in Cutefish", "groupHeading", True))
             if installed:
-                setup = "Choose Browser… to route supported AI links here. Rebuild for Debian security updates."
+                setup = "Ready. Open apps normally from the dock or App Store. Rebuild to update Debian."
             elif outdated:
-                setup = "Rebuild the older image to enable shared Home. Keep 5 GiB free for setup."
+                setup = "Rebuild to update the installed image. Keep 5 GiB free. Home and the workspace disk are preserved."
             else:
-                setup = "Keep 5 GiB free for setup. Starting the browser requires root and KVM support."
+                setup = "Allow 5 GiB of internal space for setup. This requires a rooted chroot with KVM support."
             for text in (
-                "Apps in the VM can read and change /home/luminux, including private keys and credentials. "
-                "Use trusted apps only. Avoid editing the same file in both places at once.",
-                "Each session needs approval and uses 1.5 GiB of memory. The clipboard stays separate. "
-                "Home changes persist. Stopping clears guest browser cookies and files outside Home.",
-                setup):
+                setup,
+                "When an app needs extra Linux features, Luminux can run it in the background "
+                "and adjust CPU and memory use automatically.",
+                "Apps share /home/luminux, including private keys and credentials. Only open apps "
+                "you trust. Windows may use the clipboard. Browser data outside Home is temporary."):
                 detail = label(text, "sub")
                 detail.setWordWrap(True)
                 box.addWidget(detail)
-            if installed:
-                from PyQt6.QtWidgets import QComboBox
-                import kvm_payload
-                targets = QComboBox()
-                targets.setAccessibleName("Temporary guest app")
-                targets.addItem("Chromium only", "")
-                for ident, name in kvm_payload.available().items():
-                    targets.addItem("Chromium + " + name, ident)
-                if key:
-                    index = targets.findData(key)
-                    if index < 0:
-                        self.hint("Couldn’t verify the installed app. Check for updates or reinstall it.")
-                        return
-                    targets.setCurrentIndex(index)
-                box.addWidget(targets)
-                detail = label("Optionally include one installed app. Stop the session before switching apps.", "sub")
-                detail.setWordWrap(True)
-                box.addWidget(detail)
+            advanced = QPushButton("Advanced Linux workspace…")
+            advanced.setAccessibleName("Linux workspace, disk backups and x86 apps")
+            advanced.clicked.connect(lambda: dialog.done(3))
+            box.addWidget(advanced)
             actions = QHBoxLayout()
             box.addLayout(actions)
             cancel = QPushButton("Close")
@@ -1672,7 +1668,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             update.clicked.connect(lambda: dialog.done(2))
             actions.addWidget(update)
             if installed:
-                launch = QPushButton("Open")
+                launch = QPushButton("Open Chromium")
                 launch.setObjectName("action")
                 launch.clicked.connect(dialog.accept)
                 actions.addWidget(launch)
@@ -1680,28 +1676,22 @@ def window(apps, updates=False, query=None, reef_office=False):
             choice = dialog.exec()
             if choice == 2:
                 self.manage(KVM_INSTALL)
+            elif choice == 3:
+                ready = installed and (kvm_session.ROOT / "system-v1").is_file()
+                kvm_workspace.ui(self, ready, kvm_session.launch)
             elif choice == 1 and installed:
-                if not kvm_session.launch("", targets.currentData()):
-                    self.hint("Couldn’t start the KVM browser. Restart Cutefish and retry.")
+                if not kvm_session.launch(""):
+                    self.hint("Couldn’t open Chromium. Restart Cutefish and retry.")
 
         def tool_summary(self, rows):
             header = QHBoxLayout()
             header.addWidget(label("AI apps" if self.on_updates() else "Chat and coding", "groupHeading"), 1)
             if os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file():
-                vm = QPushButton("KVM browser…")
+                vm = QPushButton("App compatibility…")
                 vm.setObjectName("action")
                 vm.setFixedHeight(30)
-                vm.clicked.connect(lambda: self.kvm_browser())
+                vm.clicked.connect(self.kvm_browser)
                 header.addWidget(vm)
-                system = QPushButton("Linux workspace…")
-                system.setAccessibleName("Linux workspace, x86 and containers")
-                def workspace():
-                    import kvm_workspace
-                    import kvm_session
-                    ready = kvm_session.installed() and (kvm_session.ROOT / "system-v1").is_file()
-                    kvm_workspace.ui(self, ready, kvm_session.launch)
-                system.clicked.connect(workspace)
-                header.addWidget(system)
             choose = QPushButton("Browser…")
             choose.setAccessibleName("Default browser")
             choose.setObjectName("action")
@@ -1807,7 +1797,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                     text += "\nPRoot can block browser and command sandboxes."
                 if action == "install":
                     if missing:
-                        text += ("\n\nConfirm the Debian dependencies in Luminux on your phone to continue."
+                        text += ("\n\nThis will also install Git, ripgrep, Bubblewrap and required desktop libraries from Debian."
                                  if allow_install else
                                  "\n\nSome Debian packages are missing. Install Git, ripgrep, bubblewrap and "
                                  "any required desktop libraries in this imported system before opening the tool.")
@@ -1883,7 +1873,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 for app in installed_tools:
                     rows.addWidget(self.row(app, False))
             if self.working():
-                title = "Waiting for Luminux…" if self.awaiting else operation_message(self.state)
+                title = "Waiting for the package service…" if self.awaiting else operation_message(self.state)
             elif self.scan_failed:
                 title = "Couldn’t read available updates. Check for updates to retry."
             elif self.plan is None:
@@ -1923,7 +1913,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 return
             self.expire.stop()
             if self.awaiting:
-                message = "Waiting for Luminux…"
+                message = "Waiting for the package service…"
             elif self.working():
                 message = operation_message(self.state)
             if not message:
@@ -2127,11 +2117,6 @@ def window(apps, updates=False, query=None, reef_office=False):
                     toggle.clicked.connect(lambda on: self.run_tool("auto-on" if on else "auto-off", app))
                     controls.addWidget(toggle)
                     controls.addStretch()
-                    if os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file():
-                        import kvm_payload
-                        import kvm_session
-                        if app.tool.key in kvm_payload.PROGRAMS and kvm_session.installed():
-                            controls.addWidget(self.action(app, "KVM…"))
                     if app.tool.terminal and (app.tool.desktop or app.tool.opens):
                         controls.addWidget(self.action(app, "Terminal"))
                     controls.addWidget(self.action(app, "Remove"))
@@ -2180,9 +2165,6 @@ def window(apps, updates=False, query=None, reef_office=False):
                 button.setEnabled(False)
             elif title == "Installed" or (app.repo and title == "Install" and self.working()):
                 button.setEnabled(False)
-            elif title == "KVM…":
-                button.setToolTip(f"Open {app.name} in a VM with read and write access to your Cutefish Home")
-                button.clicked.connect(lambda: self.kvm_browser(app.tool.key))
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))
             else:
@@ -2232,7 +2214,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 elif app.id not in RUNTIMES:
                     box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
                 if not app.installed:
-                    note = ("Confirm in Luminux to install while Cutefish stays open. "
+                    note = ("You can keep using Cutefish during installation. "
                             "Dependencies may require additional space." if allow_install else
                             "Copy the package name above to install it in the terminal.")
                     explain = label(note, "sub")
@@ -2260,6 +2242,21 @@ def window(apps, updates=False, query=None, reef_office=False):
             dialog.exec()
             dialog.deleteLater()
 
+        def approve_package(self, title, message):
+            # A request stays inside this window until explicitly accepted.
+            # No URL or free-form response is sent to the host.
+            box = QMessageBox(self)
+            box.setWindowTitle(title)
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(message)
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            box.button(QMessageBox.StandardButton.Yes).setShortcut(QKeySequence("Y"))
+            box.exec()
+            accepted = box.clickedButton() == box.button(QMessageBox.StandardButton.Yes)
+            box.deleteLater()
+            return accepted and not self.working() and not self.job
+
         def request(self, app, action):
             if self.job:
                 return
@@ -2279,6 +2276,13 @@ def window(apps, updates=False, query=None, reef_office=False):
             if action == "install" and app.repo:
                 if self.working():
                     self.hint()
+                    return
+                note = {
+                    REEF: "Download the closed-source Reef runtime, WebKit and Toolkit from Cutefish and dependencies from Debian. Only open trusted apps.",
+                    HANGOVER: "Download Hangover and Wine Mono (335 MB) from GitHub and dependencies from Debian. Allow 3 GiB free. Only open trusted Windows programs.",
+                    "brave-browser": "Install Brave Stable from its signed ARM64 repository and dependencies from Debian. Allow 2 GiB free.",
+                }.get(app.id, f"Install {app.id} and its required dependencies from Debian?")
+                if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:
                     self.awaiting = time.monotonic() + 12
@@ -2308,7 +2312,7 @@ def window(apps, updates=False, query=None, reef_office=False):
                 message = f"Starting {job.app.name} on Wayland…"
             if job.app.repo and job.action == "install":
                 message = (operation_message(self.state) if self.state and self.state.action == "install-" + job.app.id
-                           else f"Confirm the request for {job.app.name} in Luminux.")
+                           else f"Preparing to install {job.app.name}…")
             self.hint(job.error or message)
             self.expire.start(6000)
             job.deleteLater()
@@ -2383,6 +2387,8 @@ def window(apps, updates=False, query=None, reef_office=False):
     palette_timer.timeout.connect(apply_theme)
     palette_timer.start(2000)
     store.show()
+    if compatibility and initial == "AI":
+        QTimer.singleShot(0, store.kvm_browser)
     return qt.exec()
 
 
@@ -2395,6 +2401,7 @@ def main():
     actions.add_argument("--updates", action="store_true")
     actions.add_argument("--search", metavar="QUERY")
     actions.add_argument("--reef-libreoffice", action="store_true")
+    actions.add_argument("--compatibility", action="store_true")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
@@ -2413,13 +2420,14 @@ def main():
         updates = vars(args).pop("updates")
         query = vars(args).pop("search")
         reef_office = vars(args).pop("reef_libreoffice")
+        compatibility = vars(args).pop("compatibility")
         for action, key in vars(args).items():
             if key is not None:
                 if key not in apps:
                     raise StoreError("Unknown app.")
                 perform(apps[key], action)
                 return 0
-        return window(apps, updates, query, reef_office)
+        return window(apps, updates, query, reef_office, compatibility)
     except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1

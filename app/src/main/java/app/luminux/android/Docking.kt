@@ -131,6 +131,8 @@ internal fun dockOptions(item:Installed,prefs:SharedPreferences,refresh:Int):Lau
         wayland,direct,
         profile.musl && prefs.getBoolean("vkCompositor-"+id,false),environment,profile.takeIf { item.catalogProfile==null },
         nativeCutefish=environment==DesktopEnvironment.CUTEFISH && prefs.getBoolean(nativeCutefishKey(id),false),
+        cutefishServices=environment==DesktopEnvironment.CUTEFISH && item.catalogProfile==DesktopProfile.DEBIAN &&
+            prefs.getBoolean(cutefishServicesKey(id,mode),false),
         cutefishDirect=prefs.getBoolean(cutefishDirectKey(id),true),
         // The planner rechecks the installed Store and account off the UI thread.
         darlingProot=item.canSelectDarlingProot(mode,environment) && prefs.getBoolean(darlingProotKey(id),false))
@@ -315,7 +317,7 @@ internal fun DockControls(console:Console) {
         }
     }
     Text(when {
-        monitor==null && onExternal -> "External desktop window · Press Ctrl+M or pause the pointer at the top edge for session controls."
+        monitor==null && onExternal -> "External desktop window · Press Ctrl+M or Back for session controls."
         monitor==null -> "No monitor connected. The phone stays available until you connect one."
         dock.failed -> "Monitor unavailable. Select the screen again to retry."
         dock.active -> "${monitor.width} × ${monitor.height} monitor · One shared Linux desktop"

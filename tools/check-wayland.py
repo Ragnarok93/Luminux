@@ -271,6 +271,15 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    def approve_package(path):
+        # A click alone cannot dispatch a package operation. Accept the
+        # focused, desktop-local dialog through its explicit Yes shortcut.
+        time.sleep(.6)
+        assert not path.exists(), ("Package request before approval", path.name)
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,ord("y")))
+            time.sleep(.12)
+
     if "--windows" in sys.argv:
         from check_live_store import live_store_test
 
@@ -304,6 +313,7 @@ def native_preview():
         if runtime=="proot":
             click(1055,231)
             prompt=tmp/"luminux-install-hangover-wine.request"
+            approve_package(prompt)
             for _ in range(60):
                 if prompt.is_file(): break
                 time.sleep(.1)
@@ -733,7 +743,8 @@ open("/tmp/login-returned", "w").close()
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
-    # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
+    # labels. Both runtimes start with the same 1280 x 720 fixture. The
+    # desktop includes Reef and Windows Apps, with no host transfer tile.
     # Check the blue equals key as well as the native Calculator background.
     # Replacing both shell icons with the same monogram must fail the test.
     def calculator_keys(im,x,y,side):
@@ -741,6 +752,12 @@ open("/tmp/login-returned", "w").close()
         return im.getpixel((x-3,y))[2]>200 and r<145 and g>90 and b>220
     assert not any(icons.glob("*-cutefish-calculator.png"))
     reef_tile=shell_tile("cutefish-reef")
+    windows_tile=shell_tile("luminux-windows")
+    launcher_rows=(
+        ("App Store","Calculator","Calendar","Clock","Files","Preview"),
+        ("Reef","Settings","System Monitor","Terminal","Text Editor","Video Player"),
+        ("Windows Apps",),
+    )
     point(348,h-48)
     point(348,h-48,1)
     point(348,h-48)
@@ -749,15 +766,22 @@ open("/tmp/login-returned", "w").close()
         point(100+attempt,300)
         grid=frame()
         grid.save(tmp/"wayland-launchpad.png")
-        labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
-                for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
-        if (min(labels)>32 and calculator_keys(grid,385,152,82) and
-                matches_tile(grid,reef_tile,((385,y) for y in range(306,330,2)),82)):
-            print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
+        labels={}
+        for row,names in enumerate(launcher_rows):
+            for column,name in enumerate(names):
+                x,y=215+170*column,195+169*row
+                labels[name]=sharp_edges(grid.crop((x-65,y,x+65,y+25)))
+        artwork={
+            "Calculator": calculator_keys(grid,385,152,82),
+            "Reef": matches_tile(grid,reef_tile,((215,y) for y in range(310,332,2)),82),
+            "Windows Apps": matches_tile(grid,windows_tile,((215,y) for y in range(480,502,2)),82),
+        }
+        if min(labels.values())>32 and all(artwork.values()):
+            print("Verified Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
     else:
-        raise AssertionError(("Missing Cutefish Launchpad entries",labels))
+        raise AssertionError(("Missing Cutefish Launchpad entries",labels,artwork))
 
     import subprocess
     point(385,150)
@@ -918,27 +942,23 @@ open("/tmp/login-returned", "w").close()
 
     def confirm(name):
         path=marker(name)
+        if name.startswith(("install-","store-auto-")):
+            approve_package(path)
         for _ in range(40):
             if path.is_file() and not path.is_symlink() and path.read_bytes()==b"":
                 path.unlink()
                 return
             time.sleep(.1)
-        raise AssertionError(("Missing Android request",name,runtime))
+        raise AssertionError(("Missing background operation",name,runtime))
 
-    menu(167)
-    lock=tmp/"lock-desktop.request"
-    for _ in range(40):
-        if lock.is_file():
-            break
-        time.sleep(.1)
-    assert lock.is_file() and not lock.is_symlink() and lock.read_bytes()==b"", ("Missing desktop lock request",runtime)
-    lock.unlink()
-    print("Verified Android desktop lock request",runtime,flush=True)
+    for name in ("lock","bulk"):
+        assert not (tmp/"luminux-share/applications"/f"luminux-{name}.desktop").exists()
+    assert not (tmp/"lock-desktop.request").exists()
     menu(56)
     about=snapshot("about",lambda im: running(r"(^|/)cutefish-settings( |$)") and
                    sum(b>r+90 for r,g,b in im.crop((680,105,815,212)).convert("RGB").getdata())>500)
     click(630,310)
-    confirm("device")
+    assert not marker("device").exists()
     menu(134)
     defaults_page=snapshot("default-apps",lambda im: running(r"(^|/)cutefish-settings( |$)") and
                            ImageChops.difference(about,im).crop((460,110,995,595)).convert("L").getbbox())
@@ -1046,19 +1066,18 @@ open("/tmp/login-returned", "w").close()
                     raise AssertionError(("Desktop sink mute",state,latest[-3:]))
             print("Verified desktop mute and unmute on the PulseAudio sink",runtime,flush=True)
         click(630,128)
-        confirm(panel)
+        assert not marker(panel).exists()
         if panel=="power":
             click(630,177)
-            confirm("lapdock")
-            print("Verified lapdock source request in Power settings",runtime,flush=True)
-    print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
+            assert not marker("lapdock").exists()
+    print("Verified device pages stay in Cutefish with no host settings feed",runtime,flush=True)
 
     # Stand in for the foreground Android publisher. Each navigation creates
     # a fresh page in the same Settings process. This fixture has no Android
     # request consumer, so the clicks below cannot change a real device.
     device=tmp/"luminux-device"
     assert not device.exists()
-    readings=dict(mode=runtime,wifi="On",network="Wi-Fi",internet="Validated",metered="No",
+    readings=dict(mode=runtime,controls="on",wifi="On",network="Wi-Fi",internet="Validated",metered="No",
                   speed="866 Mbps",dns="Active",proxy="No",
                   vpn="Not on this route",datasaver="Off",bluetooth="On",input="Keyboard, Mouse",
                   output="HDMI",volume="55%",haptics="On",touchsound="Off",write="Ask",
@@ -1075,24 +1094,17 @@ open("/tmp/login-returned", "w").close()
         click(282,137)
         wireless=snapshot("device-wifi",lambda im: True)
         click(1022,128)
-        if runtime=="chroot":
-            confirm("control-wifi-off")
-        else:
-            # The first row is read-only in PRoot.
-            time.sleep(.2)
-            assert not list(tmp.glob("luminux-control-wifi-*.request"))
-        assert not marker("wifi").exists()
         click(630,177)
-        confirm("control-wifi-networks")
-        # Observe the connection rows below the buttons. A pressed button,
-        # transient feedback or changed clock cannot satisfy this check.
+        assert not marker("wifi").exists()
+        assert not list(tmp.glob("luminux-control-wifi-*.request"))
+        # Observe the live connection rows independently of the clock.
         publish_device(wifi="Off",speed="Unavailable",network="Mobile data",internet="Not validated",metered="Yes",
                        result="Connection updated.",seq=1)
         snapshot("device-network-changed",lambda im: difference(wireless,im,(755,201,1040,310))>80)
         click(282,173)
         snapshot("device-bluetooth",lambda im: True)
         click(630,177)
-        confirm("control-bluetooth-devices")
+        assert not marker("control-bluetooth-devices").exists()
         click(282,369)
         snapshot("device-display",lambda im: True)
         click(282,529)
@@ -1102,7 +1114,7 @@ open("/tmp/login-returned", "w").close()
         assert not marker("bluetooth").exists() and not marker("sound").exists()
     finally:
         device.unlink(missing_ok=True)
-    print("Verified live Android settings, radio access by runtime and media controls",runtime,flush=True)
+    print("Verified live radio status and background media controls",runtime,flush=True)
 
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
@@ -1110,9 +1122,11 @@ open("/tmp/login-returned", "w").close()
         # for the Wi-Fi tile's icon and label above the Settings card.
         snapshot("controls",lambda im: sharp_edges(im.crop((964,55,1068,95)))>100)
         click(x,y)
-        confirm(panel)
+        time.sleep(.45)
+        assert not marker(panel).exists() and not list(tmp.glob("luminux-control-*.request"))
+        assert running(r"(^|/)cutefish-settings( |$)")
         click(104,188)
-    print("Verified Control Center actions",runtime,flush=True)
+    print("Verified Control Center stays inside Cutefish",runtime,flush=True)
 
     from check_live_store import live_store_test
     state=tmp/"luminux-store.status"

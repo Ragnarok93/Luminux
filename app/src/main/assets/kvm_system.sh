@@ -120,7 +120,7 @@ mount --bind "$runtime/usr/lib/modules" /usr/lib/modules
 install -m 755 "$seed/kvm_services.sh" /usr/local/sbin/luminux-services
 install -m 755 "$seed/kvm_fex.sh" /usr/local/sbin/kvm-fex
 install -m 644 "$seed"/kvm_{agent,apps,bench,fex}.py /usr/local/lib/
-install -m 755 "$seed"/kvm_graphics.{py,sh} /usr/local/lib/luminux/
+install -m 755 "$seed"/kvm_graphics.{py,sh} "$seed/kvm_t3.py" /usr/local/lib/luminux/
 install -m 755 "$seed/kvm_system.sh" /usr/local/sbin/luminux-session
 printf 'luminux ALL=(root) NOPASSWD: /usr/local/sbin/luminux-services\n' >/etc/sudoers.d/luminux
 chmod 440 /etc/sudoers.d/luminux
