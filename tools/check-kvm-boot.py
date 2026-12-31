@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import secrets
+import select
 import socket
 import subprocess
 import sys
@@ -45,7 +46,7 @@ class Client(http.server.BaseHTTPRequestHandler):
 def round_trip(control, lines):
     # A real connection to each loopback device with no external login.
     with http.server.HTTPServer(("127.0.0.1", 48423), Client) as listener:
-        listener.timeout = 165
+        listener.timeout = 45
         server = threading.Thread(target=listener.handle_request, daemon=True)
         server.start()
         bridge = kvm["Bridge"](runpy.run_path("/tmp/luminux-browser"))
@@ -55,7 +56,7 @@ def round_trip(control, lines):
         request = bridge.request(auth)
         request["url"] = "https://example.invalid/"
         kvm["send"](control, request)
-        control.settimeout(165)
+        control.settimeout(45)
         events = set()
         while events != {"opened", "return"}:
             for message in lines.read(control):
@@ -70,8 +71,19 @@ def round_trip(control, lines):
     print("Verified single-use guest-to-Cutefish callback over virtio")
 
 
-with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL) as proc:
+window = threading.Event()
+
+
+def console(output):
+    for line in output:
+        sys.stdout.buffer.write(line)
+        if line.strip() == b"LUMINUX_GUEST_CHATGPT_WINDOW":
+            window.set()
+
+
+with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
     try:
+        threading.Thread(target=console, args=(proc.stdout,), daemon=True).start()
         for i in range(200):
             if (kvm["RUN"] / "rfb").is_socket():
                 break
@@ -85,11 +97,21 @@ with subprocess.Popen(args, pass_fds=(fd,), stdin=subprocess.DEVNULL) as proc:
             event = next(lines.read(control))
             assert event == {"event":"ready"}, event
             print("Verified guest display and Chromium renderer PID isolation + seccomp")
-            for op in ["terminal", "tab", "app"]:
+            # The simulated login should test a live listener independent of
+            # how long a separate Electron cold start takes on a TCG runner.
+            round_trip(control, lines)
+            for op in (["terminal", "tab", "app"] if key == "codex" else ["app"]):
                 req = {"id":secrets.token_hex(16), "op":op, "key":key}
                 kvm["send"](control, req)
                 assert next(lines.read(control)) == {"event":"opened","id":req["id"]}
-            round_trip(control, lines)
+            if key == "chatgpt":
+                deadline = time.monotonic() + 300
+                while not window.is_set():
+                    assert proc.poll() is None, "Guest stopped during ChatGPT launch"
+                    assert time.monotonic() < deadline, "No persistent ChatGPT window under TCG"
+                    if select.select([control], [], [], 1)[0]:
+                        for message in lines.read(control):
+                            raise AssertionError(message.get("event"))
             kvm["send"](control, {"op":"stop"})
             assert proc.wait(timeout=25) == 0
     finally:

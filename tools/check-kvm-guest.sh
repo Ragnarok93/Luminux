@@ -14,19 +14,22 @@ fi
 
 # Simulate the final GET a browser makes after a successful authorization.
 # The test opens this port separately in the guest and in the chroot.
-(
-    if [ -x /opt/app/ChatGPT ]; then
-        # Electron destroys helper windows during startup. Poll the WM's
-        # top-level client list and tolerate a window closing between queries.
-        python3 -I - <<'PY'
+curl -fs --retry 90 --retry-delay 2 --retry-connrefused --max-time 15 \
+    'http://127.0.0.1:48423/auth/callback?code=synthetic&state=ci-test' -o /dev/null &
+
+if [ -x /opt/app/ChatGPT ]; then
+    # Electron destroys helper windows during startup. Poll the WM's
+    # top-level client list and tolerate a window closing between queries.
+    python3 -I -u - <<'PY' &
 import os, re, subprocess, time
 def output(*args):
     return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           timeout=6, text=True).stdout
-deadline = time.monotonic() + 138
+# The host owns the deadline, starting when the app command is accepted.
+report = time.monotonic() + 100
 seen = {}
 classes = set()
-while time.monotonic() < deadline:
+while True:
     visible = {}
     for win in re.findall(r'0x[0-9a-fA-F]+', output("xprop", "-root", "_NET_CLIENT_LIST")):
         props = output("xprop", "-id", win, "_NET_WM_PID", "WM_CLASS")
@@ -42,14 +45,11 @@ while time.monotonic() < deadline:
             visible[win] = seen.get(win, time.monotonic())
     if any(time.monotonic()-stamp >= 3 for stamp in visible.values()):
         break
+    if time.monotonic() >= report:
+        print("Visible client classes:", sorted(classes))
+        report = time.monotonic() + 100
     seen = visible
-    time.sleep(1)
-else:
-    print("Visible client classes:", sorted(classes), flush=True)
-    raise SystemExit("No persistent ChatGPT window")
+    time.sleep(2)
+print("LUMINUX_GUEST_CHATGPT_WINDOW")
 PY
-        echo LUMINUX_GUEST_CHATGPT_WINDOW
-    fi
-    curl -fs --retry 90 --retry-delay 2 --retry-connrefused --max-time 15 \
-        'http://127.0.0.1:48423/auth/callback?code=synthetic&state=ci-test' -o /dev/null
-) &
+fi
