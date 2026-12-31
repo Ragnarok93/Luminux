@@ -478,6 +478,247 @@ for device in ("camera", "microphone"):
     m_{device}->setStatus(m_{device}->isChecked() ? tr("On") : tr("Off"));''',
            f'    m_{device}->setStatus(tr("Android"));')
 
+# The nested session has neither the phone's UPower service nor a system
+# bus controlling its power profiles. Feed Cutefish's existing Battery
+# control, icons, percentage preference and popover from the session copy.
+bar = "src/shell/menubar/"
+panel = "src/shell/controlcenter/"
+
+
+def replace_section(path, begin, end, replacement):
+    source = Path(path).read_text()
+    if source.count(begin) != 1 or source.count(end) != 1:
+        raise ValueError(f"Unexpected battery source in {path}")
+    change(path, source[source.index(begin):source.index(end)], replacement)
+
+
+change(bar + "menu_bar.cpp", '''    , m_battery(std::make_unique<Battery>(std::make_shared<upower::BatteryStatus>(sessionBus, systemBus),
+                                          m_settingsPath))''',
+       '''    , m_battery(std::make_unique<Battery>(m_settingsPath))''')
+change(bar + "menu_bar.cpp", '''    m_battery->followService(sessionBus, [sessionBus, systemBus] {
+        return std::make_shared<upower::BatteryStatus>(sessionBus, systemBus);
+    });''', '')
+replace_section("src/auth/auth_status.cpp", '    base::dbus::Connection *sessionBus = login',
+                '    m_powerProfiles = std::make_unique<powerprofiles::PowerProfiles>',
+                '''    (void)login;
+    base::dbus::Connection *systemBus = base::dbus::Connection::system(core::mainLoop());
+    m_batteryStatus = std::make_unique<shell::Battery>(preferencesFile("shell"));
+''')
+for unit in (bar + "menu_bar.cpp", panel + "session_services.cpp", "src/auth/auth_status.cpp"):
+    change(unit, '#include "cutefish/upower/battery_status.h"', '')
+
+replace_section(bar + "battery.h", '#include <functional>', 'namespace cutefish::shell {',
+                '''#include <string>
+
+#include "base/file_watcher.h"
+#include "base/signal.h"
+#include "base/thread_pool.h"
+#include "base/timer.h"
+
+''')
+replace_section(bar + "battery.h", '    Battery(std::shared_ptr', '    static std::string iconSource(',
+                '''    explicit Battery(std::string path);
+    ~Battery();
+
+    struct Reading {
+        int percent = -1;
+        int state = 0;
+        bool operator==(const Reading &) const = default;
+        bool available() const { return percent >= 0; }
+        bool charging() const { return state == 2; }
+        std::string description() const;
+    };
+    struct Levels {
+        Reading phone;
+        Reading dock;
+        bool operator==(const Levels &) const = default;
+    };
+    const Levels &levels() const { return m_levels; }
+    bool isAvailable() const { return m_levels.phone.available() || m_levels.dock.available(); }
+    bool onBattery() const { return m_levels.phone.state == 1; }
+    int chargePercent() const { return m_levels.phone.percent; }
+''')
+replace_section(bar + "battery.h", '    void subscribe();', '    std::string m_path;',
+                '''    void readLevels();
+    Levels m_levels;
+    base::Job m_read;
+    base::Timer m_refresh;
+    base::FileWatch m_watch;
+''')
+change(bar + "battery.h", '    std::vector<base::Subscription> m_subscriptions;', '')
+change(bar + "battery.h", 'bool m_showPercentage = false;', 'bool m_showPercentage = true;')
+replace_section(bar + "battery.cpp", '#include "base/settings.h"', '    m_load = runOnFileThread(',
+                r'''#include <charconv>
+#include <chrono>
+#include <fcntl.h>
+#include <string_view>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "base/i18n.h"
+#include "base/settings.h"
+#include "shell/common/file_thread.h"
+
+namespace cutefish::shell {
+
+// v1 phone-percent phone-state dock-percent dock-state. A missing source
+// uses -1. Never retain a previous charge after a detach or bad record.
+static Battery::Levels sessionLevels()
+{
+    const int fd = open("/tmp/luminux-battery", O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0)
+        return {};
+    char line[32];
+    struct stat info {};
+    const bool valid = fstat(fd, &info) == 0 && S_ISREG(info.st_mode)
+            && info.st_size > 3 && info.st_size < static_cast<off_t>(sizeof line)
+            && read(fd, line, sizeof line) == info.st_size;
+    close(fd);
+    if (!valid || std::string_view(line, 3) != "v1 ")
+        return {};
+    const char *pos = line + 3;
+    const char *end = line + info.st_size;
+    const auto field = [&](int &out, int min, int max, char separator) {
+        const auto [next, error] = std::from_chars(pos, end, out);
+        if (error != std::errc{} || next == end || *next != separator || out < min || out > max)
+            return false;
+        pos = next + 1;
+        return true;
+    };
+    Battery::Levels value;
+    if (!field(value.phone.percent, -1, 100, ' ') || !field(value.phone.state, 0, 4, ' ')
+        || !field(value.dock.percent, -1, 100, ' ') || !field(value.dock.state, 0, 4, '\n') || pos != end)
+        return {};
+    return value;
+}
+
+void Battery::readLevels()
+{
+    m_read = runOnFileThread([] { return sessionLevels(); }, [this](Levels value) {
+        if (m_levels == value)
+            return;
+        m_levels = value;
+        changed();
+    });
+}
+
+std::string Battery::Reading::description() const
+{
+    using cutefish::i18n::tr;
+    if (!available())
+        return tr("Unavailable");
+    const std::string level = std::to_string(percent) + "%";
+    switch (state) {
+    case 1: return level + " · " + tr("Discharging");
+    case 2: return level + " · " + tr("Charging");
+    case 3: return level + " · " + tr("Fully charged");
+    case 4: return level + " · " + tr("Not charging");
+    default: return level;
+    }
+}
+
+Battery::Battery(std::string path)
+    : m_path(std::move(path))
+{
+    // The Android writer replaces the inode. Watch the session directory
+    // instead, and coalesce a burst without polling on the rendering path.
+    m_refresh.onTimeout = [this] { readLevels(); };
+    m_watch = base::FileWatch::directory("/tmp", [this](const std::string &name) {
+        if ((name.empty() || name == "luminux-battery") && !m_refresh.isActive())
+            m_refresh.start(std::chrono::milliseconds(50));
+    });
+    m_refresh.setSingleShot(m_watch.isActive());
+    if (!m_watch.isActive())
+        m_refresh.start(std::chrono::milliseconds(3000));
+    readLevels();
+
+''')
+change(bar + "battery.cpp", 'boolValue("MenuBar/BatteryPercentage", false)',
+       'boolValue("MenuBar/BatteryPercentage", true)')
+replace_section(bar + "battery.cpp", 'void Battery::subscribe()', 'std::string Battery::iconSource(int percent', '')
+
+# Keep a single clickable status item. Two readings use two native icons
+# with explicit device labels, even when percentages have been switched off.
+change(bar + "status_icon.h", '    BarLabel *m_text = nullptr;', '''    BarLabel *m_text = nullptr;
+    BarIcon *m_dockIcon = nullptr;
+    BarLabel *m_dockLabel = nullptr;
+    std::string m_dockSource;''')
+change(bar + "status_icon.cpp", '#include <cmath>', '#include <cmath>\n#include "base/i18n.h"')
+replace_section(bar + "status_icon.cpp", '    setVisible(battery.isAvailable());', 'void StatusIcon::showNetwork(',
+                '''    using cutefish::i18n::tr;
+    const auto &[phone, dock] = battery.levels();
+    const bool both = phone.available() && dock.available();
+    setVisible(battery.isAvailable());
+    if (!battery.isAvailable())
+        return;
+    const auto label = [percentage](const Battery::Reading &reading, std::string name) {
+        if (percentage) {
+            if (!name.empty())
+                name += " ";
+            name += std::to_string(reading.percent) + "%";
+        }
+        return name;
+    };
+    if (both && !m_dockIcon) {
+        m_dockIcon = m_content->addChild<BarIcon>();
+        m_dockIcon->setLayoutHints(m_icon->layoutHints());
+        m_dockLabel = m_content->addChild<BarLabel>();
+    }
+    if (m_dockIcon) {
+        m_dockIcon->setVisible(both);
+        m_dockLabel->setVisible(both);
+        if (both) {
+            m_dockSource = Battery::iconSource(dock.percent, !dock.charging());
+            m_dockLabel->setText(label(dock, tr("Dock")));
+        }
+    }
+    const auto &first = phone.available() ? phone : dock;
+    std::string icon = Battery::iconSource(first.percent, !first.charging(), powerSaver);
+    icon.resize(icon.size() - 4);
+    setIconName(icon);
+    setLabel(label(first, both ? tr("Phone") : phone.available() ? "" : tr("Dock")));
+    updateLook();
+    updateContent();
+}
+
+''')
+change(bar + "status_icon.cpp", '    m_text->setDropShadow(light);',
+       '''    m_text->setDropShadow(light);
+    if (m_dockIcon && m_dockIcon->isVisible()) {
+        const char *variant = light ? "menubar/dark/" : "menubar/light/";
+        m_dockIcon->setSource(shellDataFile(variant + m_dockSource));
+        m_dockIcon->setColor(bar()->textColor());
+        m_dockIcon->setDropShadow(light);
+        m_dockLabel->setTextColor(bar()->textColor());
+        m_dockLabel->setDropShadow(light);
+    }''')
+change(bar + "menu_bar_window.cpp", '        menu.setItemChecked(percentage, battery.showPercentage());',
+       '''        menu.setItemChecked(percentage, battery.showPercentage());
+        menu.addItem(tr("Menu Bar Settings…"), [shell = m_shell] { shell->openSettings({"-m", "menubar"}); });''')
+
+# StatusPanelView already tracks the battery's changed signal. Use its two
+# wrapping lines for the actual sources and keep power controls on Android.
+change(panel + "control_center_services.h", '    virtual std::string batteryStatus() const = 0;',
+       '''    virtual std::string batteryStatus() const = 0;
+    virtual std::string dockBatteryStatus() const { return {}; }''')
+change(panel + "session_services.cpp", '    std::string batteryStatus() const override { return m_menuBar.battery().statusString(); }',
+       '''    std::string batteryStatus() const override { return m_menuBar.battery().levels().phone.description(); }
+    std::string dockBatteryStatus() const override
+    {
+        const auto &dock = m_menuBar.battery().levels().dock;
+        return dock.available() ? dock.description() : std::string();
+    }''')
+change(panel + "status_panels.cpp", 'tr("Battery Settings"), "battery"', 'tr("Power Settings"), "power"')
+change(panel + "status_panels.cpp", 'setTitles(tr("Battery"), tr("Battery Settings"));',
+       'setTitles(tr("Battery"), tr("Power Settings"));')
+replace_section(panel + "status_panels.cpp", '    setTitleDetail(std::to_string(services.chargePercent())', '    const std::string current = services.powerProfile();',
+                '''    m_source->setText(std::string(tr("Phone")) + "  " + services.batteryStatus());
+    const auto dock = services.dockBatteryStatus();
+    m_state->setText(std::string(tr("Lapdock")) + "  " + dock);
+    m_state->setVisible(!dock.empty());
+    m_profiles.clear();
+''')
+
 # PowerActions::confirm() dispatches logout only after the native alert.
 # Stop this compositor's event loop. Luminux owns teardown of its guest.
 power = "src/shell/menubar/power_actions.cpp"

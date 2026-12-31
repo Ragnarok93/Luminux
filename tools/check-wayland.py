@@ -815,8 +815,55 @@ open("/tmp/login-returned", "w").close()
     show_desktop()
     snapshot("show-desktop",lambda im: bright_pad(im)<30000)
     show_desktop()
-    snapshot("restore-windows",lambda im: bright_pad(im)>45000)
+    restored=snapshot("restore-windows",lambda im: bright_pad(im)>45000)
     print("Verified Show Desktop and Restore",runtime,flush=True)
+
+    # Simulate Android's atomic status publication in the running session.
+    # Compare the actual bar left of Control Center. Exclude the date and
+    # clock, which can change independently during the test.
+    battery=tmp/"luminux-battery"
+    assert not battery.exists()
+
+    def publish(record):
+        pending=tmp/"battery-new"
+        pending.write_text(record+"\n",encoding="ascii")
+        pending.replace(battery)
+
+    def difference(before,after,region=(820,4,1074,29)):
+        delta=ImageChops.difference(before.crop(region),after.crop(region))
+        return sum(delta.convert("L").histogram()[28:])
+
+    def battery_pixels(im):
+        return difference(restored,im)
+
+    try:
+        publish("v1 68 1 -1 0")
+        phone=snapshot("battery-phone",lambda im: battery_pixels(im)>110)
+        # Keep the percentage fixed so a redraw must show the charging state.
+        publish("v1 68 2 -1 0")
+        charging=snapshot("battery-charging",lambda im: battery_pixels(im)>110 and difference(phone,im)>12)
+        publish("v1 68 2 87 1")
+        both=snapshot("battery-dock",lambda im: battery_pixels(im)>battery_pixels(charging)+95)
+        click(1035,16)
+        panel_area=(855,42,1268,210)
+        details=snapshot("battery-panel",lambda im: difference(both,im,panel_area)>2000)
+        # A dock update should refresh the open panel as well as the bar.
+        publish("v1 68 2 15 1")
+        snapshot("battery-update",lambda im: difference(details,im,panel_area)>20 and difference(details,im)>25)
+        for pressed in (1,0):
+            s.sendall(struct.pack(">BBHI",4,pressed,0,0xff1b))
+            time.sleep(.15)
+        publish("v1 68 2 -1 0")
+        snapshot("battery-undocked",lambda im: abs(battery_pixels(im)-battery_pixels(charging))<65 and
+                 difference(both,im,panel_area)<500)
+        publish("v1 101 1 87 1")
+        snapshot("battery-invalid",lambda im: battery_pixels(im)<25)
+        publish("v1 100 3 -1 0")
+        snapshot("battery-full",lambda im: battery_pixels(im)>110)
+    finally:
+        battery.unlink(missing_ok=True)
+    snapshot("battery-missing",lambda im: battery_pixels(im)<25)
+    print("Verified phone battery, charging, dock, panel updates, detach, invalid and missing data",runtime,flush=True)
 
     def menu(y):
         click(26,16)
@@ -951,6 +998,10 @@ open("/tmp/login-returned", "w").close()
             print("Verified desktop mute and unmute on the PulseAudio sink",runtime,flush=True)
         click(630,128)
         confirm(panel)
+        if panel=="power":
+            click(630,177)
+            confirm("lapdock")
+            print("Verified lapdock source request in Power settings",runtime,flush=True)
     print("Verified Wi-Fi, Bluetooth, Internet, display, sound, privacy and power requests",runtime,flush=True)
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
         click(1094,15)
@@ -959,6 +1010,10 @@ open("/tmp/login-returned", "w").close()
         snapshot("controls",lambda im: sharp_edges(im.crop((964,55,1068,95)))>100)
         click(x,y)
         confirm(panel)
+        if panel=="power":
+            click(630,177)
+            confirm("lapdock")
+            print("Verified lapdock source request in Power settings",runtime,flush=True)
         click(104,188)
     print("Verified Control Center actions",runtime,flush=True)
 
