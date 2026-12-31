@@ -100,6 +100,13 @@ def change(path, anchor, replacement):
     target.write_text(source.replace(anchor, replacement))
 
 
+# Android reports the host battery outside the guest's UPower service.
+# Keep this switch usable after removing the icon from the menu bar.
+change("pages/menubar/menubarpage.cpp", "        if (!page->watchAvailability)",
+       '        if (pageId == "battery" || !page->watchAvailability)')
+change("window/pagelist.cpp", 'trNoop("energy, performance, power saving, sleep, turn off display")',
+       'trNoop("battery, lapdock, charging, energy, performance, power saving, sleep, turn off display")')
+
 # The Debian guest uses the private PulseAudio sink, without PipeWire.
 adapt("pages/sound/soundpage.cpp", "return std::make_unique<SoundPage>(window);",
       "return std::make_unique<luminux::PulsePage>(window);")

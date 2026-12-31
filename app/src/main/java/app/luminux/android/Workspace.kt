@@ -523,7 +523,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             if(console.cutefishInbox!=null) {
                 if(console.item.catalogProfile==DesktopProfile.DEBIAN)
                     ManagedRuntime.entries.forEach { RuntimeUpdates(console.item,it) }
-                CutefishDeviceControls()
+                CutefishDeviceControls(console.batteries)
             }
             if(link?.wayland==true) {
                 Text(if(media.nativeCutefish) "Outer Wayland compositor" else "Wayland compositor",style=MaterialTheme.typography.titleMedium)

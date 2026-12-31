@@ -168,6 +168,9 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
     }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN) }
+    internal val batteries=cmd.screen?.takeIf { cmd.nativeCutefish }?.let {
+        DesktopBattery(app,it,item.folder.name)
+    }
     internal val store=cmd.screen?.takeIf { cutefishInbox!=null && item.catalogProfile==DesktopProfile.DEBIAN }
         ?.let { LiveStore(app,item,it) }
 
@@ -222,6 +225,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         }.also { it.startWatching() }
     }
     private fun stopWatching() {
+        batteries?.close()
         desktop?.textTap?.cancel()
         pauseRequests()
         watcher?.stopWatching()
@@ -248,6 +252,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         // The guest uses ordinary APT if its cache observer is unavailable.
         runCatching { aptCache?.start() }
         cmd.screen?.let(::watchDesktop)
+        batteries?.start()
         store?.start { desktop?.ready==true && !ending && exit==null }
         homeWatch?.start()
         session.updateSize(88,26,9,18)

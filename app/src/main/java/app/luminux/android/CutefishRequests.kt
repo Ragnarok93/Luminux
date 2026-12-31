@@ -26,7 +26,12 @@ import kotlinx.coroutines.delay
 // Linux never supplies Android actions, extras or a command line. The only
 // variable inputs are a Debian package name or a private T3 loopback capability.
 internal sealed interface CutefishRequest {
-    enum class Panel(val token:String,val label:String,val settings:String):CutefishRequest {
+    // An empty marker can open the Android-owned picker, never supply
+    // a device name, choose a battery or change an Android preference.
+    data object Lapdock:CutefishRequest
+    sealed interface Confirmation:CutefishRequest
+
+    enum class Panel(val token:String,val label:String,val settings:String):Confirmation {
         WIFI("wifi","Wi-Fi",AndroidSettings.ACTION_WIFI_SETTINGS),
         BLUETOOTH("bluetooth","Bluetooth",AndroidSettings.ACTION_BLUETOOTH_SETTINGS),
         NETWORK("network","Internet",AndroidSettings.ACTION_WIRELESS_SETTINGS),
@@ -64,7 +69,7 @@ internal sealed interface CutefishRequest {
         }
     }
 
-    enum class Browser:CutefishRequest {
+    enum class Browser:Confirmation {
         DEFAULT, BRAVE;
 
         // Only Android can supply the activity. A guest cannot send a URL,
@@ -93,7 +98,7 @@ internal sealed interface CutefishRequest {
 
     // A desktop shortcut can request only one of these public landing pages.
     // Android supplies the full URL, including the path, after confirmation.
-    enum class Chat(val token:String,val label:String,val url:String):CutefishRequest {
+    enum class Chat(val token:String,val label:String,val url:String):Confirmation {
         CHATGPT("chatgpt","ChatGPT","https://chatgpt.com/"),
         CLAUDE("claude-desktop","Claude","https://claude.ai/"),
         ANTIGRAVITY("antigravity","Antigravity","https://antigravity.google.com/"),
@@ -113,7 +118,7 @@ internal sealed interface CutefishRequest {
     }
 
     // Deliberately no data-class toString, Parcelable, saved state or external intent.
-    class T3 private constructor(val url:String, private val origin:String):CutefishRequest {
+    class T3 private constructor(val url:String, private val origin:String):Confirmation {
         fun allows(url:String)=url.startsWith("$origin/")
         companion object {
             private val pattern=Regex("""http://127[.]0[.]0[.]1:([1-9][0-9]{3,4})/pair#token=[A-Za-z0-9._~-]{8,1024}""")
@@ -125,7 +130,7 @@ internal sealed interface CutefishRequest {
         }
     }
 
-    sealed interface PackageAction:CutefishRequest { val operation:String }
+    sealed interface PackageAction:Confirmation { val operation:String }
     data class Install(val name:String):PackageAction { override val operation="install-$name" }
     enum class Maintenance(override val operation:String):PackageAction {
         DARLING("darling"), CHECK("check"), UPDATE("update"), ENABLE("auto-on"), DISABLE("auto-off")
@@ -136,6 +141,7 @@ internal sealed interface CutefishRequest {
         fun valid(name:String)=binaryName.matches(name)
 
         fun parse(filename:String,catalog:Boolean):CutefishRequest? {
+            if(filename=="luminux-lapdock.request") return Lapdock
             if(filename=="luminux-browser.request") return Browser.DEFAULT
             if(filename=="luminux-brave.request") return Browser.BRAVE
             Chat.entries.firstOrNull { filename=="luminux-ai-${it.token}.request" }?.let { return it }
@@ -208,13 +214,18 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
 }
 
 @Composable
-internal fun CutefishDeviceControls() {
+internal fun CutefishDeviceControls(batteries:DesktopBattery?=null) {
     val activity=LocalActivity.current as? MainActivity ?: return
     Text("Android settings",style=MaterialTheme.typography.titleMedium)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         for(panel in listOf(CutefishRequest.Panel.WIFI,CutefishRequest.Panel.BLUETOOTH))
             OutlinedButton({panel.open(activity)},Modifier.weight(1f).heightIn(min=48.dp),
                 contentPadding=PaddingValues(horizontal=6.dp)) { Text(panel.label) }
+    }
+    if(batteries!=null) {
+        var showing by remember(batteries) { mutableStateOf(false) }
+        OutlinedButton({ showing=true },Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("Lapdock battery") }
+        if(showing) LapdockDialog(batteries) { showing=false }
     }
     HorizontalDivider()
 }
@@ -237,8 +248,14 @@ internal fun CutefishPrompt(console:Console) {
         inbox.arm()
         onDispose { inbox.clear() }
     }
-    val request=inbox.pending ?: return
     fun dismiss() { inbox.clear(); inbox.arm() }
+    if(inbox.pending==CutefishRequest.Lapdock) {
+        val battery=console.batteries
+        if(battery==null) LaunchedEffect(inbox) { dismiss() }
+        else LapdockDialog(battery,::dismiss)
+        return
+    }
+    val request=inbox.pending as? CutefishRequest.Confirmation ?: return
     val store=console.store
     if(request is CutefishRequest.PackageAction) {
         if(store==null || store.busy || request==CutefishRequest.Maintenance.CHECK) {

@@ -27,6 +27,18 @@ inline void addPanel(Page& page, luminux_android::Panel panel)
     if (const auto* info = findPage(panel.page))
         action->setLeading<RowIcon>(info->icon, info->iconColor);
     auto* note = section->addChild<Footnote>(tr(panel.description));
+    const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+    if (std::string_view(panel.page) == "power" && desktop && std::string_view(desktop) == "Cutefish") {
+        auto* dock = card->addChild<NavigationItem>(tr("Lapdock battery"));
+        dock->setMinimumRowHeight(48);
+        if (const auto* info = findPage("battery"))
+            dock->setLeading<RowIcon>(info->icon, info->iconColor);
+        dock->onClicked = [note] {
+            note->setText(luminux_android::requestMarker("/tmp/luminux-lapdock.request")
+                    ? tr("Choose a battery source in Luminux. Only devices that report their charge can appear in the menu bar.")
+                    : tr("Could not reach Luminux. Open Lapdock battery in Session details."));
+        };
+    }
     action->onClicked = [note, panel] {
         note->setText(luminux_android::requestPanel(panel)
                 ? tr("Confirm in Luminux on your Android device. Return to Luminux to resume the desktop.")

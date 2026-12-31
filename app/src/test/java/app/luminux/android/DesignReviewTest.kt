@@ -21,6 +21,34 @@ import java.io.File
 class DesignReviewTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    private fun reviewLapdock(wide:Boolean) {
+        val inputs=if(wide) listOf(
+            DockSource("keys","USB Keyboard",BatteryReading(87,1)),
+            DockSource("pointer","Touchpad",null)) else emptyList()
+        var saved=""
+        ui.runOnIdle { ui.activity.setContent {
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,if(wide) 1.4f else 1f)
+            ) {
+                androidx.compose.material3.MaterialTheme(colorScheme=if(wide) androidx.compose.material3.darkColorScheme()
+                    else androidx.compose.material3.lightColorScheme()) {
+                    LapdockPicker(inputs,DOCK_AUTO,false,true,{},{}) { saved=it }
+                }
+            }
+        } }
+        ui.onNodeWithText("Lapdock battery").assertIsDisplayed()
+        if(wide) ui.onNodeWithText("USB Keyboard").performScrollTo().performClick()
+        else ui.onNodeWithText("Android is not reporting",substring=true).assertIsDisplayed()
+        screen(if(wide) "lapdock-wide" else "lapdock-phone",true)
+        if(!wide) ui.onNodeWithText("Phone only").performScrollTo().performClick()
+        ui.onNodeWithText("Save").performClick()
+        ui.runOnIdle { check(saved==if(wide) "keys" else DOCK_OFF) }
+    }
+    @Test fun compactLapdock() = reviewLapdock(false)
+    @Test @Config(sdk=[35], qualifiers="w1280dp-h800dp-land-mdpi")
+    fun wideLapdock() = reviewLapdock(true)
+
     private fun reviewMove(dark:Boolean) {
         val move=HomeMoveControl()
         val item=Installed(File(ui.activity.filesDir,"linux-transfer"),"CutefishOS preview · Debian 13",Mode.CHROOT,0,images[1].sha)
