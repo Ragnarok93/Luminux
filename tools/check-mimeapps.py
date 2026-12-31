@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise chooser state and removal in an isolated ARM64 Linux Home."""
+import faulthandler
 import os
+import subprocess
 from pathlib import Path
 import runpy
 import tempfile
@@ -9,11 +11,15 @@ from unittest.mock import Mock, patch
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QLineEdit, QListWidget, QPushButton
 
+faulthandler.dump_traceback_later(25)
 qt = QApplication(["default-apps-test"])
 qt.setQuitOnLastWindowClosed(False)
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     os.environ.update(XDG_DATA_HOME=tmp, XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_DIRS=str(root / "other"))
+    # Keep the guest MIME database even while hiding its list of applications.
+    (root / "other").mkdir()
+    (root / "other/mime").symlink_to("/usr/share/mime", target_is_directory=True)
     apps = root / "applications"
     apps.mkdir()
     doc = root / "some #file 100%.txt"
@@ -43,7 +49,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(d["installed"]()) == ["another.desktop", "handler.desktop"]
     assert not d["chosen"]("text/plain", d["installed"](), d["preferences"]())
 
+    def unexpected_error(parent, title, message):
+        # Never leave an unseen modal warning waiting for input on CI.
+        raise AssertionError((title, message, config.read_text()))
+
+    d["QMessageBox"].warning = unexpected_error
+
     def press(text):
+        print("Choosing", text)
         w = qt.activeModalWidget()
         next(b for b in w.findChildren(QPushButton) if b.text() == text).click()
 
@@ -56,6 +69,26 @@ with tempfile.TemporaryDirectory() as tmp:
         assert w.findChild(QListWidget).count() == 1
         press("Always open")
 
+    for file in (doc, other):
+        assert d["QMimeDatabase"]().mimeTypeForFile(str(file)).name() == "text/plain"
+    subprocess.run(["/usr/bin/gio", "mime", "text/csv", "another.desktop"], check=True)
+    assert d["preferences"]()["text/csv"].split(";")[0] == "another.desktop"
+
+    site = "https://example.org"
+    assert browser["valid_login"]("http://example.org", web=True)
+    assert not browser["valid_login"]("http://example.org")
+    with patch.dict(browser["route_link"].__globals__, installed_browsers=lambda: {"another": "Browser"},
+                    launch_link=Mock(return_value="")):
+        QTimer.singleShot(10, lambda: press("Open once"))
+        assert browser["route_link"](site) == 0
+        assert not browser["mime"]("x-scheme-handler/https")
+        QTimer.singleShot(10, lambda: press("Always open"))
+        assert browser["route_link"](site) == 0
+        assert all(browser["mime"](t) == "another" for t in browser["WEB_TYPES"])
+        assert browser["route_link"](site) == 0
+        assert d["reset"](browser["WEB_TYPES"])
+        print("Verified first browser choice, persistence and reset")
+
     with patch.dict(api, launch=Mock(return_value=True)):
         QTimer.singleShot(10, cancel)
         assert d["dispatch"]([doc.as_uri()]) == 1
@@ -65,6 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert api["launch"].call_count == 1
         assert api["launch"].call_args.args[0] == "handler.desktop"
         assert api["launch"].call_args.args[2] == [str(doc), str(other)]
+        assert d["preferences"]()["text/plain"].split(";")[0] == "handler.desktop"
         assert d["dispatch"]([str(doc)]) == 0
         assert api["launch"].call_count == 2
         QTimer.singleShot(10, cancel)
