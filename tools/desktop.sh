@@ -765,6 +765,11 @@ Terminal=false
 BULK
 prepare_cutefish() {
   mkdir -p Desktop /tmp/luminux-bin "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
+  # Share the desktop document policy with guest commands without replacing
+  # Debian's xdg-utils. AI providers put their stricter opener ahead of this.
+  if [ -x /tmp/luminux-defaults ]; then
+    ln -sT /tmp/luminux-defaults /tmp/luminux-bin/xdg-open
+  fi
   if [ -x /tmp/coding_tools.py ]; then
     # A new App Store may run over an older installation. Export a narrowly
     # scoped command directory for T3 provider discovery and terminal use.

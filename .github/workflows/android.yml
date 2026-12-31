@@ -160,6 +160,7 @@ jobs:
       - name: Check packaged executables
         run: |
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          unzip -p "$apk" assets/cutefish-defaults.py | cmp - app/src/main/assets/cutefish-defaults.py
           unzip -p "$apk" assets/cutefish-chromium.py | cmp - app/src/main/assets/cutefish-chromium.py
           for tool in darwin_bundle.py darwin_runtime.py darwin_install.py darwin_setup.py \
               guest/ReefFixture.app/Contents/Info.plist guest/ReefFixture.app/Contents/MacOS/ReefFixture; do

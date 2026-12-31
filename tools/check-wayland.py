@@ -678,6 +678,8 @@ open("/tmp/login-returned", "w").close()
         time.sleep(.1)
     assert (tmp/"files-exit").read_text().strip()=="0" and favorites()==defaults+[studio]
     print("Verified Files defaults, legacy pin, Favorites +, shortcuts, persistence and saved document",runtime,flush=True)
+    from check_defaults_live import check as check_defaults
+    check_defaults(tmp, home, runtime, type_command, point, frame, s)
 
     # Exercise the visible launcher instead of starting a background job
     # through the terminal. Its focused user session must start Calculator.

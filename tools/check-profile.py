@@ -211,6 +211,7 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                                  "proot/src/proot", "proot/src/loader/loader",
                                  "app/src/main/assets/cutefish-store.py"):
                         shutil.copy(path, files)
+                    shutil.copy("tools/check-defaults-live.py", Path(files) / "check_defaults_live.py")
                     Path(files).chmod(0o755)
                     pos = reader.index("/usr/bin/python3")
                     reader[pos:pos] = ["/usr/bin/env", f"PYTHONPATH={files}", f"TEST_ROOT={root}"]
@@ -857,7 +858,7 @@ TEST_REEF
             for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
-            for asset, launcher in (("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
+            for asset, launcher in (("defaults", "defaults"), ("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
                 staged.chmod(0o700)

@@ -429,6 +429,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageExecutable("guest/glibc/cutefish-settings","cutefish-settings")
             }
             if(cutefishStore) {
+                stageExecutable("cutefish-defaults.py","luminux-defaults")
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
                 stageExecutable("cutefish-reef.py","luminux-reef")
