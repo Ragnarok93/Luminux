@@ -1167,12 +1167,20 @@ def window(apps, updates=False, query=None, reef_office=False):
     """))
     runtime_icons = {REEF: reef_icon, HANGOVER: windows_icon}
 
-    def icon_for(app, size):
-        widget = QLabel()
-        widget.setFixedSize(size, size)
-        widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        widget.setPixmap(app_icon(app, size, runtime_icons=runtime_icons))
-        return widget
+    class AppIcon(QLabel):
+        # Discover can contain over 100 apps. Resolve the theme and render
+        # only the rows that actually scroll into view, once per widget.
+        def __init__(self, app, size):
+            super().__init__()
+            self.pending = app
+            self.setFixedSize(size, size)
+            self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        def paintEvent(self, event):
+            if self.pending is not None:
+                self.setPixmap(app_icon(self.pending, self.width(), runtime_icons=runtime_icons))
+                self.pending = None
+            super().paintEvent(event)
 
     # Original vector art. The tablet pen stays at its natural proportions as
     # the window is resized. No remote promotional assets or network activity.
@@ -1901,7 +1909,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             info.clicked.connect(lambda: self.details(app))
             line.addWidget(info, 1)
             contents = layout(info, QHBoxLayout, (6, 0, 0, 0), 12)
-            contents.addWidget(icon_for(app, 44))
+            contents.addWidget(AppIcon(app, 44))
             detail = QVBoxLayout()
             detail.setSpacing(3)
             detail.addStretch()
@@ -1997,7 +2005,7 @@ def window(apps, updates=False, query=None, reef_office=False):
             dialog.setMaximumWidth(498)
             box = layout(dialog, margin=(24, 20, 24, 20), spacing=12)
             head = QHBoxLayout()
-            head.addWidget(icon_for(app, 64))
+            head.addWidget(AppIcon(app, 64))
             head.addSpacing(9)
             names = QVBoxLayout()
             names.addWidget(label(app.name, "groupHeading", True))

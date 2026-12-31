@@ -274,20 +274,33 @@ def native_preview():
     if "--windows" in sys.argv:
         from check_live_store import live_store_test
 
-        def snapshot_windows(name):
-            for i in range(7):
-                point(65+i,204)
+        def snapshot_windows(name, ready=lambda im: True):
+            deadline=time.monotonic()+12
+            for i in range(200):
+                point(65+i%7,204)
                 shot,_=cutefish_frame()
+                if i>=6 and ready(shot):
+                    shot.save(tmp/f"wayland-windows-{name}.png")
+                    return
+                if time.monotonic()>=deadline: break
+                time.sleep(.06)
             shot.save(tmp/f"wayland-windows-{name}.png")
+            raise AssertionError(("Store page not ready", name, runtime))
+
+        def discover_visible(im):
+            r,g,b=im.getpixel((525,214))[:3]
+            return b>r+65 and r<155 and min(im.getpixel((1010,302))[:3])>220
 
         state=tmp/"luminux-store.status"
         state.write_text("1 none idle off\n")
         click(26,16)
         click(85,108)
-        time.sleep(3)
-        snapshot_windows("discover")
+        # A cold Store can still be resolving desktop icons at three
+        # seconds. Wait for the actual banner and then the Cutefish page.
+        snapshot_windows("discover",discover_visible)
         click(225,247)
-        snapshot_windows("store")
+        snapshot_windows("store",lambda im: min(im.getpixel((525,214))[:3])>230
+                         and sum(b>r+65 for r,g,b in im.crop((380,212,415,219)).convert("RGB").getdata())>60)
         if runtime=="proot":
             click(1055,231)
             prompt=tmp/"luminux-install-hangover-wine.request"

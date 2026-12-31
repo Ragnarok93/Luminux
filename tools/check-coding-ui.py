@@ -192,6 +192,7 @@ if action == "remove":
                 icon = STORE["render_app_icon"](source, name, app.id, 44).toImage()
                 self.assertLess(icon.pixelColor(0, 0).alpha(), 32)
                 row = details["Details for " + name]
+                row.grab()  # Paint even the rows outside the scroll area.
                 images = [w.pixmap().toImage() for w in row.findChildren(QLabel)
                           if w.pixmap() and not w.pixmap().isNull()]
                 self.assertIn(icon, images, name)
