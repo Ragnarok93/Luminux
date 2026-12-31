@@ -339,14 +339,11 @@ static bool storeLauncher(const base::DesktopEntry &entry)
         return true;
     // An identically named personal launcher must keep its own Icon key.
     // The Store checks the generated entries and links before publishing.
-    if (id.starts_with("cutefish-") && (path == "/opt/luminux-cutefish/current/launchers/" + file
-                                        || path == "/tmp/luminux-share/applications/" + file))
-        return true;
     if ((id == "cutefish-reef" && path == "/tmp/luminux-reef.desktop")
         || (id == "luminux-windows" && path == "/tmp/luminux-windows.desktop"))
         return true;
     return (id.starts_with("luminux-store-") || id.starts_with("luminux-coding-")
-            || id.starts_with("cutefish-") || id == "luminux-windows")
+            || id == "cutefish-reef" || id == "luminux-windows")
            && path == base::paths::dataHome() + "/applications/" + file;
 }
 

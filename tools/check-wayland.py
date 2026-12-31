@@ -734,10 +734,13 @@ open("/tmp/login-returned", "w").close()
     # through the terminal. Its focused user session must start Calculator.
     # Open the Apps tile and drain any queued frames before checking the
     # eleven app labels. The fixed layout here is the 1280 x 720 CI fixture.
-    calculator_tile=shell_tile("cutefish-calculator")
-    # A same-color monogram on both surfaces must not hide lost theme art.
-    calc=calculator_tile[0]
-    assert any(r<145 and g>90 and b>220 for r,g,b in calc.getdata()), "Missing blue calculator keys"
+    # Check the blue equals key as well as the native Calculator background.
+    # Replacing both shell icons with the same monogram must fail the test.
+    def calculator_keys(im,x,y,side):
+        r,g,b=im.getpixel((x+side//4,y+side//8))
+        return im.getpixel((x-3,y))[2]>200 and r<145 and g>90 and b>220
+    assert not any(icons.glob("*-cutefish-calculator.png"))
+    reef_tile=shell_tile("cutefish-reef")
     point(348,h-48)
     point(348,h-48,1)
     point(348,h-48)
@@ -748,7 +751,8 @@ open("/tmp/login-returned", "w").close()
         grid.save(tmp/"wayland-launchpad.png")
         labels=[sharp_edges(grid.crop((x-65,y,x+65,y+25)))
                 for y,count in ((195,6),(362,5)) for x in range(215,215+170*count,170)]
-        if min(labels)>32 and matches_tile(grid,calculator_tile,((385,y) for y in range(140,161,2)),82):
+        if (min(labels)>32 and calculator_keys(grid,385,152,82) and
+                matches_tile(grid,reef_tile,((385,y) for y in range(306,330,2)),82)):
             print("Verified eleven Cutefish Launchpad entries",labels,flush=True)
             break
         time.sleep(.35)
@@ -971,7 +975,7 @@ open("/tmp/login-returned", "w").close()
     def in_dock(im,tile):
         return matches_tile(im,tile,((x,y) for y in range(h-49,h-40,2) for x in range(50,w-50,2)),
                             dock.getint("IconSize"))
-    assert in_dock(calculator,calculator_tile), "Missing pinned Calculator tile in dock"
+    assert any(calculator_keys(calculator,x,h-45,50) for x in range(790,930)), "Missing Calculator dock keys"
     click(282,333)
     initial=snapshot("dock-settings",lambda im: True)
     side=(0,80,72,h-80)
@@ -1112,14 +1116,15 @@ open("/tmp/login-returned", "w").close()
     # compare both surfaces, including the unpinned running application.
     snapshot("featherpad-icon",lambda im: any(icons.glob("*-"+feather+".png")),attempts=100)
     tile=shell_tile(feather)
-    def in_grid(im):
+    def in_grid(im,expected):
         # Same 6-column fixture as the launch and label check above.
-        return matches_tile(im,tile,((x,y+row*167) for row in range(3) for x in range(215,w-100,170)
+        return matches_tile(im,expected,((x,y+row*167) for row in range(3) for x in range(215,w-100,170)
                                       for y in range(140,161,2)),82)
-    assert not in_dock(installed,tile) and not in_grid(grid), "Matched an unrelated icon before launch"
+    assert not in_dock(installed,tile) and not in_grid(grid,tile), "Matched an unrelated icon before launch"
     snapshot("featherpad-dock",lambda im: in_dock(im,tile))
     (tmp/"show-launchpad").touch()
-    snapshot("featherpad-launchpad",in_grid)
+    debian=shell_tile("galculator")
+    snapshot("featherpad-launchpad",lambda im: in_grid(im,tile) and in_grid(im,debian))
     tap(0xff1b)
     print("Verified the installed FeatherPad tile in Launchpad and the running dock",runtime,flush=True)
 

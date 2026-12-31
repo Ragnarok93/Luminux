@@ -1123,16 +1123,11 @@ def shell_launcher(app):
         manager = coding_manager()
         entry = manager.launcher(app.tool.key)
         return entry if read_file(entry, 4096) == manager.launcher_text(app.tool.key).encode() else None
-    if app.bundled or app.id in RUNTIMES:
-        if app.id in RUNTIMES:
-            name = REEF if app.id == REEF else "luminux-windows"
-            targets = (Path(RUNTIMES[app.id] + ".desktop"),)
-        else:
-            name = "cutefish-" + app.id
-            targets = (BUNDLE / "launchers" / (name + ".desktop"),
-                       Path("/tmp/luminux-share/applications") / (name + ".desktop"))
+    if app.id in RUNTIMES:
+        name = REEF if app.id == REEF else "luminux-windows"
         entry = APPS / (name + ".desktop")
-        return entry if entry.is_file() and entry.readlink() in targets else None
+        target = Path(RUNTIMES[app.id] + ".desktop")
+        return entry if entry.is_file() and entry.is_symlink() and entry.readlink() == target else None
     if app.repo:
         launcher = launcher_for(app.id)
         if launcher and not os.path.lexists(APPS / Path(launcher).name):
@@ -1162,18 +1157,15 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
             apps.setdefault(app.id, app)
         keep = set()
         for app in apps.values():
-            if not app.installed:
+            # Built-ins already use these same Cutefish SVGs natively.
+            # Preserve the shell's SVG masks and live clock/calendar.
+            if app.bundled or not app.installed:
                 continue
             try:
                 entry = shell_launcher(app)
             except (OSError, StoreError):
                 continue  # Missing, user-edited or concurrently removed.
             if not entry or not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,186}", entry.stem):
-                continue
-            # Keep the shell's live time/date, and let it handle a partial
-            # theme itself if Qt can't decode the installed artwork.
-            if app.bundled and (app.id in {"clock", "calendar"}
-                                or application_art(app.icon).pixmap(128, 128).isNull()):
                 continue
             buffer = QBuffer()
             buffer.open(QIODevice.OpenModeFlag.WriteOnly)
