@@ -1,0 +1,334 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One disposable KVM browser per Cutefish desktop, with two private virtio ports."""
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import runpy
+import secrets
+import select
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+ROOT = Path("/opt/luminux-cutefish/kvm/current")
+RUN = Path("/tmp/luminux-kvm")
+STATUS = Path("/tmp/luminux-kvm.status")
+MARKER = Path("/tmp/luminux-kvm.request")
+GUEST = Path("/usr/bin/qemu-system-aarch64")
+MAX = 32768
+
+
+def qemu_command():
+    # No TCG fallback, host filesystem exports, TAP, QMP, monitor or TCP listeners.
+    cmd = [str(GUEST), "-no-user-config", "-nodefaults", "-machine", "virt,highmem=off,gic-version=host",
+           "-accel", "kvm", "-cpu", "host", "-smp", "2", "-m", "1536M", "-no-reboot",
+           "-display", "none", "-serial", "stdio", "-monitor", "none",
+           "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+           "-kernel", str(ROOT / "Image"), "-initrd", str(ROOT / "initrd.gz"),
+           "-append", "console=ttyAMA0 panic=1 reboot=t",
+           "-drive", f"file={ROOT}/root.sqfs,if=none,id=root,format=raw,readonly=on",
+           "-device", "virtio-blk-device,drive=root", "-device", "virtio-rng-device",
+           "-netdev", "user,id=nat,ipv6=off", "-device", "virtio-net-device,netdev=nat",
+           "-device", "virtio-serial-device"]
+    for name in ("control", "rfb"):
+        cmd.extend(["-chardev", f"socket,id={name},path={RUN}/{name},server=on,wait=off",
+                    "-device", f"virtserialport,chardev={name},name=org.luminux.{name}"])
+    return cmd
+
+
+def installed():
+    return GUEST.is_file() and all((ROOT / name).is_file() for name in ("Image", "initrd.gz", "root.sqfs"))
+
+
+def peer(sock):
+    _, uid, _ = struct.unpack("iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != os.geteuid():
+        raise PermissionError()
+    sock.settimeout(3)
+    return sock
+
+
+def connect(name):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(2)
+    try:
+        s.connect(str(RUN / name))
+        return peer(s)
+    except Exception:
+        s.close()
+        raise
+
+
+def listen(name):
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(RUN / name))
+    s.listen(4)
+    return s
+
+
+def finish(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def private_directory():
+    st = RUN.lstat()
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
+def worker():
+    # Only this branch runs in the extra chroot with the KVM device. Never
+    # accept arguments, files, a URL or a launch command from the controller.
+    if not private_directory() or not installed():
+        return 1
+    with connect("guard") as lease:
+        with subprocess.Popen(qemu_command(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
+                                                               "LANG": "C.UTF-8"}) as proc:
+            try:
+                while proc.poll() is None:
+                    if select.select([lease], [], [], .25)[0]:
+                        return 0
+                return 1
+            finally:
+                finish(proc)
+
+
+def send(sock, data):
+    wire = (json.dumps(data, separators=(",", ":")) + "\n").encode("ascii")
+    if len(wire) > MAX:
+        raise ValueError()
+    sock.sendall(wire)
+
+
+class Lines:
+    def __init__(self):
+        self.buf = bytearray()
+
+    def read(self, channel):
+        chunk = channel.recv(8192)
+        if not chunk:
+            raise ConnectionError()
+        self.buf.extend(chunk)
+        if len(self.buf) > MAX:
+            raise ValueError()
+        while b"\n" in self.buf:
+            line, _, self.buf = self.buf.partition(b"\n")
+            value = json.loads(line)
+            if not isinstance(value, dict):
+                raise ValueError()
+            yield value
+
+
+class Bridge:
+    """No guest-chosen destinations. Keep only one short-lived login grant."""
+    def __init__(self, browser):
+        self.browser = browser
+        self.pending = None
+
+    def request(self, url):
+        req = {"op": "open" if url else "show", "id": secrets.token_hex(16)}
+        if not url:
+            return req
+        if (not url.isascii() or len(url) > 8192 or not url.startswith("https://")
+                or not self.browser["valid_login"](url)):
+            raise ValueError()
+        req["url"] = url
+        if self.browser["auth_candidate"](url):
+            expected = self.browser["recovery_request"](url)
+            if expected:
+                if self.pending and time.monotonic() < self.pending[-1]:
+                    raise BlockingIOError()
+                host, port, path, _ = expected
+                # Limit grants to the provider's documented local paths.
+                domain = urlsplit(url).hostname
+                if (domain == "auth.openai.com" and path != "/auth/callback"
+                        or domain and "claude" in domain and path != "/callback"):
+                    raise ValueError()
+                req["callback"] = f"http://{host}:{port}{path}"
+                self.pending = (req["id"], expected, req["callback"], time.monotonic() + 180)
+        return req
+
+    def result(self, message):
+        key, query = message.get("id"), message.get("query")
+        if not self.pending or self.pending[0] != key or not isinstance(query, str):
+            return False
+        _, expected, endpoint, deadline = self.pending
+        self.pending = None
+        if len(query) > 16384 or time.monotonic() >= deadline:
+            return False
+        path = self.browser["_recovery_path"](expected, endpoint + "?" + query)
+        return bool(path and self.browser["_send_local_return"](expected, path, deadline))
+
+
+class LaunchError(Exception):
+    pass
+
+
+def wait_for_worker(server):
+    deadline = time.monotonic() + 100
+    STATUS.unlink(missing_ok=True)
+    fd = os.open(MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    try:
+        while time.monotonic() < deadline:
+            if select.select([server], [], [], .2)[0]:
+                return peer(server.accept()[0])
+            if STATUS.exists():
+                raise LaunchError("start")
+        raise LaunchError("timeout")
+    finally:
+        MARKER.unlink(missing_ok=True)
+
+
+def attach(lease):
+    deadline = time.monotonic() + 18
+    while time.monotonic() < deadline:
+        if select.select([lease], [], [], .05)[0]:
+            break
+        if (RUN / "rfb").is_socket():
+            try:
+                return connect("control")
+            except OSError:
+                pass
+    raise LaunchError("boot")
+
+
+def session(first):
+    # Called from a normal desktop process. Only the guard connection keeps
+    # QEMU alive. The guest sees neither Wayland nor the controller socket.
+    browser = runpy.run_path("/tmp/luminux-browser")
+    bridge = Bridge(browser)
+    initial = bridge.request(first)
+    with contextlib.ExitStack() as scope:
+        guard = scope.enter_context(listen("guard"))
+        lease = scope.enter_context(wait_for_worker(guard))
+        guest = scope.enter_context(attach(lease))
+        env = {k: os.environ[k] for k in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "LANG") if k in os.environ}
+        env.update(GDK_BACKEND="wayland", PATH="/usr/bin:/bin")
+        viewer = scope.enter_context(subprocess.Popen(["/usr/bin/python3", "-I", "/tmp/kvm_viewer.py",
+                          str(RUN / "rfb")], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        scope.callback(finish, viewer)
+        lines = Lines()
+        deadline = time.monotonic() + 145
+        queue = None
+        while True:
+            if viewer.poll() is not None:
+                if viewer.returncode:
+                    raise LaunchError("display")
+                return
+            if not queue and time.monotonic() > deadline:
+                raise LaunchError("boot")
+            active = select.select([guest, lease, viewer.stdout] + ([queue] if queue else []), [], [], .3)[0]
+            if lease in active:
+                raise LaunchError("boot")
+            if viewer.stdout in active:
+                for command in os.read(viewer.stdout.fileno(), 512).splitlines():
+                    if command in (b"terminal", b"tab") and queue:
+                        send(guest, {"op": command.decode(), "id": secrets.token_hex(16)})
+            if guest in active:
+                for message in lines.read(guest):
+                    event = message.get("event")
+                    if event == "ready" and not queue:
+                        # Start the callback expiry when the browser can use it.
+                        bridge.pending = None
+                        send(guest, bridge.request(first))
+                        first = initial = None
+                        queue = scope.enter_context(listen("tabs"))
+                    elif event == "return" and queue:
+                        ok = bridge.result(message)
+                        send(guest, {"op": "result", "id": message.get("id"), "ok": ok})
+                        if not ok:
+                            raise LaunchError("return")
+                    elif event == "failed":
+                        raise LaunchError("port")
+                    elif event != "opened":
+                        raise LaunchError("sandbox")
+            if queue and queue in active:
+                with queue.accept()[0] as client:
+                    try:
+                        peer(client)
+                        with client.makefile("rb") as stream:
+                            line = stream.readline(8194)
+                        if not line.endswith(b"\n"):
+                            continue
+                        send(guest, bridge.request(line[:-1].decode("ascii")))
+                        viewer.send_signal(signal.SIGUSR1)
+                        client.sendall(b"Y")
+                    except (OSError, ValueError):
+                        continue
+
+
+def show(url):
+    RUN.mkdir(mode=0o700, exist_ok=True)
+    if not private_directory():
+        raise PermissionError()
+    with os.fdopen(os.open(RUN / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:
+                with connect("tabs") as client:
+                    client.sendall(url.encode("ascii") + b"\n")
+                    if client.recv(1) == b"Y":
+                        return
+            except OSError:
+                pass
+            raise LaunchError("busy")
+        for name in ("control", "rfb", "guard", "tabs"):
+            (RUN / name).unlink(missing_ok=True)
+        session(url)
+
+
+def main():
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if os.geteuid() == 0:
+        return 64
+    if sys.argv[1:] == ["--worker"]:
+        return worker()
+    if os.getenv("LUMINUX_KVM") != "1" or sys.argv[1:] not in ([], ["--open"]):
+        return 64
+    try:
+        if not installed():
+            raise LaunchError("install")
+        show(sys.stdin.buffer.read(8193).decode("ascii") if len(sys.argv) > 1 else "")
+        return 0
+    except LaunchError as exc:
+        reason = str(exc)
+    except (OSError, ValueError, TypeError, RecursionError, KeyError):
+        reason = "boot"
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+    app = QApplication(["kvm-browser"])
+    message = {
+        "install": "Install the KVM browser in App Store → AI first.",
+        "busy": "A browser is starting or a sign-in is pending. Finish it before starting another.",
+        "start": "KVM wasn’t approved or is unavailable to this session. Check root access and /dev/kvm.",
+        "timeout": "Start timed out. Keep Luminux in front and confirm the KVM request.",
+        "display": "The guest display couldn’t connect. Check the installed KVM packages.",
+        "boot": "The virtual machine stopped or couldn’t boot. Check KVM access and available memory.",
+        "sandbox": "Chromium couldn’t verify its renderer sandbox. No sign-in was sent.",
+        "return": "The local app did not confirm the return. Start a fresh sign-in or use a device code.",
+        "port": "The guest couldn’t reserve the return port. Start a fresh sign-in."
+    }[reason]
+    QMessageBox.warning(None, "KVM browser", message + "\nYou can choose Android in App Store → AI → Browser…")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

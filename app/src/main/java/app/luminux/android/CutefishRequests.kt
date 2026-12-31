@@ -30,6 +30,7 @@ internal sealed interface CutefishRequest {
     // An empty marker can open the Android-owned picker, never supply
     // a device name, choose a battery or change an Android preference.
     data object Lapdock:CutefishRequest
+    class Kvm:CutefishRequest
     sealed interface Confirmation:CutefishRequest
 
     enum class Panel(val token:String,val label:String,val settings:String):Confirmation {
@@ -136,7 +137,7 @@ internal sealed interface CutefishRequest {
         private val binaryName=Regex("[a-z0-9][a-z0-9.+-]{0,78}[a-z0-9]")
         fun valid(name:String)=binaryName.matches(name)
 
-        fun parse(filename:String,catalog:Boolean):CutefishRequest? {
+        fun parse(filename:String,catalog:Boolean,kvm:Boolean=false):CutefishRequest? {
             if(filename.startsWith("luminux-control-"))
                 return DeviceAction.entries.firstOrNull { filename=="luminux-control-${it.token}.request" }
             if(filename=="luminux-lapdock.request") return Lapdock
@@ -145,6 +146,8 @@ internal sealed interface CutefishRequest {
             Chat.entries.firstOrNull { filename=="luminux-ai-${it.token}.request" }?.let { return it }
             Panel.entries.firstOrNull { filename=="luminux-${it.token}.request" }?.let { return it }
             if(!catalog) return null
+            if(filename=="luminux-kvm.request") return if(kvm) Kvm() else null
+            if(filename=="luminux-install-luminux-kvm.request" && !kvm) return null
             Maintenance.entries.firstOrNull { filename=="luminux-store-${it.operation}.request" }?.let { return it }
             if(!filename.startsWith("luminux-install-") || !filename.endsWith(".request")) return null
             val name=filename.removePrefix("luminux-install-").removeSuffix(".request")
@@ -156,7 +159,7 @@ internal sealed interface CutefishRequest {
 // Issue a fresh token whenever the visible desktop becomes interactive.
 // An event already queued on the main looper cannot survive a pause, an
 // overlapping request or a change to another installation.
-internal class CutefishInbox(private val directory:File,private val catalog:Boolean) {
+internal class CutefishInbox(private val directory:File,private val catalog:Boolean,private val kvm:Boolean=false) {
     private class Ticket(val authOnly:Boolean) { val claimed=AtomicBoolean(false) }
     @Volatile private var token:Ticket?=null
     var pending by mutableStateOf<CutefishRequest?>(null)
@@ -195,7 +198,7 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
     internal fun readMarker(filename:String):CutefishRequest? {
         if(filename=="luminux-t3.request") return privateRequest(File(directory,filename),false)
         if(filename=="luminux-auth.request") return privateRequest(File(directory,filename),true)
-        val request=CutefishRequest.parse(filename,catalog) ?: return null
+        val request=CutefishRequest.parse(filename,catalog,kvm) ?: return null
         val attributes=runCatching {
             Files.readAttributes(File(directory,filename).toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)
         }.getOrNull() ?: return null
@@ -205,7 +208,8 @@ internal class CutefishInbox(private val directory:File,private val catalog:Bool
     // FileObserver thread. No symlinks are followed.
     fun offer(filename:String,main:Handler) {
         val current=token ?: return
-        if(current.claimed.get() || current.authOnly && filename!="luminux-auth.request") return
+        if(current.claimed.get() || current.authOnly && filename!="luminux-auth.request" &&
+            filename!="luminux-kvm.request") return
         val request=readMarker(filename) ?: return
         if(current.claimed.compareAndSet(false,true)) main.post {
             if(token===current) {
@@ -276,6 +280,13 @@ internal fun CutefishPrompt(console:Console) {
         BrowserPrompt(activity,console,link,::dismiss)
         return
     }
+    if(link is CutefishRequest.Kvm) {
+        KvmPrompt(activity,console,link,inWorkspace) { started ->
+            if(started) active=null
+            dismiss()
+        }
+        return
+    }
     if(inWorkspace) return
     val action=inbox.pending as? DeviceAction
     if(action!=null) {
@@ -325,6 +336,7 @@ internal fun CutefishPrompt(console:Console) {
                 "cutefish-reef" -> "Install Reef?"
                 "hangover-wine" -> "Install Windows Apps?"
                 "luminux-coding-deps" -> "Install libraries and tools for AI apps?"
+                "luminux-kvm" -> "Install the KVM browser?"
                 else -> "Install ${request.name}?"
             }
             CutefishRequest.Maintenance.DARLING -> "Set up experimental Darling?"
@@ -348,6 +360,8 @@ internal fun CutefishPrompt(console:Console) {
                 "Install Brave Stable from Brave’s signed ARM64 repository and dependencies from Debian in ${console.item.name}. Keep 2 GiB free. Setup uses PRoot without Android root. Brave follows Debian’s update schedule. Your kernel must support the browser sandbox for sign-in."
                 else if(request.name=="luminux-coding-deps")
                 "Install Git, ripgrep, Bubblewrap and desktop libraries from Debian in ${console.item.name}. Setup uses PRoot without Android root. Cutefish will then download the AI app you selected into your Linux Home."
+                else if(request.name=="luminux-kvm")
+                "Install QEMU and build a separate ARM64 Debian image with Chromium in ${console.item.name}. Keep 5 GiB free for setup. Installation uses PRoot without Android root. Starting the virtual machine is a separate step and requires root approval and KVM support."
                 else if(request.name=="hangover-wine")
                 "Install Hangover and Wine Mono (335 MB from GitHub) plus Debian dependencies in ${console.item.name}. Keep 3 GiB free. Setup runs in PRoot without Android root while you work. Windows Apps updates daily by default. Change this in session settings. Only open trusted Windows programs. They can change your files."
                 else "Luminux will install the ARM64 package and its dependencies in ${console.item.name}. Your ${console.mode.label} desktop will stay open. Package scripts run in PRoot without Android root."

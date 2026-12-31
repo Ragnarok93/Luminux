@@ -302,6 +302,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         return Command(manager.chroot(root,"shell",home=homeTicket),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)
     }
     val cutefishStore=desktop && cutefish && item.hasCutefishStore()
+    val kvm=cutefishStore && item.catalogProfile==DesktopProfile.DEBIAN && mode==Mode.CHROOT
     // Darling checks kernel-supplied sender credentials. Select the alternate
     // PRoot and matching app UID together, only for an opted-in desktop.
     // An unavailable account mapping leaves the ordinary launcher intact.
@@ -357,7 +358,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             } else check(File(root,"usr/bin/${target.server}").isFile) { hint }
             val catalog=if(cutefish) "export LUMINUX_T3_WINDOW=1 LUMINUX_AI_BROWSER=1\nexport LUMINUX_CATALOG_INSTALL=${if(item.catalogProfile==DesktopProfile.DEBIAN) 1 else 0}\n" else ""
             val darling=if(mode==Mode.PROOT) "export LUMINUX_DARLING_PROOT=${if(prootAccount!=null) 1 else 0}\n" else ""
-            target.scriptHeader(environment)+catalog+darling+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
+            val worker=if(kvm) "export LUMINUX_KVM=1\n" else ""
+            target.scriptHeader(environment)+catalog+darling+worker+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
                 "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
@@ -437,6 +439,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && braveIcon.setReadOnly()) { "Could not stage the Brave icon." }
                 stageExecutable("cutefish-reef.py","luminux-reef")
                 stageExecutable("cutefish-windows.py","luminux-windows")
+                if(kvm) for(asset in listOf("kvm_session.py","kvm_viewer.py")) {
+                    stageExecutable(asset,asset)
+                    check(File(tmp,asset).setReadOnly())
+                }
                 for(asset in listOf("coding_tools.py","coding_sources.py","coding_t3.py","coding_desktop.py","coding_chat.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
@@ -544,6 +550,11 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             }
             if(storeOp!=null) stageAsset("cutefish-store.py")
             if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
+            if(storeOp=="install-luminux-kvm") {
+                stageAsset("kvm_image.py")
+                stageAsset("kvm_init.sh")
+                stageAsset("kvm_agent.py")
+            }
             if(task==Task.SETUP && cutefish) {
                 stageAsset("cutefish-store.py")
                 stageAsset("brave.svg")

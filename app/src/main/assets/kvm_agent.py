@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The unprivileged end of Luminux's private virtio port. No RPC shell."""
+import http.server
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+
+BROWSER = ["/usr/lib/chromium/chromium", "--ozone-platform=x11", "--disable-gpu",
+           "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+           "--disable-breakpad", "--start-maximized", "--user-data-dir=/home/agent/browser"]
+MAX = 32768
+
+
+def isolated_renderer():
+    # Require a real Chromium renderer in a nested PID namespace under seccomp.
+    for pid in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"--type=renderer" not in (pid / "cmdline").read_bytes().split(b"\0"):
+                continue
+            status = dict(row.split(":", 1) for row in (pid / "status").read_text().splitlines() if ":" in row)
+            if (status["Seccomp"].strip() == "2" and status["NoNewPrivs"].strip() == "1"
+                    and len(status["NSpid"].split()) > 1):
+                return True
+        except (OSError, KeyError, UnicodeError):
+            continue
+    return False
+
+
+class LocalReturn(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        self.request.settimeout(3)
+        super().setup()
+
+    def do_GET(self):
+        base = self.server.endpoint
+        # Do not trust the browser to supply the callback authority.
+        if (self.headers.get("Host") != urlsplit(base).netloc or len(self.path) > 16384
+                or not self.path.isascii() or self.path.partition("?")[0] != urlsplit(base).path):
+            self.send_error(404)
+            return
+        # Only the host can compare this request against the original pending grant.
+        forwarded = self.server.handoff(self.path.partition("?")[2])
+        message = (b"Local app responded. Return to Cutefish to check sign-in." if forwarded else
+                   b"Could not confirm delivery. Return to Cutefish to check the app.")
+        self.send_response(200 if forwarded else 400)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(message)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(message)
+
+
+class Returns:
+    def __init__(self, endpoint, send):
+        self.listeners = []
+        self.result = threading.Event()
+        self.submitted = threading.Event()
+        self.success = False
+        self.lock = threading.Lock()
+        self.closed = False
+        self.send = send
+        parsed = urlsplit(endpoint)
+        if (parsed.scheme != "http" or parsed.hostname not in ("localhost", "127.0.0.1", "::1")
+                or not parsed.port or parsed.port < 1024):
+            raise ValueError()
+        for ip in (["127.0.0.1", "::1"] if parsed.hostname == "localhost" else [parsed.hostname]):
+            try:
+                class Server(http.server.ThreadingHTTPServer):
+                    address_family = socket.AF_INET6 if ipaddress.ip_address(ip).version == 6 else socket.AF_INET
+
+                    def handle_error(self, request, address):
+                        pass
+                server = Server((ip, parsed.port), LocalReturn)
+                server.endpoint = endpoint
+                server.handoff = self.handoff
+                self.listeners.append(server)
+                threading.Thread(target=server.serve_forever, args=(.1,), daemon=True).start()
+            except OSError:
+                continue
+        if not self.listeners:
+            raise OSError()
+        timer = threading.Timer(180, self.close)
+        timer.daemon = True
+        timer.start()
+
+    def handoff(self, query):
+        with self.lock:
+            if self.closed or self.submitted.is_set() or not query:
+                return False
+            self.submitted.set()
+            self.send(query)
+        return self.result.wait(12) and self.success
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for server in self.listeners:
+                server.shutdown()
+                server.server_close()
+            self.listeners.clear()
+
+
+def run(port):
+    def send(event, **data):
+        payload = (json.dumps(dict(event=event, **data)) + "\n").encode("ascii")
+        with write_lock:
+            while payload:
+                n = os.write(port, payload)
+                if not n:
+                    raise OSError()
+                payload = payload[n:]
+
+    write_lock = threading.Lock()
+    browser = subprocess.Popen([*BROWSER, "about:blank"])
+    deadline = time.monotonic() + 100
+    while not isolated_renderer():
+        if browser.poll() is not None or time.monotonic() >= deadline:
+            send("browser-failed")
+            return 1
+        time.sleep(.4)
+    send("ready")
+    current = None
+    active = None
+    buf = bytearray()
+    while True:
+        chunk = os.read(port, 8192)
+        if not chunk:
+            return 0
+        buf.extend(chunk)
+        if len(buf) > MAX:
+            return 1
+        while b"\n" in buf:
+            line, _, buf = buf.partition(b"\n")
+            data = json.loads(line)
+            op = data.get("op")
+            key = data.get("id")
+            if op == "stop":
+                return 0
+            if op == "result" and current and key == active:
+                current.success = data.get("ok") is True
+                current.result.set()
+                current.close()
+                current = active = None
+                continue
+            if not re.fullmatch("[a-f0-9]{32}", key or ""):
+                return 1
+            if op == "terminal":
+                subprocess.Popen(["/usr/bin/xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-title", "Temporary guest", "-geometry", "100x30"])
+            elif op == "tab":
+                subprocess.Popen([*BROWSER, "about:blank"])
+            elif op == "open":
+                url = data["url"]
+                if not url.startswith("https://") or not url.isascii() or len(url) > 8192:
+                    return 1
+                endpoint = data.get("callback")
+                if endpoint:
+                    if current:
+                        current.close()
+                    try:
+                        current = Returns(endpoint, lambda q, k=key: send("return", id=k, query=q))
+                        active = key
+                    except (OSError, ValueError):
+                        send("failed", id=key)
+                        continue
+                subprocess.Popen([*BROWSER, url])
+            elif op != "show":
+                return 1
+            send("opened", id=key)
+
+
+if __name__ == "__main__":
+    if os.getuid() != 1000:
+        sys.exit(1)
+    # The init process owns the lifetime of all descendants. Reap tab launchers.
+    import signal
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        sys.exit(run(os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)))
+    except (KeyError, ValueError, OSError, TypeError):
+        sys.exit(1)

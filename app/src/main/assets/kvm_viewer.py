@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Show one temporary guest display. The session owner stops QEMU when we exit."""
+import os
+import resource
+import signal
+import socket
+import stat
+import struct
+import sys
+
+if __name__ == "__main__":
+    # An early present request must not terminate the viewer during imports.
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkVnc", "2.0")
+from gi.repository import GLib, Gtk, GtkVnc
+
+
+class Viewer:
+    def __init__(self):
+        self.window = Gtk.Window(title="Luminux · KVM")
+        monitor = self.window.get_display().get_monitor(0)
+        area = monitor.get_workarea() if monitor else None
+        width = min(1280, int(area.width * .9), int(area.height * 1.4)) if area else 960
+        self.window.set_default_size(width, width * 9 // 16 + 50)
+        self.window.connect("destroy", self.stop)
+        self.window.connect("delete-event", self.request_stop)
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.window.add(frame)
+        bar = Gtk.Box(spacing=10, border_width=8)
+        self.spinner = Gtk.Spinner()
+        self.spinner.start()
+        bar.pack_start(self.spinner, False, False, 0)
+        self.status = Gtk.Label(label="Starting the isolated browser…", xalign=0, wrap=True)
+        bar.pack_start(self.status, True, True, 0)
+        self.tab = Gtk.Button(label="New tab", sensitive=False)
+        self.tab.connect("clicked", self.launch, b"tab\n")
+        bar.pack_start(self.tab, False, False, 0)
+        self.shell = Gtk.Button(label="Terminal", sensitive=False)
+        self.shell.set_tooltip_text("Open a terminal inside the temporary guest")
+        self.shell.connect("clicked", self.launch, b"terminal\n")
+        bar.pack_start(self.shell, False, False, 0)
+        stop = Gtk.Button(label="Stop session")
+        stop.connect("clicked", lambda *_: self.window.close())
+        bar.pack_end(stop, False, False, 0)
+        frame.pack_start(bar, False, False, 0)
+
+        # GtkVnc handles the keyboard and transforms pointer coordinates when
+        # scaling. Never accept remote window titles or sync either clipboard.
+        self.display = GtkVnc.Display()
+        self.display.set_force_size(False)
+        self.display.set_scaling(True)
+        self.display.set_keep_aspect_ratio(True)
+        self.display.set_keyboard_grab(False)
+        self.display.set_pointer_grab(False)
+        self.display.set_pointer_local(True)
+        self.display.connect("vnc-initialized", self.ready)
+        self.display.connect("vnc-disconnected", self.failed)
+        self.display.connect("vnc-auth-credential", self.failed)
+        frame.pack_start(self.display, True, True, 0)
+        self.result = None
+        self.timer = None
+
+    def cancel_timeout(self):
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+    def ready(self, display):
+        self.cancel_timeout()
+        self.spinner.stop()
+        self.spinner.hide()
+        self.status.set_text("Temporary session · Changes won’t be saved")
+        try:
+            if stat.S_ISFIFO(os.fstat(1).st_mode):
+                self.tab.set_sensitive(True)
+                self.shell.set_sensitive(True)
+        except OSError:
+            pass
+        display.grab_focus()
+
+    def launch(self, _, command):
+        # A raw Ctrl+T might change text in a focused terminal instead.
+        self.display.grab_focus()
+        try:
+            if stat.S_ISFIFO(os.fstat(1).st_mode):
+                os.write(1, command)
+        except OSError:
+            self.status.set_text("The guest controls are unavailable.")
+            self.tab.set_sensitive(False)
+            self.shell.set_sensitive(False)
+
+    def present(self):
+        self.window.present()
+        self.display.grab_focus()
+        return True
+
+    def request_stop(self, *_):
+        if self.spinner.get_visible():
+            return False
+        ask = Gtk.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
+                                text="Stop this temporary session?")
+        ask.format_secondary_text("Closing the browser and terminal will discard unsaved work and guest files.")
+        ask.add_button("Keep working", Gtk.ResponseType.CANCEL)
+        ask.add_button("Stop session", Gtk.ResponseType.ACCEPT)
+        ask.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def response(dialog, choice):
+            dialog.destroy()
+            if choice == Gtk.ResponseType.ACCEPT:
+                self.window.destroy()
+            else:
+                self.display.grab_focus()
+
+        ask.connect("response", response)
+        ask.show()
+        return True
+
+    def stop(self, *_):
+        self.cancel_timeout()
+        if self.result is None:
+            self.result = 0
+        Gtk.main_quit()
+
+    def failed(self, *_):
+        if self.result is None:
+            self.result = 1
+            self.window.destroy()
+
+    def run(self, path, timeout=120):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(2)
+            channel.connect(path)
+            _, uid, _ = struct.unpack("iII", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != os.geteuid():
+                return 1
+            channel.setblocking(True)
+            if not self.display.open_fd(channel.fileno()):
+                return 1
+            channel.detach()  # GVnc owns the connected file descriptor.
+        self.window.show_all()
+        present = GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.present)
+        self.timer = GLib.timeout_add_seconds(timeout, self.failed)
+        Gtk.main()
+        GLib.source_remove(present)
+        return self.result
+
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if len(sys.argv) != 2 or os.geteuid() == 0:
+        sys.exit(64)
+    try:
+        sys.exit(Viewer().run(sys.argv[1]))
+    except OSError:
+        sys.exit(1)

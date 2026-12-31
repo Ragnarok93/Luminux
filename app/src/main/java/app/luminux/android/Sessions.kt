@@ -166,9 +166,14 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     }
 
     internal val deviceAccess=DeviceAccess()
+    internal val kvm=cmd.screen?.takeIf {
+        task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH &&
+            cmd.profile==DesktopProfile.DEBIAN && item.catalogProfile==DesktopProfile.DEBIAN &&
+            mode==Mode.CHROOT && item.mode==Mode.CHROOT && cmd.lease!=null
+    }?.let { KvmWorker(app,item,it,checkNotNull(cmd.lease)) }
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
-    }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN) }
+    }?.let { CutefishInbox(it,item.catalogProfile==DesktopProfile.DEBIAN,kvm!=null) }
     internal val batteries=cmd.screen?.takeIf { cmd.nativeCutefish }?.let {
         DesktopBattery(app,it,item.folder.name)
     }
@@ -315,6 +320,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         ending=true
         store?.stopScheduling()
         CoroutineScope(Dispatchers.Main.immediate).launch {
+            kvm?.finish()
             store?.finish()
             val release=runCatching { Homes.release(item) }.getOrDefault(HomeRelease.UNCONFIRMED)
             val home=homeSelection(app,item)

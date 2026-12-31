@@ -23,6 +23,59 @@ import org.robolectric.annotation.LooperMode
 class CutefishRequestsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun kvmRequiresAChrootCatalogSessionAndFreshEmptyRequest() {
+        val dir=temp.newFolder()
+        val name="luminux-kvm.request"
+        val marker=File(dir,name)
+        marker.createNewFile()
+        assertNull(CutefishInbox(dir,false,true).readMarker(name))
+        assertNull(CutefishInbox(dir,true,false).readMarker(name))
+        assertNull(CutefishRequest.parse("luminux-install-luminux-kvm.request",true,false))
+        assertNull(CutefishRequest.parse("luminux-kvm-extra.request",true,true))
+        val inbox=CutefishInbox(dir,true,true)
+        val main=Handler(Looper.getMainLooper())
+        inbox.arm(authOnly=true)
+        inbox.offer(name,main)
+        inbox.clear()
+        inbox.arm(authOnly=true)
+        shadowOf(main.looper).idle()
+        assertNull(inbox.pending)
+        inbox.offer(name,main)
+        shadowOf(main.looper).idle()
+        assertTrue(inbox.pending is CutefishRequest.Kvm)
+        assertNotSame(inbox.pending,inbox.readMarker(name))
+        marker.writeText("sudo")
+        assertNull(inbox.readMarker(name))
+        assertTrue(marker.delete())
+        Files.createSymbolicLink(marker.toPath(),temp.newFile().toPath())
+        assertNull(inbox.readMarker(name))
+    }
+
+    @Test fun kvmHelperAcceptsOnlyADisplayWithoutGpuOrHomeAccess() {
+        val libs=File("/data/app/libs")
+        val root=File("/data/user/0/app.luminux.android/no_backup/systems/linux-123/rootfs")
+        val runtime=GuestRuntime(libs,temp.root)
+        val id=java.util.UUID.randomUUID()
+        assertEquals(listOf("su","-c","exec '/data/app/libs/libluminux-chroot.so' kvm '$root' $id"),
+            runtime.chroot(root,"kvm",id))
+        assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm") }
+        assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm",id,RenderNode.FIRST) }
+        assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm",id,home=id) }
+        assertThrows(IllegalArgumentException::class.java) { runtime.chroot(root,"kvm -e",id) }
+        assertThrows(IllegalArgumentException::class.java) { runtime.chroot(File(root,".."),"kvm",id) }
+    }
+
+    @Test fun kvmStatusDoesNotWriteThroughAnUntrustedLink() {
+        val dir=temp.newFolder()
+        val path=File(dir,"luminux-kvm.status")
+        val other=temp.newFile().apply { writeText("keep") }
+        Files.createSymbolicLink(path.toPath(),other.toPath())
+        publishKvmState(dir,"unavailable")
+        assertEquals("keep",other.readText())
+        assertEquals("unavailable",path.readText())
+        assertFalse(Files.isSymbolicLink(path.toPath()))
+    }
+
     @Test fun t3PairingLinksArePrivateAndRestrictedToOneLocalOrigin() {
         val base="http://127.0.0.1:3773"
         val url="$base/pair#token=8a_B-5~.a40"

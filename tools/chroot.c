@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -123,6 +124,7 @@ int main(int argc, char **argv) {
     if (argc < 3 || geteuid()!=0) return 125;
     int requested = !strcmp(argv[1],"desktop-browser");
     int desktop = requested || !strcmp(argv[1],"desktop");
+    int kvm = !strcmp(argv[1],"kvm");
     int migration=!strcmp(argv[1],"home");
     int shell=!strcmp(argv[1],"shell");
     struct home_port port={0};
@@ -133,7 +135,7 @@ int main(int argc, char **argv) {
     if (migration && !port.name) return 125;
     // Never permit a host directory or mount descriptor to become guest
     // standard input/output, including when the caller closed a stream.
-    if (requested || port.name) for (int i=0;i<3;++i) {
+    if (requested || kvm || port.name) for (int i=0;i<3;++i) {
         struct stat stream;
         if (fstat(i,&stream) || S_ISDIR(stream.st_mode)) return 125;
     }
@@ -143,9 +145,9 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[4],"129")==0) render="renderD129";
         else if (strcmp(argv[4],"kgsl")==0) render="kgsl-3d0";
         else return 125;
-    } else if (argc != (desktop ? 4 : 3)) return 125;
+    } else if (argc != (desktop || kvm ? 4 : 3)) return 125;
     int probe = !strcmp(argv[1], "probe");
-    if (!desktop && !probe && !shell && !migration && strcmp(argv[1], "check")) return 125;
+    if (!desktop && !kvm && !probe && !shell && !migration && strcmp(argv[1], "check")) return 125;
     const char *path = argv[2];
     if (strncmp(path, "/data/user/", 11) != 0 && strncmp(path, "/data/data/", 11) != 0) return 125;
     if (!strstr(path, "/app.luminux.android/no_backup/systems/") || strstr(path, "/../")) return 125;
@@ -158,7 +160,7 @@ int main(int argc, char **argv) {
         if (shell && (unshare(CLONE_NEWNS) || mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)))
             fail("private terminal namespace");
     }
-    int fd=desktop ? desktop_root(path,argv[3],&temp) :
+    int fd=(desktop || kvm) ? desktop_root(path,argv[3],&temp) :
         port.name ? home_root(path,0,&st) : open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_DIRECTORY);
     if (fd<0) fail("open rootfs");
     if (port.name) {
@@ -188,7 +190,11 @@ int main(int argc, char **argv) {
             while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
             return result(status);
         }
-        private_mounts(fd,temp,render,shared,notify>=0);
+        private_mounts(fd,temp,render,shared,notify>=0,0);
+    } else if (kvm) {
+        // One separate mount namespace per confirmation. Never add KVM
+        // to Cutefish's /dev, attach its GPU or mount its live Home.
+        private_mounts(fd,temp,NULL,1,0,1);
     }
     int browser=notify>=0;
     if (port.name) {
@@ -201,20 +207,31 @@ int main(int argc, char **argv) {
     if (browser) enter_browser_root(fd);
     else if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
-    if (browser) close_browser_fds(notify);
+    if (browser || kvm) close_browser_fds(notify);
     drop(&st);
     if (probe) {
         puts("LUMINUX_READY");
         return 0;
     }
     // No inherited root-manager descriptors or environment in the guest.
-    if (!browser) {
+    if (!browser && !kvm) {
         long max = sysconf(_SC_OPEN_MAX);
         if (max < 0) return 125;
         for (long i=3; i<max; ++i) close((int)i);
     }
     char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                    "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL,NULL};
+    if (kvm) {
+        // Probe using the unprivileged worker's credentials. Never relax
+        // device permissions or retry the worker as Android root.
+        int device=open("/dev/kvm",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+        if (device<0 || ioctl(device,_IO(0xAE,0),0)!=12) return 124;
+        close(device);
+        if (chdir("/tmp")) fail("worker directory");
+        env[0]="HOME=/tmp";
+        char *args[]={"/usr/bin/python3","-I","/tmp/kvm_session.py","--worker",NULL};
+        return supervise(env,1,args);
+    }
     if (desktop) {
         env[6] = shared ? "LUMINUX_PIDS=shared" : "LUMINUX_PIDS=private";
         if (browser) {
@@ -227,7 +244,8 @@ int main(int argc, char **argv) {
         } else if (requested) {
             env[7]="LUMINUX_BROWSER_NS=unavailable";
         }
-        return supervise(env,shared);
+        char *args[]={"/bin/sh","/tmp/desktop.sh",NULL};
+        return supervise(env,shared,args);
     }
     if (shell) return interactive_shell(env);
     char *args[] = {"/bin/sh","-c","[ -r /etc/os-release ] && printf 'LUMINUX_READY\\n'",NULL};
