@@ -92,7 +92,7 @@ jobs:
       - name: Stage the nested ARM64 compositor and notices
         run: |
           (cd build/cutefish && sha256sum -c checksums)
-          cp build/cutefish/{cutefish-compositor,cutefish-settings,cutefish-filemanager,cutefish-system-monitor,luminux-menu-gtk3.so,luminux-menu-qt5.so,luminux-menu-qt6.so} app/src/main/assets/guest/glibc/
+          cp build/cutefish/{cutefish-compositor,cutefish-settings,cutefish-filemanager,cutefish-system-monitor,luminux-menu-gtk3.so,luminux-menu-qt5.so,luminux-menu-qt6.so,luminux-audacity-ipc.so,luminux-client-gl} app/src/main/assets/guest/glibc/
           mkdir -p app/src/main/assets/licenses/cutefish
           cp build/cutefish/{LICENSE*,APPMENU-LICENSE,APPMENU-GPL-3,SETTINGS-LICENSE,FILEMANAGER-LICENSE,MONITOR-LICENSE} app/src/main/assets/licenses/cutefish/
       - name: Include Mesa license texts and contributor notices
@@ -181,7 +181,7 @@ jobs:
           unzip -p "$apk" assets/guest/luminux-wl | cmp - app/src/main/assets/guest/luminux-wl
           unzip -p "$apk" assets/guest/glibc/luminux-wl | cmp - app/src/main/assets/guest/glibc/luminux-wl
           unzip -p "$apk" assets/guest/glibc/cutefish-compositor | cmp - build/cutefish/cutefish-compositor
-          for module in luminux-menu-{gtk3,qt5,qt6}.so; do
+          for module in luminux-menu-{gtk3,qt5,qt6}.so luminux-audacity-ipc.so luminux-client-gl; do
             unzip -p "$apk" "assets/guest/glibc/$module" | cmp - "build/cutefish/$module"
           done
           unzip -p "$apk" assets/guest/glibc/cutefish-settings | cmp - build/cutefish/cutefish-settings

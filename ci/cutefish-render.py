@@ -20,6 +20,15 @@ def before(file, *insertions):
     path.write_text(source)
 
 
+# Like the menubar's BarLabel, this placeholder is painted into a faded
+# layer. LCD channel masks baked into that texture no longer match physical
+# subpixels after the Android viewer scales it. Keep greyscale AA local to
+# the placeholder, leaving the real text field and font settings alone.
+before(
+    "src/shell/launchpad/launchpad_search_field.cpp",
+    ("    m_label->setColor(kWhite);", "    m_label->setSubpixelAntialiasing(false);\n"),
+)
+
 before(
     "src/render/egl_renderer.h",
     ("    void releaseTarget(EglRenderTarget *target);",

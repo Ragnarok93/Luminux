@@ -298,6 +298,15 @@ and license in `LICENSE.kde-decoration`. Retain the XML, compositor source,
 adapter and build scripts in the matching native sources archive for
 rebuilding and relinking. No Plasma process or service is required.
 
+The [Audacity launcher adapter](ci/cutefish-audacity-ipc.c) and
+[Wayland EGL check](ci/cutefish-client-gl.c) are Luminux sources under
+GPL-3.0-or-later, included in the native source archive. Audacity is
+installed through Debian. Its binary is unchanged and distributed separately.
+The adapter implements the lock and shared port operations used by
+[Audacity 3.7.3's single-instance checker](https://github.com/audacity/audacity/blob/Audacity-3.7.3/src/AudacityApp.cpp#L2133-L2323)
+with file locks and a shared mapping. Its version gate is specific to
+Debian's 3.7.3+dfsg packaging. Other versions keep the Wayland launcher.
+
 The [GTK 3 client](ci/cutefish-gtk3.c) links the GtkMenuShell parser
 from [Vala Panel AppMenu 26.12](https://github.com/rilian-la-te/vala-panel-appmenu/tree/34d3989de4ea9f24624d5f7634693f1d80da3ba1/subprojects/appmenu-gtk-module).
 The build checks Git tree `052386a00a2366c4054efc41ec602e94896c8f49`

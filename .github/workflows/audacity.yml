@@ -1,0 +1,71 @@
+name: Audacity on native Cutefish
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/audacity.yml'
+      - 'tools/check_audacity.py'
+      - 'tools/check_live_store.py'
+      - 'tools/check-profile.py'
+      - 'tools/check-wayland.py'
+      - 'tools/desktop.sh'
+      - 'tools/apt.sh'
+      - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/*audacity*'
+      - 'ci/cutefish-gtk3.*'
+      - 'ci/cutefish-audacity*'
+permissions:
+  contents: read
+jobs:
+  wayland:
+    uses: ./.github/workflows/debian-wayland.yml
+  native:
+    uses: ./.github/workflows/cutefish-native.yml
+  desktop:
+    needs: [wayland, native]
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 35
+    env:
+      PROFILE: debian
+      DESKTOP: cutefish-audacity
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - name: Verify the Debian capture client
+        working-directory: bridge
+        run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Check the nested shell
+        working-directory: bridge
+        run: sha256sum -c checksums && chmod 700 cutefish-compositor
+      - name: Build the fixed chroot helper and pinned Termux PRoot
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libtalloc-dev gawk clang lld llvm python3-pil
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+      - name: Prepare the pinned Debian 13 ARM64 image
+        run: |
+          bash tools/fixtures.sh 9ecb
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+      - name: Install and launch Audacity from the App Store in PRoot and chroot
+        run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Audacity-captures
+          path: '*.png'
+          if-no-files-found: warn

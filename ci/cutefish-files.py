@@ -203,11 +203,16 @@ change(folder, '    appearance.send("setWallpaper", file->path);',
         || !appearance.send("setBackgroundType", int32_t(0)))
         notification.emit(tr("Could not set the wallpaper. Check the image and wallpaper settings."));''')
 
-# Hidden and D-Bus-only .desktop entries can have no Exec command.
-# Never index an empty argument list in the detached-launch fallback.
+# Files may be started before the client probes finish. Apply the result
+# at dispatch, including direct Reef, URI and terminal launches. The panel
+# session has no client wrapper. Preserve the runtime token and app ID.
+change("core/launcher.cpp", "static bool startCommandWithToken(const std::vector<std::string>& command,",
+       "static bool startCommandWithToken(std::vector<std::string> command,")
 change("core/launcher.cpp", '    const auto reply = runtime().call("launchCommand", appId, command, workingDirectory, token);',
        '''    if (command.empty() || command.front().empty())
         return false;
+    if (::access("/tmp/luminux-client-env", X_OK) == 0)
+        command.insert(command.begin(), "/tmp/luminux-client-env");
     const auto reply = runtime().call("launchCommand", appId, command, workingDirectory, token);''')
 
 # The guest has no system mount service. Both an explicit Files request

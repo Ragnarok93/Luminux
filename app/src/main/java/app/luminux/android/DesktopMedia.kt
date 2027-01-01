@@ -161,6 +161,31 @@ internal data class DemoOutcome(val result:MediaResult,val motion:DesktopMotion,
 // A successful outer Vulkan or GLX probe is insufficient evidence on its own.
 internal data class CutefishReport(val detail:String,val startupHz:Int?=null,val hardware:Boolean=false)
 
+// Describe the tested launch route separately from the shell and per-app
+// reports. An application may still select its own renderer.
+internal fun cutefishClientSummary(raw:String):String {
+    val unknown="Unverified"
+    return when(raw) {
+        "software disabled\n" -> "Software · GPU acceleration off"
+        "software missing\n" -> "Software · Driver or Vulkan probe unavailable"
+        "software vk-failed\n" -> "Software · Wayland Vulkan presentation unverified"
+        else -> {
+            val gpu=when(raw.substringBefore(' ')) {
+                "xclipse" -> "Xclipse"
+                "adreno" -> "Adreno"
+                else -> return unknown
+            }
+            val gl=when(raw.substringAfter(' ')) {
+                "zink\n" -> "Zink EGL passed"
+                "zink-off\n" -> "Zink disabled"
+                "gl-failed\n" -> "Software GL · Zink EGL unverified"
+                else -> return unknown
+            }
+            "$gpu Vulkan passed · $gl"
+        }
+    }
+}
+
 internal fun cutefishReport(raw:String,zinkRequested:Boolean,hardwareVulkan:Boolean):CutefishReport {
     val unknown=CutefishReport("Renderer unverified")
     if(raw.length>256 || !raw.endsWith('\n')) return unknown
@@ -361,6 +386,21 @@ internal fun artcraftSummary(raw:String):String? {
     }
 }
 
+internal fun filmcraftFallback(raw:String):String? {
+    val cause=when(raw) {
+        "software\n" -> "Software adapter selected"
+        "format\n" -> "RGBA16Float rendering or blending unsupported"
+        "size\n" -> "Texture size limit"
+        "panic\n" -> "Preview compositor error"
+        "memory\n" -> "Out of memory"
+        "validation\n" -> "GPU validation error"
+        "device\n" -> "GPU device error"
+        "init\n" -> "Preview initialization failed"
+        else -> return null
+    }
+    return "Last FilmCraft CPU preview fallback · $cause"
+}
+
 private fun applicationSummary(raw:String,windows:Boolean):String? {
     val parts=raw.trimEnd('\n').split(' ')
     if(parts.size!=(if(windows) 3 else 2)) return null
@@ -445,6 +485,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         private set
     var cutefish by mutableStateOf<CutefishReport?>(null)
         private set
+    private var clientProbes by mutableStateOf<String?>(null)
     private val requests=MediaRequests(dir)
     private var gearsCopyAvailable=false
     @Volatile private var gearsMetrics:String?=null
@@ -487,6 +528,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         append(shell?.detail ?: "Renderer pending")
         shell?.startupHz?.let { append(" · $it Hz startup") }
         requestedHz?.let { append(" · $it Hz requested") }
+        clientProbes?.let { append("\nApp graphics check · $it") }
     }
 
     suspend fun readCutefishStats():CutefishStats? {
@@ -501,6 +543,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         return withContext(Dispatchers.IO) {
             listOfNotNull(
                 runCatching { artcraftSummary(readGuestReport(File(dir,"artcraft.status"))) }.getOrNull(),
+                runCatching { filmcraftFallback(readGuestReport(File(dir,"filmcraft.status"))) }.getOrNull(),
                 runCatching { reefSummary(readGuestReport(File(dir,"reef.status"))) }.getOrNull(),
                 runCatching { windowsSummary(readGuestReport(File(dir,"windows.status"))) }.getOrNull()
             )
@@ -702,7 +745,10 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             if(nativeCutefish && isActive) {
                 val status=File(dir,"cutefish.status")
                 while(isActive && !status.exists()) delay(500)
-                if(isActive) applyShellReport(runCatching { readGuestReport(status) }.getOrDefault(""))
+                if(isActive) {
+                    applyShellReport(runCatching { readGuestReport(status) }.getOrDefault(""))
+                    clientProbes=cutefishClientSummary(runCatching { readGuestReport(File(dir,"clients.status")) }.getOrDefault(""))
+                }
             }
         }
         if(audioEnabled) scope.launch {

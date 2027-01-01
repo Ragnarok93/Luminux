@@ -170,6 +170,8 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         "-u", "LUMINUX_REQUIRE_ZINK", "-u", "NODEVICE_SELECT", "-u", "GALLIUM_DRIVER",
         "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
         "--", "LIBGL_ALWAYS_SOFTWARE=1"};
+    if (::access("/tmp/luminux-client-env", X_OK) == 0)
+        arguments.emplace_back("/tmp/luminux-client-env");
     // Only redirect exact vendor commands. Never send another browser to a
     // 0.7.98 launcher, which understands Chromium only.
     const auto &exe = command.front();
@@ -679,8 +681,8 @@ for card, panel, old_handler, detail in [
             on{detail}Detail();
     }};''', f'''    m_{card}->setHasDetail(true);
     m_{card}->onClicked = m_{card}->onDetail = [this] {{
-        if (cutefish::base::Process::startDetached("/usr/bin/env",
-                {{"-u", "LUMINUX_REQUIRE_ZINK", "LIBGL_ALWAYS_SOFTWARE=1", "/tmp/cutefish-settings", "-m", "{panel}"}}, {{}}, {{}}) <= 0)
+        if (cutefish::base::Process::startDetached("/tmp/luminux-client-env",
+                {{"/tmp/cutefish-settings", "-m", "{panel}"}}, {{}}, {{}}) <= 0)
             m_{card}->setStatus(tr("Unavailable"));
     }};''')
 
@@ -717,8 +719,8 @@ for device in ("camera", "microphone"):
     change(center,
            f"m_{device}->onClicked = [this] {{ m_services.set{device.title()}Enabled(!m_{device}->isChecked()); }};",
            f"""m_{device}->onClicked = [this] {{
-        if (cutefish::base::Process::startDetached("/usr/bin/env",
-                {{"-u", "LUMINUX_REQUIRE_ZINK", "LIBGL_ALWAYS_SOFTWARE=1", "/tmp/cutefish-settings", "-m", "privacy"}}, {{}}, {{}}) <= 0)
+        if (cutefish::base::Process::startDetached("/tmp/luminux-client-env",
+                {{"/tmp/cutefish-settings", "-m", "privacy"}}, {{}}, {{}}) <= 0)
             m_{device}->setStatus(tr("Unavailable"));
     }};""")
     change(center,

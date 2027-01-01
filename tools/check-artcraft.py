@@ -77,6 +77,7 @@ class Desktop(unittest.TestCase):
         self.enterContext(patch.dict(self.adapter["launch"].__globals__, ICD=self.icd,
                                     DELIVERY=self.root / "delivery.py", STATUS=self.status, RUNTIME=self.root, notify=self.notify))
         self.enterContext(patch.dict(os.environ, {
+            "HOME": str(self.root),
             "LUMINUX_ARTCRAFT_GPU": "xclipse", "LIBGL_ALWAYS_SOFTWARE": "1",
             "LD_LIBRARY_PATH": "/opt/old", "MESA_VK_WSI_DEBUG": "sw",
             "WAYLAND_DISPLAY": "cutefish-0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/test"
@@ -198,6 +199,36 @@ class Desktop(unittest.TestCase):
                 self.assertEqual(choose(key, env), str(binary))
                 self.assertEqual(env[variable], "/custom")
 
+    def test_session_client_dispatch(self):
+        # Test argument preservation and the environment decision separately
+        # from the live native EGL and Wayland presentation checks.
+        script = Path(__file__).with_name("desktop.sh").read_text()
+        wrapper = script.split("<<'CLIENT_ENV'\n", 1)[1].split("\nCLIENT_ENV\n", 1)[0]
+        policy = self.root / "clients.status"
+        wrapper = wrapper.replace("/tmp/clients.status", str(policy))
+        document = "project one; $HOME"
+        command = ["python3", "-c", "import json,os,sys;print(json.dumps([sys.argv[1],dict(os.environ)]))", document]
+        for selection, gpu, gl in (
+                ("xclipse zink", "xclipse", True), ("adreno zink-off", "adreno", False),
+                ("xclipse gl-failed", "xclipse", False), ("software vk-failed", None, False),
+                ("adreno zink junk", None, False), (None, None, False)):
+            if selection:
+                policy.write_text(selection + "\n")
+            else:
+                policy.unlink()
+            child = subprocess.check_output(["/bin/sh", "-c", wrapper, "client", *command],
+                                            env=dict(os.environ, GALLIUM_DRIVER="zink", LUMINUX_REQUIRE_ZINK="1"))
+            argument, env = json.loads(child)
+            self.assertEqual(argument, document)
+            self.assertNotIn("LUMINUX_REQUIRE_ZINK", env)
+            for name in ("LUMINUX_ARTCRAFT_GPU", "LUMINUX_BROWSER_GPU", "LUMINUX_REEF_GPU"):
+                self.assertEqual(env.get(name), gpu)
+            self.assertEqual("LIBGL_ALWAYS_SOFTWARE" in env, not gl)
+            self.assertEqual(env.get("GALLIUM_DRIVER"), "zink" if gl else None)
+            self.assertEqual(env.get("LUMINUX_CLIENT_GL"), "zink" if gl else "software")
+            self.assertEqual(env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json", bool(gpu))
+            self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+
     def test_graphics_is_local_and_requires_a_verified_icd(self):
         graphics = self.adapter["graphics"]
         for key in api["RELEASES"]:
@@ -205,23 +236,152 @@ class Desktop(unittest.TestCase):
             self.assertEqual(route, "xclipse")
             self.assertEqual(env["VK_DRIVER_FILES"], str(self.icd))
             self.assertEqual(env["MESA_VK_WSI_DEBUG"], "sw,noshm")
+            self.assertEqual(env["NODEVICE_SELECT"], "1")
             self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/tmp/test")
             self.assertEqual(env[key.upper() + "_TITLEBAR"], "system")
             self.assertEqual(env["GTK_USE_PORTAL"], "1")
             self.assertNotIn("LD_LIBRARY_PATH", env)
             self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
-            self.assertEqual(env.get("WGPU_BACKEND"), "vulkan" if key == "photocraft" else None)
+            prefer = key in ("photocraft", "filmcraft", "effectcraft", "designcraft")
+            self.assertEqual(env.get("WGPU_BACKEND"), "vulkan" if prefer else None)
         self.assertEqual(os.environ["LIBGL_ALWAYS_SOFTWARE"], "1")
         with patch.dict(os.environ, WGPU_BACKEND="gl", PHOTOCRAFT_TITLEBAR="app"):
             route, env = graphics("photocraft")
             self.assertEqual((route, env["WGPU_BACKEND"], env["PHOTOCRAFT_TITLEBAR"]), ("manual", "gl", "app"))
         with patch.dict(os.environ, LUMINUX_ARTCRAFT_GPU="adreno"):
             self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw")
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", WGPU_BACKEND="gl"):
+            route, gl = graphics("effectcraft")
+            self.assertEqual((route, gl["GALLIUM_DRIVER"], gl["WGPU_BACKEND"]), ("manual", "zink", "gl"))
+            self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", gl)
+            self.assertNotIn("GALLIUM_DRIVER", graphics("effectcraft", retry=True)[1])
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="software", GALLIUM_DRIVER="zink"):
+            route, vk = graphics("filmcraft")
+            self.assertEqual((vk["LIBGL_ALWAYS_SOFTWARE"], vk["WGPU_BACKEND"]), ("1", "vulkan"))
+            self.assertNotIn("GALLIUM_DRIVER", vk)
         self.icd.with_suffix(".so").unlink()
         route, env = graphics("photocraft")
         self.assertEqual((route, env["LIBGL_ALWAYS_SOFTWARE"]), ("software", "1"))
         self.assertNotIn("WGPU_BACKEND", env)
         self.assertNotEqual(env["VK_DRIVER_FILES"], str(self.icd))
+
+    def test_automatic_graphics_respects_saved_choices_and_unknown_profiles(self):
+        graphics = self.adapter["graphics"]
+        for key, variable, name, auto, custom in (
+                ("filmcraft", "XDG_DATA_HOME", "graphics-start.json",
+                 {"mode": "default", "failures": 1}, {"mode": "software", "failures": 0}),
+                ("effectcraft", "XDG_CONFIG_HOME", "prefs.json",
+                 {"startup": {"windowGraphics": "auto"}}, {"startup": {"windowGraphics": "gl"}})):
+            with self.subTest(key=key), patch.dict(os.environ, {variable: str(self.root)}):
+                path = self.root / key / name
+                path.parent.mkdir()
+                path.write_text(json.dumps(auto))
+                self.assertEqual(graphics(key)[1]["WGPU_BACKEND"], "vulkan")
+                for text in (json.dumps(custom), "{", "[]", " " * 65536 + json.dumps(auto)):
+                    path.write_text(text)
+                    route, env = graphics(key)
+                    self.assertEqual(route, "manual")
+                    self.assertNotIn("WGPU_BACKEND", env)
+                    self.assertEqual(path.read_text(), text)
+                path.unlink()
+                path.symlink_to(self.root / "missing")
+                self.assertNotIn("WGPU_BACKEND", graphics(key)[1])
+
+    def test_filmcraft_software_still_has_an_adapter_when_zink_passes(self):
+        graphics = self.adapter["graphics"]
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", XDG_DATA_HOME=str(self.root)):
+            saved = self.root / "filmcraft/graphics-start.json"
+            saved.parent.mkdir()
+            saved.write_text('{"mode":"software","failures":0}')
+            for args in ([], ["project"], ["--graphics", "software"]):
+                route, env = graphics("filmcraft", args=args)
+                self.assertEqual((route, env["LIBGL_ALWAYS_SOFTWARE"]), ("manual", "1"))
+                self.assertNotIn("GALLIUM_DRIVER", env)
+                self.assertNotEqual(env["VK_DRIVER_FILES"], str(self.icd))
+            self.assertEqual(graphics("filmcraft", args=["--graphics", "default"])[1]["VK_DRIVER_FILES"],
+                             str(self.icd))
+
+    def test_automatic_graphics_is_scoped_to_normal_cutefish_launches(self):
+        graphics = self.adapter["graphics"]
+        for key, variable in (("filmcraft", "FILMCRAFT_DATA_DIR"), ("photocraft", "PHOTOCRAFT_GPU_ADAPTER"),
+                              ("lightcraft", "LIGHTCRAFT_GPU"), ("designcraft", "WGPU_POWER_PREF"),
+                              ("vectorcraft", "VECTORCRAFT_GPU_SOFTWARE"), ("anicraft", "ANICRAFT_STAGE_RENDERER")):
+            with self.subTest(key=key), patch.dict(os.environ, {variable: "0"}):
+                route, env = graphics(key)
+                self.assertEqual(route, "manual")
+                self.assertEqual(env[variable], "0")
+                self.assertNotIn("WGPU_BACKEND", env)
+        for key in ("filmcraft", "effectcraft", "designcraft"):
+            self.assertNotIn("WGPU_BACKEND", graphics(key, args=["/home/project"])[1])
+            with patch.dict(os.environ, WAYLAND_DISPLAY="wayland-0"):
+                self.assertNotIn("WGPU_BACKEND", graphics(key)[1])
+        for key, args in (("filmcraft", ["--graphics", "default"]), ("photocraft", ["--safe-gpu"])):
+            with patch("subprocess.Popen") as start, patch.dict(
+                    self.adapter["launch"].__globals__, monitor=lambda *_: (False, True, "graphics")):
+                start.return_value.returncode = 1
+                self.adapter["launch"](key, args)
+                self.assertEqual(start.call_count, 1)
+                self.assertNotIn("WGPU_BACKEND", start.call_args.kwargs["env"])
+                self.assertEqual(start.call_args.args[0], ["/usr/bin/" + key, *args])
+
+    def test_early_vulkan_failure_releases_only_that_editor_and_driver(self):
+        graphics = self.adapter["graphics"]
+        with patch("subprocess.Popen") as start, patch.dict(
+                self.adapter["launch"].__globals__, monitor=lambda *_: (False, True, "graphics")):
+            start.return_value.returncode = 1
+            self.adapter["launch"]("filmcraft", [])
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(start.call_args_list[0].kwargs["env"]["WGPU_BACKEND"], "vulkan")
+            self.assertNotIn("WGPU_BACKEND", start.call_args.kwargs["env"])
+            self.assertEqual(start.call_args.kwargs["env"]["LIBGL_ALWAYS_SOFTWARE"], "1")
+        route, env = graphics("filmcraft")
+        self.assertEqual(route, "xclipse")
+        self.assertNotIn("WGPU_BACKEND", env)
+        self.assertEqual(env["VK_DRIVER_FILES"], str(self.icd))
+        self.assertEqual(graphics("designcraft")[1]["WGPU_BACKEND"], "vulkan")
+        with patch.dict(os.environ, LUMINUX_ARTCRAFT_GPU="adreno"):
+            self.assertEqual(graphics("filmcraft")[1]["WGPU_BACKEND"], "vulkan")
+        with patch.dict(self.adapter["launch"].__globals__, RUNTIME=self.root / "new-session"):
+            self.assertEqual(graphics("filmcraft")[1]["WGPU_BACKEND"], "vulkan")
+
+    def test_delayed_startup_error_releases_override_without_relaunching(self):
+        clock = Mock(monotonic=Mock(side_effect=[120, 151]))
+        with patch("subprocess.Popen") as start, patch.dict(
+                self.adapter["launch"].__globals__, time=clock, monitor=lambda *_: (False, True, "graphics")):
+            start.return_value.returncode = 1
+            self.adapter["launch"]("effectcraft", [])
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(start.call_args.kwargs["env"]["WGPU_BACKEND"], "vulkan")
+        self.assertNotIn("WGPU_BACKEND", self.adapter["graphics"]("effectcraft")[1])
+
+    def test_filmcraft_preview_diagnostic_is_bounded_and_independent_of_exit(self):
+        tag = b"ERROR [main] filmcraft_ui_egui::app::gpu: "
+        classify = self.adapter["filmcraft_fallback"]
+        for event, cause in (
+            (b"GPU compositor disabled (software rasterizer (llvmpipe, Cpu))", "software"),
+            (b"GPU compositor disabled (Rgba16Float is not renderable)", "format"),
+            (b"GPU compositor disabled: frame larger than the GPU's maximum texture size", "size"),
+            (b"GPU compositor disabled: compositor panicked", "panic"),
+            (b"GPU error, switching to the CPU compositor: Validation Error", "validation"),
+            (b"GPU error, switching to the CPU compositor: VK_ERROR_OUT_OF_DEVICE_MEMORY", "memory"),
+            (b"GPU error, switching to the CPU compositor: VK_ERROR_OUT_OF_DATE_KHR", "device"),
+            (b"GPU compositor failed to initialise", "init"),
+        ):
+            self.assertEqual(classify(tag + event + b"\n"), cause)
+            self.assertIsNone(classify(event))
+        script = """
+import os, time
+os.write(2, b'ERROR [main] filmcraft_ui_egui::app::g')
+time.sleep(.05)
+os.write(2, b'pu: GPU error, switching to the CPU compositor: ')
+time.sleep(.05)
+os.write(2, b'Validation Error /home/private\\n')
+os.write(2, b'ERROR [main] filmcraft_ui_egui::app::gpu: GPU compositor disabled: device error\\n')
+"""
+        with subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.PIPE) as child:
+            result = self.adapter["monitor"](child, Mock(), True)
+        self.assertEqual(result, (False, True, "none"))
+        self.assertEqual((self.root / "filmcraft.status").read_text(), "validation\n")
 
     def test_real_map_notice_and_bounded_error_stream(self):
         script = """

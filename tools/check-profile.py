@@ -181,6 +181,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
             reader.append("--cutefish-native")
             if name.startswith("debian-cutefish-native-chromium-"):
                 reader.append("--chromium")
+            if name.startswith("debian-cutefish-native-audacity-"):
+                reader.append("--audacity")
             if name.startswith("debian-cutefish-native-menus-"):
                 reader.append("--menus")
             if name.startswith("debian-cutefish-native-artcraft-"):
@@ -231,6 +233,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                             shutil.copy("app/src/main/assets/artcraft_delivery.py", files)
                         elif "--publisher-only" not in reader:
                             shutil.copy("row.json", files)
+                    if "--audacity" in reader:
+                        shutil.copy("tools/check_audacity.py", files)
                     if "--menus" in reader:
                         for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py",
                                      "check_menu_qt.py", "check_menu_snapping.py", "check_menu_controls.py"):
@@ -850,7 +854,9 @@ def check_profile(profile, environment):
     windows = environment == "cutefish-windows"
     craft_store = environment == "cutefish-artcraft-store"
     craft = environment == "cutefish-artcraft" or craft_store
-    menus = environment == "cutefish-menus" or craft
+    audacity = environment == "cutefish-audacity"
+    independent_install = craft_store or audacity
+    menus = environment == "cutefish-menus" or craft or audacity
     native = environment == "cutefish-native" or browser or windows or menus
     wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
@@ -859,6 +865,8 @@ def check_profile(profile, environment):
     name = "debian-cutefish-native-chromium" if browser else f"{profile}-{environment}"
     if menus:
         name = "debian-cutefish-native-menus"
+    if audacity:
+        name = "debian-cutefish-native-audacity"
     if craft:
         name = "debian-cutefish-native-artcraft" + ("-store" if craft_store else "")
         editor = os.environ["EDITOR_NAME"]
@@ -949,7 +957,7 @@ CHECK_CODING
         if not native or browser or windows or menus:
             provision = "include_reef=off\ninclude_windows=off\n" + provision
         else:
-            original_start = "  start_cutefish_services\n  cutefish-terminal &"
+            original_start = "  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &"
             assert original_start in desktop
             desktop = desktop.replace(original_start,
                 """  start_cutefish_services
@@ -1045,9 +1053,9 @@ TEST_REEF
     echo "Reef ARM64 bundle exit $result"
     echo "$result" > /tmp/reef-result
   ) &
-  cutefish-terminal &""")
+  /tmp/luminux-client-env cutefish-terminal &""")
     if windows:
-        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
+        desktop = desktop.replace("  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &",
             """  start_cutefish_services
   (
     while [ ! -f /tmp/windows-test ]; do sleep .25; done
@@ -1058,16 +1066,16 @@ TEST_REEF
     echo "$result" > /tmp/windows-result.tmp
     mv /tmp/windows-result.tmp /tmp/windows-result
   ) &
-  cutefish-terminal &""")
+  /tmp/luminux-client-env cutefish-terminal &""")
     if craft_store:
         # Inspect the compositor side of the connection without changing
         # the launcher's stderr handling or replacing the installed client.
         command = 'exec /tmp/cutefish-compositor --no-drm'
         assert desktop.count(command) == 1
         desktop = desktop.replace(command, 'export WAYLAND_DEBUG=server\n      exec 2>/tmp/artcraft-wire\n      ' + command)
-    if menus and not craft:
-        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
-            "  start_cutefish_services\n  WAYLAND_DEBUG=client cutefish-terminal 2>/tmp/menu-terminal.trace &")
+    if menus and not craft and not audacity:
+        desktop = desktop.replace("  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &",
+            "  start_cutefish_services\n  WAYLAND_DEBUG=client /tmp/luminux-client-env cutefish-terminal 2>/tmp/menu-terminal.trace &")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -1079,6 +1087,23 @@ TEST_REEF
         attempt = '  if [ "$cf_mode" = zink ] && ! start_nested; then'
         assert desktop.count(attempt) == 1
         desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
+        if audacity:
+            # Check a real client on the inner display, independently of
+            # the compositor renderer. Software must never qualify as Zink.
+            ready = '  : > /tmp/native-cutefish.ready'
+            assert desktop.count(ready) == 1
+            desktop = desktop.replace(ready, r"""
+  (
+    unset LD_LIBRARY_PATH
+    result=$(WAYLAND_DEBUG=client timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl 2>/tmp/egl.trace)
+    test "$result" = unverified
+    grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' /tmp/egl.trace
+    grep -Eq 'wl_surface.*[.]attach[(]wl_buffer' /tmp/egl.trace
+    grep -Eq '^software (disabled|missing|vk-failed)$' /tmp/clients.status
+    rm /tmp/egl.trace
+    echo "Verified nested EGL readback, wl_shm submission and software rejection"
+  )
+""" + ready)
 
     def stage_bridge(directory):
         for name in ("darwin_bundle.py", "darwin_runtime.py", "darwin_setup.py", "darwin_install.py"):
@@ -1093,8 +1118,9 @@ TEST_REEF
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
-            for client in ("menu_integration.py", "electron_controls.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
-                source = Path("bridge" if client.endswith(".so") else "app/src/main/assets")
+            for client in ("menu_integration.py", "electron_controls.py", "luminux-menu-gtk3.so",
+                           "luminux-menu-qt5.so", "luminux-menu-qt6.so", "luminux-audacity-ipc.so", "luminux-client-gl"):
+                source = Path("app/src/main/assets" if client.endswith(".py") else "bridge")
                 shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)
         if environment == "cutefish":
@@ -1197,7 +1223,9 @@ done
                            "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
                 assert (guest / member).is_file() == included, member
             print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
-        if craft_store:
+        if audacity:
+            assert not (guest / "usr/bin/audacity").exists()
+        elif craft_store:
             # Install only through the running Store in each runtime.
             assert not (guest / "usr/bin" / editor).exists()
         elif craft:
@@ -1561,10 +1589,10 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         config.write_text("[Sidebar]\nfavorites=file:///home/luminux, file:///home/luminux/Desktop, "
                           "file:///home/luminux/Projects\n")
     original = (guest / "etc/passwd").read_bytes()
-    if craft_store:
+    if independent_install:
         # Snapshot the provisioned guest BEFORE any UI operations. Each
         # runtime must obtain its own package and editor independently.
-        clean = guest.with_name("artcraft-clean-" + uuid.uuid4().hex)
+        clean = guest.with_name("store-clean-" + uuid.uuid4().hex)
         subprocess.run(["cp", "-a", "--reflink=auto", guest, clean], check=True)
     # Exercise PRoot's AF_UNIX path translation with an Android-length
     # private directory, particularly Chromium's profile singleton socket.
@@ -1632,7 +1660,7 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
     session.mkdir(parents=True, mode=0o700)
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
-        if craft_store:
+        if independent_install:
             shutil.move(clean, root)
         else:
             subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
@@ -1671,9 +1699,9 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         assert (tree / "etc/passwd").read_bytes() == original
         assert (tree / marker.relative_to(guest)).read_text() == name
     if native:
-        if craft_store:
+        if independent_install:
             assert not (root / "home/luminux/saved-proot").exists()
-        for tree in ((guest,) if craft_store else (guest, root)):
+        for tree in ((guest,) if independent_install else (guest, root)):
             assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
         assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
         assert not (home / "saved-chroot").exists()
