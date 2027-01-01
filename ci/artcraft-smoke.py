@@ -70,6 +70,9 @@ def smoke(screen, pid_atom, slug):
     if not info.startswith("installed arm64 "):
         raise RuntimeError(f"expected installed arm64 package, got {info!r}")
     desktop = Path(f"/usr/share/applications/ai.storyteller.{slug}.desktop")
+    # MaterialCraft 0.5.0 advertises its display name as the Wayland ID.
+    # Cutefish folds case when matching StartupWMClass, wlrctl does not.
+    wayland_id = "MaterialCraft" if slug == "materialcraft" else desktop.stem
     print(f"START {slug} {info} via {desktop.name}", flush=True)
     started = time.monotonic()
     launcher = subprocess.Popen(["/usr/bin/gio", "launch", desktop], start_new_session=True)
@@ -81,16 +84,15 @@ def smoke(screen, pid_atom, slug):
             if not running():
                 raise RuntimeError("application exited before a stable window appeared")
             if screen is None:
-                mapped = subprocess.run(["wlrctl", "toplevel", "find", "app_id:" + desktop.stem,
-                                         "app_id:" + slug], timeout=5)
-                window = desktop.stem if mapped.returncode == 0 else None
+                mapped = subprocess.run(["wlrctl", "toplevel", "find", "app_id:" + wayland_id], timeout=5)
+                window = wayland_id if mapped.returncode == 0 else None
             else:
                 window = visible_window(screen, pid_atom, launcher.pid, slug)
             if window != previous:
                 previous, since = window, time.monotonic()
             if window and time.monotonic() - since >= 3:
                 if screen is None:
-                    return f"mapped Wayland window after {since - started:.1f}s"
+                    return f"mapped Wayland window {window} after {since - started:.1f}s"
                 _, pid, width, height = window
                 return f"visible X11 window {width}x{height} pid={pid} after {since - started:.1f}s"
             time.sleep(0.25)
