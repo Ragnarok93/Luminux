@@ -41,9 +41,42 @@ without access to document state, menu contents or user bindings.
    inventory has never seen. An executable with no desktop entry has no
    independent Store row. Launchers sharing one binary can share its
    opt-out. Ambiguous runtime reports cannot certify an individual launcher.
-5. Settings exposes reapply, individual opt-outs and restore. No publisher
-   file or application preference is changed. Restore disables adaptation
-   and clears opt-outs. Apps with a native export can still use the desktop.
+5. Settings exposes reapply, individual opt-outs and restore. Restore
+   disables menu adaptation and clears opt-outs. Apps with a native
+   export can still use the desktop.
+
+## Window controls
+
+The native Wayland session supplies Cutefish controls independently of
+global menu export. The compositor negotiates individual surfaces at
+runtime. There is no package patch, extra service, permission or per-app
+binary rebuild for window controls.
+
+| Client | Behavior and boundaries |
+| --- | --- |
+| Standard Wayland windows, including Qt | Keep Cutefish’s existing xdg-decoration handling. |
+| GTK 3 and GTK 4 | The [server-decoration adapter](ci/cutefish-decoration-kde.cpp) tracks each surface, applies changes on commit and respects requests for client controls. The GTK 3 module also protects explicitly undecorated windows. |
+| GTK header bars | Preserve the app’s widget and click handler. [Cutefish’s renderer](ci/cutefish-controls.h) supplies close, minimize, maximize and restore faces at twice logical resolution, including colored, light, dark, pressed, hover, inactive and disabled states. Open header bars can retain their starting theme until relaunched. |
+| Firefox ESR | Request a separate title bar for the session, including web app profiles. No browser profile file is changed. |
+| Chromium and Brave | On launch from the managed browser entry, request the system title bar in idle standard profiles that have no explicit choice. The browser’s **Use system title bar and borders** option controls subsequent launches. |
+| Packaged Code and VSCodium | On inventory refresh, check the executable and product manifest. Insert only an absent `window.titleBarStyle` default. Close the editor and disable its integration to remove a still-marked default. An explicit setting or profile currently in use takes priority. |
+| Other custom interfaces | App-drawn buttons without a standard widget, decoration request or supported profile setting remain app-controlled. Forcing a second frame would duplicate controls. |
+
+The desktop supplies session-local GTK defaults. GTK 3 uses a provider
+below the priority of user styles. GTK 4 reads a temporary link to the
+session stylesheet only when its usual user stylesheet is absent. Normal
+teardown removes that exact link. The CSS targets title buttons only.
+No application package, global GTK theme or system browser policy changes.
+Existing browser and editor profiles are checked before a write. Invalid,
+linked or busy preferences are left alone. If the app was open during an
+update, close it and restart the session to retry.
+
+The [interaction workflow](.github/workflows/global-menus.yml) runs on
+Debian ARM64 with nested Wayland in PRoot and chroot. It checks real
+window geometry, rendered glyphs, application actions and state changes.
+The GTK probe adds a frameless window beside a regular window and an
+embedded header in one process. The guest uses software rendering.
+Physical-device behavior requires a separate check.
 
 ## Protocol selection
 
