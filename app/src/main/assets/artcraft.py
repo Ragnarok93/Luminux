@@ -56,6 +56,38 @@ RELEASES = {
 }
 
 
+def install_release(key, metadata):
+    """Select a newer release only from the worker's authenticated APT stanza."""
+    from email.parser import Parser
+    import re
+
+    pinned = RELEASES[key]
+    if not metadata:
+        return pinned
+    row = Parser().parsestr(metadata)
+    fields = ("Package", "Architecture", "Version", "Filename", "Size", "SHA256")
+    if (row.defects or row.get_payload().strip()
+            or any(len(row.get_all(field, [])) != 1 for field in fields)):
+        raise ValueError("Invalid ArtCraft candidate")
+    number = r"(?:0|[1-9][0-9]{0,6})"
+    match = re.fullmatch(rf"({number}\.{number}\.{number})-1", row["Version"])
+    if not match:
+        raise ValueError("Unexpected ArtCraft version")
+    version = match[1]
+    if (row["Package"] != key or row["Architecture"] != "arm64"
+            or row["Filename"] != f"pool/main/{key}/{key}-{version}-linux-aarch64.deb"
+            or not re.fullmatch(r"[1-9][0-9]{0,8}", row["Size"])
+            or int(row["Size"]) >= 512 * 1024**2
+            or not re.fullmatch(r"[0-9a-f]{64}", row["SHA256"])):
+        raise ValueError("Unexpected ArtCraft candidate")
+    candidate = pinned._replace(version=version, size=int(row["Size"]), sha256=row["SHA256"])
+    if version == pinned.version and candidate != pinned:
+        raise ValueError("ArtCraft release changed at the same version")
+    if tuple(map(int, version.split("."))) > tuple(map(int, pinned.version.split("."))):
+        return candidate
+    return pinned
+
+
 def check_package(path, key, release):
     import subprocess
 
@@ -138,16 +170,30 @@ def verify(key, release):
     print(f"Verified {release.name} {release.version} (ARM64).")
 
 
-def installed():
-    """Limit the isolated updater to installed suite members without holds."""
+def package_states():
     import subprocess
 
     rows = subprocess.check_output(
         ["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Want} ${db:Status-Status}\n"],
         text=True, timeout=15)
     for row in rows.splitlines():
-        name, _, status = row.partition(" ")
-        if (name in RELEASES and status == "arm64 install installed"
+        name, architecture, want, status = row.split(" ")
+        if name in RELEASES:
+            yield name, architecture, want, status
+
+
+def fresh_install(key):
+    # A stale Store request must never replace an installed, held or local
+    # package. Updates belong to the separate, version-checked updater.
+    return (not (Path("/var/lib/luminux-debs") / key).exists()
+            and all(name != key or (want != "hold" and status in {"not-installed", "config-files"})
+                    for name, _, want, status in package_states()))
+
+
+def installed():
+    """Limit the isolated updater to installed suite members without holds."""
+    for name, arch, want, status in package_states():
+        if ((arch, want, status) == ("arm64", "install", "installed")
                 and Path(f"/usr/share/applications/ai.storyteller.{name}.desktop").is_file()
                 and not (Path("/var/lib/luminux-debs") / name).exists()):
             yield name
@@ -163,10 +209,13 @@ if __name__ == "__main__":
         sys.exit(64)
     action, key, *args = sys.argv[1:]
     try:
-        if action == "download" and len(args) == 1:
-            download(key, RELEASES[key], Path(args[0]))
-        elif action == "verify" and not args:
-            verify(key, RELEASES[key])
+        if action == "fresh" and not args:
+            sys.exit(0 if fresh_install(key) else 100)
+        elif action == "download" and len(args) in (1, 2):
+            release = install_release(key, Path(args[1]).read_text() if len(args) == 2 else "")
+            download(key, release, Path(args[0]))
+        elif action == "verify" and len(args) <= 1:
+            verify(key, install_release(key, Path(args[0]).read_text() if args else ""))
         else:
             sys.exit(64)
     except ValueError:

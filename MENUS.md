@@ -111,10 +111,13 @@ explicit reason. A fresh session discards runtime evidence.
 | FilmCraft | 0.21.1 | Editor-specific command tree |
 | AniCraft | 0.4.0 | Immediate-mode menu branches |
 
-The table lists source work. The ten official Debian binaries are
-unmodified. No verified alternate binary is distributed by this branch.
-A changed release, source checkout, lockfile, protocol or framework pin
-requires review. Keep the publisher build if any check fails. See
+These are the baseline versions. The Store installs the official Debian
+package and checks a signed catalog for a separately reviewed ARM64 editor.
+The publisher's binary stays intact. New package versions can reuse the
+same editor when the executable digest is identical. A new executable
+requires a new build and verification. Unsupported releases open with the
+publisher interface. The live status remains conservative even after
+the editor acknowledges a command. See
 [editor-specific behavior](ci/artcraft-menus.md), [source pins](ci/artcraft-pins.json) and
 [license details](THIRD_PARTY.md#cutefishos-compatibility-preview).
 
@@ -149,6 +152,13 @@ Inspect the screenshots alongside action logs. A mapped window, import
 request, keyboard shortcut or changed pixels alone cannot prove integration.
 The [editor job](.github/workflows/artcraft-source.yml) selects one source
 revision per run and compares against the publisher package.
+The [Store delivery job](.github/workflows/editor-store.yml) starts separate
+Debian 13 installations, clicks the real Store's Install and Open controls
+and tests policy rollback and migration through the desktop account.
+A host test driver relays the request to the same package worker Android
+uses. The production [release job](.github/workflows/editor-release.yml)
+repeats those interactions against the public catalog. Neither runs Android
+or emulates an Exynos GPU.
 
 For a release, repeat with a clean and an upgraded S25 FE guest, record
 the app and package versions, resolution, refresh rate, renderer and
@@ -278,3 +288,41 @@ local document in two clean profiles with menu adaptation disabled and
 enabled. Chromium and Electron tests require the existing protected
 browser session. The test suite never relaxes browser isolation to
 obtain an interaction.
+
+### ARM64 App Store verification for the first approved catalog
+
+The candidate runs used a local, signed test feed with a disposable key
+and the real Cutefish Store on Debian 13 ARM64. Each test started with
+a clean guest, clicked Install and Open, disabled integration, removed
+only the separate editor, and re-enabled integration on the existing
+publisher installation. Both PRoot and chroot preserved the publisher
+executable and reopened the adapted editor. The tests required a native
+File popup, an activation on the selected item and a changed application
+window. The captured results were reviewed alongside the activation logs.
+
+| Editor | Command and result in both guests | Compressed download | Executable |
+|---|---|---:|---:|
+| [PhotoCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53184758782) | New opened the document dialog | 141.4 MiB | 351.5 MiB |
+| [VectorCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53185341082) | New opened the document dialog | 116.1 MiB | 306.8 MiB |
+| [FilmCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | Open Project opened the picker | 64.1 MiB | 133.7 MiB |
+| [LightCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | New Library opened the naming dialog | 80.0 MiB | 178.7 MiB |
+| [EffectCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | Open Project opened the picker | 54.9 MiB | 146.6 MiB |
+| [DesignCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | New Document opened the preset dialog | 99.7 MiB | 216.4 MiB |
+| [PdfCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | New blank PDF created a document | 85.9 MiB | 214.6 MiB |
+| [AniCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | New opened a canvas and timeline | 27.3 MiB | 70.1 MiB |
+| [TextureCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | New Project opened project settings | 52.2 MiB | 114.6 MiB |
+| [MaterialCraft](https://github.com/Ragnarok93/Luminux/actions/runs/53183740184) | Open opened the picker | 52.2 MiB | 114.2 MiB |
+
+PhotoCraft also opened the nested Open Recent menu. Its run included a
+separate VectorCraft job that stopped for license review. The linked
+VectorCraft rerun passed after choosing the pinned dependency's MIT option.
+The [publisher lifecycle run](https://github.com/Ragnarok93/Luminux/actions/runs/53182578217)
+exercised a stale baseline, an AniCraft upgrade, removal and reinstallation,
+repository opt-out, holds and local imports. Once the publisher repository
+was enrolled, reusing the verified download avoided a second 40 MB transfer
+for AniCraft. The sizes above exclude the original package, small metadata
+files, transient staging space and any user data.
+
+The CI desktops used software graphics at 1280 × 720. The command tests
+cover specific interactions. They do not establish full plugin coverage,
+on-device frame pacing or performance on Xclipse.

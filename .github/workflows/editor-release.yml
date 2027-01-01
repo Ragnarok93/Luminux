@@ -1,0 +1,115 @@
+name: Publish reviewed Cutefish editors
+on:
+  push:
+    branches: [main, feature/artcraft-store-menus]
+    paths: ['ci/editor-approvals.json']
+permissions: {}
+concurrency:
+  group: cutefish-editor-promotion
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/feature/artcraft-store-menus'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check all approved bytes before merge without signing or publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/artcraft-promote.py preflight
+  publish:
+    if: github.repository == 'Ragnarok93/Luminux' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      changed: ${{ steps.verify.outputs.changed }}
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify approved immutable Store artifacts and source archives
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/artcraft-promote.py prepare
+      - name: Sign only the validated domain-separated editor catalog
+        if: steps.verify.outputs.publish == 'true'
+        env:
+          STORE_DATA: ${{ secrets.LUMINUX_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.LUMINUX_SIGNING_PASSWORD }}
+        run: java ci/SignEditorCatalog.java
+      - name: Publish corresponding sources and editors before updating the catalog
+        if: steps.verify.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.verify.outputs.previous }}
+        run: python3 -I ci/artcraft-promote.py publish
+  wayland:
+    needs: publish
+    if: needs.publish.outputs.changed != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/debian-wayland.yml
+  native:
+    needs: publish
+    if: needs.publish.outputs.changed != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cutefish-native.yml
+  published:
+    needs: [publish, wayland, native]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        editor: ${{ fromJSON(needs.publish.outputs.changed || '[]') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    env:
+      EDITOR_NAME: ${{ matrix.editor }}
+      PROFILE: debian
+      DESKTOP: cutefish-artcraft-store
+      ARTCRAFT_LIVE_CATALOG: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libtalloc-dev gawk python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Install from Cutefish App Store and open with the mouse
+        run: |
+          set -euo pipefail
+          (cd bridge && sha256sum -c checksums && sha256sum -c luminux-wl.sha256 && chmod 700 cutefish-compositor luminux-wl)
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+          /usr/bin/python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Live-Store-${{ env.EDITOR_NAME }}
+          path: 'debian-cutefish-native-artcraft-*.png'
+          if-no-files-found: warn

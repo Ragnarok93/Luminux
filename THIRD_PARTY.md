@@ -309,13 +309,12 @@ headers are used only at build time. Guest library notices remain in
 `/usr/share/doc`. Luminux adds no second registrar, Plasma session or
 background accessibility service.
 
-[ArtCraft source adapters](ci/artcraft-source.py) use
-[locked Storytold revisions](ci/artcraft-pins.json), including
-[craft-libs](https://github.com/storytold/craft-libs). See the
-[MIT notices](ci/artcraft-upstream-notices.txt). The source comparison
-job builds an editor for a temporary guest. It does not publish an editor
-or add it to the APK. Review all locked third-party dependencies before
-redistributing a binary. The [VSCodium fixture](ci/menu-electron.sh)
+The Store downloads the original ArtCraft packages from Storytold. The APK
+does not contain those packages or the adapted Linux executables. See
+[the editor distribution notes](#unofficial-luminux-editor-builds) for the
+separate download that provides native Cutefish menus.
+
+The [VSCodium fixture](ci/menu-electron.sh)
 is a checksum-pinned upstream ARM64 package used in CI only. Its notices
 remain in the extracted application directory.
 
@@ -399,6 +398,64 @@ includes only the independently generated Luminux test bundle from
 [`stage_arm64_app`](tools/check-profile.py), built without the Apple SDK.
 Its temporary link stub is discarded.
 
+### Unofficial Luminux editor builds
+
+The [source adapters](ci/artcraft-source.py) use the
+[pinned Storytold releases](ci/artcraft-pins.json) of AniCraft, DesignCraft,
+EffectCraft, FilmCraft, LightCraft, MaterialCraft, PdfCraft, PhotoCraft,
+TextureCraft and VectorCraft. The pins include the editor commit, SHA-256 of
+its original Cargo.lock, [craft-libs](https://github.com/storytold/craft-libs)
+revision and, when used, [craft-fonts](https://github.com/storytold/craft-fonts)
+revision. Editors with a `craft-i18n.rev` file also pin their
+[translation catalogs](https://github.com/storytold/craft-i18n).
+The [Store delivery client](app/src/main/assets/artcraft_delivery.py) chooses a
+separate executable for a matching publisher package and signed catalog entry.
+The publisher package remains installed and retains its own files and terms.
+
+The upstream editor code offers MIT or Apache-2.0. Luminux retains the
+[MIT attributions and Cutefish BSD-3-Clause protocol notice](ci/artcraft-upstream-notices.txt).
+The [Wayland bridge](ci/artcraft-wayland) is GPL-3.0-or-later, uses
+raw-window-handle 0.6.2 (MIT, Apache-2.0 or Zlib), generates client stubs
+with wayland-scanner and links dynamically to libwayland-client (MIT).
+The combined executable is distributed under
+[GPL-3.0-or-later](LICENSE). Individual components keep their original terms.
+For [self_cell 1.3.0](https://docs.rs/crate/self_cell/1.3.0/source/Cargo.toml.orig)
+Luminux uses the Apache-2.0 option of the upstream dual license. For
+[unescaper 0.1.10](https://crates.io/crates/unescaper/0.1.10), a VectorCraft
+dependency, Luminux uses the MIT option.
+
+The upstream [brand terms](https://github.com/storytold/photocraft/blob/ce1b4ec6683c161b9686fd20ccd735539a729eaa/docs/brand/LICENSE-brand.txt)
+exclude the ArtCraft suite marks from the code license. The
+[preparation step](ci/artcraft-notices.py) removes those marks from the
+modified builds, including the inline DesignCraft path. The About dialogs
+identify these builds as unofficial. Keep these changes when redistributing.
+The ArtCraft team does not endorse these builds.
+
+For an installed editor, read `NOTICE.txt` and `inventory.json` beside the
+executable in `~/.local/share/luminux/artcraft/<editor>/<editor-sha256>/`.
+The [ARM64 build job](.github/workflows/editor-store.yml) records the actual
+Cargo compiler artifacts and collects component notices, asset credits,
+license texts and versions. Preserve the notices with every copy, including
+font licenses (SIL OFL 1.1 and Ubuntu Font License where applicable), the
+Independent JPEG Group acknowledgment and any Fogra attributions. Retain
+unmodified Fogra characterization data. Preserve the source for unmodified
+MPL-2.0 components such as Symphonia. Review additional terms and codec
+patent restrictions for each new build and distribution region. The automated
+checks can flag unknown licenses but cannot establish patent clearance.
+
+Publish the corresponding source archive alongside each executable on
+[Luminux Releases](https://github.com/Ragnarok93/Luminux/releases) and
+keep it available at no extra charge while offering that download.
+The [source collector](ci/artcraft-sources.py) includes the prepared
+editor, locked manifests, protocol and local changes, resource inputs,
+compiled crates.io package sources with verified checksums, pinned Git
+sources, notices and build scripts. It omits restricted brand artwork,
+documentation previews, install packages and local build output. To rebuild,
+extract the archive, follow `source/README.txt` on Linux ARM64 and run
+`bash source/rebuild.sh`. The build uses Rust 1.100.0 and Cargo's original
+locked locations, so it requires network access or a populated Cargo cache.
+A source archive is separate from the Store's executable download.
+
 ### Darling for ARM64 device tests
 
 The optional download uses [Darling](https://github.com/darlinghq/darling/tree/cca9d807b4f5b5ecf860038bd1515d0ad8d799b6)
@@ -468,10 +525,11 @@ disabled. The full PRoot path remains available without Android root. APT can
 include architecture-independent dependencies. Use `dpkg-query -W` and
 `/usr/share/doc/<package>/copyright` in Debian to check versions and licenses.
 
-The [ArtCraft catalog](app/src/main/assets/artcraft.py) pins individual
+The [ArtCraft catalog](app/src/main/assets/artcraft.py) pins baseline
 [upstream](https://getartcraft.com/apps) Linux aarch64 Debian releases by
-version, length and SHA-256. The device downloads the selected package from
-the corresponding `storytold/<app>` GitHub release. The APK includes only
+version, length and SHA-256. A newer signed publisher APT entry can
+supply an updated pin. The device downloads the selected package from
+the corresponding `storytold/<app>` GitHub release. The APK includes
 the [unmodified 128 px icons and MIT notices](app/src/main/assets/artcraft-icons/LICENSE-ArtCraft.txt)
 from those projects. The notice lists each source revision and file path.
 The [ARM64 check](.github/workflows/artcraft.yml) installs the official

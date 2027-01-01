@@ -901,7 +901,9 @@ def artcraft_catalog():
                         version=installed[1] if installed else release.version,
                         size=0 if installed else release.size,
                         details=release.summary + " This independent, early release from ArtCraft "
-                        "runs directly on Linux ARM64. Features and file compatibility may vary.")
+                        "runs directly on Linux ARM64. With global menus enabled, Luminux downloads a separate "
+                        "unofficial editor when a verified match is available. Disable global menus for this app "
+                        "to use the publisher build.")
     return apps
 
 
@@ -1655,6 +1657,13 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.toggle.setVisible(allowed is not None)
             self.toggle.setChecked(bool(allowed))
             self.toggle.setEnabled(allowed is not None)
+            if (allowed and self.desktop.startswith("ai.storyteller.")
+                    and ("Downloading the Luminux editor" in summary or "Preparing the matching" in summary)):
+                QTimer.singleShot(3000, self.refresh_transfer)
+
+        def refresh_transfer(self):
+            if self.isVisible() and self.toggle.isEnabled():
+                self.run("list")
 
     class Store(QWidget):
         def __init__(self):
@@ -1663,6 +1672,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.tool_job = None
             self.pending_tool = None
             self.state = package_status() if allow_install else None
+            self.editor_transfer = None
             self.awaiting = None
             self.handoff = None
             self.scan = None
@@ -1814,8 +1824,39 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.refresh()
             QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
 
+        def editor_status(self):
+            # Only watch the just-installed editor. Keep Open available for
+            # anyone who needs the original application during a transfer.
+            key, started, last = self.editor_transfer
+            progress = Path.home() / ".local/share/luminux/artcraft" / key / "progress.json"
+            if time.time() > started + 1900:
+                self.editor_transfer = None
+                return
+            try:
+                if not progress.is_file() or progress.is_symlink() or progress.stat().st_size > 2048:
+                    raise ValueError()
+                state = json.loads(progress.read_bytes())
+                if state["time"] < started - 3 or not isinstance(state["message"], str):
+                    raise ValueError()
+            except (OSError, TypeError, ValueError, KeyError):
+                if time.time() > started + 15:
+                    self.editor_transfer = None
+                return
+            message = state["message"][:180]
+            if state.get("loading") is True:
+                if message != last:
+                    self.editor_transfer = key, started, message
+                    self.hint(ARTCRAFT[key].name + " · " + message + " Open now uses publisher menus.")
+                    self.expire.start(15000)
+            else:
+                self.editor_transfer = None
+                self.hint(ARTCRAFT[key].name + " · " + message)
+                self.expire.start(10000)
+
         def check_status(self):
             new = package_status()
+            if self.editor_transfer and not self.working() and not self.job:
+                self.editor_status()
             if self.pending_tool and time.monotonic() > self.tool_deadline:
                 self.pending_tool = None
                 self.redraw()
@@ -1831,6 +1872,11 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     self.expire.start(9000)
                 return
             old, self.state = self.state, new
+            self.editor_transfer = None
+            if new.phase == "done" and new.action.startswith(ARTCRAFT_INSTALL):
+                editor = new.action.removeprefix(ARTCRAFT_INSTALL)
+                if editor in ARTCRAFT:
+                    self.editor_transfer = editor, time.time(), None
             if self.handoff and (new.action != self.handoff[0] or new.phase in RESULT_PHASES):
                 self.discard_deb()
             self.awaiting = None
@@ -2741,11 +2787,11 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     "brave-browser": "Install Brave Stable from its signed ARM64 repository and dependencies from Debian. Allow 2 GiB free.",
                 }.get(app.id, f"Install {app.id} and its required dependencies from Debian?")
                 if app.artcraft:
-                    note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
-                            "from ArtCraft on GitHub and install its Debian dependencies and GTK dialogs. "
-                            "Luminux checks the package’s SHA-256 before installation. Updates use the "
-                            "publisher’s signed APT repository. The package may register it in Debian. "
-                            "Allow 2 GiB free.")
+                    note = (f"Download {app.name} for ARM64 from ArtCraft on GitHub with Debian dependencies. "
+                            f"The bundled release is {app.version} ({app.size / 1048576:.1f} MiB). "
+                            "Luminux checks for newer signed releases and verifies the package checksum. "
+                            "With global menus on, a matching unofficial Luminux editor downloads separately "
+                            "when available. See Global menus in Details for progress. Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:

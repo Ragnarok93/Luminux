@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keep the publisher command and select a compatible private build when installed."""
+"""Select a verified editor or keep the installed publisher command."""
 import contextlib
 import hashlib
 import json
@@ -24,6 +24,7 @@ RUNTIME = Path("/tmp/w")
 DRIVERS = ("xclipse", "adreno")
 BUILDS = Path("/opt/luminux-artcraft")
 POLICY = HERE.with_name("menu_integration.py")
+DELIVERY = HERE.with_name("artcraft_delivery.py")
 # Signed APK pins for Android-owned guests. A receipt in writable /opt alone
 # cannot authorize an editor. Only reviewed builds belong in this table.
 PRIVATE_PINS = {}
@@ -38,6 +39,33 @@ def editor(key, env):
     env.pop("LUMINUX_ARTCRAFT_MENU", None)
     env.pop("LUMINUX_ARTCRAFT_KEY", None)
     publisher = "/usr/bin/" + key
+    if env.get("WAYLAND_DISPLAY") != "cutefish-0":
+        return publisher
+    delivery = DELIVERY
+    if delivery.is_file():
+        # Keep startup offline. A first launch during migration uses the
+        # original package until the authenticated download is complete.
+        try:
+            api = runpy.run_path(str(delivery))
+            with contextlib.suppress(*api["ERRORS"]):
+                managed = api["choose"](key)
+                if managed:
+                    return configure(key, env, managed)
+            if api["allowed"](key):
+                subprocess.Popen(["/usr/bin/python3", "-I", delivery, key],
+                                 start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                progress = api["ROOT"] / key / "progress.json"
+                message = "Checking for a verified editor. Reopen when ready in App Integration."
+                with contextlib.suppress(*api["ERRORS"]):
+                    state = json.loads(api["read"](progress))
+                    if "ready" not in state["message"] and time.time() - state["time"] < 3600:
+                        message = state["message"][:180]
+                notify(key, "Opening the publisher build. " + message)
+        except (OSError, TypeError, KeyError, ValueError, subprocess.SubprocessError):
+            pass
+        return publisher
+    # Private diagnostic builds are available only in source-test guests.
     release = RELEASES[key]
     version = release.version + "-1"
     directory = BUILDS / key / version
@@ -81,6 +109,10 @@ def editor(key, env):
             return publisher
     except (OSError, ValueError, subprocess.SubprocessError):
         return publisher
+    return configure(key, env, str(candidate))
+
+
+def configure(key, env, candidate):
     env["LUMINUX_ARTCRAFT_MENU"] = "1"
     env["LUMINUX_ARTCRAFT_KEY"] = hashlib.sha256(key.encode()).hexdigest()
     # These two releases normally resolve their assets relative to /usr/bin.

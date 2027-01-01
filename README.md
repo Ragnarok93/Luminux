@@ -503,8 +503,10 @@ without setting up KVM, Wine or a web browser.
 | Publishing and PDFs | DesignCraft, PdfCraft |
 | 3D textures and materials | TextureCraft, MaterialCraft |
 
-Luminux verifies each GitHub download against the version, size and SHA-256
-in the APK. APT installs the publisher's package and Debian dependencies.
+Luminux uses the APK's verified release as a baseline. A newer stable
+ARM64 package can come from the signed ArtCraft index. Luminux verifies
+the version, architecture, size and SHA-256 before installation. APT
+installs the publisher's package and Debian dependencies.
 Choose **Open** or use the app's own launcher. APT can remove the package
 by its lowercase name. **Check for updates** and **Update all** use
 [ArtCraft's signed ARM64 APT repository](https://getartcraft.com/linux)
@@ -537,9 +539,24 @@ window-specific DBusMenu. TEA, FeatherPad, Geany and LibreOffice Writer
 and Calc have passed desktop menu command tests in both Debian ARM64
 runtimes. Toolbars, document tabs and custom controls
 stay in the app. Menus drawn inside a canvas require app-specific support.
-The official ArtCraft packages keep their original menus. The previous
-shortcut-based File and Edit entries have been removed. Alternative editor
-builds are being tested separately. See the [compatibility matrix](MENUS.md).
+The official ArtCraft packages draw their menus in Rust. In a trusted
+Debian 13 desktop, Luminux looks for an unofficial editor with Cutefish
+menus that matches the installed executable. It downloads only the
+editors you have installed and allowed. This may take some time and extra
+storage on the first session after an upgrade.
+
+1. Save work, end the old desktop session and start native Cutefish.
+2. Check **App Store → ArtCraft → [app] → Global menus** for the
+   transfer status. You can keep using the original app during a download.
+3. Once ready, close the app and open it again from the Store or desktop.
+   A file already open in another process stays in that process.
+
+An unavailable or unverified build leaves the publisher interface intact.
+After reconnecting, use **Settings → Menu Bar → App Integration → Reapply**
+to refresh immediately. Disable integration for an app and reopen it to
+go back to the publisher build. No reinstall, data reset or new Android
+privileges are required. See the [compatibility matrix](MENUS.md) and
+[editor build and update policy](ci/artcraft-menus.md).
 
 #### ArtCraft graphics and dialogs
 

@@ -2,7 +2,7 @@ name: Luminux Android
 on:
   push:
     branches: [main, feature/luminux-darwin]
-    paths-ignore: ['**.md', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml']
+    paths-ignore: ['**.md', 'ci/editor-approvals.json', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -169,7 +169,7 @@ jobs:
           unzip -p "$apk" assets/cutefish-reef.py | cmp - app/src/main/assets/cutefish-reef.py
           unzip -p "$apk" assets/cutefish-windows.py | cmp - app/src/main/assets/cutefish-windows.py
           unzip -p "$apk" assets/cutefish-store.py | cmp - app/src/main/assets/cutefish-store.py
-          for asset in artcraft.py artcraft_launch.py menu_integration.py; do
+          for asset in artcraft.py artcraft_launch.py artcraft_delivery.py menu_integration.py; do
             unzip -p "$apk" "assets/$asset" | cmp - "app/src/main/assets/$asset"
           done
           unzip -p "$apk" assets/deb_installer.py | cmp - app/src/main/assets/deb_installer.py

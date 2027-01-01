@@ -75,7 +75,7 @@ class Desktop(unittest.TestCase):
         self.icd.with_suffix(".so").touch()
         self.notify = Mock()
         self.enterContext(patch.dict(self.adapter["launch"].__globals__, ICD=self.icd,
-                                    STATUS=self.status, RUNTIME=self.root, notify=self.notify))
+                                    DELIVERY=self.root / "delivery.py", STATUS=self.status, RUNTIME=self.root, notify=self.notify))
         self.enterContext(patch.dict(os.environ, {
             "LUMINUX_ARTCRAFT_GPU": "xclipse", "LIBGL_ALWAYS_SOFTWARE": "1",
             "LD_LIBRARY_PATH": "/opt/old", "MESA_VK_WSI_DEBUG": "sw",

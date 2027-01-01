@@ -24,7 +24,7 @@ import tempfile
 import time
 
 SCHEMA = 1
-PROFILE_VERSION = 4
+PROFILE_VERSION = 5
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "luminux/menu-preferences.json"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "luminux/menus.json"
 RUNTIME = Path(os.getenv("XDG_RUNTIME_DIR", "/tmp/w")) / "luminux-menus"
@@ -339,6 +339,21 @@ def describe(app, automatic, enabled, events, shared=()):
         status, reason = FAILED, "The GTK 3 module is missing from this session."
     elif route in ("gtk3", "vcl", "gmenu", "dbusmenu"):
         status = PARTIAL
+    if automatic and enabled and route == "craft-menu":
+        name = re.fullmatch(r"ai\.storyteller\.([a-z]+craft)\.desktop", app["id"])
+        if name and os.getenv("LUMINUX_CATALOG_INSTALL") != "1":
+            reason = "Automatic editor downloads require a trusted Cutefish desktop. Using publisher menus."
+        elif name:
+            path = Path.home() / ".local/share/luminux/artcraft" / name[1] / "progress.json"
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                if path.is_file() and path.stat().st_size < 2048:
+                    message = json.loads(path.read_text())["message"]
+                    if isinstance(message, str) and len(message) < 250:
+                        reason = message
+                        if "retry" in message:
+                            status = FAILED
+                        elif "publisher menus" not in message:
+                            status = PARTIAL
     if automatic and enabled and route != "main-menu-v1":
         observed = [event for name in app["aliases"] if name not in shared
                     for event in events.get(name, ()) if event[0] >= app["since"]]
@@ -456,6 +471,19 @@ def run(command, value=None):
     if command in ("enable", "disable", "automatic", "restore"):
         write(CONFIG, pref)
     session_policy(pref, apps)
+    worker = Path(__file__).with_name("artcraft_delivery.py")
+    if (command in ("sync", "reapply", "enable", "automatic")
+            and os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" and worker.is_file()
+            and ((pref["automatic"] and any(a["route"] == "craft-menu" for a in apps))
+                 or (Path.home() / ".local/share/luminux/artcraft").is_dir())):
+        # Drop the inventory lock before downloading. The background
+        # worker coalesces concurrent package and launcher notifications.
+        args = ["/usr/bin/python3", "-I", str(worker)]
+        if command == "reapply":
+            args.append("--refresh")
+        with contextlib.suppress(OSError):
+            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
     events = observations()
     aliases, shared = set(), set()
     for app in apps:
