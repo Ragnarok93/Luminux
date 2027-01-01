@@ -185,6 +185,45 @@ index 7b44ef0..a0ea514 100644
                                               ? XDG_TOPLEVEL_STATE_TILED_LEFT
                                               : XDG_TOPLEVEL_STATE_TILED_RIGHT);
                  }
+diff --git a/src/wm/dock_layout_manager.cpp b/src/wm/dock_layout_manager.cpp
+index 8d6d34e..a406c52 100644
+--- a/src/wm/dock_layout_manager.cpp
++++ b/src/wm/dock_layout_manager.cpp
+@@ -247,8 +247,8 @@ WorkspaceState DockLayoutManager::workspaceStateFor(const base::Rect &output) co
+     if (topmost && isFullscreenOrOverFullscreen(topmost))
+         return WorkspaceState::Fullscreen;
+
+-    if (m_manager->hasMaximizedWindow(output))
+-        return WorkspaceState::Maximized;
++    if (m_manager->dockObstructed(output))
++        return WorkspaceState::Obstructed;
+     return WorkspaceState::Default;
+ }
+
+@@ -294,8 +294,8 @@ DockVisibilityState DockLayoutManager::computeVisibility(const Window *dock,
+     case DockAutoHideBehavior::Always:
+         return DockVisibilityState::AutoHide;
+     case DockAutoHideBehavior::WhenObstructed:
+-        return workspace == WorkspaceState::Maximized ? DockVisibilityState::AutoHide
+-                                                      : DockVisibilityState::Visible;
++        return workspace == WorkspaceState::Obstructed ? DockVisibilityState::AutoHide
++                                                       : DockVisibilityState::Visible;
+     }
+     return DockVisibilityState::Visible;
+ }
+diff --git a/src/wm/dock_layout_manager.h b/src/wm/dock_layout_manager.h
+index c699936..8d77a5a 100644
+--- a/src/wm/dock_layout_manager.h
++++ b/src/wm/dock_layout_manager.h
+@@ -44,7 +44,7 @@ enum class DockAutoHideState {
+
+ enum class WorkspaceState {
+     Default,
+-    Maximized,
++    Obstructed,
+     Fullscreen,
+ };
+
 diff --git a/src/wm/shell_surface.cpp b/src/wm/shell_surface.cpp
 index 284cd26..7efc7d9 100644
 --- a/src/wm/shell_surface.cpp
@@ -216,7 +255,7 @@ index e715992..5a1b4e8 100644
          return base::Size(0, 0);
      }
 diff --git a/src/wm/snap_drag_controller.cpp b/src/wm/snap_drag_controller.cpp
-index a75c5e1..a9ea18b 100644
+index a75c5e1..fcb9661 100644
 --- a/src/wm/snap_drag_controller.cpp
 +++ b/src/wm/snap_drag_controller.cpp
 @@ -76,18 +76,7 @@ void SnapDragController::fireDwell()
@@ -250,6 +289,16 @@ index a75c5e1..a9ea18b 100644
          if (m_canSnapToMaximize) {
              const bool movedAway = m_dwellLocation
                      && (location - *m_dwellLocation).length() > kDwellResetThreshold;
+@@ -147,7 +140,8 @@ void SnapDragController::updatePreview()
+         return;
+     }
+
+-    const base::Rect bounds = snapBounds(m_snapType, m_manager->workAreaFor(m_window));
++    const auto state = snapStateType(m_snapType);
++    const base::Rect bounds = snapBounds(state, m_manager->snapWorkAreaFor(m_window, state));
+     scene::Node *container =
+             m_manager->compositor() ? m_manager->compositor()->surfaceContainer() : nullptr;
+     if (bounds.isEmpty() || !container)
 diff --git a/src/wm/toplevel_event_handler.cpp b/src/wm/toplevel_event_handler.cpp
 index d68595f..9d022a2 100644
 --- a/src/wm/toplevel_event_handler.cpp
@@ -332,8 +381,115 @@ index 06b71c0..6b28a70 100644
  }
 
  constexpr bool isRoundedStateType(WindowStateType type)
+diff --git a/src/wm/window_manager.cpp b/src/wm/window_manager.cpp
+index 54aceb9..dbbcbb5 100644
+--- a/src/wm/window_manager.cpp
++++ b/src/wm/window_manager.cpp
+@@ -46,6 +46,7 @@
+ #include "wm/window.h"
+ #include "wm/window_positioner.h"
+ #include "wm/window_state.h"
++#include "wm/window_snap.h"
+ #include "wm/wm_event.h"
+
+ namespace cutefish::wm {
+@@ -489,32 +490,59 @@ void WindowManager::applyExclusiveZones()
+ base::Rect WindowManager::zonedWorkArea(const base::Rect &workArea, const base::Rect &outputBounds,
+                                         const std::string &outputName, bool primary) const
+ {
+-    const bool maximized =
+-            m_exclusiveZones.hasYieldingZone() && hasMaximizedWindow(outputBounds);
+-    return m_exclusiveZones.apply(workArea, outputName, primary, maximized);
++    const bool yield = m_exclusiveZones.hasYieldingZone() && dockObstructed(outputBounds);
++    return m_exclusiveZones.apply(workArea, outputName, primary, yield);
+ }
+
+-bool WindowManager::hasMaximizedWindow(const base::Rect &outputBounds) const
++bool WindowManager::dockObstructed(const base::Rect &outputBounds, const Window *replacing,
++                                    WindowStateType target) const
+ {
++    // Use the resting dock edge for both layout and visibility. Revealing the
++    // dock with the pointer must not briefly resize every tiled window.
++    const auto *output = m_displayManager && m_exclusiveZones.hasYieldingZone()
++            ? m_displayManager->displayForRect(outputBounds) : nullptr;
++    const auto edge = output ? m_exclusiveZones.yieldingEdge(output->waylandName, output->primary)
++                             : m_exclusiveZones.yieldingEdge({}, true);
++    const auto obstructs = [edge](WindowStateType state) {
++        return state == WindowStateType::Maximized || (edge && snapTouchesEdge(state, *edge));
++    };
++    // A proposed state replaces the old one, including when restoring a
++    // minimized window before it has been made visible again.
++    if (replacing && obstructs(target))
++        return true;
+     return std::any_of(m_stackingOrder.begin(), m_stackingOrder.end(), [&](const Window *window) {
+-        return window->role() == WindowRole::Normal && !window->isPopup() && window->isVisible()
+-                && window->stateType() == WindowStateType::Maximized
++        return window != replacing && window->role() == WindowRole::Normal && !window->isPopup()
++                && window->isVisible() && obstructs(window->stateType())
+                 && outputBoundsFor(window) == outputBounds;
+     });
+ }
+
++base::Rect WindowManager::snapWorkAreaFor(const Window *window, WindowStateType target) const
++{
++    if (!m_exclusiveZones.hasYieldingZone() || window->role() != WindowRole::Normal
++        || window->isPopup() || window->isAboveDock())
++        return workAreaFor(window);
++    const auto bounds = outputBoundsFor(window);
++    const bool yield = dockObstructed(bounds, window, target);
++    if (m_displayManager) {
++        if (const auto *output = m_displayManager->displayForRect(bounds))
++            return m_exclusiveZones.apply(output->workArea, output->waylandName, output->primary, yield);
++    }
++    return m_exclusiveZones.apply(bounds, {}, true, yield);
++}
++
+ void WindowManager::updateWorkAreas()
+ {
+-    std::vector<base::Rect> maximized;
++    std::vector<base::Rect> obstructed;
+     if (m_exclusiveZones.hasYieldingZone()) {
+         for (const OutputArea &area : outputAreas()) {
+-            if (hasMaximizedWindow(area.bounds))
+-                maximized.push_back(area.bounds);
++            if (dockObstructed(area.bounds))
++                obstructed.push_back(area.bounds);
+         }
+     }
+-    if (maximized == m_maximizedOutputs)
++    if (obstructed == m_obstructedOutputs)
+         return;
+-    m_maximizedOutputs = std::move(maximized);
++    m_obstructedOutputs = std::move(obstructed);
+     applyExclusiveZones();
+     if (m_displayManager)
+         notifyWorkAreaChanged();
+diff --git a/src/wm/window_manager.h b/src/wm/window_manager.h
+index b2a95df..e8d14c2 100644
+--- a/src/wm/window_manager.h
++++ b/src/wm/window_manager.h
+@@ -238,7 +238,9 @@ public:
+     void setExclusiveZone(const void *token, ScreenEdge edge, int thickness,
+                           const std::string &outputName = {}, bool yieldsToMaximized = false);
+     void clearExclusiveZone(const void *token);
+-    bool hasMaximizedWindow(const base::Rect &outputBounds) const;
++    bool dockObstructed(const base::Rect &outputBounds, const Window *replacing = nullptr,
++                        WindowStateType target = WindowStateType::Normal) const;
++    base::Rect snapWorkAreaFor(const Window *window, WindowStateType target) const;
+     void setDockHidden(const Window *dock, bool hidden);
+     void updateWorkAreas();
+
+@@ -418,7 +420,7 @@ private:
+     base::Rect m_workArea;
+     std::vector<OutputArea> m_outputAreas;
+     ExclusiveZones m_exclusiveZones;
+-    std::vector<base::Rect> m_maximizedOutputs;
++    std::vector<base::Rect> m_obstructedOutputs;
+     std::set<const Window *> m_hiddenDocks;
+     std::map<compositor::Surface *, ShellWindowMetadata> m_shellMetadata;
+     std::map<const Window *, std::string> m_windowOutputs;
 diff --git a/src/wm/window_snap.cpp b/src/wm/window_snap.cpp
-index 60c4d54..063f3ba 100644
+index 60c4d54..f4b0827 100644
 --- a/src/wm/window_snap.cpp
 +++ b/src/wm/window_snap.cpp
 @@ -4,6 +4,8 @@
@@ -345,7 +501,7 @@ index 60c4d54..063f3ba 100644
  namespace cutefish::wm {
 
  namespace {
-@@ -37,28 +39,39 @@ SnapType snapTypeAt(const base::PointF &location, const base::Rect &workArea, co
+@@ -37,28 +39,56 @@ SnapType snapTypeAt(const base::PointF &location, const base::Rect &workArea, co
      if (area.isEmpty())
          return SnapType::None;
 
@@ -367,7 +523,8 @@ index 60c4d54..063f3ba 100644
      return location.y() <= area.top() ? SnapType::Maximize : SnapType::None;
  }
 
- base::Rect snapBounds(SnapType type, const base::Rect &workArea)
+-base::Rect snapBounds(SnapType type, const base::Rect &workArea)
++bool snapTouchesEdge(WindowStateType state, ScreenEdge edge)
  {
 -    switch (type) {
 -    case SnapType::Primary:
@@ -375,8 +532,24 @@ index 60c4d54..063f3ba 100644
 -    case SnapType::Secondary: {
 -        const int width = workArea.width() / 2;
 -        return base::Rect(workArea.right() - width, workArea.y(), width, workArea.height());
--    }
++    if (!isSnappedStateType(state))
++        return false;
++    switch (edge) {
++    case ScreenEdge::Left:
++        return isLeftSnap(state);
++    case ScreenEdge::Right:
++        return !isLeftSnap(state);
++    case ScreenEdge::Bottom:
++        return !isTopQuarter(state);
++    case ScreenEdge::Top:
++        return !isBottomQuarter(state);
+     }
 -    case SnapType::Maximize:
++    return false;
++}
++
++base::Rect snapBounds(SnapType type, const base::Rect &workArea)
++{
 +    return snapBounds(snapStateType(type), workArea);
 +}
 +
@@ -401,7 +574,7 @@ index 60c4d54..063f3ba 100644
  }
 
  WindowStateType snapStateType(SnapType type)
-@@ -68,6 +81,14 @@ WindowStateType snapStateType(SnapType type)
+@@ -68,6 +98,14 @@ WindowStateType snapStateType(SnapType type)
          return WindowStateType::PrimarySnapped;
      case SnapType::Secondary:
          return WindowStateType::SecondarySnapped;
@@ -416,7 +589,7 @@ index 60c4d54..063f3ba 100644
      case SnapType::Maximize:
          return WindowStateType::Maximized;
      case SnapType::None:
-@@ -76,20 +97,37 @@ WindowStateType snapStateType(SnapType type)
+@@ -76,20 +114,23 @@ WindowStateType snapStateType(SnapType type)
      return WindowStateType::Normal;
  }
 
@@ -430,20 +603,6 @@ index 60c4d54..063f3ba 100644
 +    return !bounds.isEmpty() && bounds.width() >= minimum.width() && bounds.height() >= minimum.height()
 +            && (maximum.width() <= 0 || bounds.width() <= maximum.width())
 +            && (maximum.height() <= 0 || bounds.height() <= maximum.height());
-+}
-+
-+SnapType fitSnap(SnapType type, const base::Rect &workArea,
-+                 const base::Size &minimum, const base::Size &maximum)
-+{
-+    const auto state = snapStateType(type);
-+    if (fitsSnapBounds(state, workArea, minimum, maximum))
-+        return type;
-+    if (isTopQuarter(state) || isBottomQuarter(state)) {
-+        const auto half = isLeftSnap(state) ? SnapType::Primary : SnapType::Secondary;
-+        if (fitsSnapBounds(snapStateType(half), workArea, minimum, maximum))
-+            return half;
-+    }
-+    return SnapType::None;
  }
 
  bool areBoundsValidSnappedBounds(WindowStateType type, const base::Rect &bounds, const base::Rect &workArea)
@@ -461,7 +620,7 @@ index 60c4d54..063f3ba 100644
  }
 
  const char *toString(SnapType type)
-@@ -101,6 +139,14 @@ const char *toString(SnapType type)
+@@ -101,6 +142,14 @@ const char *toString(SnapType type)
          return "primary";
      case SnapType::Secondary:
          return "secondary";
@@ -477,7 +636,7 @@ index 60c4d54..063f3ba 100644
          return "maximize";
      }
 diff --git a/src/wm/window_snap.h b/src/wm/window_snap.h
-index 654482b..bd6c191 100644
+index 654482b..61138d5 100644
 --- a/src/wm/window_snap.h
 +++ b/src/wm/window_snap.h
 @@ -18,6 +18,10 @@ enum class SnapType {
@@ -491,27 +650,47 @@ index 654482b..bd6c191 100644
  };
 
  // The tolerance is only added on edges where the work area reaches the output.
-@@ -31,9 +35,16 @@ base::Rect snapBounds(SnapType type, const base::Rect &workArea);
+@@ -26,14 +30,36 @@ base::Rect nonSnapArea(const base::Rect &workArea, const base::Rect &outputBound
+ // `location` is in output coordinates.
+ SnapType snapTypeAt(const base::PointF &location, const base::Rect &workArea, const base::Rect &outputBounds);
+
++// A centered dock spans the split. Test the intended slot, not a client's
++// current bounds (which already exclude the dock while it is reserved).
++bool snapTouchesEdge(WindowStateType state, ScreenEdge edge);
++
+ // Empty for SnapType::None.
+ base::Rect snapBounds(SnapType type, const base::Rect &workArea);
 
  WindowStateType snapStateType(SnapType type);
 
 -bool canSnapSize(const base::Size &minimumOuterSize, const base::Rect &workArea);
 +base::Rect snapBounds(WindowStateType state, const base::Rect &workArea);
-
--// Full work-area height, against one of its vertical edges.
-+// Use the same constraints for the preview, pointer release and shortcuts.
-+// A tall window may still fit the corresponding half.
-+SnapType fitSnap(SnapType type, const base::Rect &workArea, const base::Size &minimum,
-+                 const base::Size &maximum);
++
++// A quarter and its fallback half may have different dock reservations.
++template<class Fits>
++SnapType fitSnap(SnapType type, Fits fits)
++{
++    const auto state = snapStateType(type);
++    if (fits(state))
++        return type;
++    if (isTopQuarter(state) || isBottomQuarter(state)) {
++        const auto half = isLeftSnap(state) ? SnapType::Primary : SnapType::Secondary;
++        if (fits(snapStateType(half)))
++            return half;
++    }
++    return SnapType::None;
++}
++
 +bool fitsSnapBounds(WindowStateType state, const base::Rect &workArea,
 +                    const base::Size &minimum, const base::Size &maximum);
-+
+
+-// Full work-area height, against one of its vertical edges.
 +// Keep a manual resize snapped while the original outside edges remain anchored.
  bool areBoundsValidSnappedBounds(WindowStateType type, const base::Rect &bounds, const base::Rect &workArea);
 
  const char *toString(SnapType type);
 diff --git a/src/wm/window_state.cpp b/src/wm/window_state.cpp
-index 1e4903b..6817d9d 100644
+index 1e4903b..4851596 100644
 --- a/src/wm/window_state.cpp
 +++ b/src/wm/window_state.cpp
 @@ -57,6 +57,10 @@ int restoreLayer(WindowStateType type)
@@ -525,7 +704,7 @@ index 1e4903b..6817d9d 100644
          return 1;
      case WindowStateType::Maximized:
          return 2;
-@@ -89,11 +93,27 @@ void WindowState::saveCurrentBoundsForRestore()
+@@ -89,11 +93,26 @@ void WindowState::saveCurrentBoundsForRestore()
      m_restoreBounds = m_window->bounds();
  }
 
@@ -536,8 +715,7 @@ index 1e4903b..6817d9d 100644
 +        return SnapType::None;
 +    if (type == SnapType::Maximize)
 +        return type;
-+    return fitSnap(type, m_window->manager()->workAreaFor(m_window),
-+                   m_window->minimumOuterSize(), m_window->maximumOuterSize());
++    return fitSnap(type, [this](WindowStateType state) { return fitsSnap(state); });
 +}
 +
 +void WindowState::snapTo(SnapType type)
@@ -551,12 +729,12 @@ index 1e4903b..6817d9d 100644
      return m_window->isResizable()
 -            && canSnapSize(m_window->minimumOuterSize(),
 -                           m_window->manager()->workAreaFor(m_window));
-+            && fitsSnapBounds(state, m_window->manager()->workAreaFor(m_window),
++            && fitsSnapBounds(state, m_window->manager()->snapWorkAreaFor(m_window, state),
 +                              m_window->minimumOuterSize(), m_window->maximumOuterSize());
  }
 
  WindowStateType WindowState::restoreStateType() const
-@@ -119,10 +139,10 @@ void WindowState::onEvent(const WMEvent &event)
+@@ -119,10 +138,10 @@ void WindowState::onEvent(const WMEvent &event)
          enterState(WindowStateType::Fullscreen);
          break;
      case WMEventType::SnapPrimary:
@@ -569,7 +747,7 @@ index 1e4903b..6817d9d 100644
          break;
      case WMEventType::Restore:
          enterState(restoreStateType());
-@@ -150,8 +170,12 @@ void WindowState::onEvent(const WMEvent &event)
+@@ -150,8 +169,12 @@ void WindowState::onEvent(const WMEvent &event)
          break;
      }
      case WMEventType::WorkAreaChanged:
@@ -584,7 +762,7 @@ index 1e4903b..6817d9d 100644
          break;
      }
  }
-@@ -160,15 +184,17 @@ void WindowState::enterState(WindowStateType next)
+@@ -160,15 +183,17 @@ void WindowState::enterState(WindowStateType next)
  {
      if (next == WindowStateType::Maximized && !m_window->isResizable())
          return;
@@ -605,7 +783,7 @@ index 1e4903b..6817d9d 100644
          saveCurrentBoundsForRestore();
 
      m_type = next;
-@@ -325,9 +351,11 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
+@@ -325,9 +350,11 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
      }
      case WindowStateType::PrimarySnapped:
      case WindowStateType::SecondarySnapped:
@@ -650,6 +828,47 @@ index 0d94d0e..689da44 100644
      void requestMinimizedSnapshot(scene::WindowAnimation* animation);
      void enterState(WindowStateType next);
      void updateBoundsFromState(WindowStateType previous);
+diff --git a/src/wm/work_area.cpp b/src/wm/work_area.cpp
+index 317ce08..9bf0a05 100644
+--- a/src/wm/work_area.cpp
++++ b/src/wm/work_area.cpp
+@@ -40,6 +40,15 @@ bool ExclusiveZones::hasYieldingZone() const
+     });
+ }
+
++std::optional<ScreenEdge> ExclusiveZones::yieldingEdge(const std::string& outputName, bool primary) const
++{
++    for (const auto& [token, zone] : m_zones) {
++        if (zone.yieldsToMaximized && (zone.outputName.empty() ? primary : zone.outputName == outputName))
++            return zone.edge;
++    }
++    return std::nullopt;
++}
++
+ base::Rect ExclusiveZones::apply(const base::Rect& outputBounds) const
+ {
+     return apply(outputBounds, std::string(), true);
+diff --git a/src/wm/work_area.h b/src/wm/work_area.h
+index 02d383a..9dc4479 100644
+--- a/src/wm/work_area.h
++++ b/src/wm/work_area.h
+@@ -6,6 +6,7 @@
+ #define CUTEFISH_WM_WORK_AREA_H_
+
+ #include <map>
++#include <optional>
+ #include <string>
+
+ #include "base/geometry.h"
+@@ -31,6 +32,8 @@ public:
+
+     bool isEmpty() const { return m_zones.empty(); }
+     bool hasYieldingZone() const;
++    // The shell places a single native dock on its selected output.
++    std::optional<ScreenEdge> yieldingEdge(const std::string& outputName, bool primary) const;
+
+     // Reservations on the same edge do not stack: the largest wins.
+     base::Rect apply(const base::Rect& outputBounds) const;
 diff --git a/tests/wm_test.cpp b/tests/wm_test.cpp
 index 13e4fbc..5c4c5df 100644
 --- a/tests/wm_test.cpp

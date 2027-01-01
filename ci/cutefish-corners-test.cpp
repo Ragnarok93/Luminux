@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Run against the actual Cutefish snap geometry and toolkit on Debian ARM64.
 #include "wm/window_snap.h"
+#include "wm/work_area.h"
 
 #include <cassert>
 #include <cstdio>
@@ -8,8 +9,58 @@
 using namespace cutefish;
 using namespace cutefish::wm;
 
+static SnapType fit(SnapType type, const base::Rect &work, const base::Size &minimum, const base::Size &maximum)
+{
+    return fitSnap(type, [&](WindowStateType state) {
+        return fitsSnapBounds(state, work, minimum, maximum);
+    });
+}
+
+static void checkDock()
+{
+    ExclusiveZones zones;
+    int dock, panel;
+    zones.set(&panel, ScreenEdge::Top, 32, "internal");
+    zones.set(&dock, ScreenEdge::Bottom, 92, "internal", true);
+    const base::Rect output(0, 0, 1280, 720);
+    const auto edge = zones.yieldingEdge("internal", false);
+    assert(edge == ScreenEdge::Bottom);
+    assert(!zones.yieldingEdge("external", true));
+    const auto area = [&](WindowStateType state) {
+        return zones.apply(output, "internal", false, snapTouchesEdge(state, *edge));
+    };
+    for (auto type : {SnapType::TopLeft, SnapType::TopRight, SnapType::BottomLeft,
+                      SnapType::BottomRight, SnapType::Primary, SnapType::Secondary}) {
+        const auto state = snapStateType(type);
+        const auto bounds = snapBounds(type, output);
+        assert(snapTouchesEdge(state, ScreenEdge::Left) == (bounds.left() == output.left()));
+        assert(snapTouchesEdge(state, ScreenEdge::Right) == (bounds.right() == output.right()));
+        assert(snapTouchesEdge(state, ScreenEdge::Bottom) == (bounds.bottom() == output.bottom()));
+        assert(area(state) == base::Rect(0, 32, 1280, bounds.bottom() == 720 ? 688 : 596));
+    }
+    const auto fits = [&](WindowStateType state) {
+        return fitsSnapBounds(state, area(state), {400, 300}, {});
+    };
+    assert(fitSnap(SnapType::BottomLeft, fits) == SnapType::BottomLeft);
+    assert(fitSnap(SnapType::TopLeft, fits) == SnapType::Primary);
+    // The top quarter fits the reserved area but its half would be too tall.
+    assert(fitSnap(SnapType::TopRight, [&](WindowStateType state) {
+        return fitsSnapBounds(state, area(state), {400, 290}, {700, 310});
+    }) == SnapType::TopRight);
+    zones.set(&dock, ScreenEdge::Left, 92, {}, true);
+    assert(zones.yieldingEdge("external", true) == ScreenEdge::Left);
+    assert(!zones.yieldingEdge("internal", false));
+    zones.set(&dock, ScreenEdge::Right, 92, "internal");
+    assert(!zones.yieldingEdge("internal", true));
+    assert(zones.apply(output, "internal", true, true) == base::Rect(0, 32, 1188, 688));
+    zones.set(&dock, ScreenEdge::Right, 0, "internal");
+    assert(zones.apply(output, "internal", true) == base::Rect(0, 32, 1280, 688));
+    std::puts("Verified Smart Hide edges, output isolation, size fallback and permanent panel");
+}
+
 int main()
 {
+    checkDock();
     // Include an offset output, a top panel, a left dock and an odd work area.
     const base::Rect output(-1340, 100, 1340, 810);
     const base::Rect work(-1281, 132, 1281, 701);
@@ -37,15 +88,15 @@ int main()
         assert(isSnappedStateType(state));
         assert(areBoundsValidSnappedBounds(state, slot, work));
         assert(!areBoundsValidSnappedBounds(state, slot.adjusted(1, 1, -1, -1), work));
-        assert(fitSnap(type, work, slot.size(), {}) == type);
-        assert(fitSnap(type, work, {642, 1}, {}) == SnapType::None);
-        assert(fitSnap(type, work, {1, 1}, {600, 700}) == SnapType::None);
+        assert(fit(type, work, slot.size(), {}) == type);
+        assert(fit(type, work, {642, 1}, {}) == SnapType::None);
+        assert(fit(type, work, {1, 1}, {600, 700}) == SnapType::None);
     }
     // A tall client must see the same half-window target in preview and on release.
-    assert(fitSnap(SnapType::TopLeft, work, {640, 351}, {}) == SnapType::Primary);
-    assert(fitSnap(SnapType::BottomRight, work, {641, 352}, {}) == SnapType::Secondary);
-    assert(fitSnap(SnapType::BottomRight, work, {641, 702}, {}) == SnapType::None);
-    assert(fitSnap(SnapType::TopRight, {}, {1, 1}, {}) == SnapType::None);
+    assert(fit(SnapType::TopLeft, work, {640, 351}, {}) == SnapType::Primary);
+    assert(fit(SnapType::BottomRight, work, {641, 352}, {}) == SnapType::Secondary);
+    assert(fit(SnapType::BottomRight, work, {641, 702}, {}) == SnapType::None);
+    assert(fit(SnapType::TopRight, {}, {1, 1}, {}) == SnapType::None);
     const base::Rect desktop(0, 0, 1920, 1080);
     assert(snapTypeAt({1918, 1079}, desktop, desktop) == SnapType::BottomRight);
     assert(snapBounds(SnapType::BottomRight, desktop) == base::Rect(960, 540, 960, 540));

@@ -254,8 +254,17 @@ serves file dialogs and the dock, but the desktop icon layer is unavailable.
 
 Drag a resizable window to a corner to fill that quarter of the workspace.
 Use the middle of a side for a half, or pause at the top center to maximize.
-The menu bar and dock keep their space. If a window is too tall for a
-quarter, Cutefish offers the corresponding half when it fits.
+The menu bar keeps its space. If a window is too tall for a quarter,
+Cutefish offers the corresponding half when it fits.
+
+In **Settings → Dock**, **Smart Hide** gives maximized windows and
+windows snapped along the dock's edge the space occupied by the dock.
+A bottom dock yields to either half or either bottom corner. A side
+dock yields to the half and corners on its side. Visible tiles resize
+together when the dock's space is reclaimed or reserved again.
+**Always Hide** keeps that space available even with no snapped windows.
+Move the pointer to the edge to reveal the dock over the windows without
+resizing them.
 
 The default corner shortcuts use **Super+Alt** with the top-row number keys.
 Use **7** and **9** for top left and top right, or **1** and **3** for

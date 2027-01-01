@@ -105,7 +105,7 @@ wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/lu
 python3 /out/sources/cutefish-adapter.py
 patch -p1 --batch --forward --fuzz=0 -i /out/sources/cutefish-corners.patch
 g++ -std=c++20 -Wall -Wextra -Werror -Isrc -I/usr/include/cutefish-toolkit-base \
-  /out/sources/cutefish-corners-test.cpp src/wm/window_snap.cpp -lcutefish-toolkit-base -o /work/check-corners
+  /out/sources/cutefish-corners-test.cpp src/wm/window_snap.cpp src/wm/work_area.cpp -lcutefish-toolkit-base -o /work/check-corners
 /work/check-corners
 python3 /out/sources/cutefish-artcraft.py
 bash /out/sources/cutefish-qt.sh
