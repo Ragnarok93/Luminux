@@ -364,6 +364,8 @@ integration for x86 and x64 Windows programs.
   name, version and download size before dependencies.
 - **Cutefish** includes Windows Apps, Reef, Files, Terminal, Text Editor,
   Calculator, Clock, Calendar, System Monitor, Preview and Video Player.
+- **ArtCraft** offers ten native Linux ARM64 apps. Search for an app or
+  its Adobe counterpart, such as Photoshop, Illustrator or Premiere Pro.
 - **Offline** lets you install and open FeatherPad, Qalculate!, Qps and
   puzzle games without a connection or a desktop restart. **Remove** asks
   for confirmation and keeps documents and preferences.
@@ -409,6 +411,31 @@ Even a successful Debian install can leave an app unable to start. Both
 desktop runtimes share Android's kernel. A package may need systemd as
 PID 1, a kernel module, unprivileged user namespaces or a working device
 driver. Check the app's error before choosing a different runtime.
+
+#### ArtCraft creative apps
+
+After updating the APK, end the current desktop session and reopen Cutefish.
+Use a catalog Debian 13 installation with **Trust this Cutefish desktop** enabled.
+In **App Store → ArtCraft**, choose an app, review its version and download
+size, then select **Install**. Allow 2 GiB of free storage for each install.
+The apps are downloaded individually. You can use either chroot or PRoot
+without setting up KVM, Wine or a web browser.
+
+| Task | Apps |
+| --- | --- |
+| Photos and illustration | PhotoCraft, LightCraft, VectorCraft |
+| Video, effects and animation | FilmCraft, EffectCraft, AniCraft |
+| Publishing and PDFs | DesignCraft, PdfCraft |
+| 3D textures and materials | TextureCraft, MaterialCraft |
+
+Luminux verifies each GitHub download against the version, size and SHA-256
+in the APK. APT installs the publisher's package and Debian dependencies.
+Choose **Open** or use the app's own launcher. APT can remove the package
+by its lowercase name. These releases have no automatic ArtCraft update
+feed. If verification fails, check for a newer Luminux build and retry.
+These independent apps are still in development. Test a copy of your files
+before relying on format compatibility. GPU performance and Wayland startup
+on Android require device testing.
 
 #### AI apps and coding tools
 
