@@ -1,0 +1,62 @@
+{
+  "anicraft": {
+    "id": 18419352203,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "0df5347ca4c656843781d4f8b415a0f89bc54178a26e24c1b599d42b2265e43a"
+  },
+  "designcraft": {
+    "id": 18420550039,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "db70c005535907ac33a90aed36d2b4d39accdfe3da901fd1f74cc5deefddc81f"
+  },
+  "effectcraft": {
+    "id": 18418913230,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "3ed68e470841000f1fd1a8aac7f2a88a9802ba625ac328ac1aa3e85012bd6ce7"
+  },
+  "filmcraft": {
+    "id": 18419662149,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "391f94176d7980ad10cc7b79be60e85638705227760dd799bfdc846ad26d43c7"
+  },
+  "lightcraft": {
+    "id": 18420355880,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "8fc6376f4b82ee1e53ecaf16c33e3b5db5f01dc0d2003a7a7a2bc06a68a78718"
+  },
+  "materialcraft": {
+    "id": 18418679151,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "6c2fe0679234496eb570a4133e15002cd4c5d92b2d7255e1917b414d01366dcb"
+  },
+  "pdfcraft": {
+    "id": 18419596902,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "1a747138f069b5d4edaf9d96d3ff0ea62c9b3520c3e87c5d1479991ba077714a"
+  },
+  "photocraft": {
+    "id": 18420331908,
+    "revision": "333ee7a14fb959325805afdfd4152766e8748e55",
+    "run": 53184758782,
+    "sha256": "6ff6a9a348b4cc2dd8cbc8319decb2b6c14c42446e393d86fa4fe5c5030ccfa7"
+  },
+  "texturecraft": {
+    "id": 18418943329,
+    "revision": "b648c00f2ddad245a8bfa3f8e12ef53a34b3e5c0",
+    "run": 53183740184,
+    "sha256": "18a96868ea417e437a61fd3098a0e47f76da80139f81bc9420286327a56a95be"
+  },
+  "vectorcraft": {
+    "id": 18419859680,
+    "revision": "d8c0f24916f384d1d3d8b489f2ca34df12ee0d3a",
+    "run": 53185341082,
+    "sha256": "c153fdecae5462ffb4345111fc85444828525a933898025125805d4f92057a72"
+  }
+}
