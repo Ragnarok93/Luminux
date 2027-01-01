@@ -4,11 +4,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <linux/capability.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -20,10 +22,46 @@ static void fail(const char *step) {
 
 #include "desktop.h"
 
-static void drop(const struct stat *st) {
+// The app declares android.permission.INTERNET. A root manager may replace
+// its groups entirely, so never copy the root shell's supplementary groups.
+// Only the networked Android guest gets the corresponding AID_INET group.
+static void drop_identity(const struct stat *st, int network) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) fail("no_new_privs");
-    if (setgroups(0,NULL) || setresgid(st->st_gid,st->st_gid,st->st_gid) ||
+    int has_inet=0;
+#ifdef __ANDROID__
+    const gid_t inet=3003;
+    if (network) {
+        has_inet=setgroups(1,&inet)==0;
+        if (!has_inet) perror("Android Internet group unavailable");
+    }
+#endif
+    if ((!has_inet && setgroups(0,NULL)) || setresgid(st->st_gid,st->st_gid,st->st_gid) ||
         setresuid(st->st_uid,st->st_uid,st->st_uid) || geteuid()!=st->st_uid) fail("drop privileges");
+    if (network) {
+        // Most kernels clear capabilities on uid change. Also handle root
+        // managers with inheritable capabilities or non-default securebits.
+        struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+        struct __user_cap_data_struct caps[_LINUX_CAPABILITY_U32S_3]={0};
+        if (syscall(SYS_capget,&header,caps)) fail("check guest capabilities");
+        for (size_t i=0;i<_LINUX_CAPABILITY_U32S_3;++i) {
+            if (!(caps[i].inheritable || caps[i].permitted || caps[i].effective)) continue;
+            memset(caps,0,sizeof(caps));
+            if (syscall(SYS_capset,&header,caps)) fail("drop guest capabilities");
+            break;
+        }
+    }
+}
+
+static void drop(const struct stat *st) {
+    drop_identity(st,0);
+}
+
+// No connections, DNS lookups or packets. A denied socket should be visible
+// independently of resolver errors and must not prevent offline desktop use.
+static void check_socket(int type, const char *name) {
+    int fd=socket(AF_INET,type|SOCK_CLOEXEC,0);
+    if (fd<0) perror(name);
+    else close(fd);
 }
 
 #include "home-mount.h"
@@ -113,7 +151,7 @@ static void home_browser_probe(int root, int notify, const struct stat *st) {
         if (!same_directory(root,copy)) _exit(125);
         enter_browser_root(copy);
         close_browser_fds(-1);
-        drop(st);
+        drop_identity(st,1);
         _exit(browser_namespace_probe() ? 0 : 125);
     }
     if (home_wait(probe,10000)!=0 || write(notify,"Y",1)!=1) _exit(125);
@@ -163,9 +201,14 @@ int main(int argc, char **argv) {
         if (shell && (unshare(CLONE_NEWNS) || mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)))
             fail("private terminal namespace");
     }
+    int pinned_shell=port.name!=NULL;
+#ifdef __ANDROID__
+    // Verify the Android package owner for a networked terminal too.
+    pinned_shell |= shell;
+#endif
     int fd=apt ? root_with_stage(path,argv[3],&temp,1) :
         (desktop || kvm) ? desktop_root(path,argv[3],&temp) :
-        port.name ? home_root(path,0,&st) : open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_DIRECTORY);
+        pinned_shell ? home_root(path,0,&st) : open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_DIRECTORY);
     if (fd<0) fail("open rootfs");
     if (port.name) {
         if (!same_directory(pinned,fd)) return 125;
@@ -220,7 +263,12 @@ int main(int argc, char **argv) {
     else if (fchdir(fd) || chroot(".") || chdir("/")) fail("chroot");
     close(fd);
     if (browser || kvm || apt) close_browser_fds(kvm ? accelerator : notify);
-    drop(&st);
+    int network=desktop || shell || apt;
+    drop_identity(&st,network);
+    if (network) {
+        check_socket(SOCK_DGRAM,"Native chroot IPv4 UDP socket");
+        check_socket(SOCK_STREAM,"Native chroot IPv4 TCP socket");
+    }
     if (probe) {
         puts("LUMINUX_READY");
         return 0;

@@ -14,6 +14,27 @@ root = Path(path)
 subprocess.run(["sudo","grep","-qx","luminux",root/"home/luminux/inputcheck"],check=True)
 subprocess.run(["sudo","rm",root/"home/luminux/inputcheck",root/"home/luminux/runuid"],check=True)
 
+# A production installation is owned by the app all the way down to the
+# rootfs. The negative case simulates an installation under another owner.
+if shared:
+    with tempfile.TemporaryDirectory() as scratch:
+        android = Path(scratch)/"android-chroot"
+        subprocess.run(["gcc", "-O2", "-Wall", "-Werror", "-D__ANDROID__",
+                        "tools/chroot.c", "tools/test-chroot-inet.c", "-Wl,--wrap=socket",
+                        "-o", android], check=True)
+        def session(binary):
+            return subprocess.run(["sudo", binary, "shell", root], text=True,
+                                  input="id -G\nexit 0\n", capture_output=True, timeout=15)
+        assert session(android).returncode == 125, "accepted a mismatched installation owner"
+        subprocess.run(["sudo", "chown", "11001:11001", root.parent], check=True)
+        ordinary = session(helper)
+        assert ordinary.returncode == 0 and ordinary.stdout.split() == ["11001"], ordinary
+        permitted = session(android)
+        assert permitted.returncode == 0 and sorted(permitted.stdout.split()) == ["11001", "3003"], permitted
+        for kind in ("UDP", "TCP"):
+            assert f"Native chroot IPv4 {kind} socket:" in permitted.stderr, permitted
+        print("Verified Android-only Internet group, no capabilities and offline shell on socket denial")
+
 # Fork directly so the test does not depend on interactive shell job
 # control, /dev/null or whether ash sends SIGHUP to a background job.
 # Never pipe the child's output, which could mask an early helper exit.
@@ -56,6 +77,9 @@ tmp.mkdir(mode=0o700,parents=True)
 (tmp/"luminux-stack.so").chmod(0o400)
 preamble = b"geometry=1920x1080\nrefresh=120\n"
 if shared:
+    # Fill a deliberately unread root-manager capture pipe before starting
+    # the GUI. The session must still draw, accept input and stop normally.
+    preamble += b"dd if=/dev/zero bs=4096 count=512 2>/dev/null || exit 89\n"
     # Exercise a detached descendant that ignores a graceful stop.
     preamble += b"""set -e
     grep -Eq '^[^ ]+ /proc proc ro[, ]' /proc/mounts
@@ -118,7 +142,7 @@ if shared:
     sibling = subprocess.Popen(["sudo","-u","#11001","-g","#11001","/usr/bin/python3","-c",
         "print('ready',flush=True);input()"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     assert sibling.stdout.readline().strip() == b"ready"
-job = subprocess.Popen(cmd)
+job = subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) if shared else subprocess.Popen(cmd)
 try:
     for i in range(60):
         assert job.poll() is None, "desktop exited early"
@@ -145,6 +169,9 @@ finally:
     lease.close()
     status=job.wait(timeout=12)
 if shared:
+    assert b"Native chroot: shared" in job.stdout.read()
+    job.stdout.close()
+    print("Verified chroot stayed responsive with a saturated su log pipe")
     assert sibling.poll() is None
     sibling.communicate(input=b"done\n",timeout=5)
     assert sibling.returncode==0

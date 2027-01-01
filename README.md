@@ -328,8 +328,8 @@ On a trusted desktop, **Display** and **Sound** also adjust the session
 brightness, screen wake and media volume. Revoke access to those controls
 in Session details. A monitor may have independent brightness controls.
 
-To change the phone itself, open the Luminux toolbar with **Back** or
-**Ctrl+M** and choose **GPU → Device controls**. Wi-Fi and Bluetooth
+To change phone settings, tap **Quick settings** on the phone or use
+**Back** or **Ctrl+M**, then choose **GPU → Device controls**. Wi-Fi and Bluetooth
 pairing are available here. **More device options** includes VPN, desktop
 audio and display, input and phone settings. Device names and passwords
 stay on the phone. Permission prompts only appear when you choose these
@@ -832,7 +832,13 @@ temporary profile. The next launch tries the sandbox again.
    Its Pixman status describes that parent. If the connection fails or
    you change resolution or scale while running, the session returns to
    labwc capture until restart. Changing just the refresh rate keeps the
-   direct connection. If the picture freezes, turn off this option for
+   direct connection. If startup or input produces no direct frame for two
+   seconds, the bridge asks for a redraw. After three more seconds it asks
+   the shell to resume labwc capture without closing apps. An idle desktop
+   can stay still indefinitely. If the shell holds the buffer for another
+   five seconds, Luminux shows the session controls. Wait for recovery or
+   choose **Stop** to end the session. Stopping can lose unsaved work.
+   To use labwc from startup, disable **Direct Cutefish frames** before
    the next launch. **Direct presentation** separately controls Android's
    use of hardware buffers.
 3. To compare runs, keep the same resolution and refresh target. Move a
@@ -876,10 +882,20 @@ indexes and packages over Android HTTPS from Alpine’s CDN or the kernel.org
 mirror. Alpine verifies the signed indexes, resolves dependencies and installs
 from temporary local files. This also applies to desktop setup in both
 runtimes. If a download fails, retry the same action. No reinstall is needed.
-Custom repositories and other distributions use guest networking. Luminux
-reads active network DNS at launch and preserves explicit guest nameservers. Network access depends on device policy and
-resolver availability. Debian's catalog image ships with public DNS
-servers. Networks that block them may prevent setup.
+Custom repositories and other distributions use guest networking. Chroot
+desktops, terminals and native APT run as the app user with Android's
+Internet group where permitted. A denied socket is reported in the log
+and offline sessions can still start. When the root manager combines both
+desktop log streams in a pipe and stops reading, Luminux drops excess
+output to keep the desktop responsive.
+
+Luminux uses the active network's DNS servers at launch and follows
+network changes during chroot desktop and terminal sessions. This also
+replaces the untouched public DNS defaults in catalog Debian and Cutefish
+chroot installations. Custom resolver files and symlinks are preserved.
+If Android supplies no usable servers, the current file is left in place.
+Linux DNS requests still use the guest resolver. Network policy and
+resolver reachability can differ from Android apps.
 
 On Debian and Ubuntu catalog chroot installations, **Refresh packages**
 offers **Refresh in native chroot**. This requests root for mount setup
@@ -931,8 +947,9 @@ to match the phone. Start a fresh session to apply this setting. On a 2340 ×
 phone keeps this aspect ratio in portrait too. See **Docking, files and
 clipboard** for external display sizing.
 
-Cutefish hides the Luminux toolbar and side buttons. Use **Back** or
-**Ctrl+M** to reveal the toolbar, then choose **GPU** for session details.
+Cutefish starts in full screen. Tap **Quick settings** on the phone to
+show the session toolbar. The floating button stays off external displays.
+**Back** and **Ctrl+M** also reveal the toolbar. Choose **GPU** for session details.
 Use **Log Out** in Cutefish to end the desktop.
 
 For other desktops on wide phones, tap **GPU** in the right margin for

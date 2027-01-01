@@ -7,6 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -136,6 +137,7 @@ class DesignReviewTest {
         }
         verifyBounds()
         screen("12-landscape-controls")
+        ui.onNodeWithContentDescription("Quick settings").assertDoesNotExist()
         val power=ui.onNodeWithContentDescription("End session")
         val root=ui.onRoot().fetchSemanticsNode().boundsInRoot
         val imageRight=(root.width+root.height*16f/9)/2
@@ -282,6 +284,45 @@ class DesignReviewTest {
         ui.runOnIdle { console.stop() }
     }
 
+    @Test
+    @Config(sdk=[35], qualifiers="w892dp-h412dp-land-xhdpi")
+    fun cutefishQuickSettingsUsesThePhoneSideMargin() {
+        val activity=ui.activity
+        val folder=File(activity.filesDir,"cutefish-phone").apply { mkdirs() }
+        val item=Installed(folder,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        lateinit var console:Console
+        ui.runOnIdle {
+            console=Console(activity,item,Task.DESKTOP,Command(listOf("/bin/sh"),emptyList(),folder,
+                Mode.CHROOT,lease=holdSession(folder),wayland=true,nativeCutefish=true,
+                profile=DesktopProfile.DEBIAN,environment=DesktopEnvironment.CUTEFISH))
+            val frame=Bitmap.createBitmap(128,72,Bitmap.Config.ARGB_8888)
+            frame.eraseColor(android.graphics.Color.BLUE)
+            checkNotNull(console.desktop).frame=frame
+            activity.setContent { androidx.compose.material3.MaterialTheme { Workspace(console) } }
+        }
+        val quick=ui.onNodeWithContentDescription("Quick settings")
+        val root=ui.onRoot().fetchSemanticsNode().boundsInRoot
+        val bounds=quick.assertIsDisplayed().assertHasClickAction().assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        check(bounds.left>=(root.width+root.height*16f/9)/2)
+        screen("cutefish-phone-controls")
+        quick.performClick()
+        quick.assertDoesNotExist()
+        ui.onNodeWithContentDescription("Show keyboard").assertIsDisplayed()
+        ui.onNodeWithText("GPU").assertIsDisplayed()
+        ui.onNodeWithText("Stop").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Full screen").performClick()
+        quick.assertIsDisplayed()
+        ui.runOnIdle { console.cutefishStalled=true }
+        quick.assertDoesNotExist()
+        ui.onNodeWithText("Cutefish stopped updating",substring=true).assertIsDisplayed()
+        ui.onNodeWithText("Stop").performClick()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle { check(!console.ending); console.cutefishStalled=false }
+        quick.assertIsDisplayed()
+        ui.runOnIdle { console.stop() }
+    }
+
     @Test fun nativeCutefishSeparatesOuterGpuProbesFromTheNestedShell() {
         val activity=ui.activity
         val folder=File(activity.filesDir,"linux-native-cutefish").apply { mkdirs() }
@@ -325,7 +366,11 @@ class DesignReviewTest {
         }
         ui.onNodeWithText("GPU").assertDoesNotExist()
         ui.onNodeWithContentDescription("Show session controls").assertDoesNotExist()
-        ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        val root=ui.onRoot().fetchSemanticsNode().boundsInRoot
+        val quick=ui.onNodeWithContentDescription("Quick settings")
+        check(quick.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top>=(root.height+root.width*9f/16)/2)
+        quick.performClick()
+        quick.assertDoesNotExist()
         ui.onNodeWithText("GPU").performClick()
         ui.onNodeWithText("Software EGL · llvmpipe · Zink startup failed",substring=true).assertIsDisplayed()
         ui.onNodeWithText("Display statistics · Direct Cutefish frames").performScrollTo().assertIsDisplayed()

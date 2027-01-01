@@ -1,13 +1,11 @@
 package app.luminux.android
 
 import android.content.Context
-import android.net.ConnectivityManager
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
-import java.nio.file.StandardCopyOption.*
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.util.UUID
 
@@ -210,25 +208,6 @@ internal fun prepareHome(root:File) {
     }
 }
 
-// Never follow guest links when preparing files from the Android side.
-internal fun updateResolver(root:File, servers:List<String>) {
-    if(servers.isEmpty()) return
-    val etc=File(root,"etc").toPath()
-    require(Files.isDirectory(etc,NOFOLLOW_LINKS))
-    val dest=etc.resolve("resolv.conf")
-    val marker="# Managed by Luminux"
-    if (Files.exists(dest,NOFOLLOW_LINKS)) {
-        if (!Files.isRegularFile(dest,NOFOLLOW_LINKS) || Files.size(dest)>4096) return
-        val old=dest.toFile().readText()
-        if (old.isNotBlank() && !old.startsWith(marker) && old.lineSequence().any {it.trim().startsWith("nameserver ")}) return
-    }
-    val tmp=Files.createTempFile(etc,".dns","")
-    try {
-        tmp.toFile().writeText(marker+"\n"+servers.take(3).joinToString("") { "nameserver $it\n" })
-        Files.move(tmp,dest,ATOMIC_MOVE,REPLACE_EXISTING)
-    } finally { Files.deleteIfExists(tmp) }
-}
-
 // The name is a separate argument to sh, never part of the script.
 internal const val storePackageScript="live_store \"\$1\""
 
@@ -309,10 +288,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         else -> portable.binds()
     }
     prepareHome(root)
-    val network=context.getSystemService(ConnectivityManager::class.java)
-    val servers=network.activeNetwork?.let {network.getLinkProperties(it)}?.dnsServers.orEmpty()
-        .mapNotNull { it.hostAddress?.substringBefore('%') }
-    updateResolver(root,servers)
+    refreshGuestDns(context,item)
     if(shell && item.mode==Mode.CHROOT) {
         val path=System.getenv("PATH") ?: "/system/bin:/system/xbin"
         return Command(manager.chroot(root,"shell",home=homeTicket),listOf("PATH=$path","TERM=xterm-256color"),mode=mode)

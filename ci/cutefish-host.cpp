@@ -354,7 +354,7 @@ void pollHost(cutefish::wayland::InputMethodManager *ime) {
     checkTextTap(ime);
     const bool active=host.direct.active();
     host.direct.update(host.availableWidth!=host.width || host.availableHeight!=host.height);
-    if (active!=host.direct.active() || host.direct.resumeParent()) {
+    if (active!=host.direct.active() || host.direct.resumeParent() || host.direct.forceRedraw()) {
         host.refresh=host.reconfigure=true;
     }
 }

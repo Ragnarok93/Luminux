@@ -41,6 +41,7 @@ cat > /tmp/check-copy.c <<'C'
 // Deterministic interruptions without depending on runner scheduling.
 static uint64_t clock_us;
 static int interrupts,flush_error,poll_error;
+static int expected_direct_timeout=-1;
 static short wake;
 int __wrap_clock_gettime(clockid_t id,struct timespec *t) {
     CHECK(id==CLOCK_MONOTONIC);
@@ -56,6 +57,8 @@ int __wrap_poll(struct pollfd *fds,nfds_t count,int timeout) {
     if (count==1) {
         CHECK(clock_us<250000);
         CHECK(timeout==(int)((250000-clock_us+999)/1000));
+    } else if (count==3) {
+        CHECK(timeout==expected_direct_timeout);
     } else {
         CHECK(count==2 && timeout==-1);
         CHECK(fds[0].events==(POLLIN|(flush_error==EAGAIN ? POLLOUT : 0)));
@@ -198,9 +201,103 @@ static void check_cutefish(void) {
     path=WLR_SHM;
     puts("Verified direct buffer seals, malformed frame rejection and retained credits");
 }
+// Advance a monotonic clock around real nonblocking direct and client sockets.
+// No sleep or wall-clock dependency. A quiet scene, held slots, pointer flood
+// and an interrupted poll must all obey the same one-grant protocol.
+static void check_direct_recovery(void) {
+    int pair[2],viewer[2];
+    CHECK(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK,0,pair)==0);
+    CHECK(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,viewer)==0);
+    shell_fd=pair[0];
+    client=viewer[0];
+    path=CUTEFISH_DIRECT;
+    paired=streaming=extended=dynamic=with_tiles=1;
+    pending=1;
+    queued=initial=slot=held=0;
+    clock_us=1000000;
+    capture_next();
+    char cmd;
+    CHECK(recv(pair[1],&cmd,1,0)==1 && cmd=='0');
+    clock_us+=3600000000ULL;
+    CHECK(direct_timeout()==-1); // No input, no damage.
+    expect_direct_frame();
+    CHECK(direct_timeout()==2000);
+    clock_us+=1909999;
+    expect_direct_frame();
+    CHECK(direct_timeout()==91); // Newer input cannot reset the deadline.
+    struct pollfd fds[3]={{5,POLLIN,0},{6,POLLIN,0},{shell_fd,POLLIN,0}};
+    poll_error=0;
+    interrupts=1;
+    expected_direct_timeout=91;
+    CHECK(wait_events(NULL,fds) && !interrupts && direct_timeout()==0);
+    service_direct_timeout();
+    CHECK(recv(pair[1],&cmd,1,0)==1 && cmd=='P' && direct_timeout()==3000);
+    uint32_t msg[]={0,0,0,width,height,39};
+    CHECK(send(pair[1],msg,sizeof(msg),0)==sizeof(msg));
+    cutefish_event(POLLIN);
+    CHECK(!direct_probed && direct_timeout()==-1 && held==1 && queued);
+    queued=0;
+    capture_next();
+    CHECK(recv(pair[1],&cmd,1,0)==1 && cmd=='1');
+    msg[0]=1;
+    CHECK(send(pair[1],msg,sizeof(msg),0)==sizeof(msg));
+    cutefish_event(POLLIN);
+    CHECK(held==3 && !pending && slot==0);
+    unsigned char packet[20+sizeof(tiles)];
+    for (int i=0;i<2;i++) {
+        CHECK(recv(viewer[1],packet,sizeof(packet),MSG_WAITALL)==sizeof(packet));
+        CHECK(packet[2]==i && packet[15]==CUTEFISH_DIRECT);
+    }
+    expect_direct_frame();
+    clock_us+=60000000;
+    CHECK(direct_timeout()==-1); // Both slots belong to Android.
+    CHECK(write(viewer[1],"\x0a",1)==1);
+    input();
+    CHECK(held==2 && pending && queued && direct_timeout()==-1);
+    queued=0;
+    capture_next();
+    CHECK(recv(pair[1],&cmd,1,0)==1 && cmd=='0' && direct_timeout()==2000);
+    clock_us+=2000000;
+    service_direct_timeout();
+    CHECK(recv(pair[1],&cmd,1,0)==1 && cmd=='P');
+    clock_us+=3000000;
+    service_direct_timeout();
+    CHECK(recv(pair[1],&cmd,1,0)==0 && direct_retiring);
+    expect_direct_frame();
+    CHECK(direct_timeout()==5000 && !queued && pending && held==2);
+    msg[0]=0;
+    CHECK(send(pair[1],msg,sizeof(msg),0)==sizeof(msg));
+    cutefish_event(POLLIN);
+    CHECK(!queued && pending && held==2 && slot==0);
+    CHECK(recv(viewer[1],packet,sizeof(packet),0)<0 && errno==EAGAIN);
+    clock_us+=5000000;
+    service_direct_timeout();
+    CHECK(direct_stalled && access(stalled_path,F_OK)==0 && direct_timeout()==-1);
+    expect_direct_frame();
+    service_direct_timeout();
+    CHECK(direct_timeout()==-1 && direct_stalled && held==2 && slot==0);
+    close(pair[1]);
+    cutefish_event(POLLHUP);
+    CHECK(!direct_stalled && access(stalled_path,F_OK)<0 && errno==ENOENT);
+    CHECK(shell_fd<0 && path==WLR_RECOVERY && initial && queued && pending);
+    CHECK(held==2 && release_slot==1 && slot==0 && !direct_retiring);
+    queued=0;
+    memset(tiles,0,sizeof(tiles));
+    damage(NULL,NULL,0,0,1,1);
+    publish(0,0,0,0);
+    CHECK(recv(viewer[1],packet,sizeof(packet),MSG_WAITALL)==sizeof(packet));
+    CHECK(packet[2]==0 && packet[15]==WLR_RECOVERY && held==3);
+    for (unsigned row=0;row<34;row++) CHECK(tiles[row]==(UINT64_C(1)<<60)-1);
+    close(client);
+    close(viewer[1]);
+    held=release_slot=paired=streaming=extended=dynamic=with_tiles=queued=pending=slot=0;
+    path=WLR_SHM;
+    puts("Verified idle, held credits, bounded redraw, late reply and one live fallback");
+}
 int main(void) {
     check_waits();
     check_cutefish();
+    check_direct_recovery();
 #ifdef LUMINUX_COMPARE_WLR_SHM
     check_screencopy();
 #endif

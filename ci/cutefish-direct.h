@@ -25,7 +25,7 @@ class DirectFrames {
     unsigned char *mapped=nullptr;
     using Clock = std::chrono::steady_clock;
     Clock::time_point checkMode{};
-    bool resized=false;
+    bool returning=false, redraw=false;
 
     bool receiveStorage() {
         char tag;
@@ -72,7 +72,8 @@ public:
     unsigned nextSlot() const { return expected; }
     int slot() const { return granted; }
     unsigned char *data() const { return mapped+slotBytes*granted; }
-    bool resumeParent() const { return resized; }
+    bool resumeParent() const { return returning; }
+    bool forceRedraw() const { return redraw; }
 
     void closePeer() {
         if (listener>=0) close(listener);
@@ -80,19 +81,20 @@ public:
         if (mapped) munmap(mapped,capacity);
         listener=peer=granted=-1;
         mapped=nullptr;
-        resized=false;
+        returning=redraw=false;
     }
 
     // Called on the compositor clock. Never block the event loop on a
     // reader, including when the Android viewer is paused or reconnecting.
     void update(bool differentSize) {
+        redraw=false;
         if (listener>=0) {
             peer=accept4(listener,nullptr,nullptr,SOCK_NONBLOCK|SOCK_CLOEXEC);
             if (peer<0) return;
             close(listener);
             listener=-1;
         }
-        if (peer<0 || resized) return;
+        if (peer<0 || returning) return;
         if (!active() && !receiveStorage()) { closePeer(); return; }
         if (!active()) return;
         auto now=Clock::now();
@@ -101,13 +103,22 @@ public:
             if (differentSize || access("/tmp/cutefish.scaled",F_OK)==0) {
                 // The host must submit a complete resized parent before
                 // closing our socket and rearming the broker's capture.
-                resized=true;
+                returning=true;
                 return;
             }
         }
         char code;
         auto n=recv(peer,&code,1,MSG_TRUNC);
         if (n<0 && (errno==EAGAIN || errno==EINTR)) return;
+        // The bridge half-closes on a stalled redraw. As on resize, first
+        // commit a full parent surface and only then return the mapping.
+        if (n==0) { returning=true; return; }
+        if (n==1 && code=='P') {
+            // A completed frame can cross the probe in transit. A later
+            // grant always follows the probe on this ordered socket.
+            redraw=granted>=0;
+            return;
+        }
         if (n!=1 || granted>=0 || code!='0'+int(expected)) { closePeer(); return; }
         granted=int(expected);
     }

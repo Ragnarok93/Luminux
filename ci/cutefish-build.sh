@@ -16,6 +16,9 @@ pin=5F527F0CB9764BA0AF99BAE5F4A430BC9E1091A7
 mkdir -m 700 /root/.gnupg
 mkdir /work
 cd /work
+# Check the live direct-frame control protocol before the full compositor build.
+c++ -std=c++17 -O2 -Wall -Werror /out/sources/cutefish-direct-test.cpp -o check-direct
+./check-direct
 curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 45 --max-filesize 1048576 "$url/cutefish.asc" -o /work/cutefish.asc
 test "$(gpg --batch --no-options --with-colons --show-keys cutefish.asc | awk -F: '$1=="pub" {p=1} $1=="fpr" && p {print $10;p=0}')" = "$pin"
 echo "deb [arch=arm64 signed-by=/work/cutefish.asc,$pin] $url trixie-nightly main" > /etc/apt/sources.list.d/cutefish.list

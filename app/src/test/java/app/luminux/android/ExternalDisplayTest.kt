@@ -121,6 +121,8 @@ class ExternalDisplayTest {
         }
         ui.onNodeWithText("Stop").assertDoesNotExist()
         ui.onNodeWithContentDescription("End session").assertDoesNotExist()
+        val quick=ui.onNodeWithContentDescription("Quick settings")
+        quick.assertDoesNotExist()
         ui.runOnIdle {
             val root=activity.window.decorView
             val rendered=Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
@@ -149,12 +151,20 @@ class ExternalDisplayTest {
         // Cutefish also starts edge-to-edge on the phone. The shortcut
         // must control the current display after changing DeX hosts.
         ui.onNodeWithText("Stop").assertDoesNotExist()
+        quick.assertIsDisplayed().performClick()
+        ui.onNodeWithText("Stop").assertIsDisplayed()
+        quick.assertDoesNotExist()
+        ui.onNodeWithContentDescription("Full screen").performClick()
         shortcut()
         ui.onNodeWithText("Stop").assertIsDisplayed()
         shortcut()
         ui.onNodeWithText("Stop").assertDoesNotExist()
+        quick.assertIsDisplayed()
         ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Stop").assertIsDisplayed()
+        ui.runOnIdle { external.value=true }
+        quick.assertDoesNotExist()
+        ui.onNodeWithText("Stop").assertDoesNotExist()
         ui.runOnIdle {
             assertTrue(activity.window.callback is DesktopShortcut)
             console.desktop?.stop()

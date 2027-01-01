@@ -21,6 +21,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.view.WindowCompat
@@ -266,7 +267,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Use this to test Mac apps. Linux browsers may fail to start. Turn this off before your next launch to restore ordinary PRoot.",
                                 style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                         }
-                        Text("Press Back or Ctrl+M to show session controls. Apps, sign-ins and settings stay in Cutefish.",
+                        Text("Tap Quick settings on the phone, press Back or use Ctrl+M for session controls.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     else if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)
@@ -457,6 +458,29 @@ private fun GraphicsButton(nativeCutefish:Boolean,open:()->Unit) {
         contentDescription=if(nativeCutefish) "Session details" else "Session details and graphics test"
     }) {
         Text("GPU",style=MaterialTheme.typography.labelMedium,fontWeight=FontWeight.Bold,maxLines=1)
+    }
+}
+
+@Composable
+private fun BoxScope.CutefishQuickSettings(size:DesktopSize,open:()->Unit) {
+    // Match the actual phone viewport, including when the keyboard is open.
+    // Prefer a free side, then the space below a letterboxed desktop. If
+    // neither fits, keep the single button clear of the menu bar and dock.
+    BoxWithConstraints(Modifier.matchParentSize()) {
+        val viewport=desktopViewport(constraints.maxWidth,constraints.maxHeight,size)
+        val side=with(LocalDensity.current) { viewport.left.toDp() }
+        val below=with(LocalDensity.current) { viewport.top.toDp() }
+        val safe=WindowInsets.safeDrawing.asPaddingValues()
+        val direction=LocalLayoutDirection.current
+        val placement=when {
+            side>=52.dp+safe.calculateEndPadding(direction) -> Alignment.CenterEnd
+            side>=52.dp+safe.calculateStartPadding(direction) -> Alignment.CenterStart
+            below>=52.dp+safe.calculateBottomPadding() -> Alignment.BottomEnd
+            else -> Alignment.CenterEnd
+        }
+        FilledTonalIconButton(open,Modifier.align(placement).safeDrawingPadding().padding(4.dp).size(48.dp)) {
+            Icon(Icons.Rounded.Tune,"Quick settings")
+        }
     }
 }
 
@@ -753,7 +777,8 @@ fun Workspace(console:Console) {
     // gets the entire available desktop even on a 16:9 or 16:10 monitor.
     val margin=with(LocalDensity.current) { ((window.width-window.height*16/9)/2).toDp() }
     val cutefish=console.cutefishInbox!=null
-    val canExpand=phone && (cutefish || externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
+    val stalled=console.cutefishStalled && console.showDesktop && !ended
+    val canExpand=phone && !stalled && (cutefish || externalHost || margin>=56.dp) && !ended && console.showDesktop && link?.ready==true
     var controls by remember(console,canExpand,externalHost) { mutableStateOf(false) }
     val immersive=canExpand && !controls
     if((externalHost || cutefish) && canExpand && activity!=null) DisposableEffect(activity,console,externalHost) {
@@ -803,6 +828,10 @@ fun Workspace(console:Console) {
                 if(link!=null&&!ended) TextButton({console.showDesktop=!console.showDesktop}) {Text(if(console.showDesktop)"Log" else "Display")}
                 TextButton({if(ended) leave() else console.confirmEnd=true}){Text(if(ended)"Done" else "Stop")}
             }
+        }
+        if(stalled) {
+            Text("Cutefish stopped updating. You can wait for it to recover or tap Stop to end the session. Unsaved work may be lost if you stop.",
+                Modifier.padding(horizontal=12.dp,vertical=6.dp),style=MaterialTheme.typography.bodyMedium,color=colors.onSurface)
         }
         if(console.exit==0 && console.task==Task.SETUP) {
             val choice=rememberHomeChoice(console.item)
@@ -861,7 +890,9 @@ fun Workspace(console:Console) {
                     color=Color.White,style=MaterialTheme.typography.labelMedium)
             }
         }
-        if(immersive && !externalHost && !cutefish) {
+        if(immersive && !externalHost && cutefish && link!=null) {
+            CutefishQuickSettings(link.size) { controls=true }
+        } else if(immersive && !externalHost && !cutefish) {
             Column(Modifier.align(Alignment.CenterEnd).width(margin).verticalScroll(rememberScrollState()),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 FilledTonalIconButton({controls=true},Modifier.size(48.dp)) {
