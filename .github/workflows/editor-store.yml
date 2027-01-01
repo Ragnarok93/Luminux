@@ -195,6 +195,7 @@ jobs:
           python3 -I ci/artcraft-review.py "$EDITOR_NAME"
           sha256sum row.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: review
         with:
           name: Reviewed-input-${{ env.EDITOR_NAME }}
           path: |
@@ -204,6 +205,22 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
+      - name: Print the exact artifact reference for review
+        env:
+          ZIP_ID: ${{ steps.review.outputs.artifact-id }}
+          ZIP_DIGEST: ${{ steps.review.outputs.artifact-digest }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          env = os.environ
+          digest = env["ZIP_DIGEST"].removeprefix("sha256:")
+          if not re.fullmatch("[0-9a-f]{64}", digest):
+              raise ValueError("Missing digest for review")
+          ref = dict(run=int(env["GITHUB_RUN_ID"]), revision=env["GITHUB_SHA"],
+                     id=int(env["ZIP_ID"]), sha256=digest)
+          with open(env["GITHUB_STEP_SUMMARY"], "a") as log:
+              print("\nCandidate reference for review\n\n    " + json.dumps({env["EDITOR_NAME"]: ref}), file=log)
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

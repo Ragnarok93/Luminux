@@ -62,6 +62,12 @@ def check_terms(inventory):
     review = []
     for package in inventory["packages"]:
         terms = (package["license"] or "").replace("Apache-2.0 WITH LLVM-exception", "Apache-2.0")
+        # Choose the Apache alternative for the exact self_cell release
+        # used across all ten workspaces. Do not allow GPL-2.0-only alone.
+        if (package["name"] == "self_cell" and package["version"] == "1.3.0"
+                and package["checksum"] == "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
+                and terms == "Apache-2.0 OR GPL-2.0-only"):
+            terms = "Apache-2.0"
         ids = {part for part in re.split(r"\s+|[/()]", terms) if part and part not in ("AND", "OR")}
         if not ids or ids - known:
             review.append(f"{package['name']} {package['version']} ({terms or package.get('license_file')})")
