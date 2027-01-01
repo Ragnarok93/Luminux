@@ -68,6 +68,11 @@ def check_terms(inventory):
                 and package["checksum"] == "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
                 and terms == "Apache-2.0 OR GPL-2.0-only"):
             terms = "Apache-2.0"
+        # VectorCraft's serial device stack uses this dual-licensed crate.
+        if (package["name"] == "unescaper" and package["version"] == "0.1.10"
+                and package["checksum"] == "7285e83a80ce76f5e7bce79fa41f68d78ba62d1003cf27bf748ab24413808cf4"
+                and terms == "MIT OR GPL-3.0-only"):
+            terms = "MIT"
         ids = {part for part in re.split(r"\s+|[/()]", terms) if part and part not in ("AND", "OR")}
         if not ids or ids - known:
             review.append(f"{package['name']} {package['version']} ({terms or package.get('license_file')})")

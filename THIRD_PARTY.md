@@ -420,7 +420,9 @@ with wayland-scanner and links dynamically to libwayland-client (MIT).
 The combined executable is distributed under
 [GPL-3.0-or-later](LICENSE). Individual components keep their original terms.
 For [self_cell 1.3.0](https://docs.rs/crate/self_cell/1.3.0/source/Cargo.toml.orig)
-Luminux uses the Apache-2.0 option of the upstream dual license.
+Luminux uses the Apache-2.0 option of the upstream dual license. For
+[unescaper 0.1.10](https://crates.io/crates/unescaper/0.1.10), a VectorCraft
+dependency, Luminux uses the MIT option.
 
 The upstream [brand terms](https://github.com/storytold/photocraft/blob/ce1b4ec6683c161b9686fd20ccd735539a729eaa/docs/brand/LICENSE-brand.txt)
 exclude the ArtCraft suite marks from the code license. The
