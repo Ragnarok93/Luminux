@@ -26,9 +26,7 @@ internal fun guestServers(addresses:List<InetAddress>)=addresses.asSequence()
     .filterNot { it.isAnyLocalAddress || it.isMulticastAddress || it.isLinkLocalAddress }
     .mapNotNull { it.hostAddress?.substringBefore('%') }.distinct().take(3).toList()
 
-// Serialize a Store refresh and a network transition for the same rootfs.
-// Reads and atomic replacements run off the UI / connectivity threads.
-@Synchronized
+// Read and replace files only on the worker thread.
 internal fun updateResolver(root:File,servers:List<String>,stockDebian:Boolean=false) {
     if(servers.isEmpty()) return
     val etc=File(root,"etc").toPath()
@@ -58,6 +56,9 @@ internal fun updateResolver(root:File,servers:List<String>,stockDebian:Boolean=f
     } finally { Files.deleteIfExists(tmp) }
 }
 
+// Sample and publish under one lock so a concurrent Store operation cannot
+// write an old Wi-Fi snapshot after the desktop handled a network switch.
+@Synchronized
 internal fun refreshGuestDns(context:Context,item:Installed) {
     val manager=context.getSystemService(ConnectivityManager::class.java)
     val network=manager.activeNetwork ?: return
