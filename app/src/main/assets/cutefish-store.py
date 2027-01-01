@@ -1672,6 +1672,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.tool_job = None
             self.pending_tool = None
             self.state = package_status() if allow_install else None
+            self.editor_transfer = None
             self.awaiting = None
             self.handoff = None
             self.scan = None
@@ -1823,8 +1824,39 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.refresh()
             QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(position))
 
+        def editor_status(self):
+            # Only watch the just-installed editor. Keep Open available for
+            # anyone who needs the original application during a transfer.
+            key, started, last = self.editor_transfer
+            progress = Path.home() / ".local/share/luminux/artcraft" / key / "progress.json"
+            if time.time() > started + 1900:
+                self.editor_transfer = None
+                return
+            try:
+                if not progress.is_file() or progress.is_symlink() or progress.stat().st_size > 2048:
+                    raise ValueError()
+                state = json.loads(progress.read_bytes())
+                if state["time"] < started - 3 or not isinstance(state["message"], str):
+                    raise ValueError()
+            except (OSError, TypeError, ValueError, KeyError):
+                if time.time() > started + 15:
+                    self.editor_transfer = None
+                return
+            message = state["message"][:180]
+            if state.get("loading") is True:
+                if message != last:
+                    self.editor_transfer = key, started, message
+                    self.hint(ARTCRAFT[key].name + " · " + message + " Open now uses publisher menus.")
+                    self.expire.start(15000)
+            else:
+                self.editor_transfer = None
+                self.hint(ARTCRAFT[key].name + " · " + message)
+                self.expire.start(10000)
+
         def check_status(self):
             new = package_status()
+            if self.editor_transfer and not self.working() and not self.job:
+                self.editor_status()
             if self.pending_tool and time.monotonic() > self.tool_deadline:
                 self.pending_tool = None
                 self.redraw()
@@ -1840,6 +1872,11 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     self.expire.start(9000)
                 return
             old, self.state = self.state, new
+            self.editor_transfer = None
+            if new.phase == "done" and new.action.startswith(ARTCRAFT_INSTALL):
+                editor = new.action.removeprefix(ARTCRAFT_INSTALL)
+                if editor in ARTCRAFT:
+                    self.editor_transfer = editor, time.time(), None
             if self.handoff and (new.action != self.handoff[0] or new.phase in RESULT_PHASES):
                 self.discard_deb()
             self.awaiting = None

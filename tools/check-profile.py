@@ -224,6 +224,13 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     if "--artcraft-store" in reader:
                         shutil.copy("tools/check_artcraft_store.py", files)
                         shutil.copy("app/src/main/assets/artcraft.py", files)
+                        # Keep independent approval inputs and verification
+                        # code with the host reader, outside the guest.
+                        if os.getenv("ARTCRAFT_LIVE_CATALOG") == "1":
+                            shutil.copy("ci/editor-approvals.json", files)
+                            shutil.copy("app/src/main/assets/artcraft_delivery.py", files)
+                        elif "--publisher-only" not in reader:
+                            shutil.copy("row.json", files)
                     if "--menus" in reader:
                         for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py",
                                      "check_menu_qt.py", "check_menu_snapping.py", "check_menu_controls.py"):
@@ -233,6 +240,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     pos = reader.index("/usr/bin/python3")
                     reader[pos:pos] = ["/usr/bin/env", f"PYTHONPATH={files}", f"TEST_ROOT={root}"]
                 timeout = 2100 if "--artcraft-store" in reader else 950 if live else 300 if native else 240
+                if "--artcraft-store" in reader and os.getenv("ARTCRAFT_LIVE_CATALOG") == "1":
+                    timeout = 4200
                 subprocess.run(reader, stdin=source, check=True, timeout=timeout)
         else:
             with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:

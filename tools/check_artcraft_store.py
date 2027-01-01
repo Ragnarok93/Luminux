@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -18,9 +19,16 @@ from check_artcraft_native import check_recent, cpu_notice, file_rows, material_
 
 def stage_download(directory, publisher_only):
     """Keep private candidate bytes in the job. Adapt only the feed's transport."""
+    delivery = Path("app/src/main/assets/artcraft_delivery.py")
+    if os.getenv("ARTCRAFT_LIVE_CATALOG") == "1":
+        assert not publisher_only, "The public catalog test requires an approved editor"
+        dest = directory / delivery.name
+        shutil.copyfile(delivery, dest)
+        dest.chmod(0o500)
+        return
     if publisher_only:
         return
-    source = Path("app/src/main/assets/artcraft_delivery.py").read_text()
+    source = delivery.read_text()
     # Never commit a test signing key or add a production bypass. Only the
     # isolated guest trusts this run's ephemeral public key.
     first, last = "-----BEGIN PUBLIC KEY-----", "-----END PUBLIC KEY-----"
@@ -36,6 +44,34 @@ def stage_download(directory, publisher_only):
     (directory / "artcraft_delivery.py").write_text(source)
     for name in ("artcraft_catalog.json", "editor.gz"):
         shutil.copyfile(name, directory / name)
+
+
+def verify_delivery(active, editor, publisher):
+    """Bind the actual executable bytes to this candidate or main's exact approval."""
+    files = Path(__file__).parent
+    approvals = files / "editor-approvals.json"
+    metadata = json.loads(active.read_bytes())
+    assert re.fullmatch("[0-9a-f]{64}", metadata["editor"])
+    build = active.parent / metadata["editor"]
+    assert all((build / f).is_file() for f in (editor, "NOTICE.txt", "inventory.json"))
+    if approvals.exists():
+        ref = json.loads(approvals.read_bytes())[editor]
+        # Verify the guest's downloaded catalog using an independent copy
+        # of the production verifier, never code from the running session.
+        api = runpy.run_path(str(files / "artcraft_delivery.py"))
+        index = api["verify"](api["read"](active.parent.parent / "catalog.json"))
+        assert index["generation"] == metadata["generation"]
+        row, = [r for r in index["editors"] if r["key"] == editor and r["artifact"] == ref["sha256"]]
+        assert (row["run"], row["revision"]) == (ref["run"], ref["revision"])
+    else:
+        row = json.loads((files / "row.json").read_bytes())
+        assert row["key"] == editor
+    with (build / editor).open("rb") as source, publisher.open("rb") as installed:
+        assert hashlib.file_digest(source, "sha256").hexdigest() == metadata["editor"] == row["editor"]
+        assert hashlib.file_digest(installed, "sha256").hexdigest() == row["publisher"]
+    print("Verified", "published" if approvals.exists() else "candidate",
+          "editor digest", editor, metadata["editor"], flush=True)
+    return metadata
 
 
 def package_worker(session, root, operation):
@@ -165,12 +201,9 @@ done
         await_ready(lambda: not mark.exists(), 35, "Could not apply " + action)
 
     def await_delivery():
-        await_ready(active.is_file, 180, "No approved editor after integration")
-        metadata = json.loads(active.read_bytes())
-        assert re.fullmatch("[0-9a-f]{64}", metadata["editor"])
-        build = active.parent / metadata["editor"]
-        assert all((build / f).is_file() for f in (editor, "NOTICE.txt", "inventory.json"))
-        return metadata
+        live = (Path(__file__).parent / "editor-approvals.json").exists()
+        await_ready(active.is_file, 1000 if live else 180, "No approved editor after integration")
+        return verify_delivery(active, editor, publisher)
 
     def key(*keys):
         for pressed, order in ((1, keys), (0, reversed(keys))):

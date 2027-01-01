@@ -59,7 +59,7 @@ def approve(key, ref):
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "reviewed.zip"
         with file.open("xb") as dest:
-            gh("api", resource + "/zip", stdout=dest)
+            gh("api", "repos/" + REPO + "/" + resource + "/zip", stdout=dest)
         return check_zip(file, key, ref)
 
 
@@ -114,6 +114,17 @@ def previous():
     if probe.returncode and re.match(rb"HTTP/\S+ 404 ", probe.stdout):
         return None
     probe.check_returncode()
+    release = github("releases/tags/artcraft-v1")
+    if not any(f["name"] == "catalog.json" for f in release["assets"]):
+        if os.environ["GITHUB_REF"] != "refs/heads/main":
+            raise ValueError("Catalog recovery requires the trusted release job")
+        # Restore the previous catalog after an interrupted replacement.
+        # Use only our release's backup, then verify the signature as usual.
+        backups = [a for a in release["assets"] if re.fullmatch(r"backup-\d+\.json", a["name"])]
+        if not backups:
+            raise ValueError("Missing current and backup catalogs")
+        restore = max(backups, key=lambda a: int(a["name"][7:-5]))
+        rename(restore["id"], "catalog.json")
     with API["get"](API["CATALOG_URL"]) as response:
         return API["verify"](response.read(API["MAX_CATALOG"] + 1))
 
@@ -125,10 +136,12 @@ def prepare():
         raise ValueError("Initial promotion requires all ten editors")
     OUTPUT.mkdir()
     rows = {(r["key"], r["version"]): r for r in index["editors"]} if index else {}
+    changes = []
     for key, ref in refs.items():
         if any(k == key and r.get("artifact") == ref["sha256"] for (k, _), r in rows.items()):
             continue
         row = approve(key, ref)
+        changes.append(key)
         rows[key, row["version"]] = row
     if not any(OUTPUT.iterdir()):
         print("All approved artifacts already published")
@@ -141,7 +154,34 @@ def prepare():
     Path("catalog.payload").write_bytes(data)
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
         print("publish=true", file=stream)
+        print("changed=" + json.dumps(changes), file=stream)
         print(f"previous={index['generation'] if index else 0}", file=stream)
+
+
+def rename(identifier, name):
+    gh("api", "--silent", "--method", "PATCH", f"repos/{REPO}/releases/assets/{int(identifier)}",
+       "-f", "name=" + name)
+
+
+def replace_catalog(generation):
+    # Stage the new signed index before altering the public name. Preserve
+    # the last verified index for recovery across job cancellation.
+    pending = Path(tag() + ".json")
+    shutil.copyfile("catalog.json", pending)
+    gh("release", "upload", "artcraft-v1", str(pending))
+    files = {a["name"]: a for a in github("releases/tags/artcraft-v1")["assets"]}
+    new, old = files[pending.name], files["catalog.json"]
+    if new["digest"] != "sha256:" + API["digest"](pending) or new["state"] != "uploaded":
+        raise ValueError("Unverified replacement catalog")
+    rename(old["id"], f"backup-{generation}.json")
+    try:
+        rename(new["id"], "catalog.json")
+    except subprocess.CalledProcessError:
+        rename(old["id"], "catalog.json")
+        raise
+    for name, asset in files.items():
+        if re.fullmatch(r"backup-\d+\.json", name):
+            gh("api", "--silent", "--method", "DELETE", f"repos/{REPO}/releases/assets/{asset['id']}")
 
 
 def publish():
@@ -156,7 +196,7 @@ def publish():
     Path("catalog.json").write_bytes(raw)
     args = ["--prerelease", "--latest=false", "--target", os.environ["GITHUB_SHA"]]
     gh("release", "create", tag(), *args, "--title", "Cutefish editor builds for Linux ARM64",
-       "--notes", "Unofficial Luminux builds of ArtCraft with native Cutefish menus. "
+       "--notes", "Unofficial Luminux builds based on Storytold editors with native Cutefish menus. "
        "The matching -source.tar.gz archives include build instructions, changes, licenses and dependency sources. "
        "Each -arm64.tar.gz contains the editor, notices and dependency inventory. GPL-3.0-or-later.",
        *map(str, sorted(OUTPUT.iterdir())))
@@ -166,7 +206,7 @@ def publish():
         if assets.get(path.name) != "sha256:" + API["digest"](path):
             raise ValueError("Published bytes differ from approved candidate")
     if old:
-        gh("release", "upload", "artcraft-v1", "catalog.json", "--clobber")
+        replace_catalog(old["generation"])
     else:
         gh("release", "create", "artcraft-v1", *args, "--title", "Cutefish editor catalog",
            "--notes", "Signed Luminux index for the Cutefish App Store. See the editor releases for sources.",
@@ -184,6 +224,11 @@ def publish():
 
 
 if __name__ == "__main__":
-    if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/main":
+    if os.environ["GITHUB_REPOSITORY"] != REPO:
+        raise SystemExit("Wrong repository")
+    if sys.argv[1:] == ["preflight"]:
+        prepare()
+    elif os.environ["GITHUB_REF"] == "refs/heads/main":
+        {"prepare": prepare, "publish": publish}[sys.argv[1]]()
+    else:
         raise SystemExit("Promotion requires the trusted main branch")
-    {"prepare": prepare, "publish": publish}[sys.argv[1]]()

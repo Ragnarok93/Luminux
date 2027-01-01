@@ -341,7 +341,9 @@ def describe(app, automatic, enabled, events, shared=()):
         status = PARTIAL
     if automatic and enabled and route == "craft-menu":
         name = re.fullmatch(r"ai\.storyteller\.([a-z]+craft)\.desktop", app["id"])
-        if name:
+        if name and os.getenv("LUMINUX_CATALOG_INSTALL") != "1":
+            reason = "Automatic editor downloads require a trusted Cutefish desktop. Using publisher menus."
+        elif name:
             path = Path.home() / ".local/share/luminux/artcraft" / name[1] / "progress.json"
             with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
                 if path.is_file() and path.stat().st_size < 2048:
@@ -471,8 +473,8 @@ def run(command, value=None):
     session_policy(pref, apps)
     worker = Path(__file__).with_name("artcraft_delivery.py")
     if (command in ("sync", "reapply", "enable", "automatic")
-            and pref["automatic"] and worker.is_file()
-            and (any(a["route"] == "craft-menu" for a in apps)
+            and os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" and worker.is_file()
+            and ((pref["automatic"] and any(a["route"] == "craft-menu" for a in apps))
                  or (Path.home() / ".local/share/luminux/artcraft").is_dir())):
         # Drop the inventory lock before downloading. The background
         # worker coalesces concurrent package and launcher notifications.

@@ -180,13 +180,14 @@ class AptPlanTest {
                     "luminux-reef" to "cutefish-reef.py",
                     "artcraft.py" to "artcraft.py",
                     "artcraft_launch.py" to "artcraft_launch.py",
+                    "artcraft_delivery.py" to "artcraft_delivery.py",
                     "deb_installer.py" to "deb_installer.py",
                     "luminux-windows" to "cutefish-windows.py")) {
                     val staged=File(dir,name)
                     if(item.hasCutefishStore()) {
                         assertTrue(staged.canExecute())
                         assertArrayEquals(context.assets.open(asset).use { it.readBytes() },staged.readBytes())
-                        if(name=="deb_installer.py") assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(staged.toPath()))
+                        if(name=="deb_installer.py" || name=="artcraft_delivery.py") assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(staged.toPath()))
                     } else assertFalse(staged.exists())
                 }
                 val script=File(dir,"desktop.sh").readLines()

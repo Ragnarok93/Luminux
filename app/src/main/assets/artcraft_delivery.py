@@ -120,6 +120,8 @@ def policy():
 
 
 def allowed(key):
+    if os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
+        return False
     pref = policy()()
     return pref["automatic"] and f"ai.storyteller.{key}.desktop" not in pref["disabled"]
 
@@ -127,8 +129,8 @@ def allowed(key):
 def installed(key):
     if key not in RELEASES or not (BIN / key).is_file() or (BIN / key).is_symlink():
         return None
-    if (Path("/var/lib/luminux-debs") / key).exists():
-        return None  # The user's local package keeps control.
+    # A local .deb with the exact verified publisher executable can use
+    # the same menu client. Only APT decides who owns upgrades and removal.
     state = subprocess.check_output(
         ["dpkg-query", "-W", "-f=${db:Status-Status} ${Architecture} ${Version}", key + ":arm64"],
         text=True, timeout=5, stderr=subprocess.DEVNULL)
@@ -202,8 +204,8 @@ def choose(key):
     return str(file)
 
 
-def report(folder, text):
-    atomic(folder / "progress.json", {"message": text, "time": int(time.time())})
+def report(folder, text, loading=False):
+    atomic(folder / "progress.json", {"message": text, "time": int(time.time()), "loading": loading})
 
 
 def fetch(folder, key, row):
@@ -230,7 +232,7 @@ def fetch(folder, key, row):
                 if step != last:
                     if not allowed(key):
                         raise ValueError("Disabled")
-                    report(folder, f"Downloading the Luminux editor · {step*5}%")
+                    report(folder, f"Downloading the Luminux editor · {step*5}%", True)
                     last = step
         if size != row["packed"] or data.hexdigest() != row["archive"]:
             raise ValueError("Bad archive")
@@ -325,6 +327,8 @@ def reconcile(refresh, retry=None):
                 cleanup(folder)
                 continue
             if not allowed(key):
+                if folder.is_dir() and safe(folder, True):
+                    (folder / "progress.json").unlink(missing_ok=True)
                 continue
             folder.mkdir(mode=0o700, exist_ok=True)
             if not safe(folder, True):
@@ -348,6 +352,7 @@ def reconcile(refresh, retry=None):
                     if (state["version"] == version and state["fingerprint"] == stamp
                             and state["generation"] == index["generation"]
                             and HASH.fullmatch(state["editor"])
+                            and (folder / "progress.json").is_file()
                             and (folder / state["editor"] / key).is_file()):
                         continue
             row = match(index, key, version, digest(BIN / key))
@@ -355,9 +360,10 @@ def reconcile(refresh, retry=None):
                 cleanup(folder)
                 report(folder, f"No verified Luminux editor for {version}. Using publisher menus.")
                 continue
-            report(folder, "Preparing the matching Luminux editor.")
+            report(folder, "Preparing the matching Luminux editor.", True)
             fetch(folder, key, row)
             if installed(key) != version or fingerprint(key) != stamp or not allowed(key):
+                (folder / "progress.json").unlink(missing_ok=True)
                 continue
             atomic(active, dict(editor=row["editor"], generation=index["generation"],
                                 version=version, fingerprint=stamp))
@@ -372,7 +378,8 @@ def reconcile(refresh, retry=None):
 
 
 if __name__ == "__main__":
-    if os.geteuid() == 0 or os.getenv("WAYLAND_DISPLAY") != "cutefish-0":
+    if (os.geteuid() == 0 or os.getenv("WAYLAND_DISPLAY") != "cutefish-0"
+            or os.environ.get("LUMINUX_CATALOG_INSTALL") != "1"):
         sys.exit(64)
     os.umask(0o077)
     requested = sys.argv[1] if len(sys.argv) == 2 and sys.argv[1] in RELEASES else None

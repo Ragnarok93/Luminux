@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline policy/transport regressions. Real editor assertions live in the Store job."""
 import hashlib
+import tarfile
 import json
 import os
 from pathlib import Path
@@ -102,6 +103,39 @@ class Delivery(unittest.TestCase):
         self.assertIsNone(API["choose"](self.key))
         API["sync"]()
         self.assertFalse(self.active.exists())
+
+    def test_catalog_rollback(self):
+        with patch.object(BUILD["time"], "time", return_value=1001):
+            BUILD["test_catalog"](self.row, self.tmp)
+        API["PUBLIC_KEY"] = (self.tmp / "catalog.pem").read_bytes()
+        API["sync"]()
+        self.assertEqual(API["catalog"](False)["generation"], 1001)
+        verified = (self.root / "catalog.json").read_bytes()
+        with patch.object(BUILD["time"], "time", return_value=1000):
+            BUILD["test_catalog"](self.row, self.tmp)
+        # Both catalogs pass their own signature verification here. Isolate
+        # the monotonic generation gate from key rotation.
+        verify = API["verify"]
+        previous = API["PUBLIC_KEY"]
+        def signed(raw):
+            key = previous if raw == verified else (self.tmp / "catalog.pem").read_bytes()
+            with patch.dict(API, PUBLIC_KEY=key):
+                return verify(raw)
+        with patch.dict(API, verify=signed):
+            self.assertEqual(API["catalog"](True)["generation"], 1001)
+            self.assertEqual((self.root / "catalog.json").read_bytes(), verified)
+
+    def test_bad_tar_member(self):
+        bundle = self.tmp / "editor.gz"
+        with tarfile.open(bundle, "w:gz") as tar:
+            tar.add(self.candidate, arcname="../escaped")
+        self.row.update(archive=API["digest"](bundle), packed=bundle.stat().st_size)
+        BUILD["test_catalog"](self.row, self.tmp)
+        API["PUBLIC_KEY"] = (self.tmp / "catalog.pem").read_bytes()
+        API["sync"]()
+        self.assertFalse(self.active.exists())
+        self.assertFalse((self.folder / "escaped").exists())
+        self.assertEqual(self.publisher.read_bytes(), b"original")
 
     def test_download_tamper(self):
         bundle = self.tmp / "editor.gz"

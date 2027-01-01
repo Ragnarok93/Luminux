@@ -69,6 +69,7 @@ jobs:
           python3 -I tools/check-artcraft.py
           python3 -I ci/check-artcraft-track.py
           python3 -I ci/check-artcraft-plan.py
+          python3 -I ci/check-artcraft-promote.py
           javac -d "$RUNNER_TEMP" ci/SignEditorCatalog.java
   editor:
     if: >-
