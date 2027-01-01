@@ -19,6 +19,10 @@ meson install -C translator
 export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig LD_LIBRARY_PATH=/usr/local/lib
 meson setup module appmenu-gtk-module --wrap-mode=nodownload -Dgtk=3,4 -Dwayland=true -Dtests=true
 meson compile -C module
+# The GIR test sets both search paths to module/lib. Include the standalone
+# translator in that private build directory without changing system paths.
+ln -s /usr/local/lib/girepository-1.0/AppmenuGLibTranslator-26.12.typelib module/lib/
+ln -s /usr/local/lib/libappmenu-glib-translator.so* module/lib/
 useradd -m tester
 chown -R tester:tester /work
 runuser -u tester -- env LD_LIBRARY_PATH=/usr/local/lib XDG_RUNTIME_DIR=/home/tester \
