@@ -32,7 +32,8 @@ if sys.argv[1:2] == ["--fixture"]:
     raise AssertionError("The launcher must return its exit status")
 
 APPS = ("chatgpt", "claude-desktop", "t3")
-MODE = os.getenv("LUMINUX_PIDS", "") + " chroot" if os.getenv("LUMINUX_PIDS") else "PRoot"
+MODE = os.environ["LUMINUX_PIDS"] + " chroot" if os.getenv("LUMINUX_PIDS") else "PRoot"
+NATIVE_ONLY = sys.argv[1:] == ["--wayland-only"] and MODE == "PRoot"
 COOKIES = {key: "provider=" + secrets.token_hex(12) for key in APPS}
 
 
@@ -120,21 +121,32 @@ def exercise(screen, server, trace=None, *, restart=False):
     with contextlib.ExitStack() as scope:
         env = dict(os.environ, XDG_CURRENT_DESKTOP="Cutefish", XDG_SESSION_TYPE="x11", GDK_BACKEND="x11")
         if trace is not None:
-            # A bare headless Weston has no input seat. Nest it on Xvfb,
-            # then require native Wayland clients with no X11 fallback.
-            socket = "fx-" + secrets.token_hex(3)
-            weston = subprocess.Popen(["weston", "--backend=x11", "--renderer=pixman",
-                                       "--shell=kiosk-shell.so", "--socket=" + socket],
-                                      env=dict(os.environ, WAYLAND_DEBUG="server"), start_new_session=True,
-                                      stdout=trace, stderr=trace)
-            scope.callback(stop, weston)
+            backend = dict(os.environ, WAYLAND_DEBUG="server")
+            if NATIVE_ONLY:
+                # Use the actual desktop's labwc backend. This avoids an
+                # X11 compositor dependency in the Wayland-only PRoot test.
+                socket = None
+                backend.update(WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
+                               WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
+                command = ["labwc"]
+            else:
+                # Nest Weston on Xvfb for an input seat. Firefox must still
+                # use native Wayland with no X11 fallback.
+                socket = "fx-" + secrets.token_hex(3)
+                command = ["weston", "--backend=x11", "--renderer=pixman",
+                           "--shell=kiosk-shell.so", "--socket=" + socket]
+            compositor = subprocess.Popen(command, env=backend, start_new_session=True, stdout=trace, stderr=trace)
+            scope.callback(stop, compositor)
             for _ in range(100):
-                if Path(env["XDG_RUNTIME_DIR"], socket).is_socket():
+                runtime = Path(env["XDG_RUNTIME_DIR"])
+                if socket is None:
+                    socket = next((p.name for p in runtime.glob("wayland-*") if p.is_socket()), None)
+                if socket and (runtime / socket).is_socket():
                     break
-                assert weston.poll() is None, "Weston X11 backend stopped"
+                assert compositor.poll() is None, command[0] + " stopped"
                 time.sleep(.1)
             else:
-                raise AssertionError("Weston socket timeout")
+                raise AssertionError(command[0] + " socket timeout")
             env.update(WAYLAND_DISPLAY=socket, XDG_SESSION_TYPE="wayland", GDK_BACKEND="wayland")
             env.pop("DISPLAY", None)
         children = {}
@@ -167,6 +179,8 @@ def exercise(screen, server, trace=None, *, restart=False):
                     ids = []
                     for window in screen.screen().root.query_tree().children:
                         with contextlib.suppress(error.BadWindow):
+                            if window.get_attributes().map_state != X.IsViewable:
+                                continue
                             classes = window.get_wm_class() or ()
                             ids.extend(key for key in APPS if "luminux-coding-" + key in classes)
                 raise AssertionError((MODE, "app IDs", ids, "titles", list(found),
@@ -186,10 +200,11 @@ def exercise(screen, server, trace=None, *, restart=False):
 
 
 print(MODE, subprocess.check_output(["firefox-esr", "--version"], text=True).strip())
-with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server, contextlib.closing(display.Display()) as screen:
+connection = contextlib.nullcontext() if NATIVE_ONLY else contextlib.closing(display.Display())
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server, connection as screen:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        if sys.argv[1:] == ["--wayland-only"] and MODE == "PRoot":
+        if NATIVE_ONLY:
             with tempfile.TemporaryFile() as trace:
                 exercise(screen, server, trace)
             print(MODE, "verified three native Wayland app IDs, isolated cookies and T3 pairing")

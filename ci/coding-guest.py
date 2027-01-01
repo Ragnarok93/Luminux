@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as stage:
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
 install_apt --no-install-recommends ca-certificates libglib2.0-bin python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
-install_apt --no-install-recommends firefox-esr xvfb xauth python3-xlib
+install_apt --no-install-recommends firefox-esr xvfb xauth python3-xlib labwc
 dbus-uuidgen --ensure
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps
@@ -77,9 +77,8 @@ timeout -k 10 "$limit" xvfb-run -a -f "$auth" dbus-run-session -- python3 -u too
   echo "PRoot cross-display Firefox probe did not pass (exit $result)."
   # Native Cutefish runs entirely on Wayland. Exercise that path even
   # when the preliminary X11 profile failed to initialize under PRoot.
-  isolated=$(mktemp -d /tmp/firefox-home.XXXXXXXX)
-  HOME="$isolated" timeout -k 10 160 xvfb-run -a -f "$auth" dbus-run-session -- \
-    python3 -u tools/check-coding-firefox.py --wayland-only ||
+  isolated=$(mktemp -d "$HOME/firefox-home.XXXXXXXX")
+  HOME="$isolated" timeout -k 10 160 dbus-run-session -- python3 -u tools/check-coding-firefox.py --wayland-only ||
     echo "PRoot Firefox Wayland probe did not pass (exit $?). PRoot web apps unverified."
 }
 rm -f "$auth"
