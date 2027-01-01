@@ -149,11 +149,13 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         DesktopLink(File(it,"screen"),cmd.resolution,driver,cmd.refresh,cmd.wayland,cmd.direct,cmd.nativeCutefish)
     }
     var showDesktop by mutableStateOf(desktop!=null)
+    internal var cutefishStalled by mutableStateOf(false)
     internal val desktopLock = DesktopLock()
     var confirmEnd by mutableStateOf(false)
     internal var bulkOpen by mutableStateOf(false)
     var ending by mutableStateOf(false)
         private set
+    private var networkWatch:Job?=null
     private var watcher:FileObserver?=null
     private var transfer:Thread?=null
     private val homeChoice=if(task==Task.SHELL || task==Task.DESKTOP) homeSelection(app,item) else null
@@ -225,8 +227,17 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     @Suppress("DEPRECATION") // File constructor requires API 29.
     private fun watchDesktop(directory:File) {
         val main=Handler(Looper.getMainLooper())
-        watcher=object:FileObserver(directory.path,FileObserver.CLOSE_WRITE) {
+        watcher=object:FileObserver(directory.path,FileObserver.CLOSE_WRITE or FileObserver.DELETE) {
             override fun onEvent(event:Int,path:String?) {
+                // A stall notice is advisory. Never stop a session or launch
+                // anything at the request of a guest file.
+                if(path=="cutefish.stalled" && cmd.nativeCutefish) {
+                    main.post {
+                        if(!ending && exit==null) cutefishStalled=(event and FileObserver.CLOSE_WRITE)!=0
+                    }
+                    return
+                }
+                if((event and FileObserver.CLOSE_WRITE)==0) return
                 // Cutefish sends a close notification only. Never read guest
                 // text, coordinates, filenames or commands for keyboard input.
                 if(path=="cutefish-ime.request" && cmd.nativeCutefish) {
@@ -247,6 +258,8 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         }.also { it.startWatching() }
     }
     private fun stopWatching() {
+        networkWatch?.cancel()
+        networkWatch=null
         batteries?.close()
         desktop?.textTap?.cancel()
         pauseRequests()
@@ -273,6 +286,8 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
         cmd.downloads?.let { transfer=kotlin.concurrent.thread(name="Alpine download") { it.run() } }
         // The guest uses ordinary APT if its cache observer is unavailable.
         runCatching { aptCache?.start() }
+        if(mode==Mode.CHROOT && (task==Task.DESKTOP || task==Task.SHELL))
+            networkWatch=watchGuestDns(app,item)
         cmd.screen?.let(::watchDesktop)
         batteries?.start()
         store?.start { desktop?.ready==true && !ending && exit==null }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Private mounts exist only in the disposable desktop namespace.
 #include <sched.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
@@ -323,6 +324,32 @@ static int drain_children(DIR *proc) {
     return -1;
 }
 
+// Some su providers merge stdout/stderr and stop draining after a small
+// capture limit. Keep that pipe out of the compositor's event loop. Relay
+// on the unprivileged supervisor's existing lease/child check, with no
+// queue or files. Only discard output when the recipient cannot accept it.
+static int merged_log_pipe(void) {
+    struct stat a,b;
+    return !fstat(1,&a) && !fstat(2,&b) && S_ISFIFO(a.st_mode) &&
+           a.st_dev==b.st_dev && a.st_ino==b.st_ino;
+}
+
+static void relay_log(int *input, int wait_ms) {
+    struct pollfd p={.fd=*input,.events=POLLIN};
+    if (poll(&p,1,wait_ms)<=0) return;
+    char data[PIPE_BUF];
+    ssize_t n=read(*input,data,sizeof(data));
+    if (n>0) {
+        // The output is nonblocking, and this record fits in one atomic
+        // pipe write. Neither a stalled log reader nor EOF can stop Linux.
+        ssize_t sent=write(STDOUT_FILENO,data,(size_t)n);
+        (void)sent;
+    } else if (!n || errno!=EINTR) {
+        close(*input);
+        *input=-1;
+    }
+}
+
 static int supervise(char **env, int shared, char **args) {
     int lease = open("/tmp/lease",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (lease<0 || !active(lease)) {
@@ -341,11 +368,30 @@ static int supervise(char **env, int shared, char **args) {
     } else {
         fputs("Native chroot: private process IDs and mounts\n",stderr);
     }
+    int logs[2]={-1,-1}, old_flags=-1;
+    if (!strcmp(args[1],"/tmp/desktop.sh") && merged_log_pipe()) {
+        old_flags=fcntl(1,F_GETFL);
+        if (old_flags>=0 && !pipe2(logs,O_CLOEXEC) &&
+            fcntl(1,F_SETFL,old_flags|O_NONBLOCK)<0) {
+            close(logs[0]); close(logs[1]);
+            logs[0]=logs[1]=-1;
+        }
+    }
+    int relay=logs[0]>=0;
     pid_t desktop = fork();
     if (desktop < 0) fail("desktop fork");
     if (!desktop) {
+        if (relay) {
+            close(logs[0]);
+            if (dup2(logs[1],1)<0 || dup2(logs[1],2)<0) fail("desktop logging");
+            close(logs[1]);
+        }
         execve(args[0],args,env);
         fail("start supervised child");
+    }
+    if (relay) {
+        close(logs[1]);
+        if (signal(SIGPIPE,SIG_IGN)==SIG_ERR) fail("desktop log signal");
     }
     int code=0;
     while (!stopping && active(lease)) {
@@ -362,15 +408,22 @@ static int supervise(char **env, int shared, char **args) {
             code=125;
             break;
         }
-        usleep(200000);
+        if (logs[0]>=0) relay_log(&logs[0],200);
+        else usleep(200000);
     }
 finished:
+    if (logs[0]>=0) {
+        // A background client may still hold the pipe. Bound final draining.
+        for (int i=0;i<16 && logs[0]>=0;++i) relay_log(&logs[0],0);
+        if (logs[0]>=0) close(logs[0]);
+    }
     // In a private PID namespace this supervisor is PID 1. Exiting it
     // releases the process tree in the kernel. Shared mode must reap it.
     if (shared) {
         if (drain_children(proc)) fail("session cleanup");
         closedir(proc);
-        fputs("Native chroot: all session children reaped\n",stderr);
+        if (!relay) fputs("Native chroot: all session children reaped\n",stderr);
     }
+    if (relay) (void)fcntl(1,F_SETFL,old_flags);
     return code;
 }

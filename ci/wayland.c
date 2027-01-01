@@ -49,6 +49,11 @@ static uint64_t request_time, copy_time;
 static int streaming, extended, queued;
 static enum { WLR_SHM, EXT_SHM, EXT_DMA, WLR_RECOVERY, EXT_RECOVERY, CUTEFISH_DIRECT } path;
 static int cutefish, shell_fd=-1;
+// A direct desktop can remain perfectly still indefinitely. Only time the
+// first frame or an input response, and only once a writable slot is granted.
+static uint64_t direct_deadline;
+static int direct_input, direct_probed, direct_retiring, direct_stalled;
+static const char stalled_path[]="/tmp/cutefish.stalled";
 static struct ext_output_image_capture_source_manager_v1 *sources;
 static struct ext_image_copy_capture_manager_v1 *copies;
 static struct zwp_linux_dmabuf_v1 *linux_dma;
@@ -339,10 +344,59 @@ static int connect_cutefish(void) {
 static void leave_cutefish(void) {
     close(shell_fd);
     shell_fd=-1;
+    direct_deadline=0;
+    direct_input=direct_probed=direct_retiring=0;
+    if (direct_stalled) {
+        unlink(stalled_path);
+        direct_stalled=0;
+    }
     path=WLR_RECOVERY;
     // The first parent frame replaces the whole image. Preserve slot
     // parity and both Android credits, including when neither is free.
     reset_buffers();
+}
+
+static void expect_direct_frame(void) {
+    if (shell_fd<0 || direct_retiring) return;
+    direct_input=1;
+    if (pending && !queued && !direct_deadline)
+        direct_deadline=now_us()+2000000;
+}
+
+static int direct_timeout(void) {
+    if (!direct_deadline) return -1;
+    uint64_t now=now_us();
+    return now>=direct_deadline ? 0 : (int)((direct_deadline-now+999)/1000);
+}
+
+static void service_direct_timeout(void) {
+    if (direct_timeout()!=0) return;
+    if (direct_retiring) {
+        // Exiting the bridge would also kill the session and its unsaved
+        // documents. Let Android offer recovery controls once instead.
+        direct_deadline=0;
+        fputs("Cutefish compositor is unresponsive. Session retained.\n",stderr);
+        int fd=open(stalled_path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
+        if (fd>=0) {
+            direct_stalled=1;
+            close(fd);
+        }
+        return;
+    }
+    // Input may have legitimately caused no damage. Ask the compositor
+    // for a real full redraw under the existing grant, never a second one.
+    if (!direct_probed && send(shell_fd,"P",1,MSG_NOSIGNAL)==1) {
+        direct_probed=1;
+        direct_deadline=now_us()+3000000;
+        return;
+    }
+    // A timed-out renderer can still own a writable mapping. Signal EOF
+    // to switch it to the parent surface. Wait for the peer to relinquish
+    // its grant before allowing labwc to write to the same slot.
+    direct_deadline=now_us()+5000000;
+    direct_retiring=1;
+    fputs("Direct Cutefish redraw timed out, switching to labwc capture\n",stderr);
+    shutdown(shell_fd,SHUT_WR);
 }
 
 static void cutefish_event(short events) {
@@ -351,10 +405,13 @@ static void cutefish_event(short events) {
     uint32_t frame[6];
     if (events==POLLIN && pending && !queued &&
         recv(shell_fd,frame,sizeof(frame),MSG_TRUNC)==sizeof(frame) && frame[0]==slot) {
+        if (direct_retiring) return; // Late reply. Wait for the parent commit.
         changed=bad_damage=flipped=0;
         memset(tiles,0,sizeof(tiles));
         damage(NULL,NULL,frame[1],frame[2],frame[3],frame[4]);
         if (!bad_damage) {
+            direct_deadline=0;
+            direct_input=direct_probed=0;
             format=WL_SHM_FORMAT_XRGB8888;
             publish(0,0,0,frame[5]);
             return;
@@ -613,7 +670,10 @@ static void capture_next(void) {
     if (shell_fd>=0) {
         char grant='0'+slot;
         copy_time=now_us();
-        if (send(shell_fd,&grant,1,MSG_NOSIGNAL)==1) return;
+        if (send(shell_fd,&grant,1,MSG_NOSIGNAL)==1) {
+            if (initial || direct_input) expect_direct_frame();
+            return;
+        }
         leave_cutefish();
     }
     if (!extended || path==WLR_RECOVERY || !sources || !copies) {
@@ -728,6 +788,7 @@ static void input(void) {
     CHECK(type==4 || type==5);
     int n=type==4?7:5;
     CHECK(recv(client,msg,n,MSG_WAITALL)==n);
+    expect_direct_frame();
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     uint32_t ms=t.tv_sec*1000+t.tv_nsec/1000000;
@@ -759,8 +820,14 @@ static int wait_events(struct wl_display *d,struct pollfd *fds) {
         fds[0].events|=POLLOUT;
     }
     int ready;
-    do { ready=poll(fds,shell_fd>=0 ? 3 : 2,-1); } while (ready<0 && errno==EINTR);
-    return ready>0 && !(fds[0].revents&(POLLERR|POLLHUP|POLLNVAL));
+    do {
+        ready=poll(fds,shell_fd>=0 ? 3 : 2,direct_timeout());
+    } while (ready<0 && errno==EINTR && direct_timeout()!=0);
+    if (ready<0 && errno==EINTR) {
+        for (int i=0;i<(shell_fd>=0 ? 3 : 2);i++) fds[i].revents=0;
+        return 1;
+    }
+    return ready>=0 && !(fds[0].revents&(POLLERR|POLLHUP|POLLNVAL));
 }
 
 int main(int argc,char **argv) {
@@ -820,5 +887,7 @@ int main(int argc,char **argv) {
         if(shell_fd>=0 && fds[2].revents) cutefish_event(fds[2].revents);
         if(fds[1].revents&POLLIN) input();
         else if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)) return 0;
+        // Continuous motion or display events must not postpone recovery.
+        service_direct_timeout();
     }
 }
