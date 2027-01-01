@@ -1,0 +1,938 @@
+diff --git a/src/compositor/menu_model.h b/src/compositor/menu_model.h
+index dbf7c5a..901b833 100644
+--- a/src/compositor/menu_model.h
++++ b/src/compositor/menu_model.h
+@@ -63,4 +63,6 @@ struct GtkMenuAddress {
+     // "win." actions.
+     std::string windowPath;
++    // appmenu-gtk-module exports "unity." next to the menu or at _UNITY_OBJECT_PATH.
++    std::string unityPath;
+
+     bool hasMenus() const { return !busName.empty() && (!menubarPath.empty() || !appMenuPath.empty()); }
+diff --git a/src/compositor/surface.h b/src/compositor/surface.h
+index 1e1ba86..a12ed78 100644
+--- a/src/compositor/surface.h
++++ b/src/compositor/surface.h
+@@ -147,4 +147,6 @@ public:
+
+     // Menu metadata is immediate and independent of buffer commits.
++    uint32_t xWindowId() const { return m_xWindowId; }
++    void setXWindowId(uint32_t id) { m_xWindowId = id; }
+     uint64_t addMenuSource();
+     void setMenuAddress(uint64_t source, const MenuAddress &address);
+@@ -539,4 +541,5 @@ private:
+     std::map<uint64_t, MenuAddress> m_menuSources;
+     uint64_t m_nextMenuSource = 0;
++    uint32_t m_xWindowId = 0;
+     MenuAddress m_menuAddress;
+     GtkMenuAddress m_gtkMenuAddress;
+diff --git a/src/shell/common/task_windows.h b/src/shell/common/task_windows.h
+index 86d2dcc..4922fad 100644
+--- a/src/shell/common/task_windows.h
++++ b/src/shell/common/task_windows.h
+@@ -45,4 +45,5 @@ struct TaskWindow {
+     std::shared_ptr<compositor::MenuModel> mainMenu;
+     std::shared_ptr<compositor::MenuModel> dockMenu;
++    uint32_t xid = 0;
+
+     bool isTaskListWindow() const { return id != 0 && !skipTaskbar; }
+@@ -73,4 +74,8 @@ public:
+     // unchanged, and a shell window or no focus makes it zero.
+     virtual uint64_t activeWindow() const = 0;
++    // Task lists group sheets under a parent. Menu actions must follow the
++    // actual foreground surface, including changes within the same group.
++    virtual uint64_t menuWindow() const { return activeWindow(); }
++    base::Signal<> menuWindowChanged;
+     // Null while not minimized.
+     virtual const ui::Bitmap *minimizedSnapshot(uint64_t id) const = 0;
+diff --git a/src/shell/common/wm_task_windows.cpp b/src/shell/common/wm_task_windows.cpp
+index 4d71589..e09d190 100644
+--- a/src/shell/common/wm_task_windows.cpp
++++ b/src/shell/common/wm_task_windows.cpp
+@@ -174,4 +174,5 @@ TaskWindow WmTaskWindows::describe(wm::Window *window) const
+     info.responsive = window->isResponsive();
+     if (compositor::Surface *surface = window->rootSurface()) {
++        info.xid = surface->xWindowId();
+         info.menuService = surface->menuAddress().service;
+         info.menuPath = surface->menuAddress().path;
+@@ -230,4 +231,9 @@ void WmTaskWindows::updateActiveWindow()
+ {
+     wm::Window *window = m_manager.activation()->activeWindow();
++    const uint64_t focused = window && m_windows.count(window->id()) ? window->id() : 0;
++    if (focused != m_menuWindow) {
++        m_menuWindow = focused;
++        menuWindowChanged();
++    }
+     while (window && window->transientParent())
+         window = window->transientParent();
+diff --git a/src/shell/common/wm_task_windows.h b/src/shell/common/wm_task_windows.h
+index edf2b07..f6e064e 100644
+--- a/src/shell/common/wm_task_windows.h
++++ b/src/shell/common/wm_task_windows.h
+@@ -33,4 +33,5 @@ public:
+     const TaskWindow *window(uint64_t id) const override;
+     uint64_t activeWindow() const override { return m_activeWindow; }
++    uint64_t menuWindow() const override { return m_menuWindow; }
+     const ui::Bitmap *minimizedSnapshot(uint64_t id) const override;
+
+@@ -79,4 +80,5 @@ private:
+     std::vector<uint64_t> m_history;
+     uint64_t m_activeWindow = 0;
++    uint64_t m_menuWindow = 0;
+     base::Subscription m_windowAdded;
+     base::Subscription m_windowRemoved;
+diff --git a/src/shell/menubar/app_menu_registrar.cpp b/src/shell/menubar/app_menu_registrar.cpp
+index 48beb9b..2cba590 100644
+--- a/src/shell/menubar/app_menu_registrar.cpp
++++ b/src/shell/menubar/app_menu_registrar.cpp
+@@ -6,4 +6,5 @@
+
+ #include "base/logging.h"
++#include "cutefish-menu-policy.h"
+
+ namespace cutefish::shell {
+@@ -73,25 +74,12 @@ bool AppMenuRegistrar::registerService()
+ }
+
+-const AppMenuRegistrar::Registration *AppMenuRegistrar::newestFor(uint32_t pid) const
++bool AppMenuRegistrar::lookup(uint32_t xid, uint32_t owner, std::string &service, std::string &path) const
+ {
+-    if (pid == 0)
+-        return nullptr;
+-    for (auto it = m_registrations.rbegin(); it != m_registrations.rend(); ++it) {
+-        if (it->pid == pid)
+-            return &*it;
+-    }
+-    return nullptr;
+-}
+-
+-std::string AppMenuRegistrar::serviceForPid(uint32_t pid) const
+-{
+-    const Registration *registration = newestFor(pid);
+-    return registration ? registration->service : std::string();
+-}
+-
+-std::string AppMenuRegistrar::pathForPid(uint32_t pid) const
+-{
+-    const Registration *registration = newestFor(pid);
+-    return registration ? registration->path : std::string();
++    const auto *entry = luminux::menus::registration(m_registrations, xid, owner);
++    if (!entry)
++        return false;
++    service = entry->service;
++    path = entry->path;
++    return true;
+ }
+
+@@ -104,4 +92,5 @@ void AppMenuRegistrar::registerWindow(const std::string &sender, uint32_t window
+         if (m_registrations[i].windowId == windowId && m_registrations[i].service == sender) {
+             m_registrations.erase(m_registrations.begin() + ptrdiff_t(i));
++            windowUnregistered(windowId);
+             break;
+         }
+diff --git a/src/shell/menubar/app_menu_registrar.h b/src/shell/menubar/app_menu_registrar.h
+index c556e1b..95e82b9 100644
+--- a/src/shell/menubar/app_menu_registrar.h
++++ b/src/shell/menubar/app_menu_registrar.h
+@@ -31,8 +31,6 @@ public:
+     bool registerService();
+
+-    // The newest registration of the process: an application that opened a
+-    // second window registers again, and the last is the one in front.
+-    std::string serviceForPid(uint32_t pid) const;
+-    std::string pathForPid(uint32_t pid) const;
++    // XWayland associations require both XID and the authenticated sender's PID.
++    bool lookup(uint32_t xid, uint32_t owner, std::string &service, std::string &path) const;
+
+     // windowId, service, path
+@@ -50,5 +48,4 @@ private:
+     void registerWindow(const std::string &sender, uint32_t windowId, const std::string &path);
+     void unregisterWindow(const std::string &sender, uint32_t windowId);
+-    const Registration *newestFor(uint32_t pid) const;
+     void removeAt(size_t index);
+     void serviceUnregistered(const std::string &service);
+@@ -57,5 +54,4 @@ private:
+     std::unique_ptr<base::dbus::Object> m_object;
+     PendingCalls m_calls;
+-    // Oldest first; the newest registration of a process wins.
+     std::vector<Registration> m_registrations;
+     std::map<std::string, base::dbus::NameWatch> m_watches;
+diff --git a/src/shell/menubar/app_menus_model.cpp b/src/shell/menubar/app_menus_model.cpp
+index 6bb57c1..1943488 100644
+--- a/src/shell/menubar/app_menus_model.cpp
++++ b/src/shell/menubar/app_menus_model.cpp
+@@ -17,4 +17,5 @@
+ #include "shell/menubar/application_menu.h"
+ #include "shell/menubar/menu_popup.h"
++#include "cutefish-menu-policy.h"
+ #include "shell/menubar/power_actions.h"
+ #include "ui/application.h"
+@@ -395,4 +396,8 @@ ui::Menu *AppMenusModel::menuAt(size_t row)
+         });
+         popup->onClosed = [this] { menuClosed(); };
++        popup->canActivate = [this, shown = m_shown](int32_t command) {
++            return shown == m_shown && (m_desktop || m_applicationMenu->current()) &&
++                    luminux::menus::actionable(*shown, command);
++        };
+     }
+     return &popup->menu();
+@@ -420,6 +425,6 @@ void AppMenusModel::trigger(size_t row)
+     if (row >= m_rows.size() || m_rows[row].kind != Kind::Menu || !m_shown)
+         return;
+-    if (const compositor::MenuItem *item = m_shown->item(m_rows[row].id); item && item->enabled)
+-        m_shown->activate(item->id);
++    if ((m_desktop || m_applicationMenu->current()) && luminux::menus::actionable(*m_shown, m_rows[row].id))
++        m_shown->activate(m_rows[row].id);
+ }
+
+diff --git a/src/shell/menubar/application_menu.cpp b/src/shell/menubar/application_menu.cpp
+index f1d2c30..02206df 100644
+--- a/src/shell/menubar/application_menu.cpp
++++ b/src/shell/menubar/application_menu.cpp
+@@ -27,9 +27,4 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
+     , m_registrar(registrar)
+ {
+-    m_pendingTimer.setSingleShot(true);
+-    m_pendingTimer.onTimeout = [this] {
+-        if (!m_pendingKey.empty())
+-            commit(m_pendingTitle, nullptr);
+-    };
+     m_updateTimer.setSingleShot(true);
+     m_updateTimer.onTimeout = [this] {
+@@ -38,9 +33,11 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
+     };
+
++    m_subscriptions.push_back(m_windows.menuWindowChanged.connect([this] { scheduleUpdate(); }));
+     m_subscriptions.push_back(m_windows.activeWindowChanged.connect([this](uint64_t) { scheduleUpdate(); }));
+     m_subscriptions.push_back(m_windows.windowChanged.connect([this](uint64_t id, uint32_t changes) {
+         constexpr uint32_t relevant =
+-                kTitleChange | kAppIdChange | kPidChange | kApplicationMenuChange | kSkipTaskbarChange;
+-        if (id == m_windows.activeWindow() && (changes & relevant))
++                kTitleChange | kAppIdChange | kPidChange | kApplicationMenuChange | kSkipTaskbarChange
++                | kResponsiveChange | kStateChange | kParentChange;
++        if ((id == m_windows.activeWindow() || id == m_windows.menuWindow()) && (changes & relevant))
+             scheduleUpdate();
+         if (changes & (kApplicationMenuChange | kSkipTaskbarChange))
+@@ -55,8 +52,5 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
+     if (m_registrar) {
+         m_subscriptions.push_back(m_registrar->windowRegistered.connect(
+-                [this](uint32_t, const std::string &service, const std::string &path) {
+-                    importFor({{}, service, path});
+-                    scheduleUpdate();
+-                }));
++                [this](uint32_t, const std::string &, const std::string &) { scheduleUpdate(); }));
+         m_subscriptions.push_back(m_registrar->windowUnregistered.connect([this](uint32_t) { scheduleUpdate(); }));
+     }
+@@ -71,12 +65,13 @@ ApplicationMenu::~ApplicationMenu() = default;
+ std::string ApplicationMenu::importKey(const Address &address)
+ {
++    const std::string suffix = address.owner ? '\n' + std::to_string(address.owner) : std::string();
+     const compositor::GtkMenuAddress &gtk = address.gtk;
+     if (gtk.hasMenus()) {
+         return gtk.busName + '\n' + gtk.menubarPath + '\n' + gtk.appMenuPath + '\n' + gtk.applicationPath + '\n'
+-                + gtk.windowPath;
++                + gtk.windowPath + '\n' + gtk.unityPath + suffix;
+     }
+     if (address.service.empty() || address.path.empty())
+         return {};
+-    return address.service + '\n' + address.path;
++    return address.service + '\n' + address.path + suffix;
+ }
+
+@@ -99,15 +94,18 @@ ApplicationMenu::Address ApplicationMenu::addressOf(uint64_t window) const
+     Address address;
+     const TaskWindow *client = m_windows.window(window);
+-    if (!client)
++    if (!client || client->mainMenu)
+         return address;
++    if (client->xid || client->gtkMenu.menubarPath.starts_with("/org/luminux/Menu/")) {
++        if (client->pid <= 0 || client->pid > INT32_MAX)
++            return address;
++        address.owner = uint32_t(client->pid);
++    }
+     address.gtk = client->gtkMenu;
+     address.service = client->menuService;
+     address.path = client->menuPath;
+-    // Not every toolkit says which menu a window has; the registrar knows
+-    // the process that exported one.
+-    if (importKey(address).empty() && client->pid > 0 && m_registrar) {
+-        address.service = m_registrar->serviceForPid(uint32_t(client->pid));
+-        address.path = m_registrar->pathForPid(uint32_t(client->pid));
+-    }
++    // A Wayland counter or the most recently registered menu for a PID
++    // cannot identify a window. Never substitute a sibling's commands.
++    if (importKey(address).empty() && client->xid && client->pid > 0 && m_registrar)
++        m_registrar->lookup(client->xid, uint32_t(client->pid), address.service, address.path);
+     return address;
+ }
+@@ -122,4 +120,43 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
+         return &it->second;
+
++    const std::string &name = address.gtk.hasMenus() ? address.gtk.busName : address.service;
++    if (!name.starts_with(':') && !m_owners.count(name)) {
++        // Bind actions to the connection that supplied the tree, never a
++        // successor inheriting the same well-known name.
++        if (!m_serviceWatches.count(name)) {
++            m_serviceWatches.emplace(name, m_bus->watchName(name, [this, name](const std::string &owner) {
++                dropService(name);
++                if (owner.empty())
++                    m_owners.erase(name);
++                else
++                    m_owners[name] = owner;
++                scheduleUpdate();
++            }));
++        }
++        return nullptr;
++    }
++    const auto &owner = name.starts_with(':') ? name : m_owners.at(name);
++    if (address.owner) {
++        // X properties are writable by other X clients. Verify ownership
++        // asynchronously before accepting a path or acknowledging a bar.
++        const auto [it, inserted] = m_verified.try_emplace(owner, 0);
++        if (inserted) {
++            const base::dbus::Proxy bus(m_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                                         "org.freedesktop.DBus");
++            m_checks.track([&](std::function<void()> finished) {
++                return bus.callAsync("GetConnectionUnixProcessID",
++                        [this, owner, finished](const base::dbus::Reply &reply) {
++                            if (auto known = m_verified.find(owner); known != m_verified.end()) {
++                                known->second = reply.value<uint32_t>().value_or(0);
++                                scheduleUpdate();
++                            }
++                            finished();
++                        }, owner);
++            });
++            return nullptr;
++        }
++        if (it->second != address.owner)
++            return nullptr;
++    }
+     Import &import = m_imports[key];
+     std::string service;
+@@ -129,5 +166,5 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
+     } else {
+         service = address.service;
+-        import.menu = std::make_unique<DBusMenu>(m_bus, address.service, address.path);
++        import.menu = std::make_unique<DBusMenu>(m_bus, owner, address.path);
+     }
+     compositor::MenuModel *menu = import.menu.get();
+@@ -135,5 +172,5 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
+     import.subscriptions.push_back(menu->activationRequested.connect([this, menu](int32_t id) {
+         const compositor::MenuItem *item = menu->item(id);
+-        if (menu == m_menu && item && item->parent == 0)
++        if (menu == m_menu && current() && item && item->parent == 0)
+             activationRequested(id);
+     }));
+@@ -151,6 +188,6 @@ void ApplicationMenu::prefetch(uint64_t window)
+ {
+     const TaskWindow *client = m_windows.window(window);
+-    if (client && client->isTaskListWindow())
+-        importFor({client->gtkMenu, client->menuService, client->menuPath});
++    if (client && client->isTaskListWindow() && !client->mainMenu)
++        importFor(addressOf(window));
+ }
+
+@@ -164,6 +201,9 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+     if (!parent)
+         return;
+-    if (id == 0)
+-        import.ready = true;
++    if (id == 0) {
++        import.ready = parent->childrenLoaded && !parent->children.empty();
++        if (key == importKey(addressOf(m_windows.menuWindow())))
++            scheduleUpdate(); // resolve focus and address again after the D-Bus reply
++    }
+
+     // Prefetches every level below, one more as each arrives, without an
+@@ -175,7 +215,4 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+             import.menu->prepare(child);
+     }
+-
+-    if (id == 0 && key == m_pendingKey)
+-        commitPending();
+ }
+
+@@ -195,6 +232,4 @@ void ApplicationMenu::dropService(const std::string &service)
+             m_menu = nullptr;
+         }
+-        if (it->first == m_pendingKey)
+-            m_pendingKey.clear();
+         it->second.subscriptions.clear();
+         gone.push_back(std::move(it->second));
+@@ -206,6 +241,8 @@ void ApplicationMenu::dropService(const std::string &service)
+     gone.clear();
+
+-    // Last: the watch is what called.
+-    m_serviceWatches.erase(service);
++    // Unique names cannot come back. Retain well-known watches until
++    // their last surface goes away so an exporter restart is discovered.
++    if (service.starts_with(':'))
++        m_serviceWatches.erase(service);
+ }
+
+@@ -221,10 +258,21 @@ void ApplicationMenu::pruneImports()
+ {
+     std::set<std::string> used;
++    std::set<std::string> owners;
+     for (uint64_t window : m_windows.windows()) {
+-        if (const std::string key = importKey(addressOf(window)); !key.empty())
+-            used.insert(key);
++        const Address address = addressOf(window);
++        const std::string key = importKey(address);
++        if (key.empty())
++            continue;
++        used.insert(key);
++        if (address.owner) {
++            const auto &name = address.gtk.hasMenus() ? address.gtk.busName : address.service;
++            if (name.starts_with(':'))
++                owners.insert(name);
++            else if (m_owners.count(name))
++                owners.insert(m_owners.at(name));
++        }
+     }
+     for (auto it = m_imports.begin(); it != m_imports.end();) {
+-        if (used.count(it->first) || it->second.menu.get() == m_menu || it->first == m_pendingKey) {
++        if (used.count(it->first) || it->second.menu.get() == m_menu) {
+             ++it;
+             continue;
+@@ -232,54 +280,44 @@ void ApplicationMenu::pruneImports()
+         it = m_imports.erase(it);
+     }
++    std::erase_if(m_verified, [&](const auto &entry) { return !owners.count(entry.first); });
++    std::erase_if(m_serviceWatches, [&](const auto &watch) {
++        const auto prefix = watch.first + '\n';
++        const auto key = used.lower_bound(prefix);
++        if (key != used.end() && key->starts_with(prefix))
++            return false;
++        m_owners.erase(watch.first);
++        return true;
++    });
+ }
+
+ void ApplicationMenu::update()
+ {
+-    const std::string previousPending = std::exchange(m_pendingKey, std::string());
+-    m_pendingTimer.stop();
+-
+     const std::string title = applicationTitle();
+-
+-    if (m_desktop) {
++    const auto *client = m_windows.window(m_windows.menuWindow());
++    if (m_desktop || title.empty() || !client || !client->responsive || client->hidden || client->minimized) {
+         commit(title, nullptr);
+         return;
+     }
+-    if (title.empty()) {
+-        commit({}, nullptr);
+-        return;
+-    }
+-
+-    if (const TaskWindow *client = m_windows.window(m_windows.activeWindow()); client && client->mainMenu) {
++    if (client->mainMenu) {
+         commit(title, client->mainMenu.get(), client->mainMenu);
+         return;
+     }
+
+-    const Address address = addressOf(m_windows.activeWindow());
+-    Import *import = importFor(address);
+-    if (!import) {
+-        commit(title, nullptr);
+-        return;
+-    }
+-    if (import->ready) {
+-        commit(title, import->menu.get());
+-        return;
+-    }
+-
+-    const std::string key = importKey(address);
+-    m_pendingKey = key;
+-    m_pendingTitle = title;
+-    if (key != previousPending)
+-        m_pendingTimer.start(kPendingMenuTimeout);
+-    else if (m_title != title)
+-        commit(title, nullptr);
++    // A new window with a slow, missing or failed exporter must never
++    // leave the previous document's menu actionable while it loads.
++    const auto *import = importFor(addressOf(client->id));
++    commit(title, import && import->ready ? import->menu.get() : nullptr);
+ }
+
+-void ApplicationMenu::commitPending()
++bool ApplicationMenu::current() const
+ {
+-    const auto it = m_imports.find(m_pendingKey);
+-    m_pendingKey.clear();
+-    m_pendingTimer.stop();
+-    if (it != m_imports.end())
+-        commit(m_pendingTitle, it->second.menu.get());
++    const auto *client = m_windows.window(m_window);
++    if (m_desktop || !client || m_window != m_windows.menuWindow() ||
++        !client->responsive || client->hidden || client->minimized)
++        return false;
++    if (client->mainMenu)
++        return client->mainMenu.get() == m_menu;
++    const auto it = m_imports.find(importKey(addressOf(m_window)));
++    return it == m_imports.end() ? !m_menu : it->second.ready && it->second.menu.get() == m_menu;
+ }
+
+@@ -288,5 +326,6 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
+ {
+     const bool shown = !title.empty();
+-    if (shown == m_shown && menu == m_menu) {
++    const auto window = m_windows.menuWindow();
++    if (window == m_window && shown == m_shown && menu == m_menu) {
+         if (title != m_title) {
+             m_title = title;
+@@ -296,4 +335,5 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
+     }
+     m_title = title;
++    m_window = window;
+     m_menu = menu;
+     m_shown = shown;
+@@ -328,5 +368,5 @@ void ApplicationMenu::quitApplication()
+     const uint64_t window = m_windows.activeWindow();
+     const TaskWindow *client = m_windows.window(window);
+-    if (client && client->isTaskListWindow())
++    if (current() && m_window == window && client && client->isTaskListWindow())
+         m_windows.quitApplication(window);
+ }
+@@ -336,5 +376,5 @@ void ApplicationMenu::hideApplication()
+     const uint64_t window = m_windows.activeWindow();
+     const TaskWindow *client = m_windows.window(window);
+-    if (!m_desktop && client && client->isTaskListWindow())
++    if (current() && m_window == window && client && client->isTaskListWindow())
+         m_windows.hideApplication(window);
+ }
+@@ -344,4 +384,6 @@ void ApplicationMenu::hideOtherApplications()
+     const uint64_t window = m_windows.activeWindow();
+     const TaskWindow *client = m_windows.window(window);
++    if (!m_desktop && (!current() || m_window != window))
++        return;
+     const bool keepActive = !m_desktop && client && client->isTaskListWindow();
+     m_windows.hideOtherApplications(keepActive ? window : 0);
+diff --git a/src/shell/menubar/application_menu.h b/src/shell/menubar/application_menu.h
+index 26a4d45..2d349e3 100644
+--- a/src/shell/menubar/application_menu.h
++++ b/src/shell/menubar/application_menu.h
+@@ -14,4 +14,5 @@
+
+ #include "base/dbus.h"
++#include "shell/common/pending_calls.h"
+ #include "base/signal.h"
+ #include "base/timer.h"
+@@ -29,6 +30,4 @@ class ApplicationMenu
+ {
+ public:
+-    static constexpr std::chrono::milliseconds kPendingMenuTimeout{250};
+-
+     ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windows, TaskManager &tasks,
+                     AppMenuRegistrar *registrar);
+@@ -42,4 +41,5 @@ public:
+     compositor::MenuModel *menu() const { return m_menu; }
+
++    bool current() const;
+     void setDesktop(bool desktop);
+     void retranslate();
+@@ -64,4 +64,5 @@ private:
+         std::string service;
+         std::string path;
++        uint32_t owner = 0;
+     };
+
+@@ -78,5 +79,4 @@ private:
+     void commit(const std::string &title, compositor::MenuModel *menu,
+                 std::shared_ptr<compositor::MenuModel> held = nullptr);
+-    void commitPending();
+     std::string applicationTitle() const;
+
+@@ -93,7 +93,8 @@ private:
+     std::map<std::string, Import> m_imports;
+     std::map<std::string, base::dbus::NameWatch> m_serviceWatches;
+-    std::string m_pendingKey;
+-    std::string m_pendingTitle;
+-    base::Timer m_pendingTimer;
++    uint64_t m_window = 0;
++    std::map<std::string, std::string> m_owners;
++    std::map<std::string, uint32_t> m_verified;
++    PendingCalls m_checks;
+     base::Timer m_updateTimer;
+     std::vector<base::Subscription> m_subscriptions;
+diff --git a/src/shell/menubar/gtk_menu.cpp b/src/shell/menubar/gtk_menu.cpp
+index 9616b3e..aea8c53 100644
+--- a/src/shell/menubar/gtk_menu.cpp
++++ b/src/shell/menubar/gtk_menu.cpp
+@@ -113,6 +113,10 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
+         start(exporter, {0});
+     }
++    // Vala's gtk-shell adapter exports unity.* alongside its GMenu.
++    // X11 can specify an independent _UNITY_OBJECT_PATH.
++    const auto &unity = m_address.unityPath.empty() ? m_address.menubarPath : m_address.unityPath;
+     for (const auto &[prefix, path] : {std::pair<std::string, std::string>("app", m_address.applicationPath),
+-                                       std::pair<std::string, std::string>("win", m_address.windowPath)}) {
++                                       std::pair<std::string, std::string>("win", m_address.windowPath),
++                                       std::pair<std::string, std::string>("unity", unity)}) {
+         if (path.empty())
+             continue;
+@@ -131,4 +135,5 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
+ GtkMenu::~GtkMenu()
+ {
++    acknowledge(false);
+     for (int exporter = 0; exporter < kExporterCount; ++exporter) {
+         const std::set<uint32_t> &groups = m_subscribed[exporter];
+@@ -378,9 +383,13 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+ {
+     // Links may form a cycle.
+-    if (depth > kMaxDepth)
++    if (depth > kMaxDepth) {
++        m_complete = false;
+         return;
++    }
+     const auto it = m_menus.find({exporter, group, menu});
+-    if (it == m_menus.end())
++    if (it == m_menus.end()) {
++        m_complete = false;
+         return;
++    }
+
+     const auto addSeparator = [&](const std::string &separatorKey) {
+@@ -444,4 +453,5 @@ void GtkMenu::rebuild()
+         return;
+     m_built = true;
++    m_complete = true;
+
+     std::unordered_map<int32_t, compositor::MenuItem> items;
+@@ -482,4 +492,7 @@ void GtkMenu::rebuild()
+     std::erase_if(m_open, [this](int32_t id) { return !m_items.count(id); });
+
++    if (m_address.menubarPath.starts_with("/org/luminux/Menu/"))
++        acknowledge(completeTree());
++
+     for (int32_t id : changed) {
+         if (m_items.count(id))
+@@ -493,4 +506,40 @@ void GtkMenu::rebuild()
+ }
+
++// The module is allowed to reclaim its widget space only for a usable
++// tree. Disabled commands are normal; unresolved commands are not.
++bool GtkMenu::completeTree() const
++{
++    if (!m_complete || m_items.size() >= kMaxItems || root().children.empty())
++        return false;
++    bool command = false;
++    for (const auto &[id, target] : m_targets) {
++        const auto &entry = m_items.at(id);
++        if (entry.hasSubmenu && !entry.childrenLoaded)
++            return false;
++        if (!target.submenuAction.empty() && !findAction(target.submenuAction))
++            return false;
++        if (target.action.empty()) {
++            if (!entry.hasSubmenu)
++                return false;
++            continue;
++        }
++        const auto *action = findAction(target.action);
++        if (!action || (target.parameter ? action->parameterType != target.parameter->signature()
++                                          : !action->parameterType.empty()))
++            return false;
++        command |= !entry.hasSubmenu && entry.visible;
++    }
++    return command;
++}
++
++void GtkMenu::acknowledge(bool imported)
++{
++    if (m_acknowledged == imported)
++        return;
++    const dbus::Proxy module(m_bus, m_address.busName, m_address.menubarPath, "org.luminux.Menu1");
++    if (module.send(imported ? "Imported" : "Withdrawn"))
++        m_acknowledged = imported;
++}
++
+ void GtkMenu::refresh(int32_t id)
+ {
+@@ -534,4 +583,7 @@ void GtkMenu::closed(int32_t id)
+ void GtkMenu::activate(int32_t id)
+ {
++    const auto *entry = item(id);
++    if (m_rebuildTimer.isActive() || !entry || !entry->enabled || !entry->visible)
++        return;
+     const auto it = m_targets.find(id);
+     if (it == m_targets.end() || it->second.action.empty())
+diff --git a/src/shell/menubar/gtk_menu.h b/src/shell/menubar/gtk_menu.h
+index 89139c1..a1b66a1 100644
+--- a/src/shell/menubar/gtk_menu.h
++++ b/src/shell/menubar/gtk_menu.h
+@@ -98,5 +98,5 @@ private:
+     SenderFilter m_sender;
+     std::array<base::dbus::Proxy, kExporterCount> m_menuProxies;
+-    // By prefix: "app" and "win".
++    // By prefix: "app", "win" and "unity".
+     std::map<std::string, base::dbus::Proxy> m_actionProxies;
+     std::vector<base::dbus::Match> m_matches;
+@@ -109,4 +109,8 @@ private:
+     int m_loading = 0;
+     bool m_built = false;
++    bool m_complete = false;
++    bool m_acknowledged = false;
++    bool completeTree() const;
++    void acknowledge(bool imported);
+
+     std::unordered_map<int32_t, compositor::MenuItem> m_items;
+diff --git a/src/shell/menubar/gtk_settings.h b/src/shell/menubar/gtk_settings.h
+index c7e8ac1..2453e43 100644
+--- a/src/shell/menubar/gtk_settings.h
++++ b/src/shell/menubar/gtk_settings.h
+@@ -17,5 +17,5 @@ class GtkSettings
+ {
+ public:
+-    static constexpr const char *kModules = "appmenu-gtk-module";
++    static constexpr const char *kModules = "/tmp/luminux-menu-gtk3.so";
+
+     explicit GtkSettings(base::dbus::Connection *bus);
+diff --git a/src/shell/menubar/menu_popup.cpp b/src/shell/menubar/menu_popup.cpp
+index 9ddcc29..6ee2c24 100644
+--- a/src/shell/menubar/menu_popup.cpp
++++ b/src/shell/menubar/menu_popup.cpp
+@@ -268,6 +268,13 @@ void MenuPopup::fill(const std::shared_ptr<State> &state, ui::Menu &menu, int32_
+                         return;
+                     const auto it = state->shown.find(binding->id);
+-                    if (it != state->shown.end() && index < it->second.rows.size())
+-                        state->model->activate(it->second.rows[index]);
++                    if (it == state->shown.end() || index >= it->second.rows.size())
++                        return;
++                    const int32_t command = it->second.rows[index];
++                    const auto *entry = state->model->item(command);
++                    if (!entry || entry->parent != binding->id)
++                        return;
++                    if (state->owner && state->owner->canActivate && !state->owner->canActivate(command))
++                        return;
++                    state->model->activate(command);
+                 });
+             }
+diff --git a/src/shell/menubar/menu_popup.h b/src/shell/menubar/menu_popup.h
+index 6f4c23b..3a7466e 100644
+--- a/src/shell/menubar/menu_popup.h
++++ b/src/shell/menubar/menu_popup.h
+@@ -44,4 +44,5 @@ public:
+
+     std::function<void()> onClosed;
++    std::function<bool(int32_t)> canActivate;
+
+ private:
+diff --git a/src/wayland/protocols/main_menu.cpp b/src/wayland/protocols/main_menu.cpp
+index d982344..ab18524 100644
+--- a/src/wayland/protocols/main_menu.cpp
++++ b/src/wayland/protocols/main_menu.cpp
+@@ -130,4 +130,6 @@ private:
+ };
+
++bool contains(MenuObject *menu, ItemObject *item);
++
+ // Windows keep it while they show the menu; it clears them when the menu goes.
+ class RootModel final : public compositor::MenuModel, public compositor::SurfaceObserver
+@@ -195,5 +197,6 @@ public:
+             return &m_root;
+         const auto it = itemsById().find(id);
+-        return it == itemsById().end() ? nullptr : &it->second->data();
++        return it == itemsById().end() || !m_menu || !contains(m_menu, it->second)
++                ? nullptr : &it->second->data();
+     }
+
+@@ -217,5 +220,6 @@ public:
+     {
+         const auto it = itemsById().find(id);
+-        if (id != 0 && it != itemsById().end()) {
++        const auto *entry = item(id);
++        if (id != 0 && entry && entry->enabled && entry->visible && !entry->separator && !entry->hasSubmenu) {
+             wl_resource *resource = it->second->resource();
+             wl_client *client = wl_resource_get_client(resource);
+@@ -231,5 +235,5 @@ private:
+             return m_menu;
+         const auto it = itemsById().find(id);
+-        return it == itemsById().end() ? nullptr : it->second->submenu();
++        return item(id) ? it->second->submenu() : nullptr;
+     }
+
+@@ -339,4 +343,7 @@ void MenuObject::setRole(compositor::MenuItem::Role role)
+ void MenuObject::willOpen()
+ {
++    // An unresponsive client must not grow this set indefinitely.
++    if (m_pendingSerials.size() >= 64)
++        return;
+     const uint32_t serial = wl_display_next_serial(wl_client_get_display(wl_resource_get_client(m_resource)));
+     m_pendingSerials.insert(serial);
+diff --git a/src/xwayland/xwm.cpp b/src/xwayland/xwm.cpp
+index 3718278..3d178d6 100644
+--- a/src/xwayland/xwm.cpp
++++ b/src/xwayland/xwm.cpp
+@@ -42,4 +42,5 @@
+ #include "surface_association.h"
+ #include "window_icon.h"
++#include "wayland/protocols/dbus_address.h"
+ #include "wm/toplevel_event_handler.h"
+ #include "wm/window.h"
+@@ -161,4 +162,12 @@ const char *const atomNames[] = {"WL_SURFACE_SERIAL",
+                                  "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+                                  "_MOTIF_WM_HINTS",
++                                 "_GTK_UNIQUE_BUS_NAME",
++                                 "_GTK_MENUBAR_OBJECT_PATH",
++                                 "_GTK_APP_MENU_OBJECT_PATH",
++                                 "_GTK_WINDOW_OBJECT_PATH",
++                                 "_GTK_APPLICATION_OBJECT_PATH",
++                                 "_UNITY_OBJECT_PATH",
++                                 "_KDE_NET_WM_APPMENU_SERVICE_NAME",
++                                 "_KDE_NET_WM_APPMENU_OBJECT_PATH",
+                                  "_GTK_FRAME_EXTENTS",
+                                  "_NET_FRAME_EXTENTS",
+@@ -308,4 +317,16 @@ struct Xwm::X11Window : compositor::SurfaceObserver, wm::WindowObserver {
+     uint64_t generation;
+     compositor::Surface *surface = nullptr;
++    compositor::GtkMenuAddress gtkMenu;
++    compositor::Surface::MenuAddress dbusMenu;
++    uint64_t menuSource = 0;
++
++    void publishMenu()
++    {
++        if (!surface || !metadataReady)
++            return;
++        surface->setGtkMenuAddress(gtkMenu);
++        surface->setMenuAddress(menuSource, dbusMenu);
++    }
++
+     wm::Window *window = nullptr;
+     // Logical geometry, and the X11 geometry it came from.
+@@ -439,4 +460,7 @@ Xwm::Xwm(wm::WindowManager *manager, SurfaceAssociation *association)
+         detach(w);
+         w.surface = surface;
++        surface->setXWindowId(id);
++        w.menuSource = surface->addMenuSource();
++        w.publishMenu();
+         surface->addSurfaceObserver(&w);
+         present(w);
+@@ -1292,4 +1316,12 @@ std::vector<xcb_atom_t> Xwm::followedProperties()
+             atom("_NET_WM_WINDOW_TYPE"), atom("WM_CLIENT_LEADER"), atom("_NET_STARTUP_ID"),
+             atom("WM_CLIENT_MACHINE"),   atom("_NET_WM_SYNC_REQUEST_COUNTER"),
++            atom("_GTK_UNIQUE_BUS_NAME"),
++            atom("_GTK_MENUBAR_OBJECT_PATH"),
++            atom("_GTK_APP_MENU_OBJECT_PATH"),
++            atom("_GTK_WINDOW_OBJECT_PATH"),
++            atom("_GTK_APPLICATION_OBJECT_PATH"),
++            atom("_UNITY_OBJECT_PATH"),
++            atom("_KDE_NET_WM_APPMENU_SERVICE_NAME"),
++            atom("_KDE_NET_WM_APPMENU_OBJECT_PATH"),
+             atom("_NET_WM_WINDOW_OPACITY"), atom("_GTK_FRAME_EXTENTS")};
+ }
+@@ -1327,4 +1359,49 @@ void Xwm::properties(X11Window &w, std::vector<xcb_atom_t> atoms)
+                   auto *words = reinterpret_cast<const uint32_t *>(data);
+                   const auto count = r->format == 32 ? bytes / 4 : 0;
++                  // Consume only complete, typed and validated X properties.
++                  const auto menuValue = [&](bool service, bool unique = false) {
++                      if (r->format != 8 || r->bytes_after ||
++                          (r->type != atom("UTF8_STRING") && r->type != XCB_ATOM_STRING))
++                          return std::string();
++                      std::string_view value(data, size_t(bytes));
++                      if (value.ends_with('\0'))
++                          value.remove_suffix(1);
++                      if (unique && !value.starts_with(':'))
++                          return std::string();
++                      return (service ? wayland::validBusName(value) : wayland::validObjectPath(value))
++                              ? std::string(value) : std::string();
++                  };
++                  if (a == atom("_GTK_UNIQUE_BUS_NAME")) {
++                      w.gtkMenu.busName = menuValue(true, true);
++                      return;
++                  }
++                  if (a == atom("_GTK_MENUBAR_OBJECT_PATH")) {
++                      w.gtkMenu.menubarPath = menuValue(false);
++                      return;
++                  }
++                  if (a == atom("_GTK_APP_MENU_OBJECT_PATH")) {
++                      w.gtkMenu.appMenuPath = menuValue(false);
++                      return;
++                  }
++                  if (a == atom("_GTK_WINDOW_OBJECT_PATH")) {
++                      w.gtkMenu.windowPath = menuValue(false);
++                      return;
++                  }
++                  if (a == atom("_GTK_APPLICATION_OBJECT_PATH")) {
++                      w.gtkMenu.applicationPath = menuValue(false);
++                      return;
++                  }
++                  if (a == atom("_UNITY_OBJECT_PATH")) {
++                      w.gtkMenu.unityPath = menuValue(false);
++                      return;
++                  }
++                  if (a == atom("_KDE_NET_WM_APPMENU_SERVICE_NAME")) {
++                      w.dbusMenu.service = menuValue(true);
++                      return;
++                  }
++                  if (a == atom("_KDE_NET_WM_APPMENU_OBJECT_PATH")) {
++                      w.dbusMenu.path = menuValue(false);
++                      return;
++                  }
+                   if (a == atom("_NET_WM_SYNC_REQUEST_COUNTER")) {
+                       // The basic counter; an extended second one is not used.
+@@ -1550,4 +1627,7 @@ void Xwm::properties(X11Window &w, std::vector<xcb_atom_t> atoms)
+         }
+         w.metadataReady = true;
++        // Apply this batch atomically relative to menu lookup. No X calls
++        // or property reads on frame presentation or pointer motion.
++        w.publishMenu();
+         if ((w.overrideRedirect || w.popup || w.transient == m_root)
+             && (!w.transient || w.transient == m_root)) {
+@@ -1700,4 +1780,7 @@ void Xwm::detach(X11Window &w)
+     if (surface) {
+         surface->removeSurfaceObserver(&w);
++        surface->setXWindowId(0);
++        surface->removeMenuSource(w.menuSource);
++        surface->setGtkMenuAddress({});
+         surface->setHidden(true);
+         surface->setRequestedPosition(std::nullopt);
+diff --git a/tests/shell/menubar_test.cpp b/tests/shell/menubar_test.cpp
+index e891f2b..d6bc6a0 100644
+--- a/tests/shell/menubar_test.cpp
++++ b/tests/shell/menubar_test.cpp
+@@ -492,5 +492,5 @@ TEST(SystemTrayTest, OffersTheItemsMenu)
+ }
+
+-TEST(AppMenuRegistrarTest, FindsAProcessMenuAndForgetsItsServiceLeaving)
++TEST(AppMenuRegistrarTest, FindsOnlyMatchingWindowsAndForgetsDepartedOwners)
+ {
+     shell::AppMenuRegistrar registrar(sessionBus());
+@@ -507,6 +507,12 @@ TEST(AppMenuRegistrarTest, FindsAProcessMenuAndForgetsItsServiceLeaving)
+     ASSERT_TRUE(test::runUntil([&] { return registered.size() == 2; }));
+     const std::string exporter = application->connection->uniqueName();
+-    EXPECT_EQ(registrar.serviceForPid(uint32_t(getpid())), exporter);
+-    EXPECT_EQ(registrar.pathForPid(uint32_t(getpid())), "/menu/8");
++    std::string sender, objectPath;
++    EXPECT_TRUE(registrar.lookup(8, uint32_t(getpid()), sender, objectPath));
++    EXPECT_EQ(sender, exporter);
++    EXPECT_EQ(objectPath, "/menu/8");
++    EXPECT_TRUE(registrar.lookup(7, uint32_t(getpid()), sender, objectPath));
++    EXPECT_EQ(objectPath, "/menu/7");
++    EXPECT_FALSE(registrar.lookup(0, uint32_t(getpid()), sender, objectPath));
++    EXPECT_FALSE(registrar.lookup(7, 0, sender, objectPath));
+
+     std::string owner;
+@@ -517,5 +523,6 @@ TEST(AppMenuRegistrarTest, FindsAProcessMenuAndForgetsItsServiceLeaving)
+
+     application->call(service, path, service, "UnregisterWindow", uint32_t(8));
+-    ASSERT_TRUE(test::runUntil([&] { return registrar.pathForPid(uint32_t(getpid())) == "/menu/7"; }));
++    ASSERT_TRUE(test::runUntil([&] { return !registrar.lookup(8, uint32_t(getpid()), sender, objectPath); }));
++    EXPECT_TRUE(registrar.lookup(7, uint32_t(getpid()), sender, objectPath));
+
+     std::vector<uint32_t> unregistered;
+@@ -523,5 +530,5 @@ TEST(AppMenuRegistrarTest, FindsAProcessMenuAndForgetsItsServiceLeaving)
+     application.reset();
+     EXPECT_TRUE(test::runUntil([&] { return unregistered == std::vector<uint32_t>{7}; }));
+-    EXPECT_EQ(registrar.serviceForPid(uint32_t(getpid())), "");
++    EXPECT_FALSE(registrar.lookup(7, uint32_t(getpid()), sender, objectPath));
+ }
+
+@@ -819,5 +826,5 @@ TEST(MenuBarTest, ServesOrgCutefishMenuBar)
+     const dbus::Reply modules = settings.getProperty("org.gtk.Settings", "/org/gtk/Settings", "org.gtk.Settings",
+                                                      "Modules");
+-    EXPECT_EQ(modules.value<dbus::Variant>().value_or(dbus::Variant()).value<std::string>(), "appmenu-gtk-module");
++    EXPECT_EQ(modules.value<dbus::Variant>().value_or(dbus::Variant()).value<std::string>(), "/tmp/luminux-menu-gtk3.so");
+
+     settings.call("org.cutefish.MenuBar", "/MenuBar", "org.cutefish.MenuBar", "setBatteryPercentage", true);

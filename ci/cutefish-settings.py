@@ -365,3 +365,18 @@ change(page, '''            box->setCurrentIndex(index >= 0 ? index : (list.empt
             box->setDisplayText(list.empty() ? std::optional<std::string>(tr("No matching app")) : std::nullopt);''')
 change(page, "    DefaultApplications m_applications;",
        "    Footnote* m_hint = nullptr;\n    DefaultApplications m_applications;")
+
+# Cutefish discovers page sources in src/pages before CMake configures its
+# settings-ui target. Leave the LXQt panel's navigation unchanged.
+integration = Path("src/pages/integration")
+integration.mkdir()
+(integration / "integration.cpp").write_bytes(
+    Path(__file__).with_name("cutefish-settings-integration.cpp").read_bytes())
+before_wallpaper = '    add({.id = "background", .name = "background",'
+change("window/pagelist.cpp", before_wallpaper,
+       '''    if (const auto* socket = std::getenv("WAYLAND_DISPLAY");
+            socket && std::string_view(socket) == "cutefish-0" && ::geteuid() != 0)
+        add({.id = "integration", .name = "integration", .title = trNoop("App Integration"),
+             .icon = "defaultapps.svg", .iconColor = Color::rgb(0x418CFF), .group = 2,
+             .keywords = trNoop("applications, global menus, menu bar, compatibility, restore")});
+''' + before_wallpaper)

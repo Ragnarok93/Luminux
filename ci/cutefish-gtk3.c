@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GTK 3 module for the nested Cutefish desktop. The unmodified Vala Panel
+// parser owns action names, accelerators, radio groups and submenu signals.
+#include <gtk/gtk.h>
+#include <gdk/gdkwayland.h>
+#include <appmenu-gtk-parser.h>
+#include <wayland-client.h>
+#include "gtk-shell-client.h"
+#include <unistd.h>
+
+#define REGISTRAR "com.canonical.AppMenu.Registrar"
+#define KEY "luminux-gtk-menu"
+#define POLICY "luminux-menus"
+
+typedef struct {
+    GtkWidget *bar;
+    GtkWidget *window;
+    UnityGtkMenuShell *model;
+    UnityGtkActionGroup *actions;
+    GDBusConnection *bus;
+    struct gtk_surface1 *surface;
+    char *path, *report;
+    guint model_id, actions_id, control_id, timer;
+    gboolean hidden, no_show_all;
+} Export;
+
+static struct gtk_shell1 *shell;
+static struct wl_registry *registry;
+static GDBusConnection *connection;
+static GDBusNodeInfo *info;
+static char *owner, *identity;
+static guint next_id;
+static GList *exports;
+
+static void report(Export *e, const char *result)
+{
+    if (e->report)
+        g_file_set_contents(e->report, result, -1, NULL);
+}
+
+static void restore(Export *e)
+{
+    if (!e->hidden)
+        return;
+    e->hidden = FALSE;
+    gtk_widget_set_no_show_all(e->bar, e->no_show_all);
+    if (!gtk_widget_in_destruction(e->bar))
+        gtk_widget_show(e->bar);
+}
+
+static gboolean timeout(gpointer data)
+{
+    Export *e = data;
+    e->timer = 0;
+    report(e, "timeout");
+    return G_SOURCE_REMOVE;
+}
+
+static void control(GDBusConnection *bus, const gchar *sender, const gchar *path,
+                    const gchar *iface, const gchar *method, GVariant *args,
+                    GDBusMethodInvocation *reply, gpointer data)
+{
+    Export *e = data;
+    // Only the connection owning the existing Cutefish registrar can
+    // acknowledge import. Discovery or export alone never hides a widget.
+    if (!owner || g_strcmp0(owner, sender) || e->bus != bus ||
+        g_strcmp0(e->path, path) || gtk_widget_get_toplevel(e->bar) != e->window) {
+        g_dbus_method_invocation_return_error(reply, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED, "Stale import");
+        return;
+    }
+    g_clear_handle_id(&e->timer, g_source_remove);
+    if (!strcmp(method, "Imported")) {
+        if (!e->hidden && gtk_widget_get_visible(e->bar)) {
+            e->no_show_all = gtk_widget_get_no_show_all(e->bar);
+            e->hidden = TRUE;
+            gtk_widget_set_no_show_all(e->bar, TRUE);
+            gtk_widget_hide(e->bar);
+            report(e, "imported");
+        }
+    } else {
+        report(e, "withdrawn");
+        restore(e);
+    }
+    g_dbus_method_invocation_return_value(reply, NULL);
+}
+
+static const GDBusInterfaceVTable callbacks = { .method_call = control };
+
+static void release(gpointer data)
+{
+    Export *e = data;
+    exports = g_list_remove(exports, e);
+    g_clear_handle_id(&e->timer, g_source_remove);
+    if (e->surface) {
+        gtk_surface1_set_dbus_properties(e->surface, NULL, NULL, NULL, NULL, NULL, NULL);
+        gtk_surface1_destroy(e->surface);
+    }
+    if (e->control_id) g_dbus_connection_unregister_object(e->bus, e->control_id);
+    if (e->model_id) g_dbus_connection_unexport_menu_model(e->bus, e->model_id);
+    if (e->actions_id) g_dbus_connection_unexport_action_group(e->bus, e->actions_id);
+    unity_gtk_action_group_disconnect_shell(e->actions, e->model);
+    g_object_unref(e->actions);
+    g_object_unref(e->model);
+    g_object_unref(e->bus);
+    g_free(e->report);
+    g_free(e->path);
+    g_free(e);
+}
+
+static void detach(GtkWidget *bar, gpointer unused)
+{
+    Export *e = g_object_steal_data(G_OBJECT(bar), KEY);
+    if (!e) return;
+    g_signal_handlers_disconnect_by_func(bar, detach, NULL);
+    if (e->hidden) {
+        gtk_widget_set_no_show_all(bar, e->no_show_all);
+        gtk_widget_set_visible(bar, TRUE);
+    }
+    release(e);
+}
+
+static void attach(GtkWidget *bar)
+{
+    if (!shell || !owner || !connection || !gtk_widget_get_mapped(bar) ||
+        g_object_get_data(G_OBJECT(bar), KEY))
+        return;
+    GtkWidget *window = gtk_widget_get_toplevel(bar);
+    if (!GTK_IS_WINDOW(window) || gtk_window_get_transient_for(GTK_WINDOW(window)) ||
+        gtk_window_get_window_type(GTK_WINDOW(window)) != GTK_WINDOW_TOPLEVEL)
+        return;
+    GtkApplication *app = gtk_window_get_application(GTK_WINDOW(window));
+    if (app && (gtk_application_get_menubar(app) || gtk_application_get_app_menu(app)))
+        return; // native GMenu export wins
+    GdkWindow *gdk = gtk_widget_get_window(window);
+    if (!GDK_IS_WAYLAND_WINDOW(gdk)) return;
+    struct wl_surface *surface = gdk_wayland_window_get_wl_surface(gdk);
+    if (!surface) return;
+    for (GList *it = exports; it; it = it->next)
+        if (((Export *)it->data)->window == window) return;
+
+    Export *e = g_new0(Export, 1);
+    e->bar = bar;
+    e->window = window;
+    e->bus = g_object_ref(connection);
+    e->path = g_strdup_printf("/org/luminux/Menu/%u", ++next_id);
+    e->report = g_strdup_printf("%s/" POLICY "/%s-%d-%u.event",
+                                g_get_user_runtime_dir(), identity, getpid(), next_id);
+    e->model = unity_gtk_menu_shell_new(bar);
+    e->actions = unity_gtk_action_group_new(NULL);
+    unity_gtk_action_group_connect_shell(e->actions, e->model);
+    e->control_id = g_dbus_connection_register_object(e->bus, e->path, info->interfaces[0],
+                                                      &callbacks, e, NULL, NULL);
+    e->actions_id = g_dbus_connection_export_action_group(e->bus, e->path, G_ACTION_GROUP(e->actions), NULL);
+    e->model_id = g_dbus_connection_export_menu_model(e->bus, e->path, G_MENU_MODEL(e->model), NULL);
+    if (!e->actions_id || !e->model_id || !e->control_id ||
+        !(e->surface = gtk_shell1_get_gtk_surface(shell, surface))) {
+        report(e, "failed");
+        release(e);
+        return;
+    }
+    exports = g_list_prepend(exports, e);
+    g_object_set_data_full(G_OBJECT(bar), KEY, e, release);
+    g_signal_connect(bar, "unrealize", G_CALLBACK(detach), NULL);
+    // A separate gtk_surface1 leaves GDK's own application identity intact.
+    gtk_surface1_set_dbus_properties(e->surface, NULL, NULL, e->path, NULL, NULL,
+                                     g_dbus_connection_get_unique_name(e->bus));
+    e->timer = g_timeout_add_seconds(5, timeout, e);
+    report(e, "exporting");
+}
+
+static void visit(GtkWidget *widget, gpointer unused)
+{
+    if (GTK_IS_MENU_BAR(widget)) attach(widget);
+    else if (GTK_IS_CONTAINER(widget)) gtk_container_foreach(GTK_CONTAINER(widget), visit, NULL);
+}
+
+static void discover(void)
+{
+    if (!shell || !owner) return;
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *it = windows; it; it = it->next)
+        visit(it->data, NULL);
+    g_list_free(windows);
+}
+
+static gboolean mapped(GSignalInvocationHint *hint, guint count, const GValue *args, gpointer unused)
+{
+    GtkWidget *widget = g_value_get_object(args);
+    if (GTK_IS_MENU_BAR(widget)) attach(widget);
+    return TRUE;
+}
+
+static void appeared(GDBusConnection *bus, const char *name, const char *sender, gpointer unused)
+{
+    g_set_object(&connection, bus);
+    g_free(owner);
+    owner = g_strdup(sender);
+    discover();
+}
+
+static void vanished(GDBusConnection *bus, const char *name, gpointer unused)
+{
+    g_clear_pointer(&owner, g_free);
+    while (exports) {
+        Export *e = exports->data;
+        report(e, "withdrawn");
+        detach(e->bar, NULL);
+    }
+    g_clear_object(&connection);
+}
+
+static void capabilities(void *data, struct gtk_shell1 *proxy, uint32_t flags)
+{
+    if (flags & 2) {
+        shell = proxy;
+        discover();
+    }
+}
+static const struct gtk_shell1_listener shell_listener = { capabilities };
+static void global(void *data, struct wl_registry *reg, uint32_t id, const char *type, uint32_t version)
+{
+    if (!strcmp(type, gtk_shell1_interface.name)) {
+        struct gtk_shell1 *proxy = wl_registry_bind(reg, id, &gtk_shell1_interface, 1);
+        gtk_shell1_add_listener(proxy, &shell_listener, NULL);
+    }
+}
+static void removed(void *data, struct wl_registry *reg, uint32_t id) {}
+static const struct wl_registry_listener listeners = { global, removed };
+
+G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
+{
+    if (registry || !GDK_IS_WAYLAND_DISPLAY(display) ||
+        g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0") ||
+        g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish") ||
+        g_getenv("LUMINUX_MENU_DISABLE") || g_type_from_name("UnityGtkActionGroup"))
+        return;
+    g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), POLICY, "policy", NULL);
+    g_autoptr(GKeyFile) policy = g_key_file_new();
+    if (!g_key_file_load_from_file(policy, path, G_KEY_FILE_NONE, NULL) ||
+        !g_key_file_get_boolean(policy, "menus", "automatic", NULL))
+        return;
+    g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+    g_autofree char *base = g_path_get_basename(exe ? exe : (g_get_prgname() ?: "unknown"));
+    identity = g_compute_checksum_for_string(G_CHECKSUM_SHA256, base, -1);
+    if (g_key_file_has_key(policy, "disabled", identity, NULL)) return;
+    if (g_get_prgname()) {
+        g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, g_get_prgname(), -1);
+        if (g_key_file_has_key(policy, "disabled", key, NULL)) return;
+    }
+    info = g_dbus_node_info_new_for_xml(
+        "<node><interface name='org.luminux.Menu1'><method name='Imported'/>"
+        "<method name='Withdrawn'/></interface></node>", NULL);
+    registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
+    wl_registry_add_listener(registry, &listeners, NULL);
+    g_signal_add_emission_hook(g_signal_lookup("map", GTK_TYPE_WIDGET), 0, mapped, NULL, NULL);
+    g_bus_watch_name(G_BUS_TYPE_SESSION, REGISTRAR, G_BUS_NAME_WATCHER_FLAGS_NONE,
+                     appeared, vanished, NULL, NULL);
+}
+
+G_MODULE_EXPORT void gtk_module_init(gint *argc, gchar ***argv) {}

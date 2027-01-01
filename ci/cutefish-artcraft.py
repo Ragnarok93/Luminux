@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Add a local menu only when the active window exports no native, GTK or DBusMenu."""
+"""Adapt the pinned Cutefish importers and preserve ArtCraft launch confirmation."""
 from pathlib import Path
 import shutil
+import subprocess
 
 bar = Path("src/shell/menubar")
 
@@ -15,29 +16,14 @@ def change(name, old, new):
     path.write_text(source.replace(old, new))
 
 
-for part in ("actions", "policy", "menu"):
-    shutil.copyfile(Path(__file__).with_name(f"cutefish-artcraft-{part}.h"), bar / f"cutefish-artcraft-{part}.h")
-
-header = "application_menu.h"
-source = "application_menu.cpp"
-model = "app_menus_model.cpp"
-change(header, "#include <chrono>", "#include <chrono>\n#include <functional>")
-change(header, "class TaskWindows;", "class TaskWindows;\nstruct TaskWindow;")
-change(header, "    ApplicationMenu(base::dbus::Connection *bus,",
-       """    using Fallback = std::function<std::shared_ptr<compositor::MenuModel>(const TaskWindow &)>;
-    ApplicationMenu(base::dbus::Connection *bus,""")
-change(header, "AppMenuRegistrar *registrar);", "AppMenuRegistrar *registrar, Fallback fallback = {});")
-change(header, "    AppMenuRegistrar *m_registrar;", "    AppMenuRegistrar *m_registrar;\n    Fallback m_fallback;")
-change(source, "AppMenuRegistrar *registrar)\n", "AppMenuRegistrar *registrar, Fallback fallback)\n")
-change(source, "    , m_registrar(registrar)", "    , m_registrar(registrar)\n    , m_fallback(std::move(fallback))")
-change(source, "    if (!import) {\n        commit(title, nullptr);",
-       """    if (!import) {
-        const TaskWindow *client = m_windows.window(m_windows.activeWindow());
-        auto local = client && m_fallback && importKey(address).empty() ? m_fallback(*client) : nullptr;
-        commit(title, local.get(), local);""")
-change(model, '#include "wm/window_manager.h"', '#include "wm/window_manager.h"\n#include "cutefish-artcraft-menu.h"')
-change(model, "                                                          registrar);",
-       "                                                          registrar, ArtCraftMenu::fallback(shell->windowManager()));")
+# Apply to cutefishos/cutefish-compositor 1140e1204f21f9ba75d1221a5c87db1da2d8cf66.
+# A mismatched source must fail the build without fuzzy patching. Never
+# substitute keyboard injection when an application has no menu protocol.
+patch = Path(__file__).with_name("cutefish-menu.patch")
+command = ["patch", "-p1", "--batch", "--forward", "--fuzz=0", "-i", str(patch)]
+subprocess.run(command + ["--dry-run"], check=True)
+subprocess.run(command, check=True)
+shutil.copyfile(patch.with_name("cutefish-menu-policy.h"), bar / "cutefish-menu-policy.h")
 
 # ShellSurface maps only after a client commits a nonempty buffer. A single
 # nonblocking datagram to its supervisor prevents retries after a real window.
