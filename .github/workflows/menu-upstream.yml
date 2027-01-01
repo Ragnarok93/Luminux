@@ -2,7 +2,7 @@ name: AppMenu upstream on Debian ARM64
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/menu-upstream.yml', 'ci/menu-upstream.sh']
+    paths: ['.github/workflows/menu-upstream.yml', 'ci/menu-upstream.sh', 'ci/menu-upstream-probe.py']
 permissions:
   contents: read
 jobs:

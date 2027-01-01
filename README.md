@@ -497,11 +497,27 @@ Zenity. For older installations, open an installed app's details under
 **App Store → ArtCraft** and choose **Install GTK dialogs for all ArtCraft apps**
 once if offered.
 
-On native Cutefish, the focused editor gets **File** and **Edit** actions in
-the status bar. They use each release's default shortcuts. Custom key bindings
-can change their behavior. The editors retain their egui interfaces and local
-menus. File requests that use the desktop portal open Cutefish Files. GTK
-helpers handle supported fallback dialogs.
+### Application menus in native Cutefish
+
+Start a new desktop session after installing a Luminux update. **Settings →
+Menu Bar → App Integration** lets you search installed apps, inspect menu
+compatibility, turn automatic integration off for an app or reapply it to
+the installed set. You can also open an installed app’s details in the Store.
+Reopen the app after changing a setting. **Restore original menus** clears
+per-app choices and switches automatic adaptation off. It leaves native
+Cutefish menus, package files, documents and app preferences alone.
+
+A GTK 3 app can move a standard menu bar into the desktop after Cutefish
+checks its menu tree and actions. Toolbars, document tabs and custom controls
+stay in the app. Menus drawn inside a canvas require app-specific support.
+The official ArtCraft packages keep their original menus. The previous
+shortcut-based File and Edit entries have been removed. Alternative editor
+builds are being tested separately. See the [compatibility matrix](MENUS.md).
+
+#### ArtCraft graphics and dialogs
+
+File requests using the desktop portal open Cutefish Files. GTK helpers
+handle supported fallback dialogs.
 
 The launcher uses the guest's verified graphics path. An early graphics failure
 before the window appears can trigger one software retry when launching without

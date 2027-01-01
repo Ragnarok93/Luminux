@@ -144,6 +144,18 @@ class Desktop(unittest.TestCase):
         package.return_value = "installed arm64 99.0.0-1"
         self.assertEqual(choose(key, env), publisher)
         package.return_value = "installed arm64 " + version
+        # Both Linux guests may remap ownership to the launching UID.
+        def guest_stat(path):
+            return Mock(st_mode=lstat(path).st_mode, st_uid=11001)
+        with patch.object(Path, "lstat", guest_stat), patch("os.getuid", return_value=11001):
+            self.assertEqual(choose(key, env), publisher)
+            with patch.dict(choose.__globals__, PRIVATE_PINS={(key, version): "0" * 64}):
+                self.assertEqual(choose(key, env), publisher)
+            pins = {(key, version): hashlib.sha256(header).hexdigest()}
+            with patch.dict(choose.__globals__, PRIVATE_PINS=pins):
+                self.assertEqual(choose(key, env), str(candidate))
+                with patch("os.getuid", return_value=1000):
+                    self.assertEqual(choose(key, env), publisher)
         candidate.chmod(0o777)
         self.assertEqual(choose(key, env), publisher)
         candidate.chmod(0o755)

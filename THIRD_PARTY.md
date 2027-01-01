@@ -290,6 +290,35 @@ archives all four pinned sources, toolkit and framework package hashes,
 adapters and build scripts under `Cutefish/` in the Android build's native
 sources artifact.
 
+The [GTK 3 client](ci/cutefish-gtk3.c) links the GtkMenuShell parser
+from [Vala Panel AppMenu 26.12](https://github.com/rilian-la-te/vala-panel-appmenu/tree/34d3989de4ea9f24624d5f7634693f1d80da3ba1/subprojects/appmenu-gtk-module).
+The build checks Git tree `052386a00a2366c4054efc41ec602e94896c8f49`
+and the [modified source file](ci/cutefish-gtk3.py) before applying the
+deferred action check in a disposable checkout. The parser carries the
+Canonical LGPL v3 notice. The APK includes `APPMENU-LICENSE`,
+`APPMENU-GPL-3` and [LICENSE.appmenu](ci/cutefish-menu-notices.txt).
+The native sources artifact includes the full module subproject, original
+compositor protocols, adapter sources and build steps for relinking. Provide
+the matching sources with any redistribution. The independent comparison
+workflow builds the upstream module and translator only for tests.
+
+The [Qt plugins](ci/cutefish-qt.cpp) link dynamically to Debian Qt 5 or 6,
+QtDBus and libwayland-client. The client stubs come from the pinned
+compositor's `protocols/appmenu.xml` (David Edmundson, MIT). Qt private
+headers are used only at build time. Guest library notices remain in
+`/usr/share/doc`. Luminux adds no second registrar, Plasma session or
+background accessibility service.
+
+[ArtCraft source adapters](ci/artcraft-source.py) use
+[locked Storytold revisions](ci/artcraft-pins.json), including
+[craft-libs](https://github.com/storytold/craft-libs). See the
+[MIT notices](ci/artcraft-upstream-notices.txt). The source comparison
+job builds an editor for a temporary guest. It does not publish an editor
+or add it to the APK. Review all locked third-party dependencies before
+redistributing a binary. The [VSCodium fixture](ci/menu-electron.sh)
+is a checksum-pinned upstream ARM64 package used in CI only. Its notices
+remain in the extracted application directory.
+
 The [System Monitor adapter](ci/cutefish-monitor.py) adds
 [network, disk and GPU readings](ci/cutefish-monitor.h) to the native
 Cutefish client. It uses the existing Cutefish toolkit and Debian ICU.
