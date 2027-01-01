@@ -1,0 +1,104 @@
+name: ArtCraft native menu verification
+on:
+  push:
+    branches: [verify/artcraft-native-menu]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wayland:
+    uses: ./.github/workflows/debian-wayland.yml
+  native:
+    uses: ./.github/workflows/cutefish-native.yml
+  desktop:
+    needs: [wayland, native]
+    # Use a runner that allows Chromium to create its own nested namespaces.
+    # A second job exercises kernels with only shared Android process IDs.
+    runs-on: ${{ matrix.desktop == 'cutefish-chromium' && 'ubuntu-22.04-arm' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debian]
+        desktop: [cutefish-native]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      DESKTOP: ${{ matrix.desktop }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || startsWith(matrix.desktop, 'cutefish-')
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - name: Verify the Debian capture client
+        if: matrix.desktop == 'lxqt-wayland' || matrix.desktop == 'cutefish' || startsWith(matrix.desktop, 'cutefish-')
+        working-directory: bridge
+        run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Check the nested shell
+        if: startsWith(matrix.desktop, 'cutefish-') || matrix.desktop == 'cutefish'
+        working-directory: bridge
+        run: sha256sum -c checksums && chmod 700 cutefish-compositor
+      - name: Check Reef bundle handling
+        if: matrix.desktop == 'cutefish-native'
+        run: |
+          python3 tools/check-reef.py
+          # Exercise APFS import with a real image. Only our own fixture executes.
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 27994624 \
+            https://github.com/coteditor/CotEditor/releases/download/7.2.1/CotEditor_7.2.1.dmg -o "$RUNNER_TEMP/CotEditor.dmg"
+          echo "6665e670faaba5c246ce603240f65d50537b45b184154bd9c640bdedf13829ae  $RUNNER_TEMP/CotEditor.dmg" | sha256sum -c -
+      - name: Check Windows executable handling and drive initialization
+        if: matrix.desktop == 'cutefish-windows'
+        run: |
+          python3 tools/check-windows.py
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 8369720 \
+            https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.portable.x64.zip -o "$RUNNER_TEMP/notepad.zip"
+          echo "cbcefa34677e10fe6dd19802f7d6b3b9860cd6de62afeaae7680e09c51b47779  $RUNNER_TEMP/notepad.zip" | sha256sum -c -
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --max-filesize 600064 \
+            https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe -o "$RUNNER_TEMP/7zr.exe"
+          echo "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc  $RUNNER_TEMP/7zr.exe" | sha256sum -c -
+      - name: Build the fixed chroot helper and pinned Termux PRoot
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libtalloc-dev gawk clang lld llvm python3-pil
+          if [[ "$DESKTOP" == cutefish-windows ]]; then sudo apt-get install -y wixl mono-mcs; fi
+          bash ci/build-proot.sh proot
+          if [[ "$DESKTOP" == cutefish-darling ]]; then bash ci/build-proot.sh proot-darwin; fi
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          options=()
+          if [[ "$DESKTOP" == cutefish-chromium-shared ]]; then
+            options=(-DFORCE_PID_ERROR=EINVAL tools/test-pid-namespace.c -Wl,--wrap=unshare)
+          fi
+          gcc -O2 -Wall -Werror tools/chroot.c "${options[@]}" -o "$RUNNER_TEMP/chroot-helper"
+      - name: Extract the catalog ARM64 root filesystem
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in
+            debian) prefix=9ecb ;;
+            ubuntu) prefix=a91d ;;
+            *) exit 1 ;;
+          esac
+          bash tools/fixtures.sh "$prefix"
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/"$prefix"* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+      - name: Reproduce stale Debian metadata and verify a signed refresh
+        if: matrix.profile == 'debian' && matrix.desktop == 'lxqt'
+        run: python3 -u tools/check-apt-refresh.py
+      - name: Install in PRoot and start a desktop in each runtime
+        run: python3 -u ci/verify-profile.py "$PROFILE" "$DESKTOP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: desktop-${{ matrix.profile }}-${{ matrix.desktop }}
+          path: '*.png'
+          if-no-files-found: warn
