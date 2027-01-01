@@ -138,6 +138,20 @@ class Policy(unittest.TestCase):
         os.mkfifo(fifo)
         self.assertEqual([], api["libraries"](fifo))
 
+    def test_debian_uninstalled_reference(self):
+        import subprocess
+        installer = runpy.run_path(str(HELPER.with_name("deb_installer.py")))
+        for data, expected in (("unknown not-installed  ", None), ("deinstall config-files", None),
+                               ("install installed arm64 2.0", ("arm64", "2.0")),
+                               ("hold not-installed", False), ("install installed", False),
+                               ("install unpacked arm64 1.0", False), ("", False)):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=data)):
+                if expected is False:
+                    with self.assertRaises(installer["Blocked"]):
+                        installer["installed"]("geany")
+                else:
+                    self.assertEqual(expected, installer["installed"]("geany"))
+
     def test_session_boundaries(self):
         for uid, display in ((0, "cutefish-0"), (1000, "wayland-0")):
             with patch.object(os, "geteuid", return_value=uid), patch.dict(os.environ, WAYLAND_DISPLAY=display):

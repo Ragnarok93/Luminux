@@ -218,7 +218,7 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     if "--artcraft" in reader:
                         shutil.copy("tools/check_artcraft_native.py", files)
                     if "--menus" in reader:
-                        for test in ("check_menu_geany.py", "check_menu_apps.py"):
+                        for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py"):
                             shutil.copy(Path("tools") / test, files)
                     shutil.copy("tools/check-defaults-live.py", Path(files) / "check_defaults_live.py")
                     Path(files).chmod(0o755)
@@ -1035,6 +1035,9 @@ TEST_REEF
     mv /tmp/windows-result.tmp /tmp/windows-result
   ) &
   cutefish-terminal &""")
+    if menus and not craft:
+        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
+            "  start_cutefish_services\n  WAYLAND_DEBUG=client cutefish-terminal 2>/tmp/menu-terminal.trace &")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.

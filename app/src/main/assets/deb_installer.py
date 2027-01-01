@@ -64,14 +64,20 @@ def installed(package):
     if result.returncode == 1:
         return None
     result.check_returncode()
-    want, status, arch, version = result.stdout.strip().split()
+    # A dependency can create an entry for an uninstalled package with
+    # Status-Want and Status-Status but no Architecture or Version. Treat
+    # only an explicit absent state as installable, even for short records.
+    fields = result.stdout.split()
+    if len(fields) < 2:
+        raise Blocked("Debian did not report a valid package state.")
+    want, status = fields[:2]
     if want == "hold":
         raise Blocked("This package is on hold in Debian.")
     if status in ("config-files", "not-installed"):
         return None
-    if status != "installed" or arch not in ("arm64", "all"):
+    if status != "installed" or len(fields) != 4 or fields[2] not in ("arm64", "all"):
         raise Blocked("Resolve the existing installation in Debian before continuing.")
-    return arch, version
+    return fields[2], fields[3]
 
 
 def inspect(path, digest, *, verify=False):
