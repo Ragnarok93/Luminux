@@ -9,11 +9,15 @@ on:
       - 'ci/artcraft-custom/**'
       - 'ci/artcraft-wayland/**'
       - 'tools/check_artcraft_store.py'
+      - 'tools/check_artcraft_native.py'
+      - 'ci/check-artcraft-*.py'
       - 'app/src/main/assets/artcraft*.py'
+  schedule:
+    - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
       editor:
-        description: Editor ID or suite
+        description: Editor ID, suite or changed (signed upstream releases)
         default: suite
 permissions:
   contents: read
@@ -22,6 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       editors: ${{ steps.plan.outputs.editors }}
+      tracked: ${{ steps.plan.outputs.tracked }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -29,7 +34,14 @@ jobs:
       - id: plan
         env:
           REQUEST: ${{ inputs.editor || github.event.head_commit.message }}
+          TRACK: ${{ github.event_name == 'schedule' || inputs.editor == 'changed' }}
         run: |
+          if [[ "$TRACK" == true ]]; then
+            editors=$(python3 -I ci/artcraft-plan.py track)
+            echo "editors=$editors" >> "$GITHUB_OUTPUT"
+            echo "tracked=true" >> "$GITHUB_OUTPUT"
+            exit
+          fi
           python3 - <<'PY'
           import json, os, re
           pins = json.load(open('ci/artcraft-pins.json'))
@@ -40,6 +52,12 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('editors=' + json.dumps(names), file=f)
           PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.plan.outputs.tracked == 'true' && steps.plan.outputs.editors != '[]'
+        with:
+          name: release-plan
+          path: plan.json
+          if-no-files-found: error
   policy:
     runs-on: ubuntu-24.04
     steps:
@@ -49,9 +67,15 @@ jobs:
       - run: |
           python3 -I tools/check-artcraft-delivery.py
           python3 -I tools/check-artcraft.py
+          python3 -I ci/check-artcraft-track.py
+          python3 -I ci/check-artcraft-plan.py
+          javac -d "$RUNNER_TEMP" ci/SignEditorCatalog.java
   editor:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test:') || contains(github.event.head_commit.message, '[editor-suite]') }}
-    needs: [select, wayland, native]
+    if: >-
+      needs.select.outputs.editors != '[]' &&
+      (github.event_name != 'push' || contains(github.event.head_commit.message, '[test:') ||
+       contains(github.event.head_commit.message, '[editor-suite]'))
+    needs: [select, policy, wayland, native]
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +90,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.select.outputs.tracked == 'true'
+        with:
+          name: release-plan
+      - name: Verify changed editor against the signed publisher index
+        if: needs.select.outputs.tracked == 'true'
+        run: python3 -I ci/artcraft-plan.py apply plan.json "$EDITOR_NAME"
       - name: Identify the pinned editor and local patch
         id: pin
         run: |
@@ -78,8 +109,10 @@ jobs:
             notices
             editor/target/luminux-build.jsonl
           key: store-arm64-${{ matrix.editor }}-${{ steps.pin.outputs.revision }}-${{ hashFiles('ci/artcraft-private.sh', 'ci/artcraft-source.py', 'ci/artcraft-custom/**', 'ci/artcraft-patches/**', 'ci/artcraft-wayland/**', 'ci/artcraft-backend.rs', 'ci/artcraft-notices.py') }}
+      - name: Keep the compiler receipt outside the fresh source checkout
+        if: steps.cached.outputs.cache-hit == 'true'
+        run: mv editor/target/luminux-build.jsonl "$RUNNER_TEMP/luminux-build.jsonl"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        if: steps.cached.outputs.cache-hit != 'true'
         with:
           repository: cutefishos/cutefish-compositor
           ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
@@ -87,7 +120,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: protocols
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        if: steps.cached.outputs.cache-hit != 'true'
         with:
           repository: storytold/${{ matrix.editor }}
           ref: ${{ steps.pin.outputs.revision }}
@@ -116,6 +148,18 @@ jobs:
             overlay
             notices
             editor/target/luminux-build.jsonl
+      - name: Verify redistribution inputs and collect corresponding source
+        env:
+          REPLAY: ${{ steps.cached.outputs.cache-hit }}
+          CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+          CARGO_NET_RETRY: '5'
+        run: |
+          args=()
+          if [[ "$REPLAY" == true ]]; then
+            rustup toolchain install 1.100.0 --profile minimal
+            args=(--replay "$RUNNER_TEMP/luminux-build.jsonl")
+          fi
+          python3 -I ci/artcraft-sources.py "$EDITOR_NAME" editor notices source.tar.gz "${args[@]}"
       - name: Verify upstream package, assemble separate bundle and sign the isolated test catalog
         run: |
           python3 -I ci/artcraft-catalog.py "$EDITOR_NAME"
@@ -144,6 +188,21 @@ jobs:
           rm -f /tmp/guest/etc/resolv.conf
           cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
           /usr/bin/python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - name: Attach tested bytes and corresponding sources for independent review
+        run: |
+          sha256sum source.tar.gz editor.gz
+          python3 -I ci/artcraft-review.py "$EDITOR_NAME"
+          sha256sum row.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Reviewed-input-${{ env.EDITOR_NAME }}
+          path: |
+            source.tar.gz
+            editor.gz
+            row.json
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -152,8 +211,12 @@ jobs:
           if-no-files-found: warn
 
   wayland:
+    needs: select
+    if: needs.select.outputs.editors != '[]'
     uses: ./.github/workflows/debian-wayland.yml
   native:
+    needs: select
+    if: needs.select.outputs.editors != '[]'
     uses: ./.github/workflows/cutefish-native.yml
   store:
     if: contains(github.event.head_commit.message, '[store-check]')

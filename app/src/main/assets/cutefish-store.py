@@ -1657,6 +1657,13 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.toggle.setVisible(allowed is not None)
             self.toggle.setChecked(bool(allowed))
             self.toggle.setEnabled(allowed is not None)
+            if (allowed and self.desktop.startswith("ai.storyteller.")
+                    and ("Downloading the Luminux editor" in summary or "Preparing the matching" in summary)):
+                QTimer.singleShot(3000, self.refresh_transfer)
+
+        def refresh_transfer(self):
+            if self.isVisible() and self.toggle.isEnabled():
+                self.run("list")
 
     class Store(QWidget):
         def __init__(self):
@@ -2743,11 +2750,11 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     "brave-browser": "Install Brave Stable from its signed ARM64 repository and dependencies from Debian. Allow 2 GiB free.",
                 }.get(app.id, f"Install {app.id} and its required dependencies from Debian?")
                 if app.artcraft:
-                    note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
-                            "from ArtCraft on GitHub and install its Debian dependencies and GTK dialogs. "
-                            "Luminux checks the package’s SHA-256 before installation. Updates use the "
-                            "publisher’s signed APT repository. With global menus enabled, a separate "
-                            "verified Luminux editor downloads when available. Allow 2 GiB free.")
+                    note = (f"Download {app.name} for ARM64 from ArtCraft on GitHub with Debian dependencies. "
+                            f"The bundled release is {app.version} ({app.size / 1048576:.1f} MiB). "
+                            "Luminux checks for newer signed releases and verifies the package checksum. "
+                            "With global menus on, a matching unofficial Luminux editor downloads separately "
+                            "when available. See Global menus in Details for progress. Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:

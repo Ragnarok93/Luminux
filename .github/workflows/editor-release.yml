@@ -1,0 +1,38 @@
+name: Publish reviewed Cutefish editors
+on:
+  push:
+    branches: [main]
+    paths: ['ci/editor-approvals.json']
+permissions: {}
+concurrency:
+  group: cutefish-editor-promotion
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Ragnarok93/Luminux' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify approved immutable Store artifacts and source archives
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/artcraft-promote.py prepare
+      - name: Sign only the validated domain-separated editor catalog
+        if: steps.verify.outputs.publish == 'true'
+        env:
+          STORE_DATA: ${{ secrets.LUMINUX_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.LUMINUX_SIGNING_PASSWORD }}
+        run: java ci/SignEditorCatalog.java
+      - name: Publish corresponding sources and editors before updating the catalog
+        if: steps.verify.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.verify.outputs.previous }}
+        run: python3 -I ci/artcraft-promote.py publish

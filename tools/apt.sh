@@ -731,21 +731,71 @@ PY
     mv -Tf "$stage" "$state/versions"
 )
 
-# The signed APK supplies the release table in this worker's private /tmp.
+artcraft_user_source() {
+    grep -qsiE 'getartcraft\.com(:443|:80)?/apt(/|[[:space:]"]|$)' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+}
+
+# Upstream's postinst may have enrolled a previous editor. Reuse only its
+# exact, enabled stanza and single-key keyring. A user-edited, disabled or
+# redirected source opts out of independent discovery.
+artcraft_default_source() {
+    keyring=/etc/apt/keyrings/artcraft.gpg
+    [ -f "$keyring" ] && [ ! -L "$keyring" ] || return 1
+    hash=$(sha256sum < "$keyring") || return 1
+    [ "${hash%% *}" = 3d223e4f96813bbdfd27d0673bab9edbc884473bb2e5929c662c48b2d5d5f72d ] || return 1
+    for file in /etc/apt/sources.list.d/artcraft.sources /etc/apt/sources.list.d/artcraft-stable.sources; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        if cmp -s "$file" - <<'SOURCE'
+Types: deb
+URIs: https://getartcraft.com/apt
+Suites: stable
+Components: main
+Architectures: amd64 arm64 riscv64
+Signed-By: /etc/apt/keyrings/artcraft.gpg
+SOURCE
+        then
+            printf '%s\n' "$file"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The signed APK supplies the minimum release in this worker's private /tmp.
 # Only a fixed release key crosses from the desktop. APT owns the original
 # package, dependencies, launcher, MIME associations and future removal.
 artcraft_install() (
+    python3 -I /tmp/artcraft.py fresh "$1" || exit "$?"
     work=$(mktemp -d /tmp/artcraft.XXXXXXXX)
     trap 'rm -rf "$work"' EXIT
-    python3 -I /tmp/artcraft.py download "$1" "$work/app.deb"
+    cd "$work"
     store_refresh
+    # Use the publisher's signed ARM64 index only for newer releases. Keep
+    # the APK digest as an offline metadata fallback. Never trust a partial
+    # stanza from a failed refresh, or bypass a configured publisher source.
+    : > metadata
+    if artcraft_user_source; then
+        if list=$(artcraft_default_source); then
+            apt-cache -o Dir::Etc::SourceList="$list" -o Dir::Etc::SourceParts=- \
+                -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
+                --no-all-versions show "$1:arm64" > candidate && mv candidate metadata
+        fi
+    else
+        if artcraft_index && isolated_index apt-cache -o Dir::Etc::preferences=/etc/apt/preferences \
+            -o Dir::Etc::preferencesparts=/etc/apt/preferences.d --no-all-versions show "$1:arm64" > candidate; then
+            mv candidate metadata
+        else
+            echo "ArtCraft release check unavailable. Using the signed APK catalog." >&2
+        fi
+    fi
+    python3 -I /tmp/artcraft.py download "$1" "$work/app.deb" "$work/metadata"
     echo LUMINUX_STORE_INSTALL
     LUMINUX_APT_CACHE=0
     # rfd uses our Files portal over libdbus and runs GTK Zenity for
     # messages and as the fallback picker. The .deb omits these helpers.
     install_apt --no-install-recommends "$work/app.deb" libdbus-1-3 zenity
     apt-get -q check
-    python3 -I /tmp/artcraft.py verify "$1"
+    python3 -I /tmp/artcraft.py verify "$1" "$work/metadata"
 )
 
 # ArtCraft Linux Release Signing Key. Public trust anchor from
@@ -783,7 +833,7 @@ ARTCRAFT_KEY
 artcraft_sync() (
     state=/var/lib/luminux-artcraft
     [ -f /tmp/artcraft.py ] || exit 0
-    if grep -qsF 'getartcraft.com/apt' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; then
+    if artcraft_user_source; then
         rm -f "$state/versions" "$state/unavailable"
         exit 0
     fi

@@ -20,10 +20,10 @@ def material_home(image):
 
 def cpu_notice(image):
     """Recognize PhotoCraft's fallback sheet on the 1280×720 software fixture."""
-    # Header, Retry GPU and Keep Using CPU. Never click on the basis of
-    # a blue spot in the open document alone.
+    # Header, Retry GPU (hovered by the source test but not the Store test)
+    # and Keep Using CPU. Never click based on a blue spot alone.
     return (pixels(image, (415, 240, 866, 273), (94, 94, 94)) > 10500 and
-            pixels(image, (590, 410, 720, 440), (98, 98, 98)) > 1900 and
+            any(pixels(image, (590, 410, 720, 440), (v, v, v)) > 1900 for v in (83, 98)) and
             pixels(image, (720, 405, 850, 445), (27, 119, 215)) > 2000)
 
 
@@ -76,6 +76,19 @@ def file_rows(trace):
         rows.append((obj, y, item[b"set_title"], item.get(b"set_submenu"), item[b"set_enabled"] == b"1"))
         y += 26
     return file_menu, rows
+
+
+def check_recent(rows, opens, point, shot, difference, x, popup):
+    """Verify PhotoCraft's nested menu on the wire and in the compositor frame."""
+    _, center, _, recent, _ = next(row for row in rows if row[2] == b"Open Recent" and row[3] and row[4])
+    count = opens(recent)
+    for y in (center, center+10, center-10):
+        point(x + 47, y)
+        time.sleep(.65)
+        if opens(recent) > count:
+            break
+    nested = shot("04-open-recent", x + 47, y)
+    assert opens(recent) > count and difference(popup, nested, (x+180, 45, x+770, 505)) > 750
 
 
 def check_artcraft(tmp, runtime, point, click, frame, type_command, _socket, editor):
@@ -237,15 +250,7 @@ run enable integrated
         popup = shot("03-file", x + 40, 51)
         assert opens(file_menu) > count and difference(integrated, popup, (x, 32, x+220, 365)) > 1100
         if editor == "photocraft":
-            _, center, _, recent, _ = next(row for row in rows if row[2] == b"Open Recent" and row[3] and row[4])
-            count = opens(recent)
-            for y in (center, center+10, center-10):
-                point(x + 47, y)
-                time.sleep(.65)
-                if opens(recent) > count:
-                    break
-            nested = shot("04-open-recent", x + 47, y)
-            assert opens(recent) > count and difference(popup, nested, (x+180, 45, x+770, 505)) > 750
+            check_recent(rows, opens, point, shot, difference, x, popup)
         # FilmCraft's first row can be a submenu. Only activate a known
         # non-destructive command from the actual editor model.
         expected, y, title, _, _ = next(row for row in rows if row[4] and not row[3] and

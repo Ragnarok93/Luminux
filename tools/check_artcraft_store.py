@@ -13,7 +13,7 @@ import time
 
 from PIL import ImageChops
 
-from check_artcraft_native import cpu_notice, file_rows, material_home
+from check_artcraft_native import check_recent, cpu_notice, file_rows, material_home
 
 
 def stage_download(directory, publisher_only):
@@ -240,10 +240,12 @@ done
         if not publisher_only:
             delivered = await_delivery()
             print("Verified automatic editor delivery", editor, runtime, time.monotonic() - start, flush=True)
-            click(480, 163)
-            details = shot("store-04-details")
-            assert diff(initial, details, (400, 160, 900, 605)) > 2000
-            key(0xff1b)  # Dismiss the real installed-app details dialog.
+        click(480, 163)
+        time.sleep(2)  # Allow the asynchronous per-app status lookup to finish.
+        details = shot("store-04-details")
+        assert diff(initial, details, (400, 160, 900, 605)) > 2000
+        key(0xff1b)  # Dismiss the real installed-app details dialog.
+        if not publisher_only:
             policy("disable")
         original, offset = open_from_store("01-original")
         assert not observed() and b".set_main_menu(" not in trace(offset)
@@ -290,19 +292,28 @@ done
                 groups[-1].append(x)
         assert len(groups) >= 5
         x = (groups[1][0] + groups[1][-1]) // 2
+
+        def opens(obj):
+            return len(re.findall(rb"cutefish_menu_v1[@#]" + obj + rb"\.will_open\(", trace(offset)))
+
+        count = opens(file_menu)
         click(x, 16)
         popup = shot("03-file", x + 40, 51)
-        assert re.search(rb"cutefish_menu_v1[@#]" + file_menu + rb"\.will_open\(", trace(offset))
+        assert opens(file_menu) > count
         assert diff(integrated, popup, (x, 32, x + 220, 365)) > 1100
+        if editor == "photocraft":
+            check_recent(rows, opens, point, shot, diff, x, popup)
         expected, y, title, _, _ = next(row for row in rows if row[4] and not row[3] and
                                         row[2].startswith((b"New", b"Open", b"Add Photos")))
         print("Selecting global File command", runtime, editor, title, flush=True)
+        point(x + 40, y)
+        time.sleep(.5)
         start = wire.stat().st_size
         click(x + 40, y)
         await_ready(lambda: observed() == "craft-activated", 15, "No editor activation")
         assert re.search(rb"cutefish_menu_item_v1[@#]" + expected + rb"\.activated\(", trace(start))
         time.sleep(3)
-        result = shot("04-command", 590, 420)
+        result = shot("05-command", 590, 420)
         assert diff(integrated, result, (240, 120, 1010, 620)) > 2000
         print("Verified real App Store Open and global File command", runtime, editor, title, flush=True)
     except Exception:
@@ -311,5 +322,9 @@ done
         for diagnostic in (state, active.parent / "progress.json"):
             if diagnostic.is_file():
                 print(diagnostic.name, diagnostic.read_text()[:300], flush=True)
+        if wire.exists():
+            with wire.open("rb") as trace_file:
+                trace_file.seek(max(0, wire.stat().st_size - 3000))
+                print("Last compositor events", trace_file.read(), flush=True)
         shot("store-failure")
         raise

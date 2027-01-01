@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keep the publisher command and select a compatible private build when installed."""
+"""Select a verified editor or keep the installed publisher command."""
 import contextlib
 import hashlib
 import json
@@ -52,10 +52,17 @@ def editor(key, env):
                 if managed:
                     return configure(key, env, managed)
             if api["allowed"](key):
-                subprocess.Popen(["/usr/bin/python3", "-I", delivery],
+                subprocess.Popen(["/usr/bin/python3", "-I", delivery, key],
                                  start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except (OSError, ValueError, subprocess.SubprocessError):
+                progress = api["ROOT"] / key / "progress.json"
+                message = "Checking for a verified editor. Reopen when ready in App Integration."
+                with contextlib.suppress(*api["ERRORS"]):
+                    state = json.loads(api["read"](progress))
+                    if "ready" not in state["message"] and time.time() - state["time"] < 3600:
+                        message = state["message"][:180]
+                notify(key, "Opening the publisher build. " + message)
+        except (OSError, TypeError, KeyError, ValueError, subprocess.SubprocessError):
             pass
         return publisher
     # Private diagnostic builds are available only in source-test guests.

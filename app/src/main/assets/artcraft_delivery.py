@@ -8,6 +8,7 @@ installation stays in charge of documents, dependencies and updates.
 import base64
 import contextlib
 import fcntl
+import functools
 import hashlib
 import http.client
 import json
@@ -51,7 +52,7 @@ xa5Ijl12ZQ0nh2DCQMRM31cCAwEAAQ==
 -----END PUBLIC KEY-----
 """
 ERRORS = (OSError, ValueError, TypeError, KeyError, EOFError, tarfile.TarError,
-          subprocess.SubprocessError, http.client.HTTPException)
+          subprocess.SubprocessError, http.client.HTTPException, RecursionError)
 
 
 class Redirect(urllib.request.HTTPRedirectHandler):
@@ -111,9 +112,16 @@ def verify(raw):
     return catalog
 
 
+@functools.cache
+def policy():
+    # Cache only the module. Reread preferences on every check so disabling
+    # an editor during a long download takes effect before activation.
+    return runpy.run_path(str(HERE / "menu_integration.py"))["preferences"]
+
+
 def allowed(key):
-    return subprocess.run(["/usr/bin/python3", "-I", HERE / "menu_integration.py", "allowed",
-                           f"ai.storyteller.{key}.desktop"], timeout=4, capture_output=True).returncode == 0
+    pref = policy()()
+    return pref["automatic"] and f"ai.storyteller.{key}.desktop" not in pref["disabled"]
 
 
 def installed(key):
@@ -134,8 +142,12 @@ def fingerprint(key):
 
 
 def match(catalog, key, version, publisher):
-    for row in catalog["editors"]:
-        if (row["key"], row["version"], row["publisher"]) != (key, version, publisher):
+    # Prefer the exact release. A repackaging can change version and .deb
+    # digest without changing a single executable byte. Never use a version
+    # range or an app name alone to infer compatibility.
+    candidates = [row for row in catalog["editors"] if row["key"] == key and row["publisher"] == publisher]
+    for row in sorted(candidates, key=lambda item: item["version"] != version):
+        if not re.fullmatch(r"\d+\.\d+\.\d+-[0-9]+", row["version"]):
             continue
         if (row["protocol"] != "cutefish-main-menu-v1"
                 or not all(HASH.fullmatch(row[f]) for f in ("editor", "archive", "publisher"))
@@ -167,7 +179,7 @@ def choose(key):
     """No network or installation work in the foreground launcher."""
     directory = ROOT / key
     active = directory / "active.json"
-    if not active.is_file() or not supported(key) or not allowed(key):
+    if key not in RELEASES or not active.is_file() or not supported(key) or not allowed(key):
         return None
     version = installed(key)
     if not version or not safe(ROOT, True) or not safe(directory, True) or not safe(active):
@@ -176,7 +188,7 @@ def choose(key):
     catalog = verify(read(ROOT / "catalog.json"))
     state = json.loads(read(active))
     stamp = fingerprint(key)
-    if state["fingerprint"] != stamp or state["version"] != version:
+    if state["version"] != version:
         return None
     row = match(catalog, key, version, digest(BIN / key))
     if not row or row["editor"] != state["editor"]:
@@ -281,28 +293,30 @@ def catalog(refresh):
         raise
 
 
-def sync(refresh=False):
+def sync(refresh=False, retry=None):
     ROOT.mkdir(parents=True, mode=0o700, exist_ok=True)
     if not safe(ROOT, True):
         return
-    with (ROOT / "lock").open("a") as lock:
+    with os.fdopen(os.open(ROOT / "lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as lock:
         # Coalesce concurrent Store, package and desktop notifications. A
         # second pass picks up installs completed during a long download.
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            (ROOT / "again").touch()
+            atomic(ROOT / "again", b"")
             return
         while True:
             (ROOT / "again").unlink(missing_ok=True)
-            reconcile(refresh)
+            reconcile(refresh, retry)
             if not (ROOT / "again").exists():
                 break
-            refresh = True
+            # A queued notification does not invalidate a freshly verified index.
+            refresh = False
 
 
-def reconcile(refresh):
+def reconcile(refresh, retry=None):
     index = None
+    unavailable = False
     for key in RELEASES:
         folder = ROOT / key
         try:
@@ -321,12 +335,19 @@ def reconcile(refresh):
             stamp = fingerprint(key)
             active = folder / "active.json"
             if index is None:
-                index = catalog(refresh)
-            if not refresh and active.exists():
+                if unavailable:
+                    raise OSError("Catalog unavailable")
+                try:
+                    index = catalog(refresh)
+                except ERRORS:
+                    unavailable = True
+                    raise
+            if not refresh and key != retry and active.exists():
                 with contextlib.suppress(*ERRORS):
                     state = json.loads(read(active))
                     if (state["version"] == version and state["fingerprint"] == stamp
                             and state["generation"] == index["generation"]
+                            and HASH.fullmatch(state["editor"])
                             and (folder / state["editor"] / key).is_file()):
                         continue
             row = match(index, key, version, digest(BIN / key))
@@ -354,4 +375,5 @@ if __name__ == "__main__":
     if os.geteuid() == 0 or os.getenv("WAYLAND_DISPLAY") != "cutefish-0":
         sys.exit(64)
     os.umask(0o077)
-    sync(sys.argv[1:] == ["--refresh"])
+    requested = sys.argv[1] if len(sys.argv) == 2 and sys.argv[1] in RELEASES else None
+    sync(sys.argv[1:] == ["--refresh"], requested)

@@ -70,10 +70,15 @@ class Delivery(unittest.TestCase):
         self.assertGreaterEqual(path.stat().st_mtime_ns, first)
         self.version = "0.26.0-1"
         self.assertIsNone(API["choose"](self.key))
+        with patch.dict(API, get=lambda *_: self.fail("same executable was downloaded again")):
+            API["sync"]()
+            self.assertEqual(API["choose"](self.key), str(path))
+        self.publisher.write_bytes(b"changed")
         API["sync"]()
         self.assertFalse(self.active.exists())
-        self.assertEqual(self.publisher.read_bytes(), b"original")
+        self.assertEqual(self.publisher.read_bytes(), b"changed")
         self.version = "0.25.0-1"
+        self.publisher.write_bytes(b"original")
         API["sync"]()
         self.assertTrue(self.active.is_file())
         self.version = None
@@ -112,6 +117,8 @@ class Delivery(unittest.TestCase):
         path.unlink()
         path.symlink_to(self.candidate)
         self.assertIsNone(API["choose"](self.key))
+        API["sync"](retry=self.key)
+        self.assertEqual(Path(API["choose"](self.key)).read_bytes(), self.original)
 
 
 if __name__ == "__main__":

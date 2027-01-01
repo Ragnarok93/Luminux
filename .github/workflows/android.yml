@@ -2,7 +2,7 @@ name: Luminux Android
 on:
   push:
     branches: [main, feature/luminux-darwin]
-    paths-ignore: ['**.md', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml']
+    paths-ignore: ['**.md', 'ci/editor-approvals.json', '.github/workflows/native.yml', 'ci/mesa.sh', '.github/workflows/vulkan.yml']
   pull_request:
   workflow_dispatch:
 permissions:
