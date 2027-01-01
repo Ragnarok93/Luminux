@@ -7,6 +7,7 @@
 #include "shell/menubar/cutefish-menu-policy.h"
 
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -25,8 +26,50 @@ static const Item *find(const shell::GtkMenu &menu, const Item *parent, const st
     return nullptr;
 }
 
-int main()
+// Geany rebuilds the per-filetype template submenus on Reload Configuration.
+// Observe End before destroying the importer, so normal teardown cannot
+// masquerade as reclamation of an unreachable group.
+static void reloadTemplates(base::EventLoop &loop, shell::GtkMenu &menu, int &phase, int &previous)
 {
+    const auto *file = find(menu, &menu.root(), "File");
+    const auto *templates = find(menu, file, "New (with Template)");
+    const auto *python = find(menu, templates, "Python");
+    const auto *reload = find(menu, find(menu, &menu.root(), "Tools"), "Reload Configuration");
+    const auto filename = [](int n) { return "luminux" + std::to_string(n) + ".py"; };
+    const auto *current = find(menu, python, filename(phase));
+    if (!reload || !current || !find(menu, python, "constant.py") || !std::ifstream("exercise"))
+        return;
+    if (phase > 0) {
+        if (find(menu, python, filename(phase - 1)) || previous == current->id) {
+            std::cerr << "Stale template survived a menu replacement\n";
+            loop.quit(6);
+            return;
+        }
+        std::ifstream monitor("subscriptions");
+        std::string line;
+        int ended = 0;
+        while (std::getline(monitor, line))
+            ended += line.find("member=End") != std::string::npos;
+        if (ended < phase || (phase == 2 && !std::ifstream("activated")))
+            return;
+        std::cout << "Loaded " << filename(phase) << " with " << ended << " live End calls" << std::endl;
+        if (phase == 2) {
+            loop.quit();
+            return;
+        }
+    }
+    if (!luminux::menus::actionable(menu, reload->id))
+        return;
+    const std::filesystem::path path("geany-test/templates/files");
+    std::filesystem::rename(path / filename(phase), path / filename(phase + 1));
+    previous = current->id;
+    ++phase;
+    menu.activate(reload->id);
+}
+
+int main(int argc, char **argv)
+{
+    const bool templates = argc == 2 && std::string(argv[1]) == "--templates";
     base::EventLoop loop;
     auto *bus = base::dbus::Connection::session(&loop);
     if (!bus)
@@ -59,6 +102,10 @@ int main()
         }
         if (!menu->root().childrenLoaded)
             return;
+        if (templates) {
+            reloadTemplates(loop, *menu, phase, previous);
+            return;
+        }
         const auto *file = find(*menu, &menu->root(), "File");
         const auto *open = find(*menu, file, "Open");
         const auto *wrap = find(*menu, find(*menu, &menu->root(), "Options"), "Word Wrap");

@@ -9,8 +9,8 @@ if [ "${1:-}" != session ]; then
   apt-get update -qq
   apt-get -y -qq --no-install-recommends install build-essential python3 pkg-config libicu-dev \
     libsystemd-dev libgtk-3-dev libwayland-dev libwayland-bin xvfb xauth dbus-x11 x11-utils \
-    fonts-dejavu-core scrot l3afpad xdotool python3-pil
-  dpkg-query -W l3afpad libgtk-3-0t64 libwayland-client0
+    fonts-dejavu-core scrot l3afpad geany dbus-bin xdotool python3-pil
+  dpkg-query -W l3afpad geany libgtk-3-0t64 libwayland-client0
   cp -r /checks/upstream /work
   cd /work
   python3 /checks/ci/cutefish-artcraft.py
@@ -53,7 +53,7 @@ test -n "$window"
 sleep .3
 scrot /out/01-original.png
 start_importer() {
-  /work/importer >> /out/import.log 2>&1 &
+  /work/importer "$@" >> /out/import.log 2>&1 &
   importer=$!
   for n in {1..100}; do
     xprop -id "$window" _GTK_UNIQUE_BUS_NAME _GTK_MENUBAR_OBJECT_PATH _UNITY_OBJECT_PATH > props
@@ -132,3 +132,37 @@ for n in {1..80}; do
   sleep .1
 done
 test -s recovered-dialog
+
+
+# Exercise dynamic GMenu group replacement in an actual editor, using
+# only a disposable Geany configuration in the Xvfb test account.
+kill "$importer" "$editor"
+wait "$importer" || true
+wait "$editor" || true
+unset importer
+rm -f address exercise luminux-menus/*.event
+mkdir -p geany-test/templates/files
+printf '# Luminux template\n' > geany-test/templates/files/luminux0.py
+printf '# Kept in Python group\n' > geany-test/templates/files/constant.py
+printf 'Menu test\n' > document.txt
+GTK_MODULES=/work/luminux-menu-gtk3.so geany -i -p -c "$HOME/geany-test" "$HOME/document.txt" > /out/geany.log 2>&1 &
+editor=$!
+stdbuf -oL dbus-monitor --session \
+  "type='method_call',interface='org.gtk.Menus',member='End',path_namespace='/org/luminux/Menu'" > subscriptions &
+monitor=$!
+trap 'kill "$monitor" 2>/dev/null || true; cleanup' EXIT
+for n in {1..100}; do
+  window=$(xwininfo -root -tree | awk '/document.txt/ && /Geany/ && !found { print $1; found=1 }')
+  [ -z "$window" ] || break
+  sleep .1
+done
+test -n "$window"
+start_importer --templates
+wait_for_report imported
+touch exercise
+wait_for_report activated
+touch activated
+wait "$importer"
+unset importer
+test -e geany-test/templates/files/luminux2.py
+echo "Verified two Tools > Reload Configuration actions and updated Python templates"

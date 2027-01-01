@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // All objects and callbacks live on one private event queue. winit keeps
 // ownership of the display, the xdg_toplevel and the keyboard.
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "protocol.h"
 #include <errno.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct row {
     const char *label, *key;
@@ -77,13 +81,56 @@ static const struct wl_registry_listener globals = { global, removed };
 static const struct cutefish_menu_v1_listener menus = { will_open, closed };
 static const struct cutefish_menu_item_v1_listener items = { activated };
 
+// libwayland can fail an implicit flush inside a generated request when
+// the socket is full. Pace large trees before hitting its 4096-byte buffer.
+// The deadline bounds the entire batch on our worker, never the UI thread.
+static int64_t millis_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int flush_until(struct connection *c, int64_t end)
+{
+    struct pollfd fd = {wl_display_get_fd(c->display), POLLOUT, 0};
+    while (wl_display_flush(c->display) < 0) {
+        if (errno != EAGAIN)
+            return -1;
+        int left = (int)(end - millis_now());
+        if (left <= 0)
+            return -1;
+        int n = poll(&fd, 1, left);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0 || !(fd.revents & POLLOUT))
+            return -1;
+    }
+    return 0;
+}
+
 static void clear(struct connection *c)
 {
+    int64_t end = millis_now() + 500;
+    int stalled = 0;
     for (uint32_t i = 0; i < c->count; ++i) {
-        if (c->entries[i].menu)
-            cutefish_menu_v1_destroy(c->entries[i].menu);
-        if (c->entries[i].item)
-            cutefish_menu_item_v1_destroy(c->entries[i].item);
+        struct entry *e = &c->entries[i];
+        // Send the detach (root destruction) first. If the peer stops
+        // reading, discard remaining local proxies without filling the
+        // connection or dispatching events into freed entries.
+        if (!stalled && i % 64 == 0 && flush_until(c, end) < 0)
+            stalled = c->failed = 1;
+        if (stalled) {
+            if (e->menu)
+                wl_proxy_destroy((struct wl_proxy *)e->menu);
+            if (e->item)
+                wl_proxy_destroy((struct wl_proxy *)e->item);
+        } else {
+            if (e->menu)
+                cutefish_menu_v1_destroy(e->menu);
+            if (e->item)
+                cutefish_menu_item_v1_destroy(e->item);
+        }
     }
     free(c->entries);
     c->entries = NULL;
@@ -132,8 +179,12 @@ struct connection *cf_connect(struct wl_display *display, struct wl_surface *sur
 int cf_publish(struct connection *c, const struct row *rows, uint32_t count, int rebuild)
 {
     int first = !c->count;
+    int64_t end = millis_now() + 1000;
+    size_t queued = 0;
     if (rebuild) {
         clear(c);
+        if (c->failed)
+            return -1;
         c->entries = calloc(count + 1, sizeof(*c->entries));
         if (!c->entries)
             return -1;
@@ -147,6 +198,16 @@ int cf_publish(struct connection *c, const struct row *rows, uint32_t count, int
     for (uint32_t i = 1; i <= count; i++) {
         const struct row *r = rows + i - 1;
         struct entry *e = &c->entries[i];
+        if (rebuild || r->changed) {
+            // Include headers, padding and submenu creation in the budget.
+            size_t bytes = 192 + strlen(r->label) + strlen(r->key);
+            if (queued + bytes > 2048 || i == 1) {
+                if (flush_until(c, end) < 0)
+                    return -1;
+                queued = 0;
+            }
+            queued += bytes;
+        }
         if (rebuild) {
             if (r->parent >= i || !c->entries[r->parent].menu)
                 return -1;
@@ -174,6 +235,8 @@ int cf_publish(struct connection *c, const struct row *rows, uint32_t count, int
     }
     if (rebuild)
         cutefish_main_menu_manager_v1_set_main_menu(c->manager, c->surface, c->entries[0].menu);
+    if (flush_until(c, end) < 0)
+        return -1;
     if (first && wl_display_roundtrip_queue(c->display, c->queue) < 0)
         return -1;
     return c->failed || (wl_display_flush(c->display) < 0 && errno != EAGAIN) ? -1 : 0;

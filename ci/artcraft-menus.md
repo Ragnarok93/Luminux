@@ -25,7 +25,7 @@ AniCraft also locks craft-xfl and craft-xml to ac3014720fcd6be775fcb45f18463cc8e
 
 ## Build and guest test
 
-[The ARM64 workflow](../.github/workflows/artcraft-source.yml) checks the pinned source, patch application and locked workspace metadata for all ten editors on relevant pushes. Only PhotoCraft proceeds to a full diagnostic build and GUI probe by default. The dispatch input selects any single editor or `suite` for all ten, with at most five full builds in parallel. On the feature branch a source change with `[artcraft-suite]` in the commit message also requests this full matrix. The job checks out the exact [Storytold](https://github.com/storytold) source and [Cutefish protocol](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/protocols/cutefish-main-menu-v1.xml), rejects a dirty checkout, verifies pins and checks patch applicability before changing the disposable copy. Cargo retains the publisher's locked third-party dependencies. Only the local path crate and the direct dependencies used by adapters are added.
+[The ARM64 workflow](../.github/workflows/artcraft-source.yml) checks the pinned source, patch application and locked workspace metadata for all ten editors on relevant pushes. Only PhotoCraft proceeds to a full diagnostic build and GUI probe by default. The dispatch input selects any single editor or `suite` for all ten, with a separate runner for each editor. On the feature branch a source change with `[artcraft-suite]` in the commit message also requests this full matrix. The job checks out the exact [Storytold](https://github.com/storytold) source and [Cutefish protocol](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/protocols/cutefish-main-menu-v1.xml), rejects a dirty checkout, verifies pins and checks patch applicability before changing the disposable copy. Cargo retains the publisher's locked third-party dependencies. Only the local path crate and the direct dependencies used by adapters are added.
 
 For a self-built test on an ARM64 build machine with the workflow dependencies, run the following from a clean Luminux checkout. Use fresh destinations for each build.
 
@@ -40,6 +40,8 @@ python3 ci/artcraft-source.py "$name" editor --protocol compositor/protocols/cut
 (cd editor && cargo +1.100.0 build --locked -p "$name" --bin "$name")
 python3 ci/artcraft-bundle.py "$name" editor "editor/target/debug/$name" overlay
 ```
+
+LightCraft and EffectCraft use gemm-f16. Their ARM64 diagnostic jobs verify scalar and SIMD half-precision CPU support before enabling FP16 instructions. That build choice applies only to these private tests.
 
 The overlay is for the disposable test guest. Its receipt pairs a locally built ELF with a package digest and protocol. It does not certify functional correctness or authenticate a downloaded build. The test harness stages the overlay alongside the real Store install and pins that local build in its temporary launcher. It uses the existing chroot and PRoot fixtures, the nested compositor, real pointer input, Wayland activation events and actual display frames. It captures a publisher launch with integration disabled, then a source editor with integration enabled. The PhotoCraft probe also targets File → Open Recent and File → New. Inspect the captures for the disappearance of the original menu strip, preservation of controls and the command result. Timing in the log includes the previous process exiting, policy change and startup. It is not a frame-rate measurement.
 

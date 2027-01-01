@@ -95,7 +95,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 10
       matrix:
         editor: ${{ fromJSON(needs.plan.outputs.build) }}
     runs-on: ubuntu-24.04-arm
@@ -142,6 +142,15 @@ jobs:
             libxkbcommon-dev libwayland-dev libwayland-bin libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
             libgtk-3-dev libvulkan1 libasound2-dev libudev-dev libssl-dev libtalloc-dev gawk python3-pil
           rustup toolchain install 1.100.0 --profile minimal
+          # gemm-f16 0.19 emits FP16 assembly even in unoptimized builds.
+          # Run this diagnostic binary only on a capable ARM64 runner.
+          if [[ "$EDITOR_NAME" = lightcraft || "$EDITOR_NAME" = effectcraft ]]; then
+            grep -qw asimdhp /proc/cpuinfo && grep -qw fphp /proc/cpuinfo || {
+              echo "::error::The pinned editor requires ARM FP16 SIMD and scalar instructions."
+              exit 1
+            }
+            echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+fp16" >> "$GITHUB_ENV"
+          fi
       - name: Compile the Wayland client and test its validation on ARM64
         working-directory: editor
         run: cargo +1.100.0 --config 'profile.dev.package."*".opt-level=0' test --locked -p luminux-artcraft-wayland

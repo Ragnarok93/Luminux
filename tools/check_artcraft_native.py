@@ -5,6 +5,43 @@ import time
 from PIL import ImageChops
 
 
+def file_rows(trace):
+    """Read the actual File tree, including state changes and replaced objects."""
+    menus, items = {}, {}
+    root = None
+    for match in re.finditer(
+            rb"cutefish_(?:main_menu_manager|menu|menu_item)_v1[@#](\d+)\."
+            rb"(create_menu|create_item|insert_item|set_main_menu|set_submenu|set_title|set_enabled)"
+            rb"\(([^\n]*)\)\r?$", trace, re.MULTILINE):
+        sender, method, args = match.groups()
+        if method in (b"set_enabled", b"set_title"):
+            items[sender][method] = args.strip(b'"')
+            continue
+        target = re.search(rb"cutefish_menu(?:_item)?_v1[@#](\d+)", args)[1]
+        if method == b"create_menu":
+            menus[target] = []
+        elif method == b"create_item":
+            items[target] = {}
+        elif method == b"set_main_menu":
+            root = target
+        elif method == b"set_submenu":
+            items[sender][method] = target
+        else:
+            menus[sender].insert(int(args.rsplit(b",", 1)[-1]), target)
+    file_menu = next(items[i][b"set_submenu"] for i in menus[root] if items[i].get(b"set_title") == b"File")
+    # The pinned toolkit's menu.cpp has 26 px rows, 12 px separators.
+    y = 51
+    rows = []
+    for obj in menus[file_menu]:
+        item = items[obj]
+        if b"set_title" not in item:
+            y += 12
+            continue
+        rows.append((obj, y, item[b"set_title"], item.get(b"set_submenu"), item[b"set_enabled"] == b"1"))
+        y += 26
+    return file_menu, rows
+
+
 def check_artcraft(tmp, runtime, point, click, frame, type_command, _socket, editor):
     assert re.fullmatch("[a-z]+craft", editor)
     # Use the production selector with an isolated preference directory, while
@@ -67,8 +104,8 @@ run enable integrated
     def mapped(mode):
         return b".attach(wl_buffer" in trace(mode)
 
-    def opens():
-        return len(re.findall(rb"cutefish_menu_v1[@#][0-9]+\.will_open\(", trace()))
+    def opens(obj):
+        return len(re.findall(rb"cutefish_menu_v1[@#]" + obj + rb"\.will_open\(", trace()))
 
     type_command("sh /tmp/crafttest")
     try:
@@ -97,30 +134,35 @@ run enable integrated
         print("Menu extents", [(g[0], g[-1]) for g in groups], flush=True)
         assert len(groups) >= 5
         x = (groups[1][0] + groups[1][-1]) // 2
-        count = opens()
+        file_menu, rows = file_rows(wire)
+        print("File menu rows", rows[:10], flush=True)
+        count = opens(file_menu)
         click(x, 16)
         popup = shot("03-file", x + 40, 51)
-        assert opens() > count and difference(integrated, popup, (x, 32, x+220, 365)) > 1100
+        assert opens(file_menu) > count and difference(integrated, popup, (x, 32, x+220, 365)) > 1100
         if editor == "photocraft":
-            # New, New from Clipboard, Open, Open As, Open as Smart Object,
-            # Open Recent. Measure through real will_open callbacks and pixels.
-            count = opens()
-            for y in (183, 198, 172, 213):
+            _, center, _, recent, _ = next(row for row in rows if row[2] == b"Open Recent" and row[3] and row[4])
+            count = opens(recent)
+            for y in (center, center+10, center-10):
                 point(x + 47, y)
                 time.sleep(.65)
-                if opens() > count:
+                if opens(recent) > count:
                     break
             nested = shot("04-open-recent", x + 47, y)
-            assert opens() > count and difference(popup, nested, (x+180, 45, x+770, 505)) > 750
-        point(x + 40, 51)
+            assert opens(recent) > count and difference(popup, nested, (x+180, 45, x+770, 505)) > 750
+        # FilmCraft's first row can be a submenu. Only activate a known
+        # non-destructive command from the actual editor model.
+        expected, y, title, _, _ = next(row for row in rows if row[4] and not row[3] and
+                                        row[2].startswith((b"New", b"Open", b"Add Photos")))
+        point(x + 40, y)
         time.sleep(.5)
         previous = len(trace())
-        click(x + 40, 51)
+        click(x + 40, y)
         command = rb"cutefish_menu_item_v1[@#]([0-9]+)\.activated\("
         await_event(lambda: re.search(command, trace()[previous:]), 12, "No File command delivered")
         obj = re.search(command, trace()[previous:]).group(1)
         titles = re.findall(rb'cutefish_menu_item_v1[@#]' + obj + rb'\.set_title\("([^"]*)"', trace()[:previous])
-        assert titles, "Unknown command object"
+        assert titles and obj == expected and titles[-1] == title, "Wrong command object"
         print("Cutefish File command delivered", editor, titles[-1], flush=True)
         if editor == "photocraft":
             assert titles[-1].startswith(b"New")

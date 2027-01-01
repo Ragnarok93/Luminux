@@ -610,7 +610,7 @@ index 26a4d45..98e49f6 100644
      base::Timer m_updateTimer;
      std::vector<base::Subscription> m_subscriptions;
 diff --git a/src/shell/menubar/gtk_menu.cpp b/src/shell/menubar/gtk_menu.cpp
-index 9616b3e..60bd2d4 100644
+index 9616b3e..e10ee5c 100644
 --- a/src/shell/menubar/gtk_menu.cpp
 +++ b/src/shell/menubar/gtk_menu.cpp
 @@ -94,4 +94,6 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
@@ -650,7 +650,14 @@ index 9616b3e..60bd2d4 100644
 -                    m_loaded[exporter].insert(groups.begin(), groups.end());
                      subscribeLinks(exporter, linked);
                      if (initial)
-@@ -378,9 +385,17 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+@@ -286,4 +293,6 @@ void GtkMenu::onMenusChanged(int exporter, const dbus::Message &message)
+         linked.insert(linked.end(), inserted.begin(), inserted.end());
+     }
++    if (exporter == kMenuBar && m_address.menubarPath.starts_with("/org/luminux/Menu/"))
++        m_linksChanged = true;
+     subscribeLinks(exporter, linked);
+     scheduleRebuild();
+@@ -378,9 +387,19 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
  {
      // Links may form a cycle.
 -    if (depth > kMaxDepth)
@@ -658,6 +665,8 @@ index 9616b3e..60bd2d4 100644
 +        m_complete = false;
          return;
 +    }
++    if (m_linksChanged && exporter == kMenuBar)
++        m_liveGroups.push_back(group);
      const auto it = m_menus.find({exporter, group, menu});
 -    if (it == m_menus.end())
 +    if (it == m_menus.end()) {
@@ -670,7 +679,7 @@ index 9616b3e..60bd2d4 100644
 +    }
 
      const auto addSeparator = [&](const std::string &separatorKey) {
-@@ -421,4 +436,11 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+@@ -421,4 +440,11 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
              target.parameter = parameter->second;
          applyAction(item, entry, target);
 +        // Model indices are positions, not identities. Give a replacement
@@ -682,7 +691,7 @@ index 9616b3e..60bd2d4 100644
 +        }
 
          const int32_t id = item.id;
-@@ -439,9 +461,10 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+@@ -439,9 +465,11 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
  }
 
 -void GtkMenu::rebuild()
@@ -692,9 +701,10 @@ index 9616b3e..60bd2d4 100644
          return;
      m_built = true;
 +    m_complete = true;
++    m_liveGroups.clear();
 
      std::unordered_map<int32_t, compositor::MenuItem> items;
-@@ -466,4 +489,27 @@ void GtkMenu::rebuild()
+@@ -466,4 +494,29 @@ void GtkMenu::rebuild()
      flatten(kMenuBar, 0, 0, {}, "m", 0, 0, items, targets);
 
 +    if (m_address.menubarPath.starts_with("/org/luminux/Menu/")) {
@@ -710,6 +720,8 @@ index 9616b3e..60bd2d4 100644
 +        }
 +        m_settleTimer.stop();
 +        acknowledge(ready);
++        if (ready && m_linksChanged)
++            releaseUnusedGroups();
 +        if (!ready) {
 +            // Keep the application in control. Do not expose a second,
 +            // incomplete tree while waiting for missing groups or actions.
@@ -722,7 +734,7 @@ index 9616b3e..60bd2d4 100644
 +
      std::vector<int32_t> updated;
      std::vector<int32_t> changed;
-@@ -493,4 +539,41 @@ void GtkMenu::rebuild()
+@@ -493,4 +546,68 @@ void GtkMenu::rebuild()
  }
 
 +// The module is allowed to reclaim its widget space only for a usable
@@ -753,6 +765,33 @@ index 9616b3e..60bd2d4 100644
 +    return command;
 +}
 +
++// GMenuExporter allocates a fresh group for every replacement submenu.
++// Keep all reachable groups (including empty ones) and wait for any
++// in-flight Start calls before ending obsolete subscriptions.
++void GtkMenu::releaseUnusedGroups()
++{
++    auto &loaded = m_loaded[kMenuBar];
++    auto &subscriptions = m_subscribed[kMenuBar];
++    if (loaded != subscriptions)
++        return;
++    m_linksChanged = false;
++    std::sort(m_liveGroups.begin(), m_liveGroups.end());
++    std::vector<uint32_t> expired;
++    for (uint32_t group : loaded) {
++        if (group && !std::binary_search(m_liveGroups.begin(), m_liveGroups.end(), group))
++            expired.push_back(group);
++    }
++    if (expired.empty() || !m_menuProxies[kMenuBar].send("End", expired))
++        return;
++    for (uint32_t group : expired) {
++        subscriptions.erase(group);
++        loaded.erase(group);
++    }
++    std::erase_if(m_menus, [&loaded](const auto &entry) {
++        return std::get<0>(entry.first) == kMenuBar && !loaded.count(std::get<1>(entry.first));
++    });
++}
++
 +void GtkMenu::acknowledge(bool imported)
 +{
 +    if (m_acknowledged == imported)
@@ -764,7 +803,7 @@ index 9616b3e..60bd2d4 100644
 +
  void GtkMenu::refresh(int32_t id)
  {
-@@ -534,4 +617,7 @@ void GtkMenu::closed(int32_t id)
+@@ -534,4 +651,7 @@ void GtkMenu::closed(int32_t id)
  void GtkMenu::activate(int32_t id)
  {
 +    const auto *entry = item(id);
@@ -773,7 +812,7 @@ index 9616b3e..60bd2d4 100644
      const auto it = m_targets.find(id);
      if (it == m_targets.end() || it->second.action.empty())
 diff --git a/src/shell/menubar/gtk_menu.h b/src/shell/menubar/gtk_menu.h
-index 89139c1..aa7887f 100644
+index 89139c1..415decd 100644
 --- a/src/shell/menubar/gtk_menu.h
 +++ b/src/shell/menubar/gtk_menu.h
 @@ -83,5 +83,5 @@ private:
@@ -790,7 +829,7 @@ index 89139c1..aa7887f 100644
 +    // By prefix: "app", "win" and "unity".
      std::map<std::string, base::dbus::Proxy> m_actionProxies;
      std::vector<base::dbus::Match> m_matches;
-@@ -109,4 +109,9 @@ private:
+@@ -109,4 +109,12 @@ private:
      int m_loading = 0;
      bool m_built = false;
 +    bool m_complete = false;
@@ -798,9 +837,12 @@ index 89139c1..aa7887f 100644
 +    bool completeTree(const std::unordered_map<int32_t, compositor::MenuItem> &items,
 +                      const std::unordered_map<int32_t, Target> &targets) const;
 +    void acknowledge(bool imported);
++    void releaseUnusedGroups();
++    bool m_linksChanged = false;
++    std::vector<uint32_t> m_liveGroups;
 
      std::unordered_map<int32_t, compositor::MenuItem> m_items;
-@@ -117,4 +122,5 @@ private:
+@@ -117,4 +125,5 @@ private:
      std::set<int32_t> m_prepared;
      base::Timer m_rebuildTimer;
 +    base::Timer m_settleTimer;

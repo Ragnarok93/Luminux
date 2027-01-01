@@ -28,6 +28,9 @@ int main(void)
 {
     int fds[2], control[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0 && pipe(control) == 0);
+    // Exercise backpressure even on systems with generous default buffers.
+    int budget = 4096;
+    assert(setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &budget, sizeof(budget)) == 0);
     pthread_t server;
     assert(pthread_create(&server, NULL, run_server, &fds[0]) == 0);
     struct wl_display *display = wl_display_connect_to_fd(fds[1]);

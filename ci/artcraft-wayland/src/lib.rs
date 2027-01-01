@@ -61,7 +61,7 @@ fn validate(rows: &[Row]) -> bool {
         let p = row.parent as usize;
         let parent_ok = if p == 0 { row.kind == 2 } else { p <= i && rows[p - 1].kind == 2 };
         parent_ok && row.kind <= 2 && row.role <= 4 && row.state <= 2 && row.modifiers <= 15
-            && row.label.as_bytes().len() <= 4096 && row.key.as_bytes().len() <= 64
+            && row.label.as_bytes().len() <= 3072 && row.key.as_bytes().len() <= 64
     })
 }
 
