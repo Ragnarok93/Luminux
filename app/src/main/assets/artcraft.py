@@ -138,9 +138,27 @@ def verify(key, release):
     print(f"Verified {release.name} {release.version} (ARM64).")
 
 
+def installed():
+    """Limit the isolated updater to installed suite members without holds."""
+    import subprocess
+
+    rows = subprocess.check_output(
+        ["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Want} ${db:Status-Status}\n"],
+        text=True, timeout=15)
+    for row in rows.splitlines():
+        name, _, status = row.partition(" ")
+        if (name in RELEASES and status == "arm64 install installed"
+                and Path(f"/usr/share/applications/ai.storyteller.{name}.desktop").is_file()
+                and not (Path("/var/lib/luminux-debs") / name).exists()):
+            yield name
+
+
 if __name__ == "__main__":
     import sys
 
+    if sys.argv[1:] == ["installed"]:
+        print(*installed())
+        sys.exit(0)
     if len(sys.argv) < 3 or sys.argv[2] not in RELEASES:
         sys.exit(64)
     action, key, *args = sys.argv[1:]

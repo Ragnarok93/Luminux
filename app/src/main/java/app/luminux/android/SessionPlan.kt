@@ -216,7 +216,7 @@ internal fun Installed.canUseNativeApt(task:Task,op:String?=null):Boolean {
     if(task==Task.REFRESH) return op==null && catalogProfile in setOf(DesktopProfile.DEBIAN,DesktopProfile.UBUNTU)
     if(task!=Task.INSTALL || catalogProfile!=DesktopProfile.DEBIAN || op==null) return false
     return op=="check" || (op.startsWith("install-") && validStoreOperation(op) &&
-        !op.startsWith(ARTCRAFT_INSTALL) &&
+        !op.startsWith(ARTCRAFT_INSTALL) && !op.startsWith(DEB_FILE_INSTALL) &&
         op !in setOf("install-brave-browser","install-luminux-kvm","install-luminux-coding-deps",
             "install-cutefish-reef","install-hangover-wine"))
 }
@@ -438,7 +438,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
-                for(asset in listOf("artcraft.py","artcraft_launch.py","coding_tools.py","coding_sources.py","coding_t3.py","coding_firefox.py","coding_desktop.py","coding_chat.py")) {
+                for(asset in listOf("artcraft.py","artcraft_launch.py","deb_installer.py","coding_tools.py","coding_sources.py",
+                    "coding_t3.py","coding_firefox.py","coding_desktop.py","coding_chat.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
@@ -552,7 +553,9 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
             if(storeOp!=null) stageAsset("cutefish-store.py")
-            if(storeOp?.startsWith(ARTCRAFT_INSTALL)==true) stageAsset("artcraft.py")
+            if(storeOp!=null && (!storeOp.startsWith("install-") || storeOp.startsWith(ARTCRAFT_INSTALL)))
+                stageAsset("artcraft.py")
+            if(storeOp?.startsWith(DEB_FILE_INSTALL)==true) stageAsset("deb_installer.py")
             if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
             if(storeOp=="install-luminux-kvm") {
                 stageAsset("kvm_image.py")

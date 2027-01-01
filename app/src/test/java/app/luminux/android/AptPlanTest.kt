@@ -170,11 +170,13 @@ class AptPlanTest {
                     "luminux-reef" to "cutefish-reef.py",
                     "artcraft.py" to "artcraft.py",
                     "artcraft_launch.py" to "artcraft_launch.py",
+                    "deb_installer.py" to "deb_installer.py",
                     "luminux-windows" to "cutefish-windows.py")) {
                     val staged=File(dir,name)
                     if(item.hasCutefishStore()) {
                         assertTrue(staged.canExecute())
                         assertArrayEquals(context.assets.open(asset).use { it.readBytes() },staged.readBytes())
+                        if(name=="deb_installer.py") assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(staged.toPath()))
                     } else assertFalse(staged.exists())
                 }
                 val script=File(dir,"desktop.sh").readLines()
@@ -325,6 +327,7 @@ class AptPlanTest {
                 assertTrue(script.endsWith("live_store \"\$1\""))
                 assertTrue(File(command.aptStage,"cutefish-store.py").length()>0)
                 assertFalse(File(command.aptStage,"artcraft.py").exists())
+                assertFalse(File(command.aptStage,"deb_installer.py").exists())
             } finally { removeTree(checkNotNull(command.aptStage)) }
             val craft=plan(context,item,Task.INSTALL,"",options,storeOp="install-artcraft-photocraft")
             try {
@@ -334,6 +337,18 @@ class AptPlanTest {
                 assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(worker.toPath()))
                 assertEquals(listOf("luminux-store","install-artcraft-photocraft"),craft.args.takeLast(2))
             } finally { removeTree(checkNotNull(craft.aptStage)) }
+            val op="install-debfile-"+"fb".repeat(32)
+            val local=plan(context,item,Task.INSTALL,"",options,storeOp=op)
+            try {
+                verifyProot(local)
+                assertNull(local.applyPackages)
+                assertNull(local.lease)
+                val worker=File(local.aptStage,"deb_installer.py")
+                assertArrayEquals(context.assets.open("deb_installer.py").use { it.readBytes() },worker.readBytes())
+                assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(worker.toPath()))
+                assertEquals(listOf("luminux-store",op),local.args.takeLast(2))
+                assertFalse(local.args.dropLast(2).last().contains(op))
+            } finally { removeTree(checkNotNull(local.aptStage)) }
             assertThrows(IllegalArgumentException::class.java) {
                 plan(context,item,Task.INSTALL,"",options,storeOp="install-nano git")
             }
@@ -402,7 +417,8 @@ class AptPlanTest {
         assertThrows(IllegalArgumentException::class.java) {
             plan(context,item,Task.REFRESH,"",options.copy(mode=Mode.PROOT))
         }
-        for(op in listOf("update","debian-update","install-artcraft-photocraft","install-brave-browser","install-hangover-wine",
+        for(op in listOf("update","debian-update","install-debfile-"+"ab".repeat(32),
+            "install-artcraft-photocraft","install-brave-browser","install-hangover-wine",
             "install-cutefish-reef","install-luminux-kvm","install-luminux-coding-deps","install-x;id")) {
             assertThrows(IllegalArgumentException::class.java) {
                 plan(context,item,Task.INSTALL,"",options,storeOp=op)

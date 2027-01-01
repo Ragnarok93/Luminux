@@ -9,6 +9,7 @@ on:
       - 'app/src/main/assets/cutefish-defaults.py'
       - 'tools/check-defaults*.py'
       - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/deb_installer.py'
       - 'app/src/main/assets/cutefish-reef.py'
       - 'tools/check-reef.py'
       - 'tools/check-windows.py'

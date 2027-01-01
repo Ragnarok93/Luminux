@@ -66,7 +66,7 @@ install_apt() {
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
 }
 
-store_refresh() {
+store_configure() {
     export DEBIAN_FRONTEND=noninteractive
     [ "$(dpkg --print-architecture)" = arm64 ] || exit 100
     # Limit this transaction even when a user has enabled foreign
@@ -81,6 +81,10 @@ APT::Get::allow-downgrades "false";
 APT::Get::allow-change-held-packages "false";
 APT::Get::AllowUnauthenticated "false";
 ARCH
+}
+
+store_refresh() {
+    store_configure
     # The native worker performed this transaction's signed refresh. Never
     # retry it or change versions under an already downloaded archive.
     if [ "${luminux_phase:-}" = apply ]; then
@@ -741,8 +745,114 @@ artcraft_install() (
     python3 -I /tmp/artcraft.py verify "$1"
 )
 
+# ArtCraft Linux Release Signing Key. Public trust anchor from
+# storytold/craft-common-actions@8a18c5ca6d20efd2a65ce4fbf943b3a7e62f06fa
+# scripts/linux-postinst.sh. Use only for a disposable, isolated ARM64 list.
+artcraft_index() {
+    mkdir -p artcraft/partial
+    cat > artcraft.asc <<'ARTCRAFT_KEY'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+xjMEaulK1xYJKwYBBAHaRw8BAQdAqHJeDCjY6Hx5FTn/hW+aqu6V394ubLk0
+Zj3CbftDwFnNIkFydENyYWZ0IExpbnV4IFJlbGVhc2UgU2lnbmluZyBLZXnC
+kwQTFgoAOxYhBCt2dBtBSq1s0z5jEhOgBcC518PtBQJq6UrXAhsBBQsJCAcC
+AiICBhUKCQgLAgQWAgMBAh4HAheAAAoJEBOgBcC518PtGeUA/RjvULBTLlcc
+c+2wtJkfjSnCV+cfPUMEGmW7XkZWkk51AP9w2A/WLv+79nREWEpZzI8LGK5E
+jrNazP+sY0l7j5rFCM4zBGrpStcWCSsGAQQB2kcPAQEHQPl7XkQ1gWsvSPf/
+T9b4m/UHcjJjBpSOtpYlWR56er5RwsAvBBgWCgAgFiEEK3Z0G0FKrWzTPmMS
+E6AFwLnXw+0FAmrpStcCGwIAgQkQE6AFwLnXw+12IAQZFgoAHRYhBFaNwfaP
+j67MeX88ewBtr2uw7zNOBQJq6UrXAAoJEABtr2uw7zNO7WkBAOHdlRZCkSD9
+IPU6xPOiqZ7lz2qfiyqntLXyMaXX/WMSAP9FqPR/4hvJx/vp8QtPO6dxxNEv
+tFKL8apIVyS0q/AeCQzqAP4i0aak3WJpOn1VzMjyaEpDlbsGSBkulYAXUkD9
+Htj9mAD+NS+TqEr8HUCBt/7jazPonqqWHjOfe/4QixbOQIGv6gg=
+=77LD
+-----END PGP PUBLIC KEY BLOCK-----
+ARTCRAFT_KEY
+    feed=artcraft
+    pin=2B76741B414AAD6CD33E631213A005C0B9D7C3ED
+    echo "deb [arch=arm64 signed-by=$work/artcraft.asc,$pin] https://getartcraft.com/apt stable main" > artcraft.list
+    isolated_index apt-get -o Acquire::https::Timeout=20 -o Acquire::Retries=1 update
+}
+
+# Never add a machine-wide source. An existing publisher entry (even a
+# disabled one) leaves policy to the user's APT configuration. Only inspect
+# named, already installed ARM64 desktop apps and keep local imports separate.
+artcraft_sync() (
+    state=/var/lib/luminux-artcraft
+    [ -f /tmp/artcraft.py ] || exit 0
+    if grep -qsF 'getartcraft.com/apt' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; then
+        rm -f "$state/versions" "$state/unavailable"
+        exit 0
+    fi
+    names=$(python3 -I /tmp/artcraft.py installed)
+    if [ -z "$names" ]; then
+        rm -f "$state/versions" "$state/unavailable"
+        exit 0
+    fi
+    mode=$1
+    umask 022
+    work=$(mktemp -d /tmp/artcraft.XXXXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    cd "$work"
+    mkdir -p "$state"
+    if ! artcraft_index; then
+        echo "ArtCraft update check unavailable." >&2
+        rm -f "$state/versions"
+        touch "$state/unavailable"
+        exit 0
+    fi
+    rm -f "$state/unavailable"
+    : > candidates
+    LUMINUX_APT_CACHE=0
+    for pkg in $names; do
+        old=$(dpkg-query -W -f='${Version}' "$pkg:arm64")
+        isolated_index apt-cache --no-all-versions show "$pkg:arm64" > metadata || continue
+        version=$(awk '/^Version: / {print $2; exit}' metadata)
+        hash=$(awk '/^SHA256: / {print $2; exit}' metadata)
+        [ "${#hash}" = 64 ] && dpkg --validate-version "$version" &&
+            dpkg --compare-versions "$old" lt "$version" || continue
+        if [ "$mode" = check ]; then
+            printf '%s %s %s\n' "$pkg" "$old" "$version" >> candidates
+            continue
+        fi
+        isolated_index apt-get download "$pkg:arm64=$version"
+        set -- "$work"/*.deb
+        [ "$#" = 1 ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 106
+        actual=$(sha256sum < "$1")
+        [ "${actual%% *}" = "$hash" ] &&
+            [ "$(dpkg-deb --show --showformat='${Package} ${Architecture} ${Version}' "$1")" = "$pkg arm64 $version" ] || exit 106
+        install_apt --no-install-recommends "$1"
+        rm -f "$1"
+        [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$pkg:arm64")" = "installed arm64 $version" ] || exit 100
+        apt-get -q check
+    done
+    stage=$(mktemp "$state/.versions.XXXXXXXX")
+    cat candidates > "$stage"
+    chmod 644 "$stage"
+    mv -Tf "$stage" "$state/versions"
+)
+
 # Independent package workers own this /tmp. A running desktop never gets
 # a root socket, an APT lock override or access to the Android archive cache.
+debfile_install() (
+    work=$(mktemp -d /tmp/debfile.XXXXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    LUMINUX_APT_CACHE=0
+    python3 -I /tmp/deb_installer.py stage "$1" "$work/app.deb"
+    store_configure
+    # Self-contained packages need no network. Refresh only before a
+    # dependency download or if the local lists cannot resolve the plan.
+    if ! apt-get -s --no-remove --no-install-recommends install "$work/app.deb" > "$work/plan" ||
+       [ "$(grep -c '^Inst ' "$work/plan")" -gt 1 ]; then
+        echo LUMINUX_STORE_REFRESH
+        refresh_apt || exit 101
+    fi
+    echo LUMINUX_STORE_INSTALL
+    install_apt --no-install-recommends "$work/app.deb"
+    apt-get -q check
+    python3 -I /tmp/deb_installer.py verify "$1" "$work/app.deb"
+)
+
 live_store() (
     [ "$#" = 1 ] || exit 64
     # Native preparation is limited to checks and regular catalog binaries.
@@ -750,7 +860,7 @@ live_store() (
     case "${luminux_phase:-}" in
         prepare|apply)
             case "$1" in
-                install-artcraft-*|install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
+                install-debfile-*|install-artcraft-*|install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
                 install-*) ;;
                 *) exit 64 ;;
             esac ;;
@@ -786,9 +896,10 @@ for lock in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
         os.close(fd)
 PY
     case "$1" in
-        check) store_refresh; reef_sync check; windows_sync check; brave_sync check ;;
+        check) store_refresh; reef_sync check; windows_sync check; brave_sync check; artcraft_sync check ;;
         install-brave-browser) store_refresh; echo LUMINUX_STORE_INSTALL; brave_sync install ;;
         install-artcraft-*) artcraft_install "${1#install-artcraft-}" ;;
+        install-debfile-*) debfile_install "${1#install-debfile-}" ;;
         install-luminux-kvm)
             python3 -c 'import shutil,sys;sys.exit(102 if shutil.disk_usage("/opt").free < 5*1024**3 else 0)'
             store_refresh
@@ -844,13 +955,20 @@ PY
             case "$requested" in update|debian-windows-update) windows_sync update ;; esac
             case "$requested" in update|debian-reef-update) reef_sync update ;; esac
             brave_sync update
+            artcraft_sync update
             ;;
     esac
     if [ "${luminux_phase:-}" = prepare ]; then exit 0; fi
     # The Store writes a complete SQLite database and atomically replaces
     # the old one so active readers can finish against their original index.
     echo LUMINUX_STORE_INDEX
-    python3 /tmp/cutefish-store.py --refresh-index
+    case "$1" in
+        install-debfile-*)
+            # A verified offline dpkg installation remains installed even
+            # when there are no APT lists from which to rebuild the index.
+            python3 /tmp/cutefish-store.py --refresh-index || echo "Refresh the Store index when online." >&2 ;;
+        *) python3 /tmp/cutefish-store.py --refresh-index ;;
+    esac
 )
 
 # Only called after Cutefish's key and isolated archive have been selected.

@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/artcraft.yml'
       - 'app/src/main/assets/artcraft.py'
+      - 'app/src/main/assets/deb_installer.py'
+      - 'tools/check-deb.py'
       - 'app/src/main/assets/cutefish-store.py'
       - 'tools/apt.sh'
       - 'app/src/main/assets/artcraft-icons/**'
@@ -14,14 +16,18 @@ permissions:
   contents: read
 jobs:
   desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [releases, updates]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Install and launch the pinned releases in Debian 13
+      - name: Check packages and the selected ArtCraft scenario in Debian 13
         run: |
           bash tools/fixtures.sh 9ecb
           docker import app/build/fixtures/9ecb* luminux-debian
-          docker run --rm --shm-size=512m -v "$PWD:/checks:ro" -w /checks luminux-debian /bin/bash ci/artcraft-guest.sh
+          docker run --rm --shm-size=512m -v "$PWD:/checks:ro" -w /checks luminux-debian /bin/bash ci/artcraft-guest.sh ${{ matrix.scenario }}
