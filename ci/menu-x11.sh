@@ -120,3 +120,15 @@ for path, visible in zip(sorted(Path("/out").glob("*.png")), [True, False, None,
     print(path.name, "dark pixels", dark)
     assert dark > 100 if visible else dark < 10
 PY
+# This time the editor's own GTK accelerator must work. No command is
+# issued by the importer, and the application's menu bar is still hidden.
+xdotool windowfocus "$window" key ctrl+o
+for n in {1..80}; do
+  if xwininfo -root -tree | grep -i '"Open' > recovered-dialog; then
+    echo "Native Ctrl+O opened a dialog after menu recovery"
+    cat recovered-dialog
+    break
+  fi
+  sleep .1
+done
+test -s recovered-dialog

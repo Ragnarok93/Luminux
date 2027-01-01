@@ -101,7 +101,8 @@ class Policy(unittest.TestCase):
     def test_no_claim_until_validated_dispatch_and_invalidate(self):
         self.assertEqual(api["PARTIAL"], self.rows()[0]["status"])
         event = api["RUNTIME"] / (api["key"]("editor") + "-23-1.event")
-        for report, state in (("exporting", "PARTIAL"), ("timeout", "FAILED"), ("imported", "PARTIAL"),
+        for report, state in (("qt-imported", "PARTIAL"), ("qt-timeout", "FAILED"), ("qt-withdrawn", "FAILED"),
+                              ("exporting", "PARTIAL"), ("timeout", "FAILED"), ("imported", "PARTIAL"),
                               ("activated", "FULL"), ("withdrawn", "FAILED"), ("activated", "FULL")):
             event.write_text(report)
             self.assertEqual(api[state], self.rows()[0]["status"])

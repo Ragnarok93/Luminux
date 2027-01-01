@@ -257,11 +257,27 @@ static void release(gpointer data)
     g_free(e);
 }
 
+// GtkMenuItem asks its enclosing GtkMenu and finally the GtkMenuBar
+// whether GTK may dispatch an accelerator. A hidden bar would normally
+// fail the drawable check. Keep all native item and window checks, and
+// bypass only that last requirement for our own acknowledged widget.
+static gboolean can_activate(GtkWidget *bar, guint signal, gpointer unused)
+{
+    Export *e = g_object_get_data(G_OBJECT(bar), KEY);
+    if (!e || !owner || !e->hidden || gtk_widget_get_visible(bar) ||
+        gtk_widget_get_toplevel(bar) != e->window || !gtk_widget_is_sensitive(bar))
+        return FALSE;
+    GtkWidget *grab = gtk_grab_get_current();
+    if (grab && gtk_widget_get_toplevel(grab) != e->window) return FALSE;
+    return gtk_widget_can_activate_accel(e->window, signal);
+}
+
 static void detach(GtkWidget *bar, gpointer unused)
 {
     Export *e = g_object_steal_data(G_OBJECT(bar), KEY);
     if (!e) return;
     g_signal_handlers_disconnect_by_func(bar, detach, NULL);
+    g_signal_handlers_disconnect_by_func(bar, can_activate, NULL);
     if (e->hidden) {
         gtk_widget_set_no_show_all(bar, e->no_show_all);
         gtk_widget_set_visible(bar, TRUE);
@@ -314,6 +330,7 @@ static void attach(GtkWidget *bar)
     exports = g_list_prepend(exports, e);
     g_object_set_data_full(G_OBJECT(bar), KEY, e, release);
     g_signal_connect(bar, "unrealize", G_CALLBACK(detach), NULL);
+    g_signal_connect(bar, "can-activate-accel", G_CALLBACK(can_activate), NULL);
     // A separate gtk_surface1 leaves GDK's own application identity intact.
     if (e->surface)
         gtk_surface1_set_dbus_properties(e->surface, NULL, NULL, e->path, NULL, NULL,

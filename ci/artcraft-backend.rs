@@ -58,7 +58,7 @@ impl Tree {
         if let Some(it) = item {
             row.identity = it.command.key();
             // An indexed recent-document entry can keep its id but change its target.
-            if !it.command.params.is_null() {
+            if !it.command.params.is_null() || it.command.id.ends_with(|c: char| c.is_ascii_digit()) {
                 row.identity.push('\0');
                 row.identity.push_str(label);
             }

@@ -1,5 +1,5 @@
 diff --git a/crates/ui-egui/src/material_craft_app.rs b/crates/ui-egui/src/material_craft_app.rs
-index 520761e..f7f63ad 100644
+index 520761e..a0aead7 100644
 --- a/crates/ui-egui/src/material_craft_app.rs
 +++ b/crates/ui-egui/src/material_craft_app.rs
 @@ -79,5 +79,5 @@ pub struct MaterialCraftApp {
@@ -39,7 +39,7 @@ index 520761e..f7f63ad 100644
 +            native.set_gate(craft_menu::Gate::default().modal(crate::shell::modality::Modality::capture(self, ctx).is_blocked()));
              native.poll(ctx);
              for command in native.take_clicks(ctx) {
-@@ -719,4 +729,29 @@ impl MaterialCraftApp {
+@@ -719,4 +729,37 @@ impl MaterialCraftApp {
          commands::menu_bar(self, crate::shell::modality::Modality::capture(self, ctx), &mut menu);
          self.menu = menu;
 +        #[cfg(target_os = "linux")]
@@ -52,6 +52,10 @@ index 520761e..f7f63ad 100644
 +                            let state = craft_ui::runtime::commands::resolve(ctx, item.command.clone());
 +                            item.enabled &= state.enabled;
 +                            item.shortcut = state.chord;
++                            if item.command.id == "window.quit" {
++                                item.command = craft_menu::Builtin::Quit.command();
++                                item.role = Some(craft_menu::ItemRole::Quit);
++                            }
 +                            if let Some(checked) = state.checked {
 +                                item.kind = craft_menu::ItemKind::Check(checked);
 +                            }
@@ -64,12 +68,16 @@ index 520761e..f7f63ad 100644
 +            for menu in &mut bar.menus {
 +                resolve(ctx, &mut menu.children);
 +            }
++            // from_items leaves roles unset. Without a tagged File and Quit
++            // the desktop layout would synthesize a second File menu.
++            bar.tag_menu(crate::i18n::tr("File"), craft_menu::MenuRole::File);
++            let label = |text| crate::i18n::tr(text).to_owned();
 +            native.sync_with(&bar, || craft_menu::desktop_layout(&bar, craft_menu::Target::Linux,
-+                &craft_menu::LayoutOptions::new("MaterialCraft")));
++                &craft_menu::LayoutOptions::new("MaterialCraft").label(&label)));
 +        }
 
          self.reconcile_editors();
-@@ -749,4 +784,9 @@ impl MaterialCraftApp {
+@@ -749,4 +792,9 @@ impl MaterialCraftApp {
          crate::annotation::activate(self, crate::annotation::target(self));
          let t0 = now_ms();
 +        #[cfg(target_os = "linux")]
@@ -79,14 +87,14 @@ index 520761e..f7f63ad 100644
 +        let show_title = true;
          let show_toolbar = self.ui.prefs.show_toolbar;
          // A drop is judged when it arrives: egui reports it in this pass only, its files can come passes later.
-@@ -757,5 +797,5 @@ impl MaterialCraftApp {
+@@ -757,5 +805,5 @@ impl MaterialCraftApp {
              craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
                  // The bars read session state that has no version of its own, so they run every pass.
 -                .title_bar(|_: &MaterialCraftApp| None, |ui, _, app: &mut MaterialCraftApp| title_bar(app, ui))
 +                .title_bar_if(show_title, |_: &MaterialCraftApp| None, |ui, _, app: &mut MaterialCraftApp| title_bar(app, ui))
                  .options_bar(show_toolbar, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::main_toolbar(app, ui, cx))
                  .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
-@@ -808,4 +848,6 @@ fn title_bar(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
+@@ -808,4 +856,6 @@ fn title_bar(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
                  let _ = craft_ui::display::Picture::new(name, 0, &icon_image).show(ui);
              }
 +            #[cfg(target_os = "linux")]

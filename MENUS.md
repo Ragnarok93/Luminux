@@ -158,3 +158,37 @@ toggle checked items, edit shortcuts, change the active document, close an
 unsaved file, cancel its dialog, and restart the exporter and session.
 Record both the desktop and any local menu. Hardware measurements and
 application command evidence remain separate from Android package tests.
+
+### ARM64 measurements
+
+[Debian 13 upstream comparison](https://github.com/Ragnarok93/Luminux/actions/runs/53098673818)
+ran 28 upstream tests each on Wayland and X11. The additional 16 runs
+used Geany 2.0-2 with and without a test registrar. AT-SPI queried the
+height of the local bar once per case. The action probe bound the
+advertised object to its owner and sent Quit to a disposable editor.
+
+| Environment | Debian 25.04 | Upstream 26.12 |
+|---|---|---|
+| Wayland on labwc | No export. The registrar hid the 26 px local bar. | No export. The local bar remained 26 px. |
+| Wayland on Mutter with gtk_shell1 | No export. The registrar hid the 26 px local bar. | 38 actions and successful Quit. The registrar reduced the local bar from 26 to 0 px. |
+| XWayland on labwc | 38 actions and successful Quit. The registrar reduced the local bar from 25 to 0 px. | Same outcome. |
+| Xvfb | 38 actions and successful Quit. The registrar reduced the local bar from 25 to 0 px. | Same outcome. |
+
+The older module logged a failed GDK Wayland window assertion in both
+Wayland environments. In the 26.12 Mutter run, the working Quit action
+was on the menu object path. Looking it up only on the window action
+path would miss it. These are exporter tests outside Cutefish.
+
+[Cutefish importer and L3afpad](https://github.com/Ragnarok93/Luminux/actions/runs/53098101338)
+ran in Xvfb on ARM64. The tree was observed at the first 25 ms poll on
+both initial import and recovery. The test changed Word Wrap, opened a
+real file chooser, and verified restored bar pixels after importer exit.
+The original and restored frames were byte-identical. This measures the
+importer in isolation from the desktop.
+
+A separate x86-64 development host had 57 graphical launchers and no
+guest dpkg database. Seven forced inventory rebuilds had median 90.86 ms.
+Thirty incremental scans had median 5.75 ms. Thirty session policy
+preparations had median 0.44 ms. Timings use the in-process monotonic
+clock and exclude interpreter startup. These measurements do not estimate
+Android frame time, power, or presentation overhead.

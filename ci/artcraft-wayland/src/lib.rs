@@ -154,14 +154,19 @@ impl Bridge {
     }
 
     pub fn drain(&self) -> Option<Vec<u32>> {
-        let mut result = Vec::new();
-        loop {
-            match self.events.try_recv() {
-                Ok((rev, id)) if rev == self.revision => result.push(id),
-                Ok(_) => continue,
-                Err(mpsc::TryRecvError::Empty) => return Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => return None,
-            }
+        drain_events(&self.events, self.revision)
+    }
+}
+
+fn drain_events(events: &mpsc::Receiver<(u64, u32)>, revision: u64) -> Option<Vec<u32>> {
+    let mut result = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok((rev, id)) if rev == revision => result.push(id),
+            Ok(_) => continue,
+            Err(mpsc::TryRecvError::Empty) => return Some(result),
+            // No queued command is valid once its exporter has failed.
+            Err(mpsc::TryRecvError::Disconnected) => return None,
         }
     }
 }
@@ -169,6 +174,18 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discard_reused_indices_and_pending_commands_after_exit() {
+        let (send, events) = mpsc::sync_channel(8);
+        send.send((1, 17)).unwrap();
+        send.send((2, 0)).unwrap();
+        send.send((2, 17)).unwrap();
+        assert_eq!(drain_events(&events, 2), Some(vec![0, 17]));
+        send.send((2, 17)).unwrap();
+        drop(send);
+        assert_eq!(drain_events(&events, 2), None);
+    }
+
     #[test]
     fn reject_unusable_protocol_data() {
         let make = |kind, parent| Row { kind, parent, role: 0, identity: String::new(),

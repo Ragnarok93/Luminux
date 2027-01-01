@@ -344,7 +344,15 @@ def describe(app, automatic, enabled, events, shared=()):
             status, reason = PARTIAL, "Multiple launchers use this process. Cannot attribute actions to this launcher."
         if observed:
             state = max(observed)[1]
-            if state in ("timeout", "failed", "withdrawn"):
+            if state == "qt-imported":
+                status, reason = PARTIAL, ("Qt associated this window with its DBusMenu. "
+                                           "Command execution is unverified.")
+            elif state in ("qt-timeout", "qt-withdrawn"):
+                status = FAILED
+                reason = ("Cutefish did not confirm this Qt window." if state == "qt-timeout" else
+                          "The confirmed Qt menu became unavailable.")
+                reason += " Qt was asked to restore the local menu."
+            elif state in ("timeout", "failed", "withdrawn"):
                 status = FAILED
                 reason = {"failed": "Could not export the menu or action group.",
                           "timeout": "Cutefish did not confirm every menu action.",

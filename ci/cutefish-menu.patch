@@ -610,7 +610,7 @@ index 26a4d45..98e49f6 100644
      base::Timer m_updateTimer;
      std::vector<base::Subscription> m_subscriptions;
 diff --git a/src/shell/menubar/gtk_menu.cpp b/src/shell/menubar/gtk_menu.cpp
-index 9616b3e..2edac7d 100644
+index 9616b3e..c3ecb83 100644
 --- a/src/shell/menubar/gtk_menu.cpp
 +++ b/src/shell/menubar/gtk_menu.cpp
 @@ -113,6 +113,10 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
@@ -663,13 +663,25 @@ index 9616b3e..2edac7d 100644
 +    }
 
      const auto addSeparator = [&](const std::string &separatorKey) {
-@@ -444,4 +457,5 @@ void GtkMenu::rebuild()
+@@ -421,4 +434,11 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+             target.parameter = parameter->second;
+         applyAction(item, entry, target);
++        // Model indices are positions, not identities. Give a replacement
++        // command a new ID, including when only its document target changed.
++        if (const auto old = m_targets.find(item.id); old != m_targets.end() &&
++            (old->second.action != target.action || old->second.parameter != target.parameter)) {
++            m_ids.erase(itemKey);
++            item.id = idFor(itemKey);
++        }
+
+         const int32_t id = item.id;
+@@ -444,4 +464,5 @@ void GtkMenu::rebuild()
          return;
      m_built = true;
 +    m_complete = true;
 
      std::unordered_map<int32_t, compositor::MenuItem> items;
-@@ -466,4 +480,17 @@ void GtkMenu::rebuild()
+@@ -466,4 +487,17 @@ void GtkMenu::rebuild()
      flatten(kMenuBar, 0, 0, {}, "m", 0, 0, items, targets);
 
 +    if (m_address.menubarPath.starts_with("/org/luminux/Menu/")) {
@@ -687,7 +699,7 @@ index 9616b3e..2edac7d 100644
 +
      std::vector<int32_t> updated;
      std::vector<int32_t> changed;
-@@ -493,4 +520,41 @@ void GtkMenu::rebuild()
+@@ -493,4 +527,41 @@ void GtkMenu::rebuild()
  }
 
 +// The module is allowed to reclaim its widget space only for a usable
@@ -729,7 +741,7 @@ index 9616b3e..2edac7d 100644
 +
  void GtkMenu::refresh(int32_t id)
  {
-@@ -534,4 +598,7 @@ void GtkMenu::closed(int32_t id)
+@@ -534,4 +605,7 @@ void GtkMenu::closed(int32_t id)
  void GtkMenu::activate(int32_t id)
  {
 +    const auto *entry = item(id);
@@ -770,17 +782,32 @@ index c7e8ac1..2453e43 100644
 
      explicit GtkSettings(base::dbus::Connection *bus);
 diff --git a/src/shell/menubar/menu_popup.cpp b/src/shell/menubar/menu_popup.cpp
-index 9ddcc29..6ee2c24 100644
+index 9ddcc29..ad131a0 100644
 --- a/src/shell/menubar/menu_popup.cpp
 +++ b/src/shell/menubar/menu_popup.cpp
-@@ -268,6 +268,13 @@ void MenuPopup::fill(const std::shared_ptr<State> &state, ui::Menu &menu, int32_
+@@ -236,5 +236,5 @@ void MenuPopup::fill(const std::shared_ptr<State> &state, ui::Menu &menu, int32_
+     bool rebuild = ids.size() != shown.rows.size() || submenus != shown.submenus;
+     for (size_t index = 0; !rebuild && index < ids.size(); ++index)
+-        rebuild = (ids[index] < 0) != (shown.rows[index] < 0);
++        rebuild = !submenus[index] && ids[index] != shown.rows[index];
+     std::vector<std::pair<int32_t, int32_t>> moves;
+     for (size_t index = 0; !rebuild && index < ids.size(); ++index) {
+@@ -264,10 +264,20 @@ void MenuPopup::fill(const std::shared_ptr<State> &state, ui::Menu &menu, int32_
+                     model->refresh(row->id);
+             } else {
+-                menu.addItem(text, [state, binding, index] {
++                menu.addItem(text, [state, binding, index, command = row->id] {
+                     if (!state->model)
                          return;
                      const auto it = state->shown.find(binding->id);
 -                    if (it != state->shown.end() && index < it->second.rows.size())
 -                        state->model->activate(it->second.rows[index]);
 +                    if (it == state->shown.end() || index >= it->second.rows.size())
 +                        return;
-+                    const int32_t command = it->second.rows[index];
++                    // A queued click on a recent document cannot become
++                    // a command for a different document at the same index.
++                    if (it->second.rows[index] != command)
++                        return;
 +                    const auto *entry = state->model->item(command);
 +                    if (!entry || entry->parent != binding->id)
 +                        return;

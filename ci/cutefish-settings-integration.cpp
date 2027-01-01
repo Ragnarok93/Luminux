@@ -87,35 +87,58 @@ public:
         timeout.onTimeout = [this] { worker.kill(); };
         refresh.setSingleShot(true);
         refresh.onTimeout = [this] {
-            if (!worker.isRunning())
+            if (worker.isRunning())
+                pending = true;
+            else
                 run({"rows"});
         };
         worker.onFinished = [this](int code, bool crashed) {
             timeout.stop();
             if (crashed || code != 0)
                 return failed();
-            if (mutating)
+            if (mutating || pending)
                 return run({"rows"});
             if (!load(worker.standardOutput()))
                 return failed();
-            // Never signal the package worker or poll the whole filesystem.
-            // Watch the atomic cache replacement only while this page is open.
-            if (!watch.isActive()) {
+            if (!cacheWatch.isActive()) {
                 const char* cache = std::getenv("XDG_CACHE_HOME");
                 std::string folder = cache && *cache ? cache : base::paths::cacheHome();
-                watch = base::FileWatch::file(folder + "/luminux/menus.json", [this] {
-                    refresh.start(std::chrono::milliseconds(300));
-                });
+                cacheWatch = base::FileWatch::file(folder + "/luminux/menus.json", [this] { queueRefresh(); });
             }
+            watchReports(); // The first rows request may have created the directory.
         };
+        watchReports();
         run({"rows"});
     }
 
 private:
+    void queueRefresh()
+    {
+        refresh.start(std::chrono::milliseconds(300));
+    }
+
+    void watchReports()
+    {
+        if (reportWatch.isActive())
+            return;
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        std::string folder = runtime && *runtime ? runtime : "/tmp/w";
+        reportWatch = base::FileWatch::directory(folder + "/luminux-menus", [this](const std::string& name) {
+            // The helper itself opens the lock and updates policy. Only
+            // exporter reports should schedule a fresh read of those files.
+            if (name.empty())
+                reportWatch.reset();
+            if (name.empty() || name.ends_with(".event"))
+                queueRefresh();
+        }, [this] { queueRefresh(); });
+    }
+
     void run(std::vector<std::string> args)
     {
         if (worker.isRunning())
             return;
+        pending = false;
+        refresh.stop();
         mutating = args[0] != "rows";
         automatic->setEnabled(false);
         reapply->setEnabled(false);
@@ -217,10 +240,10 @@ private:
     std::vector<MenuApp> apps;
     std::vector<size_t> shown;
     std::string selected;
-    bool mutating = false, autoSaved = false;
+    bool mutating = false, autoSaved = false, pending = false;
     base::Process worker;
     base::Timer timeout, refresh;
-    base::FileWatch watch;
+    base::FileWatch cacheWatch, reportWatch;
 };
 } // namespace
 

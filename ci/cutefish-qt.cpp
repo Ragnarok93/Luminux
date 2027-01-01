@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QMenuBar>
 #include <QPointer>
+#include <QSaveFile>
 #include <QSettings>
 #include <QTimer>
 #include <QWindow>
@@ -24,31 +25,38 @@ namespace {
 const QString registrar = QStringLiteral("com.canonical.AppMenu.Registrar");
 const QString control = QStringLiteral("/org/luminux/QtMenu");
 
-bool enabled()
+QString identityIfEnabled()
 {
     if (qEnvironmentVariableIsSet("LUMINUX_MENU_DISABLE"))
-        return false;
+        return {};
     QSettings policy(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/luminux-menus/policy", QSettings::IniFormat);
     if (!policy.value("menus/automatic", false).toBool())
-        return false;
+        return {};
     const QFileInfo binary(QCoreApplication::applicationFilePath());
     QString name = binary.fileName();
     if (name == "app" && binary.absolutePath().contains("/luminux-store/"))
         name = QFileInfo(binary.absolutePath()).fileName();
-    for (const auto &key : {name, QCoreApplication::applicationName()}) {
-        const QByteArray hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
-        if (policy.contains("disabled/" + QString::fromLatin1(hash)))
-            return false;
-    }
-    return true;
+    auto digest = [](const QString &key) {
+        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
+    const auto id = digest(name);
+    if (policy.contains("disabled/" + id) || policy.contains("disabled/" + digest(QCoreApplication::applicationName())))
+        return {};
+    return id;
 }
 
 struct Binding : QObject {
     QPointer<QMenuBar> bar;
     QPointer<QWindow> window;
-    QString path, importer;
+    QString path, importer, eventPath;
     org_kde_kwin_appmenu *menu = nullptr;
     bool confirmed = false;
+    void report(const QByteArray &state) const
+    {
+        QSaveFile event(eventPath);
+        if (event.open(QIODevice::WriteOnly) && event.write(state) == state.size())
+            event.commit();
+    }
     ~Binding() override
     {
         if (menu)
@@ -63,14 +71,18 @@ class Bridge final : public QObject, protected QDBusContext {
     QDBusServiceWatcher watcher{registrar, bus, QDBusServiceWatcher::WatchForUnregistration, this};
     wl_registry *registry = nullptr;
     org_kde_kwin_appmenu_manager *manager = nullptr;
+    const QString eventPrefix;
     QHash<QObject *, Binding *> bindings;
     QSet<QObject *> pending;
 
-    void restore(Binding *binding)
+    void restore(Binding *binding, const char *reason)
     {
         QPointer<QMenuBar> bar = binding->bar;
-        if (bar)
+        if (bar) {
             bindings.remove(bar);
+            if (bar->isNativeMenuBar())
+                binding->report(reason);
+        }
         delete binding;
         // Qt hides its QMenuBar when the registrar exists, before it knows
         // if the compositor can associate its counter with a real surface.
@@ -113,6 +125,7 @@ class Bridge final : public QObject, protected QDBusContext {
             bindings.insert(bar, binding);
             binding->bar = bar;
             binding->window = window;
+            binding->eventPath = eventPrefix + QString::number(window->winId()) + ".event";
             auto msg = QDBusMessage::createMethodCall(registrar, "/com/canonical/AppMenu/Registrar",
                                                        registrar, "GetOwnMenu");
             msg << quint32(window->winId());
@@ -132,7 +145,7 @@ class Bridge final : public QObject, protected QDBusContext {
             });
             QTimer::singleShot(5000, binding, [this, binding] {
                 if (!binding->confirmed)
-                    restore(binding);
+                    restore(binding, "qt-timeout");
             });
         });
     }
@@ -181,17 +194,21 @@ class Bridge final : public QObject, protected QDBusContext {
 public slots:
     void Imported(const QDBusObjectPath &path)
     {
-        if (auto *b = matching(path))
+        if (auto *b = matching(path); b && !b->confirmed) {
             b->confirmed = true;
+            b->report("qt-imported");
+        }
     }
     void Withdrawn(const QDBusObjectPath &path)
     {
         if (auto *b = matching(path))
-            QTimer::singleShot(0, b, [this, b] { restore(b); });
+            QTimer::singleShot(0, b, [this, b] { restore(b, "qt-withdrawn"); });
     }
 
 public:
-    explicit Bridge(wl_display *display)
+    Bridge(wl_display *display, const QString &identity)
+        : eventPrefix(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/luminux-menus/" + identity + "-"
+                      + QString::number(QCoreApplication::applicationPid()) + "-")
     {
         static const wl_registry_listener listener = {announced, [](void *, wl_registry *, uint32_t) {}};
         registry = wl_display_get_registry(display);
@@ -199,7 +216,7 @@ public:
         bus.registerObject(control, this, QDBusConnection::ExportAllSlots);
         connect(&watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] {
             for (auto *binding : bindings.values())
-                restore(binding);
+                restore(binding, "qt-withdrawn");
         });
         qGuiApp->installEventFilter(this);
     }
@@ -225,10 +242,11 @@ public:
             return new QObject;
         // Qt's loader checks the major version. Private QPA use also
         // requires the exact Qt build version used by the Debian headers.
-        if (!qstrcmp(qVersion(), QT_VERSION_STR) && enabled()) {
+        const auto identity = identityIfEnabled();
+        if (!qstrcmp(qVersion(), QT_VERSION_STR) && !identity.isEmpty()) {
             auto *native = QGuiApplication::platformNativeInterface();
             if (auto *display = native ? native->nativeResourceForIntegration("display") : nullptr)
-                return new Bridge(static_cast<wl_display *>(display));
+                return new Bridge(static_cast<wl_display *>(display), identity);
         }
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
         return new QObject;
