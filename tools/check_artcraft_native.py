@@ -2,6 +2,7 @@
 """Run a real, locally built editor in the nested Cutefish display."""
 import hashlib
 import re
+import sys
 import time
 from PIL import ImageChops
 
@@ -79,6 +80,10 @@ def file_rows(trace):
 
 def check_artcraft(tmp, runtime, point, click, frame, type_command, _socket, editor):
     assert re.fullmatch("[a-z]+craft", editor)
+    if "--artcraft-store" in sys.argv:
+        from check_artcraft_store import check_install
+        return check_install(tmp, runtime, point, click, frame, type_command, _socket, editor,
+                             "--publisher-only" in sys.argv)
     # Use the production selector with an isolated preference directory, while
     # retaining the real Wayland trace (the normal crash monitor discards it).
     (tmp / "choose.py").write_text('''import os, runpy, sys

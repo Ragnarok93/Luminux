@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -20,6 +21,23 @@ def git(source, *args):
     return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
 
 
+def validate_dependencies(packages):
+    """Reject alternate registries and unpinned or foreign Git dependencies."""
+    for package in packages:
+        origin = package.get("source")
+        if origin is None:
+            continue  # Workspace or vendored dependency in the editor's Git tree.
+        if origin == "registry+https://github.com/rust-lang/crates.io-index":
+            if re.fullmatch("[a-f0-9]{64}", package.get("checksum", "")):
+                continue
+        elif re.fullmatch(r"git\+https://github\.com/storytold/[A-Za-z0-9_.-]+\?rev=([a-f0-9]{40})#\1", origin):
+            continue
+        raise ValueError(f"Unreviewed dependency source for {package['name']}")
+    handles = [p["version"] for p in packages if p["name"] == "raw-window-handle"]
+    if handles != ["0.6.2"] or any(p["name"] == "luminux-artcraft-wayland" for p in packages):
+        raise ValueError("Incompatible window-handle or menu client dependency")
+
+
 def check(name, source):
     pin = PINS[name]
     lock = (source / "Cargo.lock").read_bytes()
@@ -28,6 +46,7 @@ def check(name, source):
             or git(source, "status", "--porcelain", "--untracked-files=normal")):
         raise ValueError("Use a fresh checkout of the pinned upstream source")
     packages = tomllib.loads(lock.decode())["package"]
+    validate_dependencies(packages)
     menu = [p for p in packages if p["name"] == "craft-menu"]
     rev = "git+https://github.com/storytold/craft-libs?rev={0}#{0}".format(pin["framework"])
     if (not any(p["name"] == name and p["version"] == pin["version"] for p in packages)
@@ -37,23 +56,30 @@ def check(name, source):
             or not (source / "LICENSE-MIT").is_file()):
         raise ValueError("The editor, framework, license or Store release changed")
     print(name, pin["version"], pin["source"], "craft-menu" if menu else "custom menu", flush=True)
-    if pin.get("fonts"):
-        expected = "craft-fonts-ref: " + pin["fonts"]
-        if expected not in (source / ".github/workflows/release.yml").read_text():
-            raise ValueError("The editor's packaged font revision changed")
+    workflow = (source / ".github/workflows/release.yml").read_text()
+    refs = re.findall(r"^ +craft-fonts-ref: (\S+) *$", workflow, re.MULTILINE)
+    if refs != ([pin["fonts"]] if "fonts" in pin else []):
+        raise ValueError("The editor's packaged font revision changed")
 
 
 def check_fonts(name, folder):
     if (git(folder, "rev-parse", "HEAD") != PINS[name].get("fonts")
             or git(folder, "status", "--porcelain", "--untracked-files=normal")):
         raise ValueError("Use the font revision paired with the pinned editor")
+    count = 0
     for row in (folder / "fonts/manifest.txt").read_text().splitlines():
         if not row.strip() or row.startswith("#"):
             continue
-        _, _, font, _, _, license_path, expected, _ = row.split(" | ")
-        if (not (folder / license_path).is_file()
+        _, _, font, _, license_id, license_path, expected, _ = row.split(" | ")
+        for path in (font, license_path):
+            if not (folder / path).resolve().is_relative_to(folder.resolve()):
+                raise ValueError("Font manifest entry outside the pinned checkout")
+        if (license_id != "OFL-1.1" or not (folder / license_path).is_file()
                 or hashlib.sha256((folder / font).read_bytes()).hexdigest() != expected):
             raise ValueError("Missing license or mismatched font in the pinned checkout")
+        count += 1
+    if not count:
+        raise ValueError("Empty font manifest")
 
 
 def ani_layout(ui):

@@ -185,6 +185,10 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                 reader.append("--menus")
             if name.startswith("debian-cutefish-native-artcraft-"):
                 reader.extend(["--artcraft", os.environ["EDITOR_NAME"]])
+                if name.startswith("debian-cutefish-native-artcraft-store-"):
+                    reader.append("--artcraft-store")
+                    if os.environ.get("ARTCRAFT_PUBLISHER_ONLY") == "1":
+                        reader.append("--publisher-only")
             if name.startswith("debian-cutefish-native-windows-"):
                 reader.append("--windows")
         elif cutefish:
@@ -217,6 +221,9 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                         shutil.copy(path, files)
                     if "--artcraft" in reader:
                         shutil.copy("tools/check_artcraft_native.py", files)
+                    if "--artcraft-store" in reader:
+                        shutil.copy("tools/check_artcraft_store.py", files)
+                        shutil.copy("app/src/main/assets/artcraft.py", files)
                     if "--menus" in reader:
                         for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py",
                                      "check_menu_qt.py", "check_menu_snapping.py", "check_menu_controls.py"):
@@ -225,7 +232,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     Path(files).chmod(0o755)
                     pos = reader.index("/usr/bin/python3")
                     reader[pos:pos] = ["/usr/bin/env", f"PYTHONPATH={files}", f"TEST_ROOT={root}"]
-                subprocess.run(reader, stdin=source, check=True, timeout=950 if live else 300 if native else 240)
+                timeout = 2100 if "--artcraft-store" in reader else 950 if live else 300 if native else 240
+                subprocess.run(reader, stdin=source, check=True, timeout=timeout)
         else:
             with open(__file__, "rb") as source, open(f"desktop-{name}.png", "wb") as dest:
                 subprocess.run(reader, stdin=source, stdout=dest, check=True, timeout=160)
@@ -831,7 +839,8 @@ def check_profile(profile, environment):
     shared = environment == "cutefish-chromium-shared"
     browser = environment == "cutefish-chromium" or shared
     windows = environment == "cutefish-windows"
-    craft = environment == "cutefish-artcraft"
+    craft_store = environment == "cutefish-artcraft-store"
+    craft = environment == "cutefish-artcraft" or craft_store
     menus = environment == "cutefish-menus" or craft
     native = environment == "cutefish-native" or browser or windows or menus
     wayland = environment in ("lxqt-wayland", "cutefish") or native
@@ -842,11 +851,13 @@ def check_profile(profile, environment):
     if menus:
         name = "debian-cutefish-native-menus"
     if craft:
-        name = "debian-cutefish-native-artcraft"
+        name = "debian-cutefish-native-artcraft" + ("-store" if craft_store else "")
         editor = os.environ["EDITOR_NAME"]
         import json
         import hashlib
         pins = json.loads(Path("ci/artcraft-pins.json").read_text())
+        assert editor in pins
+    if craft and not craft_store:
         version = pins[editor]["version"] + "-1"
         build = Path("overlay/opt/luminux-artcraft") / editor / version / editor
         with build.open("rb") as binary:
@@ -1039,6 +1050,12 @@ TEST_REEF
     mv /tmp/windows-result.tmp /tmp/windows-result
   ) &
   cutefish-terminal &""")
+    if craft_store:
+        # Inspect the compositor side of the connection without changing
+        # the launcher's stderr handling or replacing the installed client.
+        command = 'exec /tmp/cutefish-compositor --no-drm'
+        assert desktop.count(command) == 1
+        desktop = desktop.replace(command, 'export WAYLAND_DEBUG=server\n      exec 2>/tmp/artcraft-wire\n      ' + command)
     if menus and not craft:
         desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
             "  start_cutefish_services\n  WAYLAND_DEBUG=client cutefish-terminal 2>/tmp/menu-terminal.trace &")
@@ -1083,7 +1100,10 @@ TEST_REEF
             for module in ("artcraft_launch.py", "coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
-            if craft:
+            if craft_store:
+                from check_artcraft_store import stage_download
+                stage_download(directory, os.environ.get("ARTCRAFT_PUBLISHER_ONLY") == "1")
+            elif craft:
                 # Pin only this job's build in the disposable launcher. Do not
                 # relax the ownership or digest checks inside PRoot or chroot.
                 path = directory / "artcraft_launch.py"
@@ -1168,7 +1188,10 @@ done
                            "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
                 assert (guest / member).is_file() == included, member
             print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
-        if craft:
+        if craft_store:
+            # Install only through the running Store in each runtime.
+            assert not (guest / "usr/bin" / editor).exists()
+        elif craft:
             shutil.copyfile("app/src/main/assets/artcraft.py", Path(stage) / "artcraft.py")
             install = Path("tools/apt.sh").read_text() + f"\nlive_store install-artcraft-{editor}"
             subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install],
@@ -1529,6 +1552,11 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         config.write_text("[Sidebar]\nfavorites=file:///home/luminux, file:///home/luminux/Desktop, "
                           "file:///home/luminux/Projects\n")
     original = (guest / "etc/passwd").read_bytes()
+    if craft_store:
+        # Snapshot the provisioned guest BEFORE any UI operations. Each
+        # runtime must obtain its own package and editor independently.
+        clean = guest.with_name("artcraft-clean-" + uuid.uuid4().hex)
+        subprocess.run(["cp", "-a", "--reflink=auto", guest, clean], check=True)
     # Exercise PRoot's AF_UNIX path translation with an Android-length
     # private directory, particularly Chromium's profile singleton socket.
     with tempfile.TemporaryDirectory() as scratch:
@@ -1595,7 +1623,10 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
     session.mkdir(parents=True, mode=0o700)
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
-        subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
+        if craft_store:
+            shutil.move(clean, root)
+        else:
+            subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
         if native and not browser and not windows and not menus:
             # Remove just the fixture from the disposable chroot copy. Each
             # runtime must independently import the DMG through Files.
@@ -1631,7 +1662,9 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         assert (tree / "etc/passwd").read_bytes() == original
         assert (tree / marker.relative_to(guest)).read_text() == name
     if native:
-        for tree in (guest, root):
+        if craft_store:
+            assert not (root / "home/luminux/saved-proot").exists()
+        for tree in ((guest,) if craft_store else (guest, root)):
             assert (tree / "home/luminux/saved-proot").read_text().strip() == "cutefish-0"
         assert (root / "home/luminux/saved-chroot").read_text().strip() == "cutefish-0"
         assert not (home / "saved-chroot").exists()

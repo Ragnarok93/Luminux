@@ -1,6 +1,7 @@
 {
   "anicraft": {
     "version": "0.4.0",
+    "fonts": "b076417b5880bd4154bd22f00695b1d28c6bea83",
     "source": "7d1f5c7881b156f70706359502947d20b9d0d2d5",
     "framework": "ab3f6a7693b1012044e97451f6c4ac07919c92d5",
     "lock": "1689c628bb0a74e86845c74cc3241d31858615ed04b01f276231325bfb5578d6",
@@ -8,6 +9,7 @@
   },
   "designcraft": {
     "version": "0.23.0",
+    "fonts": "b076417b5880bd4154bd22f00695b1d28c6bea83",
     "source": "e5000ffe675b4e0fc1b992e2ae81367c9e4034f3",
     "framework": "4b2db88329881496f2c1311ec43f22f86d582008",
     "lock": "f9dabc16d12ccaf1cfa3a445cd54b9539214531db6c283f7e09b6bf17687ccbf",
@@ -22,6 +24,7 @@
   },
   "filmcraft": {
     "version": "0.21.1",
+    "fonts": "b076417b5880bd4154bd22f00695b1d28c6bea83",
     "source": "b2853f13f27f3bafdaf96666f9c5f121bf98f7df",
     "framework": "a4db799563c9ccd7217e1731ec34c58f6ba57248",
     "lock": "4f0585e032d3677406e1906d2e36f96a76aa451c2626bc258d89cb1f61843dc2",
@@ -29,6 +32,7 @@
   },
   "lightcraft": {
     "version": "0.24.0",
+    "fonts": "b076417b5880bd4154bd22f00695b1d28c6bea83",
     "source": "3fce8cc399e982319f362c7d819221fd1b379562",
     "framework": "ef61dfcc77558e2c2caea9664c19b35c31a54456",
     "lock": "2907ab82c2e7e69608adadd5207e54a8965c7e7539e1ed08ed5854c1bb6597e3",
@@ -36,6 +40,7 @@
   },
   "materialcraft": {
     "version": "0.5.0",
+    "fonts": "c1db6d1a8ed772191241c3d185e2104be84d8691",
     "source": "c913d46dd0d04061be13b885212dc366e6a89123",
     "framework": "b8c299587211efa43d6dc7891924670b997d75ed",
     "lock": "264bfdf6eb8185269a432b53148dbf722f7090b0258a57f3bdbe9c9a1cca36b2",
@@ -43,6 +48,7 @@
   },
   "pdfcraft": {
     "version": "0.23.2",
+    "fonts": "b076417b5880bd4154bd22f00695b1d28c6bea83",
     "source": "1955e5635f37405e001a086eb00f06762d3296a7",
     "framework": "9888a585552d872ec94734daf064f96a0a25c41e",
     "lock": "355f16209aa53eec3e4fc6405c9341485bff0a8ab9f42e19ccb4526545002774",
@@ -50,6 +56,7 @@
   },
   "photocraft": {
     "version": "0.25.0",
+    "fonts": "cc9269cd8d8258785dac603fba3122e5d2556795",
     "source": "ce1b4ec6683c161b9686fd20ccd735539a729eaa",
     "framework": "a7a019e1a4b923a2cd3d75f367214e3d56f92c6f",
     "lock": "8db438358ecbdc7881aa13cfae1cc503a5048d6a88f3cecbaf3aa8176298e891",
@@ -57,6 +64,7 @@
   },
   "texturecraft": {
     "version": "0.7.4",
+    "fonts": "aced4137c022f1f587624d48e81ec77e1914a9cc",
     "source": "a9bcffc905db6ae3d9c421474ac21b5c3d692227",
     "framework": "6086036ba1adcaca4dc460da2810a870b02a837a",
     "lock": "c4f183f383c8f2d276cfae559c5a2910bf6aae2feb9858e314180e4b680c4190",

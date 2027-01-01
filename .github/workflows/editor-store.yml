@@ -1,0 +1,131 @@
+name: Cutefish Store editor delivery
+on:
+  push:
+    branches: [feature/artcraft-store-menus]
+  workflow_dispatch:
+    inputs:
+      editor:
+        description: Editor ID or suite
+        default: suite
+permissions:
+  contents: read
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      editors: ${{ steps.plan.outputs.editors }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          REQUEST: ${{ inputs.editor || github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          pins = json.load(open('ci/artcraft-pins.json'))
+          request = os.environ['REQUEST']
+          match = re.search(r'\[test:([a-z,]+)\]', request)
+          names = (match[1].split(',') if match else [request] if request in pins else sorted(pins))
+          assert set(names) <= pins.keys()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('editors=' + json.dumps(names), file=f)
+          PY
+  editor:
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix:
+        editor: ${{ fromJSON(needs.select.outputs.editors) }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      EDITOR_NAME: ${{ matrix.editor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Identify the pinned editor and local patch
+        id: pin
+        run: |
+          echo "revision=$(jq -er --arg name "$EDITOR_NAME" '.[$name].source' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: cached
+        with:
+          path: overlay
+          key: store-arm64-${{ matrix.editor }}-${{ steps.pin.outputs.revision }}-${{ hashFiles('ci/artcraft-private.sh', 'ci/artcraft-source.py', 'ci/artcraft-custom/**', 'ci/artcraft-patches/**', 'ci/artcraft-wayland/**', 'ci/artcraft-backend.rs', 'ci/artcraft-notices.py') }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.cached.outputs.cache-hit != 'true'
+        with:
+          repository: cutefishos/cutefish-compositor
+          ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
+          path: compositor
+          persist-credentials: false
+          sparse-checkout: protocols
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.cached.outputs.cache-hit != 'true'
+        with:
+          repository: storytold/${{ matrix.editor }}
+          ref: ${{ steps.pin.outputs.revision }}
+          path: editor
+          persist-credentials: false
+      - name: Install compiler dependencies
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld llvm cmake nasm ninja-build pkg-config \
+            libxkbcommon-dev libwayland-dev libwayland-bin libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libgtk-3-dev libvulkan1 libasound2-dev libudev-dev libssl-dev libheif-dev
+          rustup toolchain install 1.100.0 --profile minimal
+      - name: Build the adapted editor on ARM64
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: bash ci/artcraft-private.sh "$EDITOR_NAME"
+
+  wayland:
+    uses: ./.github/workflows/debian-wayland.yml
+  native:
+    uses: ./.github/workflows/cutefish-native.yml
+  store:
+    needs: [wayland, native]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      EDITOR_NAME: photocraft
+      PROFILE: debian
+      DESKTOP: cutefish-artcraft-store
+      ARTCRAFT_PUBLISHER_ONLY: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libtalloc-dev gawk python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Install from Cutefish App Store and open with the mouse
+        run: |
+          set -euo pipefail
+          (cd bridge && sha256sum -c checksums && sha256sum -c luminux-wl.sha256 && chmod 700 cutefish-compositor luminux-wl)
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+          /usr/bin/python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ArtCraft-menu-captures-${{ env.EDITOR_NAME }}
+          path: 'debian-cutefish-native-artcraft-*.png'
+          if-no-files-found: warn
