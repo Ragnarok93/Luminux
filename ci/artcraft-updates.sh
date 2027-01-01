@@ -47,5 +47,8 @@ expected=$(awk '$1=="anicraft" {print $3}' "$state/versions")
 artcraft_sync update
 test "$(dpkg-query -W -f='${Version}' anicraft)" = "$expected"
 test -x /usr/bin/anicraft
+test -x /usr/bin/zenity
+runuser -u studio -- /usr/bin/python3 -I /tmp/artcraft_launch.py --sync
+test /tmp/luminux-bin/anicraft -ef /tmp/artcraft_launch.py
 test ! -s "$state/versions"
 echo "Verified publisher update to AniCraft $expected, hold and disabled source"

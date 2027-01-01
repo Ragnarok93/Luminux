@@ -872,6 +872,12 @@ if os.path.isfile("/usr/bin/anicraft"):
     app = craft["anicraft"]
     assert app.installed and app.can_open
     assert api["launch_args"](app) == ("/usr/bin/gio", ["launch", "/usr/share/applications/ai.storyteller.anicraft.desktop"])
+    assert os.path.samefile("/tmp/luminux-bin/anicraft", "/tmp/artcraft_launch.py")
+    import subprocess
+    subprocess.run(["anicraft", "--version"], timeout=15, check=True)
+    with open("/tmp/artcraft.status") as recorded:
+        ident, route, state, code, reason = recorded.read().split()
+        assert (ident, state, code, reason) == ("anicraft", "exited", "0", "none")
     print("Verified installed AniCraft in the session Store", flush=True)
 apps = api["coding_catalog"]()
 # Both compatible server receipts have the same user-facing T3 name.
@@ -1040,7 +1046,7 @@ TEST_REEF
             shutil.copyfile("app/src/main/assets/artcraft.py", directory / "artcraft.py")
             shutil.copyfile("app/src/main/assets/deb_installer.py", directory / "deb_installer.py")
             shutil.copyfile("app/src/main/assets/brave.svg", directory / "brave.svg")
-            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
+            for module in ("artcraft_launch.py", "coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
             for asset, launcher in (("defaults", "defaults"), ("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):

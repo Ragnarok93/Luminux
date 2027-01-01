@@ -10,11 +10,15 @@ install_apt --no-install-recommends ca-certificates python3 python3-pyqt6 libqt6
     labwc wlrctl libwayland-egl1 libegl-mesa0
 mkdir -p /opt/luminux-cutefish/current/store
 echo '[]' > /opt/luminux-cutefish/current/store/catalog.json
-cp app/src/main/assets/{artcraft,cutefish-store,deb_installer}.py /tmp
+cp app/src/main/assets/{artcraft,artcraft_launch,cutefish-store,deb_installer}.py /tmp
+chmod 755 /tmp/artcraft_launch.py
+cp -r app/src/main/assets/artcraft-icons /tmp/
 chmod 755 /tmp/cutefish-store.py
 ln -s /tmp/cutefish-store.py /tmp/luminux-store
 useradd -m -s /bin/bash studio
 dbus-uuidgen --ensure
+install -d -m 700 -o studio /tmp/luminux-bin
+export PATH="/tmp/luminux-bin:$PATH"
 runuser -u studio -- python3 tools/check-artcraft-ui.py
 runuser -u studio -- python3 tools/check-artcraft.py
 
@@ -74,17 +78,19 @@ store_refresh() { test "$(dpkg --print-architecture)" = arm64; }
 for slug in photocraft vectorcraft filmcraft lightcraft effectcraft designcraft pdfcraft texturecraft materialcraft; do
     artcraft_install "$slug"
 done
+test -x /usr/bin/zenity
 install -d -m 700 -o studio /tmp/runtime
 runuser -u studio -- python3 - <<'PY'
 from pathlib import Path
 import runpy
-api = runpy.run_path("app/src/main/assets/cutefish-store.py")
+api = runpy.run_path("/tmp/luminux-store")
 api["sync_icons"]()
 apps = api["artcraft_catalog"]()
 assert len(apps) == 10
 for slug, app in apps.items():
     desktop = Path(f"/usr/share/applications/ai.storyteller.{slug}.desktop")
     assert app.installed and api["shell_launcher"](app) == desktop
+    assert (Path("/tmp/luminux-bin") / slug).samefile("/tmp/artcraft_launch.py")
     assert api["launch_args"](app) == ("/usr/bin/gio", ["launch", str(desktop)])
     tile, = Path("/tmp/luminux-icons").glob(f"*-{desktop.stem}.png")
     assert tile.stat().st_size > 0

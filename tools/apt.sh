@@ -738,7 +738,9 @@ artcraft_install() (
     store_refresh
     echo LUMINUX_STORE_INSTALL
     LUMINUX_APT_CACHE=0
-    install_apt --no-install-recommends "$work/app.deb"
+    # rfd uses our Files portal over libdbus and runs GTK Zenity for
+    # messages and as the fallback picker. The .deb omits these helpers.
+    install_apt --no-install-recommends "$work/app.deb" libdbus-1-3 zenity
     apt-get -q check
     python3 -I /tmp/artcraft.py verify "$1"
 )
@@ -819,7 +821,7 @@ artcraft_sync() (
         actual=$(sha256sum < "$1")
         [ "${actual%% *}" = "$hash" ] &&
             [ "$(dpkg-deb --show --showformat='${Package} ${Architecture} ${Version}' "$1")" = "$pkg arm64 $version" ] || exit 106
-        install_apt --no-install-recommends "$1"
+        install_apt --no-install-recommends "$1" libdbus-1-3 zenity
         rm -f "$1"
         [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$pkg:arm64")" = "installed arm64 $version" ] || exit 100
         apt-get -q check

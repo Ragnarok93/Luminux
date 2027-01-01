@@ -483,6 +483,29 @@ it to the ten suite members. If a package or user has already registered
 the source, ordinary APT handles it and any disabled entry stays disabled.
 Local imports rely on configured repositories or a newer file. If the
 initial download fails verification, check for a newer Luminux build and retry.
+
+After updating Luminux, end the old session and start Cutefish again. The
+session adapts installed desktop commands at startup and after package
+changes. Keep your current ArtCraft installations. New Store installs include
+Zenity. For older installations, open an installed app's details under
+**App Store → ArtCraft** and choose **Install GTK dialogs for all ArtCraft apps**
+once if offered.
+
+On native Cutefish, the focused editor gets **File** and **Edit** actions in
+the status bar. They use each release's default shortcuts. Custom key bindings
+can change their behavior. The editors retain their egui interfaces and local
+menus. File requests that use the desktop portal open Cutefish Files. GTK
+helpers handle supported fallback dialogs.
+
+The launcher uses the guest's verified graphics path. An early graphics failure
+before the window appears can trigger one software retry when launching without
+a document. If you chose **Keep Using CPU** in PhotoCraft, turn on **Use Graphics
+Processor** under **Edit → Preferences → Performance**. Restart PhotoCraft and
+check **Image compositor** in **Help → System Info**.
+The launch route in Luminux session details describes the requested
+backend. Only the editor can confirm which renderer it actually used. For
+startup failures, copy the test results before launching another editor.
+
 These independent apps are still in development. Test a copy of your files
 before relying on format compatibility. GPU performance and Wayland startup
 on Android require device testing.

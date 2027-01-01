@@ -85,6 +85,11 @@ protocols=/usr/share/wayland-protocols/stable
 wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/luminux-xdg.h
 wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
 python3 /out/sources/cutefish-adapter.py
+python3 /out/sources/cutefish-artcraft.py
+for check in actions policy; do
+  g++ -std=c++20 -Wall -Wextra -Werror "/out/sources/cutefish-artcraft-$check-test.cpp" -o "/work/check-artcraft-$check"
+  "/work/check-artcraft-$check"
+done
 python3 /out/sources/cutefish-desktop.py
 python3 /out/sources/cutefish-lock.py
 python3 /out/sources/cutefish-render.py

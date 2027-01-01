@@ -301,6 +301,66 @@ internal class BrowserReport private constructor(val name:String,val detail:Stri
 internal fun reefSummary(raw:String):String? = applicationSummary(raw,false)
 internal fun windowsSummary(raw:String):String? = applicationSummary(raw,true)
 
+// A mapped window confirms presentation only. ArtCraft can still choose a CPU
+// compositor. Never include a guest-provided app title or error text in exports.
+internal fun artcraftSummary(raw:String):String? {
+    if(raw.length>64 || !raw.endsWith('\n')) return null
+    val fields=raw.dropLast(1).split(' ')
+    if(fields.size!=5) return null
+    val (slug,route,state,code,reason)=fields
+    val name=when(slug) {
+        "photocraft" -> "PhotoCraft"
+        "vectorcraft" -> "VectorCraft"
+        "filmcraft" -> "FilmCraft"
+        "lightcraft" -> "LightCraft"
+        "effectcraft" -> "EffectCraft"
+        "designcraft" -> "DesignCraft"
+        "pdfcraft" -> "PdfCraft"
+        "anicraft" -> "AniCraft"
+        "texturecraft" -> "TextureCraft"
+        "materialcraft" -> "MaterialCraft"
+        else -> return null
+    }
+    val request=when(route) {
+        "xclipse" -> "Xclipse Vulkan requested"
+        "adreno" -> "Adreno Vulkan requested"
+        "software" -> "Software rendering requested"
+        "retry" -> "Fallback requested"
+        "manual" -> "Custom renderer requested"
+        else -> return null
+    }
+    val status=when(state) {
+        "starting" -> "Starting"
+        "mapped" -> "Window opened"
+        "failed" -> "Launch failed"
+        "exited" -> "Exited"
+        else -> return null
+    }
+    val exit=code.toIntOrNull()?.takeIf { it in -64..255 && it.toString()==code } ?: return null
+    val detail=when(reason) {
+        "none" -> ""
+        "graphics" -> "Graphics error"
+        "wayland" -> "Wayland error"
+        "memory" -> "Memory error"
+        "library" -> "Library error"
+        "panic" -> "Application panic"
+        "signal" -> if(exit<0) "" else "Process signal"
+        "other" -> "Unknown error"
+        else -> return null
+    }
+    val active=state=="starting" || state=="mapped"
+    val firstAttempt=active && route=="retry"
+    if(active && !firstAttempt && (exit!=0 || reason!="none")) return null
+    return buildString {
+        append("$name · $status · $request")
+        if(firstAttempt || state=="failed" || exit!=0 || reason!="none") {
+            append(if(firstAttempt) " · First attempt " else " · ")
+            append(if(exit<0) "signal ${-exit}" else "exit $exit")
+            if(detail.isNotEmpty()) append(" · $detail")
+        }
+    }
+}
+
 private fun applicationSummary(raw:String,windows:Boolean):String? {
     val parts=raw.trimEnd('\n').split(' ')
     if(parts.size!=(if(windows) 3 else 2)) return null
@@ -440,6 +500,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         if(!browserReports) return emptyList()
         return withContext(Dispatchers.IO) {
             listOfNotNull(
+                runCatching { artcraftSummary(readGuestReport(File(dir,"artcraft.status"))) }.getOrNull(),
                 runCatching { reefSummary(readGuestReport(File(dir,"reef.status"))) }.getOrNull(),
                 runCatching { windowsSummary(readGuestReport(File(dir,"windows.status"))) }.getOrNull()
             )
