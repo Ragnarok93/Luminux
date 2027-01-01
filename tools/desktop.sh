@@ -1027,6 +1027,12 @@ if [ "${native_cutefish:-off}" = on ]; then
       /usr/bin/python3 -I /tmp/menu_integration.py sync &
     fi
   fi
+  # GTK 3 reads its versioned startup list before creating any display.
+  # Do not depend on an asynchronous org.gtk.Settings notification arriving
+  # before a GtkMenuBar is mapped. GTK 2 and 4 have different module ABIs.
+  if [ -r /tmp/luminux-menu-gtk3.so ]; then
+    export GTK3_MODULES="/tmp/luminux-menu-gtk3.so${GTK3_MODULES:+:$GTK3_MODULES}"
+  fi
   # The two ABI-specific clients use Qt's plugin metadata check. The
   # plugin directory is private to this session and contains no themes.
   if [ -r /tmp/luminux-menu-qt5.so ] && [ -r /tmp/luminux-menu-qt6.so ] &&

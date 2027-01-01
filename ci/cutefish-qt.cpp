@@ -53,6 +53,8 @@ struct Binding : QObject {
     bool confirmed = false;
     void report(const QByteArray &state) const
     {
+        if (qEnvironmentVariableIsSet("WAYLAND_DEBUG"))
+            qInfo("luminux %s %s", state.constData(), qPrintable(path));
         QSaveFile event(eventPath);
         if (event.open(QIODevice::WriteOnly) && event.write(state) == state.size())
             event.commit();
@@ -69,6 +71,7 @@ class Bridge final : public QObject, protected QDBusContext {
     Q_CLASSINFO("D-Bus Interface", "org.luminux.QtMenu1")
     QDBusConnection bus = QDBusConnection::sessionBus();
     QDBusServiceWatcher watcher{registrar, bus, QDBusServiceWatcher::WatchForUnregistration, this};
+    wl_display *display;
     wl_registry *registry = nullptr;
     org_kde_kwin_appmenu_manager *manager = nullptr;
     const QString eventPrefix;
@@ -100,8 +103,12 @@ class Bridge final : public QObject, protected QDBusContext {
         if (!surface)
             return;
         b->menu = org_kde_kwin_appmenu_manager_create(manager, surface);
-        if (b->menu)
+        if (b->menu) {
             org_kde_kwin_appmenu_set_address(b->menu, bus.baseService().toLatin1(), b->path.toLatin1());
+            // This request originates in a D-Bus callback. An idle Qt
+            // Wayland window may have finished submitting its last frame.
+            wl_display_flush(display);
+        }
     }
 
     void observe(QMenuBar *bar)
@@ -141,11 +148,17 @@ class Bridge final : public QObject, protected QDBusContext {
                     return;
                 binding->path = path;
                 binding->importer = result.reply().service();
+                if (qEnvironmentVariableIsSet("WAYLAND_DEBUG"))
+                    qInfo("luminux QtMenu1 publish %s %s", qPrintable(path), qPrintable(binding->importer));
                 publish(binding);
             });
             QTimer::singleShot(5000, binding, [this, binding] {
-                if (!binding->confirmed)
+                if (!binding->confirmed) {
+                    if (qEnvironmentVariableIsSet("WAYLAND_DEBUG"))
+                        qInfo("luminux QtMenu1 timeout registered=%d", int(!binding->path.isEmpty()
+                              && bus.objectRegisteredAt(binding->path)));
                     restore(binding, "qt-timeout");
+                }
             });
         });
     }
@@ -184,6 +197,8 @@ class Bridge final : public QObject, protected QDBusContext {
 
     Binding *matching(const QDBusObjectPath &path)
     {
+        if (qEnvironmentVariableIsSet("WAYLAND_DEBUG") && calledFromDBus())
+            qInfo("luminux QtMenu1 %s %s", qPrintable(path.path()), qPrintable(message().service()));
         if (calledFromDBus())
             for (Binding *b : bindings)
                 if (b->menu && b->path == path.path() && b->importer == message().service())
@@ -207,13 +222,16 @@ public slots:
 
 public:
     Bridge(wl_display *display, const QString &identity)
-        : eventPrefix(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/luminux-menus/" + identity + "-"
+        : display(display)
+        , eventPrefix(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/luminux-menus/" + identity + "-"
                       + QString::number(QCoreApplication::applicationPid()) + "-")
     {
         static const wl_registry_listener listener = {announced, [](void *, wl_registry *, uint32_t) {}};
         registry = wl_display_get_registry(display);
         wl_registry_add_listener(registry, &listener, this);
-        bus.registerObject(control, this, QDBusConnection::ExportAllSlots);
+        if (!bus.registerObject(control, this, QDBusConnection::ExportAllSlots)
+            && qEnvironmentVariableIsSet("WAYLAND_DEBUG"))
+            qWarning("luminux QtMenu1 control registration failed");
         connect(&watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] {
             for (auto *binding : bindings.values())
                 restore(binding, "qt-withdrawn");

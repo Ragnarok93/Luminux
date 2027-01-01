@@ -218,7 +218,7 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     if "--artcraft" in reader:
                         shutil.copy("tools/check_artcraft_native.py", files)
                     if "--menus" in reader:
-                        for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py"):
+                        for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py", "check_menu_qt.py"):
                             shutil.copy(Path("tools") / test, files)
                     shutil.copy("tools/check-defaults-live.py", Path(files) / "check_defaults_live.py")
                     Path(files).chmod(0o755)
@@ -1182,7 +1182,7 @@ done
             install = Path("tools/apt.sh").read_text() + r"""
 cd /tmp
 store_configure
-install_apt --no-install-recommends geany-common tea qtwayland5 featherpad qt6-wayland gnome-text-editor \
+install_apt --no-install-recommends geany-common l3afpad tea qtwayland5 featherpad qt6-wayland gnome-text-editor \
     libreoffice-writer libreoffice-calc libreoffice-gtk3 firefox-esr chromium libsecret-1-0 libxss1 libxtst6 libxkbfile1
 apt-get download geany
 python3 -I - <<'PY_DEB'

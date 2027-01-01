@@ -277,11 +277,11 @@ def native_preview():
         return
 
     if "--menus" in sys.argv:
-        from check_menu_geany import check_geany
+        from check_menu_geany import check_geany, check_l3afpad
         from check_menu_apps import check_apps
         from check_menu_terminal import check_terminal
         errors = []
-        for test in (check_geany, check_apps, check_terminal):
+        for test in (check_geany, check_l3afpad, check_apps, check_terminal):
             try:
                 test(tmp, runtime, point, click, frame, type_command, s)
             except Exception as exc:

@@ -3,7 +3,7 @@
 """Unprivileged Cutefish application inventory and session exporter policy.
 
 Publisher files are inputs only. Discovery never runs Exec, ldd, a plugin, or
-package scripts. GTK loads the session module through org.gtk.Settings so
+package scripts. GTK 3 uses its own module list plus org.gtk.Settings so
 launchers, shell commands and D-Bus launches share the same policy.
 """
 import configparser

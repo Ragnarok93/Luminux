@@ -13,6 +13,13 @@
 #define KEY "luminux-gtk-menu"
 #define POLICY "luminux-menus"
 
+// Explicit test diagnostics only. No application names, labels or paths.
+static void trace_stage(const char *stage)
+{
+    if (g_getenv("LUMINUX_MENU_TRACE"))
+        g_printerr("luminux-gtk3: %s\n", stage);
+}
+
 typedef struct {
     GtkWidget *bar;
     GtkWidget *window;
@@ -39,6 +46,7 @@ static guint filter_id;
 
 static void report(Export *e, const char *result)
 {
+    trace_stage(result);
     if (e->report)
         g_file_set_contents(e->report, result, -1, NULL);
 }
@@ -294,9 +302,13 @@ static void attach(GtkWidget *bar)
     if (!GTK_IS_WINDOW(window) || gtk_window_get_transient_for(GTK_WINDOW(window)) ||
         gtk_window_get_window_type(GTK_WINDOW(window)) != GTK_WINDOW_TOPLEVEL)
         return;
+    trace_stage("mapped bar");
     GtkApplication *app = gtk_window_get_application(GTK_WINDOW(window));
     if (app && (gtk_application_get_menubar(app) || gtk_application_get_app_menu(app)))
+    {
+        trace_stage("existing GMenu");
         return; // native GMenu export wins
+    }
     GdkWindow *gdk = gtk_widget_get_window(window);
     struct wl_surface *surface = NULL;
     if (x11) {
@@ -363,6 +375,7 @@ static gboolean mapped(GSignalInvocationHint *hint, guint count, const GValue *a
 
 static void appeared(GDBusConnection *bus, const char *name, const char *sender, gpointer unused)
 {
+    trace_stage("registrar present");
     g_set_object(&connection, bus);
     g_free(owner);
     owner = g_strdup(sender);
@@ -388,6 +401,7 @@ static void vanished(GDBusConnection *bus, const char *name, gpointer unused)
 static void capabilities(void *data, struct gtk_shell1 *proxy, uint32_t flags)
 {
     if (flags & 2) {
+        trace_stage("shell capabilities");
         shell = proxy;
         discover();
     }
@@ -405,6 +419,7 @@ static const struct wl_registry_listener listeners = { global, removed };
 
 G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
 {
+    trace_stage("display init");
     if (registry || x11 || (!GDK_IS_WAYLAND_DISPLAY(display) && !GDK_IS_X11_DISPLAY(display)) ||
         g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0") ||
         g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish") ||
@@ -431,6 +446,7 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
         g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, g_get_prgname(), -1);
         if (g_key_file_has_key(policy, "disabled", key, NULL)) return;
     }
+    trace_stage("policy allows export");
     info = g_dbus_node_info_new_for_xml(
         "<node><interface name='org.luminux.Menu1'><method name='Imported'/>"
         "<method name='Withdrawn'/></interface></node>", NULL);

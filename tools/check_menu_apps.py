@@ -15,7 +15,8 @@ import time
 import zipfile
 
 CASES = ("settings", "tea", "featherpad", "gnome", "writer", "calc", "firefox")
-SANDBOXED = {"chromium": "/usr/lib/chromium/chromium", "codium": "/usr/share/codium/codium"}
+SANDBOXED = {"chromium": "/usr/lib/chromium/chromium",
+             "codium": "/usr/share/codium/codium", "codiumclassic": "/usr/share/codium/codium"}
 ROOT = Path("/tmp/menutest")
 
 
@@ -66,7 +67,10 @@ def client(name, env):
         profile.mkdir()
         (profile / "user.js").write_text(
             'user_pref("browser.shell.checkDefaultBrowser", false);\n'
-            'user_pref("browser.aboutwelcome.enabled", false);\n')
+            'user_pref("browser.aboutwelcome.enabled", false);\n'
+            'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
+            'user_pref("startup.homepage_welcome_url", "");\n'
+            'user_pref("startup.homepage_welcome_url.additional", "");\n')
         (ROOT / "page.html").write_text("<title>Cutefish Menu Probe</title><h1>Local document</h1>")
         return ["firefox-esr", "--no-remote", "--profile", str(profile), "--offline",
                 (ROOT / "page.html").as_uri()]
@@ -85,12 +89,16 @@ def client(name, env):
                 "--nologo", "--norestore", "--nofirststartwizard", str(path)]
     path = ROOT / (name + ".txt")
     path.write_text("Menu test document.\n")
-    if name == "codium":
-        data = ROOT / "codium-data"
+    if name in ("tea", "featherpad"):
+        env["QT_LOGGING_RULES"] = "qt.qpa.menu.debug=true"
+    if name in ("codium", "codiumclassic"):
+        data = ROOT / (name + "-data")
         (data / "User").mkdir(parents=True)
-        (data / "User/settings.json").write_text(json.dumps({
-            "workbench.startupEditor": "none", "update.mode": "none", "telemetry.telemetryLevel": "off",
-            "extensions.autoCheckUpdates": False, "extensions.autoUpdate": False}))
+        settings = {"workbench.startupEditor": "none", "update.mode": "none", "telemetry.telemetryLevel": "off",
+                    "extensions.autoCheckUpdates": False, "extensions.autoUpdate": False}
+        if name == "codiumclassic":
+            settings.update({"window.titleBarStyle": "native", "window.menuBarVisibility": "classic"})
+        (data / "User/settings.json").write_text(json.dumps(settings))
         return [SANDBOXED[name], "--ozone-platform=wayland", "--disable-gpu",
                 "--disable-extensions", "--skip-welcome", "--skip-release-notes", "--new-window",
                 "--user-data-dir=" + str(data), "--extensions-dir=" + str(ROOT / "extensions"), str(path)]
@@ -129,7 +137,7 @@ def guest():
                 (ROOT / (name + ".exit")).write_text("exec-" + str(exc.errno))
                 continue
             try:
-                deadline = time.monotonic() + 65
+                deadline = time.monotonic() + (90 if name == "firefox" else 65)
                 while not stop.exists() and not (ROOT / "abort").exists() and time.monotonic() < deadline:
                     if process.poll() is not None:
                         break
@@ -267,17 +275,29 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             if name == "chromium":
                 assert (tmp / "browser.status").read_text().split() == ["chromium", "normal", "software", "private"]
             print("Verified renderer sandbox", runtime, name, flush=True)
-            time.sleep(4 if name == "codium" else 1)
+            time.sleep(4 if name.startswith("codium") else 1)
         else:
             wait_for(mapped, 22, "No configured Wayland window and buffer")
         if name == "settings":
             wait_for((folder / "cache/luminux/menus.json").exists, 15, "Settings did not read menu profiles")
         if name == "firefox":
-            wait_for(lambda: b"Cutefish Menu Probe" in wire(), 18, "Local Firefox document did not open")
+            # PRoot may map the browser chrome while the content process
+            # cannot load a file URI. Exercise the browser's own controls
+            # separately and report whether the page actually rendered.
+            if runtime == "proot":
+                wait_for(lambda: b"Firefox" in wire() and b".set_title(" in wire(), 20,
+                         "Firefox did not initialize a browser window")
+                time.sleep(3)
+            else:
+                wait_for(lambda: b"Cutefish Menu Probe" in wire(), 18, "Local Firefox document did not open")
+            print("Firefox local document title observed", runtime, b"Cutefish Menu Probe" in wire(), flush=True)
         if name in ("tea", "featherpad"):
             time.sleep(6)
             for line in wire().splitlines():
-                if any(key in line.lower() for key in (b"warning", b"set_address", b"qt.", b"appmenu")):
+                if b"qt.qpa.menu:" in line and b"depth" not in line:
+                    continue
+                if any(key in line.lower() for key in (b"warning", b"set_address", b"qt.", b"appmenu", b"luminux",
+                                                        b"luminux", b"get_toplevel")):
                     print("Qt menu trace", name, line[:300], flush=True)
         else:
             time.sleep(.85)
@@ -301,19 +321,40 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             keys(0xffe3, ord("n"))
             wait_for(lambda: wire().count(b".get_toplevel(") > initial, 10, "Firefox New Window failed")
             image = capture(name + "-second")
-        # F10 on GTK 4 opens the application menu. Elsewhere ask for File
-        # through the app's normal mnemonic. Record the visual result without
-        # confusing it with a command sent by the desktop.
-        if name == "gnome":
-            keys(0xffc7)
+        if name in ("tea", "featherpad"):
+            from check_menu_qt import check_qt
+            check_qt(name, tmp, runtime, point, click, frame, keys, capture, wire)
         else:
-            keys(0xffe9, ord("f"))
-        popup = capture(name + "-menu")
-        changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
-        print("Menu shortcut", name, "pixels changed", changed, "popup requests", wire().count(b".get_popup("), flush=True)
-        keys(0xff1b)
+            # The native session maps Alt+F to Find on these clients. Click
+            # the visible File item (Cutefish, or local in VSCodium), the
+            # Firefox application menu, or use GTK 4's F10 menu access.
+            if name == "gnome":
+                keys(0xffc7)
+            elif name == "codiumclassic":
+                # Probe Electron's native menu only in the additional
+                # disposable profile. Keep the default-profile control.
+                title = image.crop((145, 8, 285, 24)).convert("L")
+                if sum(title.histogram()[170:]) > 75:
+                    click(181, 16)
+                else:
+                    print("No global labels beside VSCodium. Probing the local menu with F10.", flush=True)
+                    keys(0xffc7)
+            else:
+                target = {"writer": (223, 16), "calc": (206, 16), "chromium": (268, 16),
+                          "codium": (156, 48), "firefox": (1255, 95)}
+                click(*target[name])
+            popup = capture(name + "-menu")
+            changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
+            print("Menu interaction", name, "pixels changed", changed,
+                  "popup requests", wire().count(b".get_popup("), flush=True)
+            keys(0xff1b)
+            time.sleep(.25)
+            if name != "codiumclassic" or sum(title.histogram()[170:]) > 75:
+                assert changed > 3000, "No visible menu"
+            if name == "gnome":
+                assert b".get_popup(" in wire(), "GTK 4 application menu did not open"
         if name == "chromium":
-            assert changed > 3000, "No visible Chromium menu"
+            click(220, 196)
             type_command("menutestchromium")
             result = capture("chromium-typed")
             assert sum(rgb[:3] == (187, 239, 200) for rgb in result.getdata()) > 6000, "Lost page input"
@@ -324,7 +365,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             return
         # Save into the already-opened disposable document. Verify its bytes
         # rather than treating pixels, a keyboard event or a live PID as proof.
-        keys(0xffe3, 0xff57)
+        if name in ("gnome", "codium", "codiumclassic"):
+            # Menu dismissal can leave focus on the header. Place the caret
+            # in the blank second line before typing the document marker.
+            click(435, 217)
+        else:
+            keys(0xffe3, 0xff57)
         type_command("menutest" + name)
         keys(0xffe3, ord("s"))
         wait_for(lambda: edited(name), 10, "Save did not write the typed document marker")
