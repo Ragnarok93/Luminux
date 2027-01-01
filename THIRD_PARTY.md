@@ -423,6 +423,15 @@ disabled. The full PRoot path remains available without Android root. APT can
 include architecture-independent dependencies. Use `dpkg-query -W` and
 `/usr/share/doc/<package>/copyright` in Debian to check versions and licenses.
 
+The [ArtCraft catalog](app/src/main/assets/artcraft.py) pins individual
+[upstream](https://getartcraft.com/apps) Linux aarch64 Debian releases by
+version, length and SHA-256. The device downloads the selected package from
+the corresponding `storytold/<app>` GitHub release. The APK includes only
+the [unmodified 128 px icons and MIT notices](app/src/main/assets/artcraft-icons/LICENSE-ArtCraft.txt)
+from those projects. The notice lists each source revision and file path.
+The [ARM64 check](.github/workflows/artcraft.yml) installs the official
+packages in a disposable Debian 13 image and checks their desktop launchers.
+
 The Store includes the unmodified [Brave icon from WhiteSur](https://github.com/vinceliuice/WhiteSur-icon-theme/blob/73d8040da51a9ed74e47c7366e7e9ff437601a5c/src/apps/scalable/brave.svg)
 by Vince Liuice and WhiteSur contributors. The APK ships the original
 [SVG source](app/src/main/assets/brave.svg) and [GNU GPL v3 license](app/src/main/assets/COPYING-WhiteSur.txt)

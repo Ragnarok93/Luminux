@@ -724,6 +724,21 @@ PY
     mv -Tf "$stage" "$state/versions"
 )
 
+# The signed APK supplies the release table in this worker's private /tmp.
+# Only a fixed release key crosses from the desktop. APT owns the original
+# package, dependencies, launcher, MIME associations and future removal.
+artcraft_install() (
+    work=$(mktemp -d /tmp/artcraft.XXXXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    python3 -I /tmp/artcraft.py download "$1" "$work/app.deb"
+    store_refresh
+    echo LUMINUX_STORE_INSTALL
+    LUMINUX_APT_CACHE=0
+    install_apt --no-install-recommends "$work/app.deb"
+    apt-get -q check
+    python3 -I /tmp/artcraft.py verify "$1"
+)
+
 # Independent package workers own this /tmp. A running desktop never gets
 # a root socket, an APT lock override or access to the Android archive cache.
 live_store() (
@@ -733,7 +748,7 @@ live_store() (
     case "${luminux_phase:-}" in
         prepare|apply)
             case "$1" in
-                install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
+                install-artcraft-*|install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
                 install-*) ;;
                 *) exit 64 ;;
             esac ;;
@@ -771,6 +786,7 @@ PY
     case "$1" in
         check) store_refresh; reef_sync check; windows_sync check; brave_sync check ;;
         install-brave-browser) store_refresh; echo LUMINUX_STORE_INSTALL; brave_sync install ;;
+        install-artcraft-*) artcraft_install "${1#install-artcraft-}" ;;
         install-luminux-kvm)
             python3 -c 'import shutil,sys;sys.exit(102 if shutil.disk_usage("/opt").free < 5*1024**3 else 0)'
             store_refresh

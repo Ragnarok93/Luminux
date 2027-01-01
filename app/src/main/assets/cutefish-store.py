@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import stat
 import sys
@@ -48,6 +49,13 @@ BROWSERS = {
     "vivaldi-snapshot": "Vivaldi Snapshot",
 }
 BRAVE_ICON = Path(__file__).resolve().with_name("brave.svg")
+
+# The APK stages these alongside the live Store. The on-disk index
+# builder and old preview bundles still work without the release table.
+ARTCRAFT_FILE = Path(__file__).resolve().with_name("artcraft.py")
+ARTCRAFT = runpy.run_path(str(ARTCRAFT_FILE))["RELEASES"] if ARTCRAFT_FILE.is_file() else {}
+ARTCRAFT_INSTALL = "install-artcraft-"
+ARTCRAFT_DOWNLOADS = {f"artcraft-{i}" for i in range(101)}
 
 # Only the session copy of the Store has the APK's coding manager. Index
 # rebuilds and older installation bundles can operate independently.
@@ -466,6 +474,8 @@ def needs_office_backend(app):
 
 
 def request_install(app):
+    if app.artcraft and os.environ.get("LUMINUX_CATALOG_INSTALL") == "1":
+        return send_request(ARTCRAFT_INSTALL + app.id)
     if (os.environ.get("LUMINUX_CATALOG_INSTALL") != "1" or not SAFE_PACKAGE.fullmatch(app.id)
             or (app.id not in RUNTIMES and app.id != "brave-browser"
                 and not any(row.id == app.id for row in repository(app.id)))):
@@ -493,8 +503,9 @@ BRAVE_ERRORS = {
     "brave-verify-failed": "Couldn’t verify the installed browser. Check Brave under Installed.",
     "brave-index-failed": "Catalog refresh failed after Brave setup. Choose Check for updates.",
 }
-ACTIVE_PHASES = {"reef", "windows", "confirm", "refresh", "install", "upgrade", "index", *BRAVE_PROGRESS}
-RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space", *BRAVE_ERRORS}
+ACTIVE_PHASES = {"reef", "windows", "confirm", "refresh", "install", "upgrade", "index", *BRAVE_PROGRESS,
+                 *ARTCRAFT_DOWNLOADS}
+RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space", "artcraft-invalid", *BRAVE_ERRORS}
 
 
 def is_install(operation):
@@ -534,6 +545,9 @@ def package_status():
         if not seq.isdigit() or len(seq) > 20 or auto not in ("on", "off"):
             return None
         if phase.startswith("brave-") and action != BRAVE_INSTALL:
+            return None
+        if phase.startswith("artcraft-") and (not action.startswith(ARTCRAFT_INSTALL)
+                                             or action[len(ARTCRAFT_INSTALL):] not in ARTCRAFT):
             return None
         # Darling shares the Android queue and update preference. Only the
         # Mac app chooser can request it or show detailed download progress.
@@ -579,7 +593,15 @@ def operation_message(status):
         if hint:
             return hint
     name = status.action[8:] if is_install(status.action) else ""
-    if name == HANGOVER:
+    if status.action.startswith(ARTCRAFT_INSTALL) and (release := ARTCRAFT.get(status.action[len(ARTCRAFT_INSTALL):])):
+        name = release.name
+        if status.phase in ARTCRAFT_DOWNLOADS:
+            return f"Downloading {name}  ·  {status.phase.split('-')[1]}% of {release.size / 1048576:.1f} MiB"
+        if status.phase == "artcraft-invalid":
+            return f"Couldn’t verify {name}. Check for a Luminux update and retry."
+        if status.phase == "space":
+            return f"Free at least 2 GiB on this device and try installing {name} again."
+    elif name == HANGOVER:
         name = "Windows Apps"
     elif status.action == BRAVE_INSTALL:
         name = "Brave"
@@ -660,7 +682,13 @@ class App:
     tool: Tool | None = None
 
     @property
+    def artcraft(self):
+        return ARTCRAFT.get(self.id) if self.repo and self.category == "ArtCraft" else None
+
+    @property
     def source(self):
+        if self.artcraft:
+            return "ArtCraft · GitHub · ARM64"
         if self.tool:
             return CODING[self.tool.key][0] + (" · Firefox web app" if self.tool.chat else " · ARM64")
         if self.id == REEF:
@@ -676,6 +704,8 @@ class App:
         # should not turn up every chat shortcut.
         key = self.tool.key if self.tool and not query.startswith("coding:") else self.id
         keywords = f"{self.name} {key} {self.category} {self.description}"
+        if self.artcraft:
+            keywords += f" Adobe {self.artcraft.counterpart} {self.artcraft.category}"
         if self.tool:
             keywords += f" {self.source} AI"
             keywords += " chat web" if self.tool.chat else " coding tools"
@@ -722,7 +752,7 @@ class App:
 
     @property
     def icon_path(self):
-        if self.tool:
+        if self.tool or self.artcraft:
             return self.icon
         if self.repo:
             # The signed third-party package has no Debian AppStream art.
@@ -759,6 +789,20 @@ BUILTINS = (
     App("preview", "Preview", "View images and PDF documents.", "cutefish-preview"),
     App("video-player", "Video Player", "Play local videos.", "multimedia-video-player"),
 )
+
+
+def artcraft_catalog():
+    trusted = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
+    apps = {}
+    for key, release in ARTCRAFT.items():
+        if not trusted and key not in installed_packages():
+            continue
+        icon = ARTCRAFT_FILE.parent / "artcraft-icons" / (key + ".png")
+        apps[key] = App(key, release.name, release.summary, str(icon), "ArtCraft",
+                        bundled=False, repo=True, architecture="arm64", version=release.version,
+                        size=release.size, details=release.summary + " This independent, early release from ArtCraft "
+                        "runs directly on Linux ARM64. Features and file compatibility may vary.")
+    return apps
 
 
 def coding_catalog():
@@ -837,6 +881,7 @@ def catalog():
                              "Wine Mono supports some .NET Framework apps. Compatibility varies. Only run "
                              "trusted programs, as they can change Linux files. Allow 3 GiB plus space for apps. "
                              "Luminux verifies both downloads from GitHub. Manage automatic Windows Apps updates in session settings.")
+    apps.update(artcraft_catalog())
     apps.update(coding_catalog())
     return apps
 
@@ -1111,7 +1156,7 @@ def app_icon(app, size, *, runtime_icons=None):
     icon = (runtime_icons or {}).get(app.id)
     if icon is None:
         path = str(app.icon_path)
-        if app.tool or (app.id == "brave-browser" and path == str(BRAVE_ICON)):
+        if app.tool or app.artcraft or (app.id == "brave-browser" and path == str(BRAVE_ICON)):
             icon = QIcon(path)
         else:
             # Prefer exact Cutefish theme matches. A dashed package name
@@ -1244,6 +1289,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
         "Cutefish": ("#07b8d6", "M4 6Q15 18 21 12Q15 5 4 18M16 12H16.2"),
         "Updates": ("#356bf7", "M20 10A8 8 0 0 0 6 7L4 10M4 5V10H9M4 14A8 8 0 0 0 18 17L20 14M20 19V14H15"),
         "AI": ("#8258df", "M12 4H7Q4 4 4 7V15Q4 18 7 18H8V21L12 18H17Q20 18 20 15V12M16 3Q16 7 21 7Q16 7 16 11Q16 7 12 7Q16 7 16 3ZM8 13H14"),
+        "ArtCraft": ("#e76348", "M6 14L16 4Q18 2 20 4Q22 6 20 8L10 18ZM14 6L18 10M6 14L4 20L10 18"),
         "Internet": ("#1786ff", "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0M4 12H20M12 4Q5 12 12 20Q19 12 12 4"),
         "Productivity": ("#ff9138", "M4 8H20V19H4ZM9 8V5H15V8M4 12H20M12 12V14"),
         "Graphics": ("#cc5cf4", "M4 5H20V19H4ZM5 17L10 11L16 18M13 14L16 11L20 16M15 8H15.5"),
@@ -1440,6 +1486,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     continue
                 if name == "AI" and not tools:
                     continue
+                if name == "ArtCraft" and not any(a.artcraft for a in apps.values()):
+                    continue
                 if name == "Internet":
                     nav.addSpacing(14)
                     nav.addWidget(label("Categories", "caption"))
@@ -1580,7 +1628,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     and old.automatic == new.automatic):
                 return
             message = operation_message(new)
-            if new.action != "darling" and new.phase in {"done", "failed", "offline", "space", *BRAVE_ERRORS}:
+            if old and old.action == new.action and old.phase in ARTCRAFT_DOWNLOADS and new.phase in ARTCRAFT_DOWNLOADS:
+                self.hint(message)
+                return
+            if new.action != "darling" and new.phase in {"done", "failed", "offline", "space", "artcraft-invalid", *BRAVE_ERRORS}:
                 # A failed operation can still have refreshed indexes or
                 # installed some packages. Read dpkg again in either case.
                 self.revision += 1
@@ -1962,6 +2013,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     message = "Apps and optional components for your Cutefish desktop."
                 elif self.current == "AI" and not self.search.text():
                     message = "Tools run as your desktop account. Review requests before granting access to files."
+                elif self.current == "ArtCraft" and not self.search.text():
+                    message = "Native ARM64 apps from ArtCraft. Search by app name or Adobe equivalent."
                 elif not index_ready:
                     message = INDEX_HINT
                 elif not allow_install:
@@ -2033,9 +2086,9 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             elif section == "Offline":
                 choices = [a for a in choices if not a.repo and not a.bundled and not a.tool]
             elif section == "Discover":
-                choices = [a for a in choices if a.repo and a.version and a.id not in RUNTIMES]
+                choices = [a for a in choices if a.repo and a.version and a.id not in RUNTIMES and not a.artcraft]
             else:
-                choices = [a for a in choices if a.category == section]
+                choices = [a for a in choices if a.category == section or (a.artcraft and a.artcraft.category == section)]
             content = QWidget()
             rows = layout(content, margin=(22, 0, 22, 16))
             coding = section == "AI" and not query and tools is not None
@@ -2294,7 +2347,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     box.addWidget(choose)
                 elif app.id in OFFICE:
                     box.addWidget(label("Wayland support requires libreoffice-gtk3.", "sub"))
-                elif app.id not in RUNTIMES:
+                elif app.id not in RUNTIMES and not app.artcraft:
                     box.addWidget(label("Some packages need a terminal or an X11 desktop.", "sub"))
                 if not app.installed:
                     note = ("You can keep using Cutefish during installation. "
@@ -2367,6 +2420,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     HANGOVER: "Download Hangover and Wine Mono (335 MB) from GitHub and dependencies from Debian. Allow 3 GiB free. Only open trusted Windows programs.",
                     "brave-browser": "Install Brave Stable from its signed ARM64 repository and dependencies from Debian. Allow 2 GiB free.",
                 }.get(app.id, f"Install {app.id} and its required dependencies from Debian?")
+                if app.artcraft:
+                    note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
+                            "from ArtCraft on GitHub and install its Debian dependencies. "
+                            "Luminux checks the package’s SHA-256 before installation. Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:
@@ -2396,7 +2453,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             if job.action == "open" and job.app.repo and job.app.id in BROWSERS:
                 message = f"Starting {job.app.name} on Wayland…"
             if job.app.repo and job.action == "install":
-                message = (operation_message(self.state) if self.state and self.state.action == "install-" + job.app.id
+                prefix = ARTCRAFT_INSTALL if job.app.artcraft else "install-"
+                message = (operation_message(self.state) if self.state and self.state.action == prefix + job.app.id
                            else f"Preparing to install {job.app.name}…")
             self.hint(job.error or message)
             self.expire.start(6000)

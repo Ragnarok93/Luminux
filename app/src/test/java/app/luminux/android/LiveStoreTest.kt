@@ -64,6 +64,18 @@ class LiveStoreTest {
         assertFalse(Files.isSymbolicLink(path.toPath()))
     }
 
+    @Test fun artcraftAcceptsOnlyBoundedPercentagesAndReportsVerificationFailures() {
+        val op="install-artcraft-photocraft"
+        val output=mutableListOf<String>()
+        val markers=listOf("0","7","88","100","101","-1","7 /private/path","09","")
+        readStoreProgress(markers.joinToString("") { "LUMINUX_STORE_ARTCRAFT_$it\n" }.byteInputStream(),output::add)
+        assertEquals(listOf("artcraft-0","artcraft-7","artcraft-88","artcraft-100"),output)
+        assertEquals("artcraft-invalid",storeResult(op,"install",106))
+        assertEquals("failed",storeResult("install-vim","install",106))
+        assertEquals("offline",storeResult(op,"artcraft-7",101))
+        assertEquals("space",storeResult(op,"refresh",102))
+    }
+
     @Test fun braveReportsOnlyKnownStagesAndKeepsExistingExitReasons() {
         val op="install-brave-browser"
         val stages=listOf("repo","download","package","install","verify")

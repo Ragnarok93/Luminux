@@ -43,6 +43,8 @@ internal fun validStoreOperation(op:String) = op=="check" || UpdatePlan.entries.
     (op.startsWith("install-") && CutefishRequest.valid(op.removePrefix("install-")))
 
 private const val BRAVE_INSTALL="install-brave-browser"
+internal const val ARTCRAFT_INSTALL="install-artcraft-"
+private val artcraftProgress=Regex("LUMINUX_STORE_ARTCRAFT_(0|[1-9][0-9]?|100)")
 private val braveStages=mapOf(
     "LUMINUX_STORE_BRAVE_REPO" to "brave-repo",
     "LUMINUX_STORE_BRAVE_DOWNLOAD" to "brave-download",
@@ -57,6 +59,7 @@ internal fun storeResult(op:String,phase:String,exit:Int):String = when {
     exit==0 -> "done"
     exit==102 -> "space"
     exit==103 -> "busy"
+    exit==106 && op.startsWith(ARTCRAFT_INSTALL) -> "artcraft-invalid"
     op==BRAVE_INSTALL -> when(phase) {
         "refresh" -> "brave-refresh-failed"
         "index" -> "brave-index-failed"
@@ -87,7 +90,9 @@ internal fun readStoreProgress(input:InputStream,emit:(String)->Unit) {
                     "LUMINUX_STORE_REEF" -> emit("reef")
                     "LUMINUX_STORE_WINDOWS" -> emit("windows")
                     "LUMINUX_STORE_INDEX" -> emit("index")
-                    else -> braveStages[marker]?.let(emit)
+                    else -> braveStages[marker]?.let(emit) ?: artcraftProgress.matchEntire(marker)?.let {
+                        emit("artcraft-"+it.groupValues[1])
+                    }
                 }
                 line.clear()
             } else if(line.length<48) line.append(c)
@@ -126,7 +131,7 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
     var cache:AptCache?=null
     try {
         check(cmd.mode==mode && cmd.screen==null && (cmd.lease!=null)==native)
-        if(op!="check" && op!=BRAVE_INSTALL)
+        if(op!="check" && op!=BRAVE_INSTALL && !op.startsWith(ARTCRAFT_INSTALL))
             cache=runCatching { AptCache(app,dir,item).also { it.start() } }.getOrNull()
         result=executeStorePlan(cmd) { phase ->
             val builder=ProcessBuilder(phase.args).directory(app.filesDir).redirectErrorStream(true)
@@ -279,7 +284,8 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 withContext(Dispatchers.IO) {
                     val worker=if(native) executeNative else execute
                     worker(operation) { step ->
-                        if(step!=phase && (op==BRAVE_INSTALL || step !in braveStages.values)) {
+                        if(step!=phase && (op==BRAVE_INSTALL || step !in braveStages.values) &&
+                            (op.startsWith(ARTCRAFT_INSTALL) || !step.startsWith("artcraft-"))) {
                             phase=step
                             scope.launch { if(busy) report(op,step) }
                         }
