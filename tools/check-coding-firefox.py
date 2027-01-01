@@ -47,6 +47,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         # All providers use one origin and cookie name. A shared profile will
         # either present another app's cookie or lose its own on the next run.
         expected = COOKIES[key] if self.server.restart else None
+        self.server.visited.add(key)
         if self.headers.get("Cookie") != expected:
             self.server.failed.add(key)
         body = (f"<title>{self.server.title[key]}</title><script>"
@@ -110,9 +111,9 @@ def stop(proc):
         proc.wait(timeout=5)
 
 
-def exercise(screen, server, trace=None):
-    server.restart = trace is not None
-    server.ready, server.failed = set(), set()
+def exercise(screen, server, trace=None, *, restart=False):
+    server.restart = restart
+    server.ready, server.failed, server.visited = set(), set(), set()
     server.fragment = "#token=" + secrets.token_hex(18)
     server.title = {key: "fixture-" + secrets.token_hex(6) for key in APPS}
     origin = f"http://127.0.0.1:{server.server_port}"
@@ -121,7 +122,7 @@ def exercise(screen, server, trace=None):
         if trace is not None:
             # A bare headless Weston has no input seat. Nest it on Xvfb,
             # then require native Wayland clients with no X11 fallback.
-            socket = "firefox-wayland"
+            socket = "fx-" + secrets.token_hex(3)
             weston = subprocess.Popen(["weston", "--backend=x11", "--renderer=pixman",
                                        "--shell=kiosk-shell.so", "--socket=" + socket],
                                       env=dict(os.environ, WAYLAND_DEBUG="server"), start_new_session=True,
@@ -157,7 +158,19 @@ def exercise(screen, server, trace=None):
                 assert proc.poll() is None, (MODE, key, "launcher exited", proc.returncode)
             if set(found) == server.ready == children.keys():
                 break
-            assert time.monotonic() < deadline, (MODE, "window timeout", list(found), "loaded", server.ready)
+            if time.monotonic() >= deadline:
+                # Only report known app IDs. Never log window titles or URLs.
+                if trace is not None:
+                    wire = os.pread(trace.fileno(), 4 * 1024 * 1024, 0)
+                    ids = [key for key in APPS if f'.set_app_id("luminux-coding-{key}")'.encode() in wire]
+                else:
+                    ids = []
+                    for window in screen.screen().root.query_tree().children:
+                        with contextlib.suppress(error.BadWindow):
+                            classes = window.get_wm_class() or ()
+                            ids.extend(key for key in APPS if "luminux-coding-" + key in classes)
+                raise AssertionError((MODE, "app IDs", ids, "titles", list(found),
+                                      "visited", server.visited, "loaded", server.ready))
             time.sleep(.2)
         if trace is not None:
             return
@@ -176,10 +189,15 @@ print(MODE, subprocess.check_output(["firefox-esr", "--version"], text=True).str
 with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server, contextlib.closing(display.Display()) as screen:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        exercise(screen, server)
-        print(MODE, "verified distinct ChatGPT, Claude and T3 X11 windows and local pairing")
-        with tempfile.TemporaryFile() as trace:
-            exercise(screen, server, trace)
-        print(MODE, "verified all three Wayland app IDs, pairing and separate cookies after Firefox restart")
+        if sys.argv[1:] == ["--wayland-only"] and MODE == "PRoot":
+            with tempfile.TemporaryFile() as trace:
+                exercise(screen, server, trace)
+            print(MODE, "verified three native Wayland app IDs, isolated cookies and T3 pairing")
+        else:
+            exercise(screen, server)
+            print(MODE, "verified distinct ChatGPT, Claude and T3 X11 windows and local pairing")
+            with tempfile.TemporaryFile() as trace:
+                exercise(screen, server, trace, restart=True)
+            print(MODE, "verified all three Wayland app IDs, pairing and separate cookies after Firefox restart")
     finally:
         server.shutdown()

@@ -74,7 +74,13 @@ limit=140
 timeout -k 10 "$limit" xvfb-run -a -f "$auth" dbus-run-session -- python3 -u tools/check-coding-firefox.py || {
   result=$?
   [ -z "${LUMINUX_PIDS:-}" ] || exit "$result"
-  echo "PRoot Firefox ESR probe did not pass (exit $result). PRoot web apps unverified."
+  echo "PRoot cross-display Firefox probe did not pass (exit $result)."
+  # Native Cutefish runs entirely on Wayland. Exercise that path even
+  # when the preliminary X11 profile failed to initialize under PRoot.
+  isolated=$(mktemp -d /tmp/firefox-home.XXXXXXXX)
+  HOME="$isolated" timeout -k 10 160 xvfb-run -a -f "$auth" dbus-run-session -- \
+    python3 -u tools/check-coding-firefox.py --wayland-only ||
+    echo "PRoot Firefox Wayland probe did not pass (exit $?). PRoot web apps unverified."
 }
 rm -f "$auth"
 if [ -f /tmp/check-shared ]; then exit 0; fi
@@ -119,6 +125,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Match provision.sh. The base tarball has no desktop user, so a
     # private session bus otherwise exits before starting any GUI client.
     (guest / "dev/shm").mkdir(exist_ok=True)
+    (Path(tmp) / "shm").mkdir(mode=0o700)
     for database, entry in (("passwd", b"luminux:x:1000:1000:Luminux:/home/luminux:/bin/sh"),
                             ("group", b"luminux:x:1000:")):
         table = guest / "etc" / database
@@ -129,6 +136,7 @@ with tempfile.TemporaryDirectory() as tmp:
     hidden = Path(tmp) / "private-boot-id"
     hidden.touch(mode=0)
     compat = subprocess.run([*proot, "-i", "1000:1000", "-b", tmp + ":/tmp",
-                             "-b", str(hidden) + ":/proc/sys/kernel/random/boot_id", *shell, "/tmp/desktop.sh"],
+                             "-b", tmp + "/shm:/dev/shm", "-b", str(hidden) + ":/proc/sys/kernel/random/boot_id",
+                             *shell, "/tmp/desktop.sh"],
                             timeout=820)
 assert compat.returncode == 0, compat.returncode
