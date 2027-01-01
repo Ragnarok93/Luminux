@@ -797,7 +797,25 @@ prepare_cutefish() {
     # A new App Store may run over an older installation. Export a narrowly
     # scoped command directory for T3 provider discovery and terminal use.
     export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
-    /usr/bin/python3 /tmp/coding_tools.py prepare || echo "Check AI in the App Store."
+    # A web app can run from the Store without being installed. Give the
+    # desktop a private relaunch target for the lifetime of this session.
+    # XDG menus ignore these entries. User-installed launchers take priority.
+    /usr/bin/python3 -I - <<'WEB_LAUNCHERS' || echo "Check AI in the App Store."
+import sys
+from pathlib import Path
+sys.path.insert(0, "/tmp")
+import coding_tools as tools
+tools.main(["prepare"])
+apps = Path("/tmp/luminux-web/applications")
+apps.parent.mkdir(mode=0o700)
+apps.mkdir(mode=0o700)
+for key in tools.CHAT_URLS:
+    entry = apps / tools.launcher(key).name
+    with entry.open("x", encoding="utf-8") as output:
+        output.write(f"[Desktop Entry]\nType=Application\nName={tools.TOOLS[key]}\nNoDisplay=true\n"
+                     f"Icon={tools.icon_path(key)}\nStartupWMClass={entry.stem}\nTerminal=false\n"
+                     f"Exec=/tmp/coding_tools.py web {key}\n")
+WEB_LAUNCHERS
     /usr/bin/python3 /tmp/coding_tools.py schedule >/dev/null 2>&1 &
   fi
   # Older installations still have the nightly client in the bundle.
@@ -1257,6 +1275,7 @@ if [ "$wayland" = on ]; then
     export PATH="/tmp/luminux-bin:$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:$XDG_DATA_DIRS"
     export LD_LIBRARY_PATH="$cf/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     prepare_cutefish
+    if [ -d /tmp/luminux-web/applications ]; then export XDG_DATA_DIRS="$XDG_DATA_DIRS:/tmp/luminux-web"; fi
     # Keep labwc's background in step with the same guest preference as
     # native Cutefish. QSettings reads the service's escaped INI format.
     python3 - "$prefs" "$background" <<'PANEL_BACKGROUND' &

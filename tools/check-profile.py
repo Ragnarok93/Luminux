@@ -853,13 +853,15 @@ def check_profile(profile, environment):
   python3 - "$store" <<'CHECK_CODING'
 import os, runpy, sys
 apps = runpy.run_path(sys.argv[1])["coding_catalog"]()
-assert [(app.tool.key, app.name) for app in apps.values()] == [
+# Both compatible server receipts have the same user-facing T3 name.
+entries = [(app.tool.key, app.name) for app in apps.values()]
+assert entries == [
     ("chatgpt", "ChatGPT"), ("claude-desktop", "Claude Desktop"), ("antigravity", "Antigravity"),
     ("freebuff-desktop", "Freebuff Desktop"),
     ("deepseek", "DeepSeek"), ("gemini", "Gemini"), ("grok", "Grok"), ("perplexity", "Perplexity"),
-    ("t3", "T3 Code"), ("t3-web", "T3 Code Web"), ("codex", "OpenAI Codex"),
+    ("t3", "T3 Code"), ("t3-web", "T3 Code"), ("codex", "OpenAI Codex"),
     ("opencode-desktop", "OpenCode Desktop"), ("agy", "Antigravity CLI"), ("claude", "Claude Code"),
-    ("opencode", "OpenCode"), ("freebuff", "Freebuff")]
+    ("opencode", "OpenCode"), ("freebuff", "Freebuff")], entries
 assert all(app.category == "AI" for app in apps.values())
 assert all(app.icon_path.startswith("/tmp/coding-icons/") and os.path.isfile(app.icon_path)
            for app in apps.values())
@@ -921,6 +923,27 @@ CHECK_CODING
     dock setMinimizeEffect int32:1
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
+  (
+    # Advertise the same Wayland application ID as a Store-launched web
+    # app. Exercise its shell integration without visiting a remote site.
+    while [ ! -f /tmp/show-web-tile ]; do sleep .2; done
+    unset LD_LIBRARY_PATH
+    QT_QPA_PLATFORM=wayland timeout 45 python3 - <<'TEST_WEB_TILE'
+from pathlib import Path
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication, QWidget
+qt = QApplication(["web-tile-test"])
+qt.setDesktopFileName("luminux-coding-freebuff-desktop")
+window = QWidget()
+window.setWindowTitle("Firefox ESR")
+window.resize(300, 120)
+window.show()
+timer = QTimer()
+timer.timeout.connect(lambda: qt.quit() if Path("/tmp/close-web-tile").exists() else None)
+timer.start(100)
+qt.exec()
+TEST_WEB_TILE
+  ) &
   (
     while [ ! -f /tmp/show-launchpad ]; do sleep .2; done
     dbus-send --session --print-reply --reply-timeout=3000 --dest=org.cutefish.Launchpad \
@@ -993,7 +1016,7 @@ TEST_REEF
                 (directory / tool).chmod(0o700)
             shutil.copytree("app/src/main/assets/coding-icons", directory / "coding-icons")
             shutil.copyfile("app/src/main/assets/brave.svg", directory / "brave.svg")
-            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_desktop.py", "coding_chat.py"):
+            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
             for asset, launcher in (("defaults", "defaults"), ("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
@@ -1236,7 +1259,9 @@ service = SimpleNamespace(CHAT_URLS={"deepseek": "https://chat.deepseek.com/"})
 sample = "https://example.org/login?code=a%2Bz&state=x%26y#intact"
 local = "http://127.0.0.1:3773"
 t3 = SimpleNamespace(browser_target=lambda url: "" if url == local else None)
-with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
+windows = []
+apps = SimpleNamespace(launch=lambda key, target: windows.append((key, target)) or 0)
+with patch.dict(sys.modules, coding_tools=service, coding_t3=t3, coding_firefox=apps), patch.dict(
         os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready", BROWSER="ignored"), patch.dict(
         api, installed_browsers=lambda: {"chromium": "Chromium", "brave-browser": "Brave"},
         mime=lambda kind: "chromium", select_browser=unexpected,
@@ -1257,12 +1282,15 @@ with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
     sys.argv = [launcher, "--ai", "deepseek"]
     with patch.object(os, "geteuid", return_value=0):
         assert browser["main"]() == 64 and not calls
-    assert browser["main"]() == 0 and [c[2] for c in calls] == ["vulkan", "retry"]
-    assert all(c[0] == "chromium" and c[1] == [service.CHAT_URLS["deepseek"]] and "BROWSER" not in c[3]
-               for c in calls)
+    assert not windows
+    assert browser["main"]() == 0 and not calls
+    assert windows.pop() == ("deepseek", service.CHAT_URLS["deepseek"])
+    sys.argv = [launcher, "--t3", local]
+    assert browser["main"]() == 0 and not calls
+    assert windows.pop() == ("t3", local)
     os.environ["LUMINUX_PIDS"] = "shared"
     with patch.dict(api, mime=lambda kind: "brave-browser"):
-        for operation,target in (("--login",sample), ("--t3",local), ("--login","http://[::1]:8080/")):
+        for operation,target in (("--login",sample), ("--login","http://[::1]:8080/")):
             sys.argv = [launcher, operation, target]
             assert browser["main"]() == 0
             assert calls[-1][:2] == ("brave",[target])
@@ -1278,6 +1306,7 @@ with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
     with patch.dict(api, run=lambda *args: ("sandbox failure", "sandbox"), select_browser=cancel):
         assert browser["main"]() == 1
         sys.argv = [launcher, "--ai", "deepseek"]
+        apps.launch = lambda *args: 1
         assert browser["main"]() == 1
         assert not Path("/tmp/luminux-ai-deepseek.request").exists()
 sys.argv = [launcher]

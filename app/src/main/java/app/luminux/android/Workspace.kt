@@ -267,7 +267,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                             Text("Use this to test Mac apps. Linux browsers may fail to start. Turn this off before your next launch to restore ordinary PRoot.",
                                 style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                         }
-                        Text("Tap Quick settings on the phone, press Back or use Ctrl+M for session controls.",
+                        Text("Tap Quick settings on the phone, press Back or use Ctrl+M for session controls. Apps, sign-ins and settings stay in Cutefish.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     else if(wayland) Text("Experimental · labwc runs native Wayland apps and supports X11 through Xwayland. Run Install LXQt once to add Wayland. Use the toolbar for touch typing.",style=MaterialTheme.typography.bodyMedium)

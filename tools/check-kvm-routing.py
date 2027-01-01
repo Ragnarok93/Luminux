@@ -29,13 +29,18 @@ vm = types.SimpleNamespace(installed=lambda: True, launch=lambda url: calls.appe
 with patch.dict(sys.modules, kvm_session=vm), patch.dict(os.environ, LUMINUX_KVM="1", LUMINUX_PIDS="shared"):
     with patch.dict(browser["route_link"].__globals__, installed_browsers=lambda: {}, default_browser=lambda _: "",
                     select_browser=lambda *args, **kwargs: ""):
-        assert browser["route_link"](request(1455)) == 0 and calls.pop() == request(1455)
-        assert browser["route_link"]("https://claude.ai/") == 0
-        assert calls.pop() == "https://claude.ai/"
-        link = "http://127.0.0.1:3773/pair#token=TestToken"
-        assert browser["route_link"]("file:///private", pairing=link) == 0 and calls.pop() == link
-        with patch.dict(os.environ, LUMINUX_KVM="0"):
-            assert browser["route_link"](request(1455)) == 1 and not calls
+        assert browser["route_link"](request(1455)) == 1 and not calls
+        launches = []
+        with patch.dict(browser["route_link"].__globals__,
+                        installed_browsers=lambda: {"firefox-esr": "Firefox ESR", "chromium": "Chromium"},
+                        launch_link=lambda name, url: launches.append((name, url)) or ""):
+            for chosen in ("", "chromium", "firefox-esr"):
+                with patch.dict(browser["route_link"].__globals__, default_browser=lambda _: chosen):
+                    assert browser["route_link"](request(1455)) == 0
+                    assert launches.pop() == ("firefox-esr", request(1455))
+                    assert browser["route_link"]("https://claude.ai/") == 0
+                    assert launches.pop() == ("firefox-esr", "https://claude.ai/")
+            assert not calls
 
 
 class Callback(http.server.BaseHTTPRequestHandler):

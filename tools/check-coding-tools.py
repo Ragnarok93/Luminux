@@ -55,52 +55,50 @@ class BrowserLogin(unittest.TestCase):
     def test_sign_in_stays_in_cutefish_even_with_old_phone_preferences(self):
         b = self.browser
         vm = SimpleNamespace(installed=lambda: True, launch=Mock(return_value=True))
+        installed = {"chromium": "Chromium", "firefox-esr": "Firefox ESR", "org.gnome.Epiphany": "Web"}
         with patch.dict(os.environ, LUMINUX_AI_BROWSER="1", LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
                 patch.dict(sys.modules, kvm_session=vm), \
-                patch.object(b, "installed_browsers", return_value={"chromium":"Chromium"}), \
-                patch.object(b, "default_browser", return_value="chromium") as preferred, \
+                patch.object(b, "installed_browsers", return_value=installed), \
+                patch.object(b, "default_browser") as preferred, \
                 patch.object(b, "launch_link", return_value="") as launch:
-            self.assertEqual(b.route_link(self.url), 0)
-            vm.launch.assert_called_once_with(self.url)
-            launch.assert_not_called()
-            vm.launch.reset_mock()
-            for name in ("firefox-esr", "org.gnome.Epiphany"):
+            for name in ("", "chromium", "firefox-esr", "org.gnome.Epiphany"):
                 preferred.return_value = name
                 self.assertEqual(b.route_link(self.url), 0)
-                launch.assert_called_with(name, self.url, t3=False)
-            for url in ("https://example.org", "http://localhost:1455/auth/callback?code=test",
-                        self.url+"&state=bad", self.url.replace("localhost","external.site"),
-                        self.url+"&access_token=test", self.url+"#fragment"):
-                self.assertFalse(b.auth_candidate(url))
-                self.assertEqual(b.route_link(url), 0)
-                launch.assert_called_with(name, url, t3=False)
+                launch.assert_called_with(name if name == "org.gnome.Epiphany" else "firefox-esr", self.url)
             preferred.return_value = "chromium"
             os.environ.update(LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready")
             self.assertEqual(b.route_link(self.url), 0)
-            launch.assert_called_with("chromium", self.url, t3=False)
+            launch.assert_called_with("chromium", self.url)
             vm.launch.assert_not_called()
+        for url in ("https://example.org", "http://localhost:1455/auth/callback?code=test",
+                    self.url+"&state=bad", self.url.replace("localhost","external.site"),
+                    self.url+"&access_token=test", self.url+"#fragment"):
+            self.assertFalse(b.auth_candidate(url))
 
-    def test_t3_pairing_opens_only_in_a_protected_window(self):
+    def test_firefox_apps_never_use_a_general_browser_or_guest(self):
         import coding_t3
+        import coding_tools
         b = self.browser
         url = "http://127.0.0.1:3773/pair#token=fixture_link"
         vm = SimpleNamespace(installed=lambda: True, launch=Mock(return_value=True))
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, kvm_session=vm), \
+        firefox = SimpleNamespace(launch=Mock(return_value=0))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, kvm_session=vm, coding_firefox=firefox), \
                 patch.dict(os.environ, XDG_RUNTIME_DIR=tmp, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
-                patch.object(b, "installed_browsers", return_value={"chromium":"Chromium"}), \
-                patch.object(b, "default_browser", return_value="chromium"), \
-                patch.object(b, "protected_launch", return_value=("", "ok", "software")) as native:
+                patch.object(b, "route_link") as general:
             target = coding_t3._handoff(tmp, url).as_uri()
             self.assertEqual(b.ai_action(["--t3", url]), 64)
+            self.assertEqual(b.ai_action(["--ai", "unknown"]), 64)
+            firefox.launch.assert_not_called()
+            for pids in ("shared", "private", ""):
+                with patch.dict(os.environ, LUMINUX_PIDS=pids):
+                    self.assertEqual(b.ai_action(["--t3", target]), 0)
+                    firefox.launch.assert_called_with("t3", target)
+                    self.assertNotIn("fixture_link", str(firefox.launch.call_args))
+                    for key, site in coding_tools.CHAT_URLS.items():
+                        self.assertEqual(b.ai_action(["--ai", key]), 0)
+                        firefox.launch.assert_called_with(key, site)
             vm.launch.assert_not_called()
-            self.assertEqual(b.ai_action(["--t3", target]), 0)
-            vm.launch.assert_called_once_with(url)
-            native.assert_not_called()
-            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready"):
-                self.assertEqual(b.ai_action(["--t3", target]), 0)
-                native.assert_called_once_with(b.BROWSERS["chromium"],
-                                               ["--class=luminux-coding-t3", "--app=" + target])
-                self.assertNotIn("fixture_link", str(native.call_args))
+            general.assert_not_called()
 
     def test_codex_private_input_requires_a_known_provider_and_grant(self):
         b = self.browser
@@ -476,6 +474,36 @@ class CodingTools(unittest.TestCase):
         t.wrappers()
         self.assertFalse((self.commands / "t3").exists())
 
+    def test_t3_cli_default_graphical_start_and_custom_arguments(self):
+        import coding_t3
+        t = self.tools
+        program = self.home / "t3"
+        with patch.object(os, "geteuid", return_value=1000), patch.object(t, "executable", return_value=program), \
+                patch.object(t, "available_tool", return_value=True) as installed, \
+                patch.object(coding_t3, "launch") as launch, patch.object(t.os, "execvpe") as execute:
+            for display in ("WAYLAND_DISPLAY", "DISPLAY"):
+                with patch.dict(os.environ, {"WAYLAND_DISPLAY": "", "DISPLAY": "", display: "test"}):
+                    for args in ([], ["start"]):
+                        self.assertEqual(t.main(["run", "t3", *args]), 0)
+                        self.assertEqual(launch.call_args.args[:2], ("t3-web", program))
+                        launch.reset_mock()
+                        execute.assert_not_called()
+                    for args in (["--help"], ["--no-browser"], ["start", "--no-browser"],
+                                 ["start", "--port", "3774"], ["--version"]):
+                        t.main(["run", "t3", *args])
+                        self.assertEqual(execute.call_args.args[:2], (str(program), [str(program), *args]))
+                        execute.reset_mock()
+                    launch.assert_not_called()
+            with patch.dict(os.environ, WAYLAND_DISPLAY="", DISPLAY=""):
+                for args in ([], ["start"]):
+                    t.main(["run", "t3", *args])
+                    self.assertEqual(execute.call_args.args[:2], (str(program), [str(program), *args]))
+                launch.assert_not_called()
+            installed.return_value = False
+            with patch.dict(os.environ, WAYLAND_DISPLAY="test"):
+                self.assertEqual(t.main(["run", "t3"]), 0)
+                self.assertEqual(launch.call_args.args[:2], ("t3", program))
+
     def test_cleanup_only_collects_staging_and_marked_release_directories(self):
         t = self.tools
         self.action("install")
@@ -763,7 +791,7 @@ class CodingTools(unittest.TestCase):
                 patch.object(t.os, "access", return_value=True), patch.object(t, "executable"), \
                 patch.object(t.subprocess, "Popen") as spawn:
             for cli, gui in t.COMPANIONS.items():
-                cases = [({gui, "t3"}, gui)]
+                cases = [({gui, "t3"}, gui if cli == "opencode" else "t3")] if cli != "freebuff" else []
                 if cli != "freebuff":
                     cases.extend([({"t3"}, "t3"), ({"t3-web"}, "t3-web")])
                 for installed, expected in cases:
@@ -782,56 +810,94 @@ class CodingTools(unittest.TestCase):
             self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", "codex"])
             self.assertEqual(t.main(["console", "t3-web"]), 64)
 
-    def test_unsupported_electron_uses_installed_compatibility_automatically(self):
+    def test_only_explicit_compatibility_can_start_a_guest(self):
         t = self.tools
         vm = SimpleNamespace(installed=Mock(return_value=True), launch=Mock(return_value=True))
         with patch.dict(os.environ, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
                 patch.dict(sys.modules, kvm_session=vm), patch.object(t, "executable"), \
-                patch.object(t.subprocess, "Popen") as spawn:
-            for name in ("chatgpt", "claude-desktop", "antigravity", "freebuff-desktop", "codex"):
-                t.open_tool(name, terminal=name == "codex")
-                vm.launch.assert_called_once_with("", name)
-                vm.launch.reset_mock()
-            spawn.assert_not_called()
-            for name in ("t3", "t3-web", "opencode-desktop"):
+                patch.object(t, "available_tool", return_value=True), patch.object(t.os, "access", return_value=True), \
+                patch.object(t.os, "geteuid", return_value=1000), patch.object(t.subprocess, "Popen") as spawn:
+            for name in t.CHAT_URLS:
+                self.assertEqual(t.main(["open", name]), 0)
+                self.assertEqual(spawn.call_args.args[0][1:], ["/tmp/luminux-browser", "--ai", name])
+            for name in ("t3", "t3-web", "opencode-desktop", "codex"):
                 t.open_tool(name)
-                self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", name])
+                self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "t3-web" if name in t.T3 else name])
+            t.open_tool("codex", terminal=True)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["terminal", "codex"])
+            self.assertEqual(t.main(["native", "chatgpt"]), 0)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "chatgpt"])
             vm.launch.assert_not_called()
-            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready"):
-                t.open_tool("chatgpt")
-                vm.launch.assert_not_called()
-            vm.launch.return_value = False
+            vm.installed.assert_not_called()
             spawn.reset_mock()
+            for name in (*t.ELECTRON, "codex"):
+                self.assertEqual(t.main(["compatible", name]), 0)
+                vm.launch.assert_called_once_with("", "codex-gui" if name == "codex" else name)
+                vm.launch.reset_mock()
+            for name in ("t3", "t3-web", "gemini", "opencode-desktop"):
+                self.assertEqual(t.main(["compatible", name]), 64)
+            vm.installed.return_value = False
             with self.assertRaises(t.Problem):
-                t.open_tool("chatgpt")
+                t.main(["compatible", "codex"])
+            vm.launch.assert_not_called()
             spawn.assert_not_called()
 
-    def test_codex_gui_uses_an_idle_guest_only_with_shared_pids(self):
+    def test_new_and_migrated_shortcuts_are_independent_of_desktop_packages(self):
         t = self.tools
-        vm = SimpleNamespace(RUN=self.home / "kvm", installed=Mock(return_value=True), launch=Mock(return_value=True))
-        with patch.dict(os.environ, LUMINUX_KVM="1", LUMINUX_PIDS="shared"), \
-                patch.dict(sys.modules, kvm_session=vm), patch.object(t, "executable"), \
-                patch.object(t.subprocess, "Popen") as spawn:
-            t.open_tool("codex")
-            vm.launch.assert_called_once_with("", "codex-gui")
-            vm.launch.reset_mock()
-            spawn.assert_not_called()
-            vm.RUN.mkdir()
-            with (vm.RUN / "lock").open("wb") as lock:
-                t.fcntl.flock(lock, t.fcntl.LOCK_EX)
-                t.open_tool("codex")
-                self.assertEqual(spawn.call_args.args[0][-2:], ["desktop", "codex"])
-                vm.launch.assert_not_called()
-            # A stale unlocked file must not prevent starting a guest.
-            t.open_tool("codex")
-            vm.launch.assert_called_once_with("", "codex-gui")
-            vm.launch.reset_mock()
-            with patch.dict(os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="unavailable"):
-                t.open_tool("codex")
-            vm.installed.return_value = False
-            t.open_tool("codex")
-            self.assertEqual(spawn.call_count, 3)
-            vm.launch.assert_not_called()
+        for key in t.ELECTRON:
+            self.action("shortcut", key)
+            entry = t.launcher(key)
+            self.assertTrue(t.status(key)["shortcut"])
+            self.assertIn(f"StartupWMClass=luminux-coding-{key}", entry.read_text())
+            self.assertNotIn("version", t.state(key))
+            self.action("clean", key)
+            self.assertTrue(entry.exists())
+            self.action("unshortcut", key)
+            self.assertFalse(entry.exists())
+            package = dict(version="1.0.0", release="release-" + "1"*32, exe="legacy")
+            t.save(key, package)
+            entry.write_text(t.launcher_text(key, previous=True))
+            self.action("clean", key)
+            self.assertEqual(entry.read_text(), t.launcher_text(key))
+            self.action("unshortcut", key)
+            self.action("clean", key)
+            self.assertFalse(entry.exists())
+            self.assertEqual(t.status(key)["version"], "1.0.0")
+            self.action("shortcut", key)
+            self.action("remove", key)
+            self.assertFalse(t.status(key)["version"])
+            self.assertTrue(t.status(key)["shortcut"])
+            self.action("unshortcut", key)
+            entry.write_text("custom")
+            with self.assertRaises(t.Problem):
+                self.action("shortcut", key)
+            self.assertEqual(entry.read_text(), "custom")
+        t.manifest.assert_not_called()
+        t.fetch.assert_not_called()
+
+    def test_t3_editions_share_one_window_launcher_and_preserve_custom_entries(self):
+        t = self.tools
+        old = t.directory(t.APPS) / "luminux-coding-t3-web.desktop"
+        old.write_text(t.launcher_text("t3-web", previous=True))
+        t.directory(t.ROOT / "t3-web")
+        package = dict(version="1.0.0", release="release-" + "1"*32, exe="server")
+        t.save("t3-web", package)
+        self.assertEqual(t.batch("clean"), 0)
+        entry = t.launcher("t3")
+        self.assertFalse(old.exists())
+        self.assertEqual(entry, t.launcher("t3-web"))
+        self.assertIn("StartupWMClass=luminux-coding-t3\n", entry.read_text())
+        self.assertIn("Exec=/tmp/coding_tools.py open t3\n", entry.read_text())
+        old.write_text("custom")
+        t.directory(t.ROOT / "t3")
+        t.save("t3", package)
+        self.assertEqual(t.preferred("t3"), "t3-web")
+        self.action("remove", "t3-web")
+        self.assertTrue(entry.exists())
+        self.assertEqual(t.preferred("t3"), "t3")
+        self.action("remove", "t3")
+        self.assertFalse(entry.exists())
+        self.assertEqual(old.read_text(), "custom")
 
     def test_managed_agents_only_on_command_path(self):
         t = self.tools
