@@ -122,17 +122,27 @@ def check_audacity(tmp, runtime, point, click, frame, type_command, stream, appr
     def wait_editor(count, seconds):
         deadline = time.monotonic() + seconds
         previous = None
+        ready_since = None
         while time.monotonic() < deadline:
             windows, editors = projects()
             if windows != previous:
                 print("Visible windows", runtime, windows, flush=True)
                 previous = windows
-            if len(editors) == count and any(w["active"] for w in editors):
-                return {w["id"] for w in editors}
-            if any(w["active"] and w["title"].startswith(("Welcome to Audacity", "What's New in Audacity"))
-                   for w in windows):
+            welcome = next((w for w in windows if w["active"] and
+                            w["title"].startswith(("Welcome to Audacity", "What's New in Audacity"))), None)
+            if welcome:
                 capture("welcome")
-                key(0xff1b)
+                x, y, width, height = welcome["bounds"]
+                click(x + width - 47, y + height - 22)  # OK in the modeless welcome window
+                ready_since = None
+            elif len(editors) == count and any(w["active"] for w in editors):
+                # Audacity can present its first project before its welcome
+                # window. Avoid sending project shortcuts during that handoff.
+                ready_since = ready_since or time.monotonic()
+                if time.monotonic() - ready_since > 1:
+                    return {w["id"] for w in editors}
+            else:
+                ready_since = None
             time.sleep(.55)
         raise AssertionError(("No active Audacity project", runtime, count))
 

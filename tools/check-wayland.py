@@ -818,6 +818,30 @@ open("/tmp/login-returned", "w").close()
     else:
         raise AssertionError(("Missing Cutefish Launchpad entries",labels,artwork))
 
+    # The faded white Search label should blend with the pill by the same
+    # amount in all three channels. The pill itself is tinted by the wallpaper
+    # (green in the restored chroot session), so sample its blank right side.
+    # Drain both frame credits before measuring the settled 1280x720 launcher.
+    for x in (123,127):
+        point(x,300)
+        grid=frame()
+    grid.save(tmp/"wayland-launchpad.png")
+    glyphs=fringes=0
+    for y in range(37,58):
+        background=grid.getpixel((w//2+46,y))
+        for x in range(w//2-8,w//2+36):
+            pixel=grid.getpixel((x,y))
+            gain=sum(pixel)-sum(background)
+            if gain<75:
+                continue
+            glyphs+=1
+            alpha=gain/(3*255-sum(background))
+            error=max(abs(c-b-alpha*(255-b)) for c,b in zip(pixel,background))
+            if error>12:
+                fringes+=1
+    assert glyphs>=24 and fringes<=glyphs//20,("Missing or discolored Search label",glyphs,fringes)
+    print("Verified Launchpad Search text coverage",runtime,glyphs,fringes,flush=True)
+
     import subprocess
     point(385,150)
     point(385,150,1)

@@ -170,6 +170,8 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         "-u", "LUMINUX_REQUIRE_ZINK", "-u", "NODEVICE_SELECT", "-u", "GALLIUM_DRIVER",
         "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
         "--", "LIBGL_ALWAYS_SOFTWARE=1"};
+    if (::access("/tmp/luminux-client-env", X_OK) == 0)
+        arguments.emplace_back("/tmp/luminux-client-env");
     // Only redirect exact vendor commands. Never send another browser to a
     // 0.7.98 launcher, which understands Chromium only.
     const auto &exe = command.front();

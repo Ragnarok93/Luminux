@@ -416,7 +416,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
-                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so")) {
+                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","luminux-client-gl")) {
                     stageExecutable("guest/glibc/$module",module)
                     check(File(tmp,module).setReadOnly())
                 }

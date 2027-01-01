@@ -161,6 +161,31 @@ internal data class DemoOutcome(val result:MediaResult,val motion:DesktopMotion,
 // A successful outer Vulkan or GLX probe is insufficient evidence on its own.
 internal data class CutefishReport(val detail:String,val startupHz:Int?=null,val hardware:Boolean=false)
 
+// Describe the tested launch route separately from the shell and per-app
+// reports. An application may still select its own renderer.
+internal fun cutefishClientSummary(raw:String):String {
+    val unknown="Unverified"
+    return when(raw) {
+        "software disabled\n" -> "Software · GPU acceleration off"
+        "software missing\n" -> "Software · Driver or Vulkan probe unavailable"
+        "software vk-failed\n" -> "Software · Wayland Vulkan presentation unverified"
+        else -> {
+            val gpu=when(raw.substringBefore(' ')) {
+                "xclipse" -> "Xclipse"
+                "adreno" -> "Adreno"
+                else -> return unknown
+            }
+            val gl=when(raw.substringAfter(' ')) {
+                "zink\n" -> "Zink EGL passed"
+                "zink-off\n" -> "Zink disabled"
+                "gl-failed\n" -> "Software GL · Zink EGL unverified"
+                else -> return unknown
+            }
+            "$gpu Vulkan passed · $gl"
+        }
+    }
+}
+
 internal fun cutefishReport(raw:String,zinkRequested:Boolean,hardwareVulkan:Boolean):CutefishReport {
     val unknown=CutefishReport("Renderer unverified")
     if(raw.length>256 || !raw.endsWith('\n')) return unknown
@@ -445,6 +470,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         private set
     var cutefish by mutableStateOf<CutefishReport?>(null)
         private set
+    private var clientProbes by mutableStateOf<String?>(null)
     private val requests=MediaRequests(dir)
     private var gearsCopyAvailable=false
     @Volatile private var gearsMetrics:String?=null
@@ -487,6 +513,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         append(shell?.detail ?: "Renderer pending")
         shell?.startupHz?.let { append(" · $it Hz startup") }
         requestedHz?.let { append(" · $it Hz requested") }
+        clientProbes?.let { append("\nApp graphics check · $it") }
     }
 
     suspend fun readCutefishStats():CutefishStats? {
@@ -702,7 +729,10 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             if(nativeCutefish && isActive) {
                 val status=File(dir,"cutefish.status")
                 while(isActive && !status.exists()) delay(500)
-                if(isActive) applyShellReport(runCatching { readGuestReport(status) }.getOrDefault(""))
+                if(isActive) {
+                    applyShellReport(runCatching { readGuestReport(status) }.getOrDefault(""))
+                    clientProbes=cutefishClientSummary(runCatching { readGuestReport(File(dir,"clients.status")) }.getOrDefault(""))
+                }
             }
         }
         if(audioEnabled) scope.launch {

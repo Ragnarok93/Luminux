@@ -99,6 +99,19 @@ class SessionsTest {
         assertEquals("Unverified",waylandReport(good,false)?.compositor)
     }
 
+    @Test fun cutefishClientsDistinguishVulkanFromWindowedGL() {
+        assertEquals("Xclipse Vulkan passed · Zink EGL passed",cutefishClientSummary("xclipse zink\n"))
+        assertEquals("Adreno Vulkan passed · Software GL · Zink EGL unverified",
+            cutefishClientSummary("adreno gl-failed\n"))
+        assertTrue(cutefishClientSummary("xclipse zink-off\n").endsWith("Zink disabled"))
+        for(reason in listOf("vk-failed","disabled","missing")) {
+            assertTrue(cutefishClientSummary("software $reason\n").startsWith("Software · "))
+        }
+        for(raw in listOf("","software zink\n","xclipse zink","llvmpipe zink\n","adreno zink\nprivate\n")) {
+            assertEquals("Unverified",cutefishClientSummary(raw))
+        }
+    }
+
     @Test fun cutefishRequiresItsOwnZinkEvidenceAndVerifiedHardware() {
         val sample="zink\nverified\nzink Vulkan 1.4 (RADV Xclipse)\n120\n"
         assertTrue(cutefishReport(sample,true,true).hardware)

@@ -229,6 +229,8 @@ change(launcher, "bool launchFile(const std::string& path)", '''bool openDocumen
     if (paths.empty() || ::access("/tmp/luminux-defaults", X_OK) != 0)
         return false;
     std::vector<std::string> command{"/tmp/luminux-defaults", choose ? "--with" : "--open"};
+    if (::access("/tmp/luminux-client-env", X_OK) == 0)
+        command.insert(command.begin(), "/tmp/luminux-client-env");
     command.insert(command.end(), paths.begin(), paths.end());
     return startCommand(command);
 }

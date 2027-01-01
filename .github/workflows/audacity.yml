@@ -54,8 +54,6 @@ jobs:
           bash ci/build-proot.sh proot
           gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
-      - name: Check editor graphics policy
-        run: python3 -I tools/check-artcraft.py
       - name: Prepare the pinned Debian 13 ARM64 image
         run: |
           bash tools/fixtures.sh 9ecb

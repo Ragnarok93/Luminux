@@ -149,11 +149,11 @@ class AptPlanTest {
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
                 verifyDarwinTools(dir)
-                for(name in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","menu_integration.py")) {
+                for(name in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","luminux-client-gl","menu_integration.py")) {
                     val staged=File(dir,name)
                     assertEquals(options.nativeCutefish,staged.isFile)
                     if(staged.isFile) {
-                        val asset=if(name.endsWith(".so")) "guest/glibc/$name" else name
+                        val asset=if(!name.endsWith(".py")) "guest/glibc/$name" else name
                         assertArrayEquals(context.assets.open(asset).use { it.readBytes() },staged.readBytes())
                         assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(staged.toPath()))
                     }

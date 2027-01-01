@@ -19,6 +19,8 @@ cd /work
 # Check the live direct-frame control protocol before the full compositor build.
 c++ -std=c++17 -O2 -Wall -Werror /out/sources/cutefish-direct-test.cpp -o check-direct
 ./check-direct
+gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 /out/sources/cutefish-client-gl.c \
+    $(pkg-config --cflags --libs egl glesv2 wayland-client wayland-egl) -o /out/guest/luminux-client-gl
 # Exercise Audacity's single-instance protocol without a host IPC namespace.
 gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 \
     /out/sources/cutefish-audacity-ipc.c -ldl -o /out/guest/luminux-audacity-ipc.so
@@ -130,4 +132,4 @@ cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so luminux-client-gl APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

@@ -957,7 +957,7 @@ CHECK_CODING
         if not native or browser or windows or menus:
             provision = "include_reef=off\ninclude_windows=off\n" + provision
         else:
-            original_start = "  start_cutefish_services\n  cutefish-terminal &"
+            original_start = "  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &"
             assert original_start in desktop
             desktop = desktop.replace(original_start,
                 """  start_cutefish_services
@@ -1053,9 +1053,9 @@ TEST_REEF
     echo "Reef ARM64 bundle exit $result"
     echo "$result" > /tmp/reef-result
   ) &
-  cutefish-terminal &""")
+  /tmp/luminux-client-env cutefish-terminal &""")
     if windows:
-        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
+        desktop = desktop.replace("  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &",
             """  start_cutefish_services
   (
     while [ ! -f /tmp/windows-test ]; do sleep .25; done
@@ -1066,7 +1066,7 @@ TEST_REEF
     echo "$result" > /tmp/windows-result.tmp
     mv /tmp/windows-result.tmp /tmp/windows-result
   ) &
-  cutefish-terminal &""")
+  /tmp/luminux-client-env cutefish-terminal &""")
     if craft_store:
         # Inspect the compositor side of the connection without changing
         # the launcher's stderr handling or replacing the installed client.
@@ -1074,8 +1074,8 @@ TEST_REEF
         assert desktop.count(command) == 1
         desktop = desktop.replace(command, 'export WAYLAND_DEBUG=server\n      exec 2>/tmp/artcraft-wire\n      ' + command)
     if menus and not craft and not audacity:
-        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
-            "  start_cutefish_services\n  WAYLAND_DEBUG=client cutefish-terminal 2>/tmp/menu-terminal.trace &")
+        desktop = desktop.replace("  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &",
+            "  start_cutefish_services\n  WAYLAND_DEBUG=client /tmp/luminux-client-env cutefish-terminal 2>/tmp/menu-terminal.trace &")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -1087,6 +1087,23 @@ TEST_REEF
         attempt = '  if [ "$cf_mode" = zink ] && ! start_nested; then'
         assert desktop.count(attempt) == 1
         desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
+        if audacity:
+            # Check a real client on the inner display, independently of
+            # the compositor renderer. Software must never qualify as Zink.
+            ready = '  : > /tmp/native-cutefish.ready'
+            assert desktop.count(ready) == 1
+            desktop = desktop.replace(ready, r"""
+  (
+    unset LD_LIBRARY_PATH
+    result=$(WAYLAND_DEBUG=client timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl 2>/tmp/egl.trace)
+    test "$result" = unverified
+    grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' /tmp/egl.trace
+    grep -Eq 'wl_surface.*[.]attach[(]wl_buffer' /tmp/egl.trace
+    grep -Eq '^software (disabled|missing|vk-failed)$' /tmp/clients.status
+    rm /tmp/egl.trace
+    echo "Verified nested EGL readback, wl_shm submission and software rejection"
+  )
+""" + ready)
 
     def stage_bridge(directory):
         for name in ("darwin_bundle.py", "darwin_runtime.py", "darwin_setup.py", "darwin_install.py"):
