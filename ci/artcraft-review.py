@@ -21,9 +21,12 @@ def record(key):
             or row["packed"] != Path("editor.gz").stat().st_size):
         raise ValueError("Tested editor changed")
     captures = {}
+    phases = ["store-01-install", "store-02-confirm", "store-03-open", "store-04-details",
+              "store-05-reopen", "01-original", "02-integrated", "03-file", "05-command"]
+    if key == "photocraft":
+        phases.append("04-open-recent")
     for mode in ("proot", "chroot"):
-        for phase in ("store-01-install", "store-02-confirm", "store-03-open", "store-04-details",
-                      "store-05-reopen", "01-original", "02-integrated", "03-file", "05-command"):
+        for phase in phases:
             name = f"debian-cutefish-native-artcraft-store-{mode}-wayland-{key}-{phase}.png"
             frame = Path(name)
             if not frame.is_file() or frame.stat().st_size < 4096 or frame.is_symlink():

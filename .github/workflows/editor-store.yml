@@ -205,6 +205,15 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
+      - name: Provide a small standalone copy of review metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Editor-notices-${{ env.EDITOR_NAME }}
+          path: |
+            row.json
+            notices/NOTICE.txt
+            notices/inventory.json
+          if-no-files-found: error
       - name: Print the exact artifact reference for review
         env:
           ZIP_ID: ${{ steps.review.outputs.artifact-id }}
