@@ -829,6 +829,11 @@ WEB_LAUNCHERS
     # select the session browser, Files and Settings. Preserve that path.
     printf '%s\n' '#!/bin/sh' 'exec /tmp/luminux-store "$@"' > /tmp/luminux-bin/luminux-store
     chmod 700 /tmp/luminux-bin/luminux-store
+    # Register the current APK's installer even on older Cutefish bundles.
+    # GIO checks the user's MIME defaults before these session-only files.
+    if [ -x /tmp/luminux-defaults ] && /usr/bin/python3 -I /tmp/luminux-defaults --register-deb; then
+      export XDG_DATA_DIRS="/tmp/luminux-deb:$XDG_DATA_DIRS"
+    fi
   fi
   # Debian's oosplash exits on a process-only procfs, although soffice.bin
   # can run there. Keep the private mount and the packaged files intact.
@@ -992,8 +997,9 @@ if [ "${native_cutefish:-off}" = on ]; then
   cf=/opt/luminux-cutefish/current/usr
   [ -x /tmp/cutefish-compositor ] && [ -f "$cf/share/cutefish-compositor/shell/application-missing.svg" ] ||
     { echo "Run Install Cutefish preview again to add native shell support." >&2; exit 1; }
+  export XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
   prepare_cutefish
-  export PATH="/tmp/luminux-bin:$cf/bin:$PATH" XDG_DATA_DIRS="$cf/share:/usr/local/share:/usr/share"
+  export PATH="/tmp/luminux-bin:$cf/bin:$PATH"
   # The shell watches this private directory for Store artwork. Start with
   # ordinary theme icons while the first snapshot is rendered offscreen.
   if [ -x /tmp/luminux-store ] && mkdir -m 700 /tmp/luminux-icons; then

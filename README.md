@@ -381,6 +381,23 @@ the ARM64 version and its dependencies, and updates the catalog. Choose
 **Open** when the app is ready. Some packages require a terminal, X11 or
 additional services. Use APT for removal or for imported systems.
 
+**Local Debian packages.** After installing this APK, restart the Cutefish
+session. Open a local `.deb` in Files or choose **App Store → Open .deb…**.
+The Store is the default in Cutefish on Debian 13 and respects an existing
+file association. Use **Open With** for a one-time choice. Enable **Trust
+this Cutefish desktop** only on a guest you trust. Review the package name,
+version, architecture and file size before choosing **Install** or **Update**.
+The SHA-256 under **Show Details** identifies the file. It cannot authenticate
+the publisher. Package scripts can change your guest, repositories and files.
+
+The installer accepts regular ARM64 and architecture-independent (`all`)
+packages up to 2 GiB. Leave room for two temporary copies and unpacked files.
+Self-contained packages can install offline. Dependencies may require a
+network connection. APT preserves holds and refuses downgrades and removals.
+**Installed** tracks the package through dpkg. To update a standalone package,
+open a newer file or use an enabled repository that provides the package.
+The Store does not infer a repository from a local file.
+
 **App Store → Updates** shows available updates from the last package lists.
 Choose **Check for updates** to refresh them online, then **Update all** to
 review and confirm the available upgrades. Held packages and local configuration

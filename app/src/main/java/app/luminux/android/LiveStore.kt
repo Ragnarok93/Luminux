@@ -7,12 +7,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.PosixFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +47,7 @@ internal fun validStoreOperation(op:String) = op=="check" || UpdatePlan.entries.
     (op.startsWith("install-") && CutefishRequest.valid(op.removePrefix("install-")))
 
 private const val BRAVE_INSTALL="install-brave-browser"
+private const val DEB_HANDOFF="luminux-local.deb"
 internal const val ARTCRAFT_INSTALL="install-artcraft-"
 private val artcraftProgress=Regex("LUMINUX_STORE_ARTCRAFT_(0|[1-9][0-9]?|100)")
 private val braveStages=mapOf(
@@ -60,6 +65,8 @@ internal fun storeResult(op:String,phase:String,exit:Int):String = when {
     exit==102 -> "space"
     exit==103 -> "busy"
     exit==106 && op.startsWith(ARTCRAFT_INSTALL) -> "artcraft-invalid"
+    exit==107 && op.startsWith(DEB_FILE_INSTALL) -> "deb-invalid"
+    exit==108 && op.startsWith(DEB_FILE_INSTALL) -> "deb-blocked"
     op==BRAVE_INSTALL -> when(phase) {
         "refresh" -> "brave-refresh-failed"
         "index" -> "brave-index-failed"
@@ -122,7 +129,30 @@ internal suspend fun executeStorePlan(cmd:Command,run:suspend (Command)->Int):In
     return run(apply)
 }
 
-private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(String)->Unit,native:Boolean=false):Int {
+// Claim only the desktop's disposable copy. Keep the original path and all
+// package reads in the guest, which makes its own digest-verified snapshot.
+internal fun claimLocalDeb(session:File,stage:File,op:String):Boolean {
+    if(!op.startsWith(DEB_FILE_INSTALL) || !validStoreOperation(op)) return false
+    val digest=op.removePrefix(DEB_FILE_INSTALL)
+    val source=session.toPath().resolve("luminux-deb-$digest.deb")
+    val target=stage.toPath().resolve(DEB_HANDOFF)
+    val permissions=PosixFilePermissions.fromString("rw-------")
+    return try {
+        if(!Files.isDirectory(session.toPath(),NOFOLLOW_LINKS)) return false
+        val file=Files.readAttributes(source,PosixFileAttributes::class.java,NOFOLLOW_LINKS)
+        if(!file.isRegularFile || file.size() !in 1L..(2L*1024*1024*1024) || file.permissions()!=permissions)
+            return false
+        // On Linux rename cannot replace a regular file with a directory.
+        // Reserve the slot first so a racing directory cannot enter cleanup.
+        Files.createFile(target)
+        Files.move(source,target,ATOMIC_MOVE,REPLACE_EXISTING)
+        val moved=Files.readAttributes(target,PosixFileAttributes::class.java,NOFOLLOW_LINKS)
+        moved.isRegularFile && moved.fileKey()==file.fileKey() && moved.size()==file.size() &&
+            moved.permissions()==permissions
+    } catch(_:IOException) { false }
+}
+
+private suspend fun runStoreJob(app:Context,item:Installed,session:File,op:String,emit:(String)->Unit,native:Boolean=false):Int {
     val mode=if(native) Mode.CHROOT else Mode.PROOT
     val cmd=plan(app,item,Task.INSTALL,"",LaunchOptions(mode,environment=DesktopEnvironment.CUTEFISH,
         nativeApt=native),storeOp=op)
@@ -131,7 +161,10 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
     var cache:AptCache?=null
     try {
         check(cmd.mode==mode && cmd.screen==null && (cmd.lease!=null)==native)
-        if(op!="check" && op!=BRAVE_INSTALL && !op.startsWith(ARTCRAFT_INSTALL))
+        if(op.startsWith(DEB_FILE_INSTALL)) {
+            check(!native && cmd.applyPackages==null)
+            if(!claimLocalDeb(session,dir,op)) return 107
+        } else if(op!="check" && op!=BRAVE_INSTALL && !op.startsWith(ARTCRAFT_INSTALL))
             cache=runCatching { AptCache(app,dir,item).also { it.start() } }.getOrNull()
         result=executeStorePlan(cmd) { phase ->
             val builder=ProcessBuilder(phase.args).directory(app.filesDir).redirectErrorStream(true)
@@ -162,7 +195,12 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
     } finally {
         runCatching { cmd.lease?.close() }
         runCatching { cache?.finish(result==0) }
-        runCatching { removeTree(dir) }
+        runCatching {
+            // Unlink a rejected handoff without traversing it, even if a
+            // symlink raced the move or the guest failed to start.
+            if(op.startsWith(DEB_FILE_INSTALL)) Files.deleteIfExists(dir.toPath().resolve(DEB_HANDOFF))
+            removeTree(dir)
+        }
     }
 }
 
@@ -171,9 +209,9 @@ private suspend fun runStoreJob(app:Context,item:Installed,op:String,emit:(Strin
 internal class LiveStore(app:Context,item:Installed,dir:File,
     private val clock:()->Long=System::currentTimeMillis,
     private val nativeDesktop:Boolean=false,
-    private val executeNative:suspend (String,(String)->Unit)->Int={ op,emit -> runStoreJob(app,item,op,emit,true) },
+    private val executeNative:suspend (String,(String)->Unit)->Int={ op,emit -> runStoreJob(app,item,dir,op,emit,true) },
     private val execute:suspend (String,(String)->Unit)->Int={ op,emit ->
-        if(op=="darling") prepareDarling(app,item,dir,emit) else runStoreJob(app,item,op,emit)
+        if(op=="darling") prepareDarling(app,item,dir,emit) else runStoreJob(app,item,dir,op,emit)
     }
 ) {
     private val installation=item
@@ -277,9 +315,10 @@ internal class LiveStore(app:Context,item:Installed,dir:File,
                 if(plan?.runtimes?.contains(runtime)==true || operation=="install-${runtime.pkg}")
                     putLong(runtime.lastKey(key),now)
         }
-        report(op,"refresh")
+        val initial=if(op.startsWith(DEB_FILE_INSTALL)) "verify" else "refresh"
+        report(op,initial)
         work=scope.launch {
-            var phase=if(op==BRAVE_INSTALL) "start" else "refresh"
+            var phase=if(op==BRAVE_INSTALL) "start" else initial
             val exit=try {
                 withContext(Dispatchers.IO) {
                     val worker=if(native) executeNative else execute

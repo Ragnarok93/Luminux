@@ -66,7 +66,7 @@ install_apt() {
     apt-get -o Dpkg::Use-Pty=0 -y --no-remove install "$@"
 }
 
-store_refresh() {
+store_configure() {
     export DEBIAN_FRONTEND=noninteractive
     [ "$(dpkg --print-architecture)" = arm64 ] || exit 100
     # Limit this transaction even when a user has enabled foreign
@@ -81,6 +81,10 @@ APT::Get::allow-downgrades "false";
 APT::Get::allow-change-held-packages "false";
 APT::Get::AllowUnauthenticated "false";
 ARCH
+}
+
+store_refresh() {
+    store_configure
     # The native worker performed this transaction's signed refresh. Never
     # retry it or change versions under an already downloaded archive.
     if [ "${luminux_phase:-}" = apply ]; then
@@ -741,6 +745,25 @@ artcraft_install() (
 
 # Independent package workers own this /tmp. A running desktop never gets
 # a root socket, an APT lock override or access to the Android archive cache.
+debfile_install() (
+    work=$(mktemp -d /tmp/debfile.XXXXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    LUMINUX_APT_CACHE=0
+    python3 -I /tmp/deb_installer.py stage "$1" "$work/app.deb"
+    store_configure
+    # Self-contained packages need no network. Refresh only before a
+    # dependency download or if the local lists cannot resolve the plan.
+    if ! apt-get -s --no-remove --no-install-recommends install "$work/app.deb" > "$work/plan" ||
+       [ "$(grep -c '^Inst ' "$work/plan")" -gt 1 ]; then
+        echo LUMINUX_STORE_REFRESH
+        refresh_apt || exit 101
+    fi
+    echo LUMINUX_STORE_INSTALL
+    install_apt --no-install-recommends "$work/app.deb"
+    apt-get -q check
+    python3 -I /tmp/deb_installer.py verify "$1" "$work/app.deb"
+)
+
 live_store() (
     [ "$#" = 1 ] || exit 64
     # Native preparation is limited to checks and regular catalog binaries.
@@ -748,7 +771,7 @@ live_store() (
     case "${luminux_phase:-}" in
         prepare|apply)
             case "$1" in
-                install-artcraft-*|install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
+                install-debfile-*|install-artcraft-*|install-brave-browser|install-luminux-kvm|install-luminux-coding-deps|install-cutefish-reef|install-hangover-wine) exit 64 ;;
                 install-*) ;;
                 *) exit 64 ;;
             esac ;;
@@ -787,6 +810,7 @@ PY
         check) store_refresh; reef_sync check; windows_sync check; brave_sync check ;;
         install-brave-browser) store_refresh; echo LUMINUX_STORE_INSTALL; brave_sync install ;;
         install-artcraft-*) artcraft_install "${1#install-artcraft-}" ;;
+        install-debfile-*) debfile_install "${1#install-debfile-}" ;;
         install-luminux-kvm)
             python3 -c 'import shutil,sys;sys.exit(102 if shutil.disk_usage("/opt").free < 5*1024**3 else 0)'
             store_refresh

@@ -850,9 +850,15 @@ def check_profile(profile, environment):
   entry="$XDG_DATA_HOME/applications/luminux-store.desktop"
   store=$(sed -n 's/^Exec=//p' "$entry")
   test "$store" = /tmp/luminux-store
+  LC_ALL=C gio mime application/vnd.debian.binary-package | head -1 | grep -F luminux-deb.desktop
   python3 - "$store" <<'CHECK_CODING'
 import os, runpy, sys
 api = runpy.run_path(sys.argv[1])
+assert api["DEB"]
+if os.path.isfile("/var/lib/luminux-debs/luminux-local-test"):
+    local = api["catalog"]()["luminux-local-test"]
+    assert local.installed and local.version == "1.0" and local.architecture == "all"
+    print("Verified installed local .deb in the session Store", flush=True)
 craft = api["artcraft_catalog"]()
 assert len(craft) == 10 and all(os.path.isfile(app.icon_path) for app in craft.values())
 if os.path.isfile("/usr/bin/anicraft"):
@@ -1025,6 +1031,7 @@ TEST_REEF
             shutil.copytree("app/src/main/assets/coding-icons", directory / "coding-icons")
             shutil.copytree("app/src/main/assets/artcraft-icons", directory / "artcraft-icons")
             shutil.copyfile("app/src/main/assets/artcraft.py", directory / "artcraft.py")
+            shutil.copyfile("app/src/main/assets/deb_installer.py", directory / "deb_installer.py")
             shutil.copyfile("app/src/main/assets/brave.svg", directory / "brave.svg")
             for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
@@ -1119,6 +1126,21 @@ done
                     subprocess.run([*proot, "-0", "-b", private + ":/tmp", *shell, "-ec", install],
                                    check=True, timeout=300)
                     assert (guest / "usr/bin/anicraft").is_file()
+                with tempfile.TemporaryDirectory() as private:
+                    for asset in ("cutefish-store.py", "deb_installer.py"):
+                        shutil.copyfile(Path("app/src/main/assets") / asset, Path(private) / asset)
+                    install = Path("tools/apt.sh").read_text() + r"""
+mkdir -p /tmp/fixture/DEBIAN
+chmod 0755 /tmp/fixture/DEBIAN
+printf '%s\n' 'Package: luminux-local-test' 'Version: 1.0' 'Architecture: all' \
+    'Maintainer: Test <test@example.org>' 'Description: Local package' > /tmp/fixture/DEBIAN/control
+dpkg-deb --build --root-owner-group /tmp/fixture /tmp/luminux-local.deb
+digest=$(sha256sum /tmp/luminux-local.deb | cut -d' ' -f1)
+live_store "install-debfile-$digest"
+"""
+                    subprocess.run([*proot, "-0", "-b", private + ":/tmp", *shell, "-ec", install],
+                                   check=True, timeout=180)
+                    assert (guest / "var/lib/luminux-debs/luminux-local-test").is_file()
     if browser:
         if shared:
             # Keep a reproducible, independently pinned binary in the shared-PID job.

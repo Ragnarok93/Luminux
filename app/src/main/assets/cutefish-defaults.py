@@ -22,6 +22,9 @@ CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "mimeap
 DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 FILES = "/tmp/cutefish-filemanager"
 BROWSER = "/tmp/luminux-browser"
+STORE = "/tmp/luminux-store"
+DEB_ENTRY = Path("/tmp/luminux-deb/applications/luminux-deb.desktop")
+DEB_TYPES = ("application/vnd.debian.binary-package", "application/x-deb", "application/x-debian-package")
 MAIL = "x-scheme-handler/mailto"
 ARCHIVES = {"application/" + t for t in (
     "gzip", "vnd.rar", "x-7z-compressed", "x-bzip", "x-bzip-compressed-tar", "x-bzip2",
@@ -47,6 +50,21 @@ COMMON.update("application/vnd.openxmlformats-officedocument." + t for t in (
 COMMON.update("application/vnd.oasis.opendocument." + t for t in ("text", "spreadsheet", "presentation"))
 MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*")
 ROLE = Qt.ItemDataRole.UserRole
+
+
+def register_deb():
+    # The private session directory is an XDG_DATA_DIRS fallback. Leave the
+    # Home directory, custom launchers and explicit GIO choices untouched.
+    apps = DEB_ENTRY.parent
+    apps.parent.mkdir(mode=0o700)
+    apps.mkdir(mode=0o700)
+    associations = "".join(f"{kind}={DEB_ENTRY.name};\n" for kind in DEB_TYPES)
+    DEB_ENTRY.write_text(
+        "[Desktop Entry]\nType=Application\nName=App Store\nNoDisplay=true\nTerminal=false\n"
+        "Icon=/opt/luminux-cutefish/current/store/luminux-store.svg\n"
+        f"TryExec={STORE}\nExec={STORE} --deb %f\nMimeType={';'.join(DEB_TYPES)};\n")
+    (apps / "mimeinfo.cache").write_text("[MIME Cache]\n" + associations)
+    (apps / "mimeapps.list").write_text("[Default Applications]\n" + associations)
 
 
 def canonical(kind):
@@ -126,7 +144,10 @@ def entry(path):
     with path.open(encoding="utf-8") as data:
         desktop.read_file(data)
     group = desktop["Desktop Entry"]
-    if group.get("Type") != "Application" or any(group.getboolean(k, False) for k in ("Hidden", "NoDisplay", "Terminal")):
+    if group.get("Type") != "Application" or any(group.getboolean(k, False) for k in ("Hidden", "Terminal")):
+        return
+    # Only our own session handler is hidden from menus but offered by Open With.
+    if group.getboolean("NoDisplay", False) and path != DEB_ENTRY:
         return
     if group.get("TryExec") and not shutil.which(group["TryExec"]):
         return
@@ -174,6 +195,8 @@ def choices(kind, apps):
     matches = {kind, kind.partition("/")[0] + "/*", *mime.aliases()}
     primary, others = {}, {}
     for key, app in apps.items():
+        if app.path == DEB_ENTRY and kind not in DEB_TYPES:
+            continue
         if app.path.stem in ("cutefish-filemanager", "luminux-windows", "cutefish-reef"):
             continue
         if matches.intersection(app.types):
@@ -191,9 +214,15 @@ def choices(kind, apps):
 def chosen(kind, apps, saved):
     if kind == "application/octet-stream":
         return ""
-    for name in names(kind):
+    for name in (DEB_TYPES if kind in DEB_TYPES else names(kind)):
         if name in saved:
-            return next((key for key in saved[name].split(";") if key in apps), "")
+            for key in saved[name].split(";"):
+                if key in apps:
+                    return key
+            if kind not in DEB_TYPES:
+                return ""
+    if kind in DEB_TYPES and DEB_ENTRY.name in apps and apps[DEB_ENTRY.name].path == DEB_ENTRY:
+        return DEB_ENTRY.name
     return ""
 
 
@@ -273,7 +302,8 @@ def pick(kind, apps, current, filename=None):
     button(row, "Cancel", win.reject)
     row.addStretch()
     if editing:
-        button(row, "Ask first", lambda: win.done(3)).setEnabled(bool(current))
+        reset_title = "Use App Store" if kind in DEB_TYPES and DEB_ENTRY.name in primary else "Ask first"
+        button(row, reset_title, lambda: win.done(3)).setEnabled(bool(current))
     else:
         once = button(row, "Open once", lambda: win.done(1), True)
     always = button(row, "Set default" if editing else "Always open", lambda: win.done(2), editing)
@@ -408,6 +438,10 @@ def start(command):
 
 
 def launch(key, app, targets):
+    if app.path == DEB_ENTRY:
+        for target in targets:
+            start([STORE, "--deb", target])
+        return True
     if key == "cutefish-filemanager.desktop":
         start([FILES, "--extract", *targets])
         return True
@@ -437,6 +471,10 @@ def open_group(kind, targets, force):
         key, remember_choice = pick(kind, apps, key, name)
         if not key:
             return False
+    if available[key].path == DEB_ENTRY and os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
+        QMessageBox.warning(None, "App Store", "Use a Luminux Debian 13 installation and enable "
+                            "“Trust this Cutefish desktop” to install Debian packages.")
+        return False
     if not launch(key, available[key], targets):
         QMessageBox.warning(None, "Open With", "The application could not start. Choose another app in Default Apps.")
         return False
@@ -449,19 +487,21 @@ def dispatch(targets, force=False):
     groups = {}
     database = QMimeDatabase()
     for target in targets:
+        if any(c in target for c in "\0\r\n"):
+            return 64
         url = urlsplit(target)
         if url.scheme in ("http", "https"):
             start([BROWSER, "--web", target])
             continue
         if url.scheme == "mailto":
-            if any(c in target for c in "\r\n"):
-                return 64
             groups.setdefault(MAIL, []).append(target)
             continue
         if url.scheme == "file":
             if url.netloc not in ("", "localhost") or not url.path.startswith("/") or url.query or url.fragment:
                 return 64
             target = unquote(url.path, errors="strict")
+            if any(c in target for c in "\0\r\n"):
+                return 64
         elif url.scheme:
             # Keep non-web protocols with their installed guest handler.
             if url.scheme in ("data", "javascript", "blob", "about"):
@@ -475,6 +515,11 @@ def dispatch(targets, force=False):
         if not path.is_file():
             QMessageBox.warning(None, "Open With", "The file is missing or unavailable. Check its location and try again.")
             return 1
+        if path.suffix.lower() == ".deb":
+            # File names remain opaque argv elements. The Store independently
+            # inspects the package contents and asks before any installation.
+            groups.setdefault(DEB_TYPES[0], []).append(str(path))
+            continue
         kind = database.mimeTypeForFile(str(path)).name()
         if path.suffix.lower() in (".exe", ".msi"):
             start(["/tmp/luminux-windows", str(path)])
@@ -497,6 +542,9 @@ def main(args):
     if os.geteuid() == 0:
         return 64
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if args == ["--register-deb"] and Path(sys.argv[0]).name != "xdg-open":
+        register_deb()
+        return 0
     if Path(sys.argv[0]).name == "xdg-open":
         if args[:1] == ["--"]:
             args = args[1:]

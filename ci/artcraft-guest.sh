@@ -10,11 +10,58 @@ install_apt --no-install-recommends ca-certificates python3 python3-pyqt6 libqt6
     labwc wlrctl libwayland-egl1 libegl-mesa0
 mkdir -p /opt/luminux-cutefish/current/store
 echo '[]' > /opt/luminux-cutefish/current/store/catalog.json
-cp app/src/main/assets/{artcraft,cutefish-store}.py /tmp
+cp app/src/main/assets/{artcraft,cutefish-store,deb_installer}.py /tmp
+chmod 755 /tmp/cutefish-store.py
+ln -s /tmp/cutefish-store.py /tmp/luminux-store
 useradd -m -s /bin/bash studio
 dbus-uuidgen --ensure
 runuser -u studio -- python3 tools/check-artcraft-ui.py
 runuser -u studio -- python3 tools/check-artcraft.py
+
+# Exercise the unprivileged Store and the separate package worker. Only
+# this disposable guest owns its dpkg database. Never invoke APT on the host.
+install -d -m 700 -o studio /tmp/deb-test
+echo '1 none idle off' > /tmp/luminux-store.status
+deb_test() {
+    runuser -u studio -- env XDG_RUNTIME_DIR=/tmp/deb-test QT_QPA_PLATFORM=offscreen \
+        LUMINUX_CATALOG_INSTALL=1 timeout 30 python3 tools/check-deb.py "$@"
+}
+deb_worker() {
+    local source="/tmp/deb-test/$1" staged=/tmp/luminux-local.deb digest result=0
+    digest=$(sha256sum < "$source" | cut -d' ' -f1)
+    rm -f "$staged"
+    case "${3:-}" in
+        confirmed)
+            test -f "/tmp/luminux-install-debfile-$digest.request"
+            rm "/tmp/luminux-install-debfile-$digest.request"
+            mv "/tmp/luminux-deb-$digest.deb" "$staged" ;;
+        tamper) cp "$source" "$staged"; echo changed >> "$staged" ;;
+        symlink) ln -s "$source" "$staged" ;;
+        *) cp "$source" "$staged" ;;
+    esac
+    /bin/sh -ec '. tools/apt.sh; live_store "$1"' worker "install-debfile-$digest" || result=$?
+    rm -f "$staged"
+    test "$result" = "$2" || { echo "Unexpected worker status $result for $1 (expected $2)"; exit 1; }
+}
+deb_test fixtures
+deb_worker wrong.deb 107
+deb_worker bad.deb 107
+deb_worker first.deb 107 symlink
+deb_worker first.deb 107 tamper
+deb_test cancel first.deb
+deb_test Install first.deb
+deb_worker first.deb 0 confirmed
+deb_test installed first.deb
+deb_worker first.deb 108
+apt-mark hold luminux-demo
+deb_worker next.DEB 108
+apt-mark unhold luminux-demo
+deb_test Update next.DEB
+deb_worker next.DEB 0 confirmed
+deb_test installed next.DEB
+deb_worker first.deb 108
+deb_test installed next.DEB
+
 # Use the complete package worker on one app. Reuse that signed Debian
 # refresh for the rest so we don't fetch the same index ten times.
 live_store install-artcraft-anicraft
