@@ -311,24 +311,6 @@ gio launch /usr/share/applications/ai.storyteller.anicraft.desktop
     for i in range(50):
         if matches.exists() and "member=OpenFile" in matches.read_text(): break
         time.sleep(.1)
-    if not matches.exists() or "member=OpenFile" not in matches.read_text():
-        print("PICKER Testing a physical Ctrl+O")
-        def press(keys):
-            for pressed,codes in ((1,keys),(0,reversed(keys))):
-                for key in codes:
-                    s.sendall(struct.pack(">BBHI",4,pressed,0,key))
-                    time.sleep(.16)
-        press([0xffe3,ord('o')])
-        shot("ctrl")
-        time.sleep(.9)
-        print("PICKER Ctrl+O portal",matches.exists() and "member=OpenFile" in matches.read_text())
-        if not matches.exists() or "member=OpenFile" not in matches.read_text():
-            press([0xff1b])
-            time.sleep(.5)
-            click(640,237)
-            shot("direct")
-            print("PICKER direct click portal",matches.exists() and "member=OpenFile" in matches.read_text())
-        raise AssertionError("No portal OpenFile call from status bar")
     assert matches.is_file() and "member=OpenFile" in matches.read_text(), "No portal OpenFile call from status bar"
     print("Verified native Cutefish File > Open dispatch from AniCraft to Files portal",runtime,flush=True)
     shot("dialog")
