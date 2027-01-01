@@ -447,7 +447,7 @@ def select_browser(installed, selected, reason="", *, first=False):
     title = QLabel("Choose a web browser" if first else "Open in another browser" if reason else "Default web browser")
     title.setStyleSheet("font-size: 20px; font-weight: 600")
     box.addWidget(title)
-    info = QLabel(reason or "Use this browser for web apps, sign-ins and links in Cutefish.")
+    info = QLabel(reason or "Use this browser for links and sign-ins. Web apps and T3 Code use their own Firefox ESR windows.")
     info.setTextFormat(Qt.TextFormat.PlainText)
     info.setWordWrap(True)
     box.addWidget(info)
@@ -513,12 +513,11 @@ def open_setup():
         return False
 
 
-def launch_link(name, target, *, t3=False):
+def launch_link(name, target):
     key = ALIASES.get(name, name)
     if key in BROWSERS:
         browser = BROWSERS[key]
-        args = ["--class=luminux-coding-t3", "--app=" + target] if t3 else [target]
-        reason, failure, route = protected_launch(browser, args)
+        reason, failure, route = protected_launch(browser, [target])
         if reason:
             report(browser, "blocked" if failure == "sandbox" else "failed", route)
         return reason
@@ -601,28 +600,20 @@ def needs_compatibility(selected):
     return blocked and (not selected or ALIASES.get(selected, selected) in BROWSERS)
 
 
-def route_link(target, *, pairing=""):
+def route_link(target):
     installed = installed_browsers()
     selected = default_browser(installed)
-    # Existing phone-browser preferences are deliberately ignored. An explicit
-    # working Linux default still owns its profile and every sign-in.
-    if needs_compatibility(selected) and kvm_available():
-        import kvm_session
-        remote = pairing or target
-        if pairing or (remote.startswith("https://") and remote.isascii() and len(remote) <= 8192
-                       and (not recovery_request(remote) or auth_candidate(remote))):
-            if kvm_session.launch(remote):
-                return 0
-            selected = select_browser(installed, selected, "Couldn’t start Chromium. Choose another browser.")
-            if not selected:
-                return 1
+    # Keep links on the desktop. A blocked Chromium default must never
+    # boot a guest or pass a sign-in to a temporary unsandboxed profile.
+    if needs_compatibility(selected) and "firefox-esr" in installed:
+        selected = "firefox-esr"
     if not selected:
         selected = select_browser(installed, "", "Choose an installed browser to open web links.", first=True)
     while selected:
-        reason = launch_link(selected, target, t3=bool(pairing))
+        reason = launch_link(selected, target)
         if not reason:
             return 0
-        # Never retry a sign-in or pairing link without sandbox protection.
+        # Never retry a sign-in without sandbox protection.
         alternate = next((n for n in ("firefox-esr", "firefox", *installed)
                           if n in installed and n != selected), selected)
         selected = select_browser(installed, alternate, reason)
@@ -783,13 +774,14 @@ def ai_action(args):
         return login(target)
     if action == "--t3":
         from coding_t3 import browser_target
-        pairing = browser_target(target)
-        if pairing is not None:
-            return route_link(target, pairing=pairing)
+        if browser_target(target) is not None:
+            from coding_firefox import launch
+            return launch("t3", target)
     if action == "--ai":
         from coding_tools import CHAT_URLS
         if target in CHAT_URLS:
-            return route_link(CHAT_URLS[target])
+            from coding_firefox import launch
+            return launch(target, CHAT_URLS[target])
     return 64
 
 
@@ -805,10 +797,6 @@ def main():
         return 64
     browser = BROWSERS[browser_id]
     links = standard_args(args)
-    if browser_id == "chromium" and needs_compatibility(browser_id) and kvm_available() and (
-            not links or len(links) == 1 and links[0].startswith("https://") and valid_login(links[0])):
-        import kvm_session
-        return 0 if kvm_session.launch(links[0] if links else "") else 1
     reason, failure, route = protected_launch(browser, links)
     while reason:
         blocked = failure == "sandbox"

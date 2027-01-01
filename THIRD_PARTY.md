@@ -488,6 +488,10 @@ package repositories as LXQt. They are not bundled in the APK.
 
 ### Cutefish AI applications
 
+Web apps and T3 Code launch the system [Firefox ESR](https://packages.debian.org/trixie/firefox-esr)
+from Debian 13. The APK contains only the launcher. Debian distributes the
+browser and its license notices, including the Mozilla Public License 2.0.
+
 These optional applications are downloaded directly into the user's Linux
 Home. Luminux does not bundle or redistribute their executables or modify
 their licenses. The Store reads stable release metadata at installation and

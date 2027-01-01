@@ -42,6 +42,13 @@ root = Path(__file__).parent
 action, *ids = sys.argv[1:]
 with (root / "calls").open("a") as f:
     print(action, *ids, file=f)
+if action in ("shortcut", "unshortcut"):
+    receipt = root / (ids[0]+".shortcut")
+    if action == "shortcut":
+        receipt.touch()
+    else:
+        receipt.unlink()
+    sys.exit(0)
 if ids in (["deepseek"], ["freebuff-desktop"]):
     receipt = root / ids[0]
     if action == "install":
@@ -72,6 +79,7 @@ if action == "remove":
         self.enterContext(patch.object(manager, "available_tool", lambda key: bool(self.status(key)["version"])))
         self.tools = SimpleNamespace(status=self.status, TOOLS=NAMES, is_proot=lambda: self.proot,
                                      preferred=manager.preferred, AGENTS=manager.AGENTS, icon_path=manager.icon_path,
+                                     desktop_key=manager.desktop_key,
                                      browser_ready=lambda: False, WEB_APPS=manager.WEB_APPS, CHAT_URLS=manager.CHAT_URLS,
                                      needs_dependencies=lambda: self.missing)
         self.signal = None
@@ -85,13 +93,15 @@ if action == "remove":
 
     def status(self, key):
         installed = key in self.installed or (self.root / key).is_file()
+        shortcut = key in CHATS and ((self.root / (key + ".shortcut")).is_file() or key in self.installed)
         if key in WEB_APPS:
-            return dict(version="web" if installed else "", latest="", size=0, automatic=False, busy=False)
+            return dict(version="web" if shortcut else "", latest="", size=0, automatic=False, busy=False,
+                        shortcut=shortcut)
         installed = installed or key == "codex" and (self.root / "installed").is_file()
         busy = installed and (self.root / "busy").is_file()
         return dict(version="1.0" if installed else "", latest="1.1" if (self.root / "checked").is_file() else "",
                     size=5242880, automatic=not (self.root / "manual").is_file(), busy=busy,
-                    progress="Updating in background" if busy else "")
+                    progress="Updating in background" if busy else "", shortcut=shortcut)
 
     def test_catalog_and_dispatch(self):
         with patch.dict(self.api, CODING_MANAGER=ASSETS / "coding_tools.py"):
@@ -103,7 +113,7 @@ if action == "remove":
         self.assertEqual(len(entries), len(NAMES))
         for key, app in entries.items():
             self.assertEqual(app.category, "AI")
-            self.assertEqual(app.architecture, "web" if app.tool.key in WEB_APPS else "arm64")
+            self.assertEqual(app.architecture, "web" if app.tool.key in CHATS else "arm64")
             self.assertEqual(app.tool.web, app.tool.key in WEB_APPS)
             self.assertEqual(app.tool.chat, app.tool.key in CHATS)
             self.assertTrue(app.matches("ai"))
@@ -139,8 +149,8 @@ if action == "remove":
                 STORE["launch_args"](app)
         self.installed.update(self.tools.AGENTS)
         apps = STORE["coding_catalog"]()
-        for cli, target in (("agy", "Antigravity"), ("claude", "Claude Desktop"), ("opencode", "OpenCode Desktop"),
-                            ("freebuff", "Freebuff Desktop")):
+        for cli, target in (("agy", "T3 Code"), ("claude", "T3 Code"), ("opencode", "OpenCode Desktop"),
+                            ("freebuff", "")):
             self.assertEqual(apps["coding:" + cli].tool.opens, target)
         self.installed.remove("freebuff-desktop")
         apps = STORE["coding_catalog"]()
@@ -164,7 +174,7 @@ if action == "remove":
                 manager.launcher(key).write_text(manager.launcher_text(key))
             STORE["sync_icons"](cache)
             tiles = {p.name[65:-4]: p for p in cache.glob("*.png")}
-            self.assertEqual(set(tiles), {"luminux-coding-" + key for key in NAMES})
+            self.assertEqual(set(tiles), {"luminux-coding-" + manager.desktop_key(key) for key in NAMES})
             for app in STORE["coding_catalog"]().values():
                 expected = self.root / "expected.png"
                 self.assertTrue(STORE["app_icon"](app, 128).save(str(expected), "PNG"))
@@ -235,17 +245,20 @@ if action == "remove":
             nav["AI"].click()
             qt.processEvents()
             self.assertEqual(window.heading.text(), "AI")
-            self.assertEqual(window.count.text(), "16 results")
-            self.assertIn("Native chroot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
+            self.assertEqual(window.count.text(), "15 results")
+            self.assertIn("Firefox windows", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
             headings = [w.text() for w in window.scroll.findChildren(QLabel) if w.objectName() == "groupHeading"]
-            self.assertEqual(headings[-4:], ["Desktop apps", "Web apps", "Coding workspaces", "Terminal tools"])
+            self.assertEqual(headings[-3:], ["Web apps", "Coding workspaces", "Terminal tools"])
             buttons = [w.accessibleName() for w in window.scroll.findChildren(QPushButton)
                        if w.accessibleName().startswith("Install ")]
-            self.assertEqual(buttons, ["Install " + name for name in NAMES.values()])
+            self.assertEqual(buttons, ["Install " + name for key, name in NAMES.items()
+                                       if key not in CHATS and key != "t3-web"])
             # Compare the actual row images with the packaged logos, including
             # duplicate editions. A readable PNG alone could still show a hammer.
             details = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
             for key, name in NAMES.items():
+                if key == "t3-web":
+                    continue
                 app = apps["coding:" + key]
                 source = QIcon(app.icon_path)
                 self.assertFalse(source.pixmap(44, 44).isNull(), name)
@@ -262,67 +275,71 @@ if action == "remove":
             self.assertEqual(fallback("Example"), fallback("Example"))
             self.assertLess(fallback("Example").pixelColor(0, 0).alpha(), 32)
             self.assertEqual(fallback("Example").pixelColor(22, 22).alpha(), 255)
-            self.assertEqual([name for name in details if name.startswith("Web ")],
-                             ["Web " + NAMES[key] for key in CHATS])
-            # Launching a chat website needs neither a local receipt nor a
-            # package check. Installing its shortcut must bypass Debian setup.
-            for target in ("Web ChatGPT", "Web Freebuff Desktop", "Web DeepSeek"):
+            self.assertEqual([name for name in details if name.startswith("Add shortcut ")],
+                             ["Add shortcut " + NAMES[key] for key in CHATS])
+            self.assertEqual([name for name in details if name.startswith("Open ")],
+                             ["Open " + NAMES[key] for key in CHATS])
+            self.assertFalse(any(name.startswith("Web ") for name in details))
+            self.missing = True
+            for target in ("Open ChatGPT", "Open Freebuff Desktop", "Open DeepSeek", "Add shortcut DeepSeek",
+                           "Open DeepSeek", "Add shortcut Freebuff Desktop"):
                 click(target)
                 wait(lambda: not window.tool_job)
-            self.assertFalse(apps["coding:freebuff-desktop"].installed)
-            self.missing = True
-            click("Install DeepSeek")
-            self.assertTrue(question.called)
-            self.assertFalse(apps["coding:deepseek"].installed)
-            question.return_value = QMessageBox.StandardButton.Yes
-            click("Install DeepSeek")
-            wait(lambda: not window.tools_busy())
+            self.assertTrue(apps["coding:freebuff-desktop"].installed)
+            self.assertFalse(apps["coding:freebuff-desktop"].has_package)
             self.assertEqual(apps["coding:deepseek"].version, "web")
+            self.assertFalse(question.called)
             self.assertEqual(self.requests, [])
             self.assertNotIn("Automatic updates for DeepSeek",
                              [w.accessibleName() for w in window.scroll.findChildren(QCheckBox)])
-            click("Open DeepSeek")
-            wait(lambda: not window.tool_job)
-            question.return_value = QMessageBox.StandardButton.No
-            click("Remove DeepSeek")
-            self.assertTrue(apps["coding:deepseek"].installed)
-            question.return_value = QMessageBox.StandardButton.Yes
-            click("Remove DeepSeek")
+            click("Remove shortcut DeepSeek")
             wait(lambda: not window.tool_job)
             self.assertFalse(apps["coding:deepseek"].installed)
-            question.return_value = QMessageBox.StandardButton.No
             self.missing = False
             self.installed.update(("claude", "freebuff", "t3-web"))
             window.refresh_tools()
-            self.assertEqual(apps["coding:claude"].tool.opens, "T3 Code Web")
+            self.assertEqual(apps["coding:claude"].tool.opens, "T3 Code")
             self.installed.add("claude-desktop")
             window.refresh_tools()
-            self.assertEqual(apps["coding:claude"].tool.opens, "Claude Desktop")
+            self.assertEqual(apps["coding:claude"].tool.opens, "T3 Code")
             actions = {w.accessibleName(): w for w in window.scroll.findChildren(QPushButton)}
-            self.assertIn("Claude Desktop", actions["Open Claude Code"].toolTip())
-            self.assertIn("Web Claude Desktop", actions)
+            self.assertIn("T3 Code", actions["Open Claude Code"].toolTip())
+            self.assertIn("Open Claude Desktop", actions)
             self.assertNotIn("Terminal Claude Desktop", actions)
             self.assertNotIn("Open Freebuff", actions)
-            for target in ("Open Claude Code", "Terminal Claude Code", "Terminal Freebuff"):
+            self.assertNotIn("Open T3 Code Web", actions)
+            for target in ("Open T3 Code", "Open Claude Code", "Terminal Claude Code", "Terminal Freebuff"):
                 click(target)
                 wait(lambda: not window.tool_job)
+            from PyQt6.QtWidgets import QDialog
+            def package_action(title):
+                def inspect_details(dialog):
+                    controls = {w.text(): w for w in dialog.findChildren(QPushButton)}
+                    self.assertIn(title, controls)
+                    controls[title].click()
+                    return 1
+                with patch.object(QDialog, "exec", inspect_details):
+                    window.details(apps["coding:freebuff-desktop"])
+                wait(lambda: not window.tools_busy())
             question.return_value = QMessageBox.StandardButton.Yes
-            click("Install Freebuff Desktop")
-            wait(lambda: not window.tools_busy())
-            self.assertEqual(apps["coding:freebuff"].tool.opens, "Freebuff Desktop")
-            for target in ("Open Freebuff Desktop", "Web Freebuff Desktop", "Open Freebuff",
-                           "Terminal Freebuff", "Remove Freebuff Desktop"):
-                click(target)
-                wait(lambda: not window.tool_job)
+            package_action("Install desktop package")
+            self.assertIn("ARM64 desktop package", question.call_args.args[2])
+            self.assertTrue(apps["coding:freebuff-desktop"].has_package)
+            self.assertFalse(apps["coding:freebuff"].tool.opens)
+            click("Open Freebuff Desktop")
+            wait(lambda: not window.tool_job)
+            package_action("Open desktop package")
+            package_action("Remove package")
+            self.assertTrue(apps["coding:freebuff-desktop"].installed)
+            click("Remove shortcut Freebuff Desktop")
+            wait(lambda: not window.tool_job)
             self.assertFalse(apps["coding:freebuff-desktop"].installed)
             self.assertTrue(apps["coding:freebuff"].installed)
-            self.assertFalse(apps["coding:freebuff"].tool.opens)
             question.return_value = QMessageBox.StandardButton.No
             self.installed.clear()
             window.refresh_tools()
             self.proot = True
             window.refresh()
-            self.assertIn("PRoot", " ".join(w.text() for w in window.scroll.findChildren(QLabel)))
             window.search.setText("chatgpt")
             window.refresh()
             self.assertEqual(window.count.text(), "2 results")
@@ -390,10 +407,11 @@ if action == "remove":
             wait(lambda: not window.tool_job)
             self.assertFalse(apps["coding:codex"].installed)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
-                ["web chatgpt", "web freebuff-desktop", "web deepseek", "install deepseek", "open deepseek",
-                 "remove deepseek", "open claude", "console claude", "console freebuff", "check freebuff-desktop",
-                 "install freebuff-desktop", "open freebuff-desktop", "web freebuff-desktop", "open freebuff",
-                 "console freebuff", "remove freebuff-desktop", "check codex", "check codex",
+                ["web chatgpt", "web freebuff-desktop", "web deepseek", "shortcut deepseek", "web deepseek",
+                 "shortcut freebuff-desktop", "unshortcut deepseek", "open t3-web", "open claude", "console claude",
+                 "console freebuff", "check freebuff-desktop", "install freebuff-desktop", "web freebuff-desktop",
+                 "native freebuff-desktop", "remove freebuff-desktop", "unshortcut freebuff-desktop",
+                 "check codex", "check codex",
                  "install codex", "check codex", "install codex", "install codex", "open codex",
                  "console codex", "auto-off codex", "update codex", "remove codex"])
             window.close()

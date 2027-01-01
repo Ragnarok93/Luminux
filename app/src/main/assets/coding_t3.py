@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native T3 Code packages and local session control for Debian ARM64."""
 import errno
+import fcntl
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -316,7 +317,29 @@ def browser_target(target):
         return None
 
 
-def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
+def _web(cli, env, reason, *, bundled=False, launcher="t3"):
+    # Firefox forwards later launches to the existing profile and immediately
+    # exits. Only the first window's controller should own a local server.
+    if not env.get("XDG_RUNTIME_DIR"):
+        return _serve(cli, env, reason, bundled, launcher)
+    folder = _private_session(env["XDG_RUNTIME_DIR"])
+    fd = os.open(folder / "luminux-t3.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b", buffering=0) as session:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise ValueError("Invalid T3 session file.")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            origin = session.read(64).decode("ascii", "replace")
+            if browser_target(origin) == "":
+                subprocess.Popen([BROWSER, "--t3", origin], start_new_session=True)
+            return
+        session.truncate()
+        return _serve(cli, env, reason, bundled, launcher, session)
+
+
+def _serve(cli, env, reason, bundled, launcher, session=None):
     from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
     from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -345,9 +368,9 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
     row = QHBoxLayout()
     layout.addLayout(row)
     browse = QPushButton("Open T3 Code")
-    browse.setToolTip("Use the default browser in Cutefish")
+    browse.setToolTip("Open in the T3 Code Firefox ESR window")
     copy = QPushButton("Copy pairing link")
-    store = QPushButton("Find T3 Code Web")
+    store = QPushButton("Find T3 Code")
     store.hide()
     stop = QPushButton("Stop")
     for button in (browse, copy, store, stop):
@@ -381,8 +404,30 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
         return result[0] if isinstance(result, tuple) else result
 
     def find_web():
-        if not detached("/tmp/luminux-store", ["--search", "T3 Code Web"]):
-            hint.setText("Open the App Store and choose AI → T3 Code Web.")
+        if not detached("/tmp/luminux-store", ["--search", "T3 Code"]):
+            hint.setText("Open the App Store and choose AI → T3 Code.")
+
+    browser = QProcess(window)
+    browser.setStandardInputFile(QProcess.nullDevice())
+    browser.setStandardOutputFile(QProcess.nullDevice())
+    browser.setStandardErrorFile(QProcess.nullDevice())
+
+    def browser_finished(code, status):
+        if closing or server.state() != QProcess.ProcessState.Running:
+            return
+        if code == 0 and status == QProcess.ExitStatus.NormalExit:
+            qt.quit()
+            return
+        hint.setText("Couldn’t open T3 Code. Check Firefox ESR in the App Store, then try again.")
+        controls(True)
+        window.showNormal()
+
+    def browser_error(error):
+        if error == QProcess.ProcessError.FailedToStart:
+            browser_finished(-1, QProcess.ExitStatus.CrashExit)
+
+    browser.finished.connect(browser_finished)
+    browser.errorOccurred.connect(browser_error)
 
     def open_browser(url):
         nonlocal expires
@@ -401,14 +446,13 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
             QTimer.singleShot(60000, clear)
         except (KeyError, OSError, ValueError):
             pass  # Leave the origin available for an already-paired browser.
-        opened = detached(BROWSER, ["--t3", target])
-        if opened and target.startswith("file:"):
+        if target.startswith("file:"):
             expires = 0
-        if opened:
-            hint.setText("Choose Open T3 Code to reconnect. Stop closes the local server.")
-            window.showMinimized()
-        else:
-            hint.setText("Couldn’t open T3 Code. Check your default browser in the App Store.")
+        # The server is a background child of the app, with no second dock
+        # item or minimized window. Show the controller only for recovery.
+        window.hide()
+        controls(False)
+        browser.start(BROWSER, ["--t3", target])
 
     def copy_link(url):
         qt.clipboard().setText(url)
@@ -455,11 +499,15 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
             if server.state() != QProcess.ProcessState.Running:
                 return
             expires = time.monotonic() + 60
-            state.setText("Running on this phone at " + link.partition("/pair")[0])
+            origin = link.partition("/pair")[0]
+            if session is not None:
+                session.write(origin.encode("ascii"))
+            state.setText("Running locally at " + origin)
             controls(True)
             if can_browse:
                 open_browser(link)
             else:
+                window.showNormal()
                 hint.setText("Copy a private pairing link for a trusted browser in Cutefish.")
 
     def finished(code, status):
@@ -477,7 +525,7 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
         pending.clear()
         instructions.hide()
         if bundled and not link:
-            hint.setText("The bundled server uses Electron too. Install T3 Code Web from AI for an "
+            hint.setText("The bundled server uses Electron too. Install T3 Code from AI for an "
                          "independent ARM64 server, then reopen T3 Code.")
             store.setVisible(os.access("/tmp/luminux-store", os.X_OK))
         else:
@@ -496,25 +544,13 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
 
     def timeout():
         if not link and server.state() == QProcess.ProcessState.Running:
+            window.showNormal()
             state.setText("Still waiting for a local pairing link. Check storage or stop and retry.")
 
     # An idle Qt event loop otherwise defers Python signal delivery until
     # new output or a click. Never let cancellation escape a Qt callback.
     pulse = QTimer(window)
-    # Keep the local server alive if its browser disappears. The launcher
-    # remains available in the dock for reconnecting or stopping it.
-    active = False
-    def monitor():
-        nonlocal active
-        if env.get("LUMINUX_KVM") != "1" or not link:
-            return
-        connected = Path("/tmp/luminux-kvm/t3-active").is_file()
-        if active and not connected and server.state() == QProcess.ProcessState.Running:
-            hint.setText("The window disconnected. Choose Open T3 Code to reconnect.")
-            window.showNormal()
-        active = connected
-
-    pulse.timeout.connect(monitor)
+    pulse.timeout.connect(lambda: None)
     pulse.start(500)
     controls(False)
     browse.clicked.connect(lambda: fresh(open_browser))
@@ -526,7 +562,6 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
     server.readyReadStandardOutput.connect(receive)
     server.finished.connect(finished)
     server.errorOccurred.connect(server_error)
-    window.show()
     server.start(cli[0], [*cli[1:], *START])
     QTimer.singleShot(60000, timeout)
     previous = signal.signal(signal.SIGTERM, lambda *_: qt.quit())
@@ -537,7 +572,7 @@ def _web(cli, env, reason, *, bundled=False, launcher="t3-web"):
         window.hide()
         pulse.stop()
         signal.signal(signal.SIGTERM, previous)
-        for proc in (pairing, server):
+        for proc in (pairing, server, browser):
             if proc.state() != QProcess.ProcessState.NotRunning:
                 proc.terminate()
                 if not proc.waitForFinished(6000):
@@ -552,7 +587,7 @@ def no_browser_namespaces(env):
 
 
 def launch(app, executable, env, *, standalone=None):
-    """Open T3 in the desktop session, using the local server when necessary."""
+    """Use one local server and one Firefox identity across both T3 packages."""
     if os.geteuid() == 0:
         raise RuntimeError("Start T3 Code as your regular desktop user.")
     if app not in TARGETS:
@@ -565,27 +600,6 @@ def launch(app, executable, env, *, standalone=None):
     # The Store owns the extracted desktop. Its launcher must not prompt
     # for a privileged, distro-wide update independent of the Store toggle.
     env.update(LOCAL)
-    reason = ""
-    launcher = app
-    if app == "t3":
-        if env.get("LUMINUX_PIDS") == "shared" or env.get("LUMINUX_BROWSER_NS") == "unavailable":
-            reason = "Using a local workspace on this kernel."
-        elif env.get("LUMINUX_PIDS") == "private":
-            try:
-                if _desktop(executable, env):
-                    return
-                reason = "The desktop app could not start."
-            except DesktopUnavailable as exc:
-                reason = str(exc)
-            except OSError:
-                reason = "Linux could not launch the T3 Code desktop executable."
-        else:
-            reason = "PRoot uses a local server because the desktop sandbox may be unavailable."
-        # The desktop CLI runs under the very same Electron executable.
-        # Prefer the separately verified ARM64 server whenever available.
-        if standalone is not None:
-            app, executable = "t3-web", standalone
-            reason += " Trying T3 Code Web."
-        else:
-            reason += " Trying the bundled server."
-    _web(command(app, executable), env, reason, bundled=app == "t3", launcher=launcher)
+    if app == "t3" and standalone is not None:
+        app, executable = "t3-web", standalone
+    _web(command(app, executable), env, "", bundled=app == "t3", launcher="t3")

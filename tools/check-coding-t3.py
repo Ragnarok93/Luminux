@@ -18,6 +18,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app/src/main/assets"))
 import coding_t3 as t3
+import coding_firefox as apps
+from coding_tools import CHAT_URLS
 
 
 # API asset metadata at pingdotgg/t3code v0.1.18. Fixture packages below
@@ -287,14 +289,16 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
     print("Pair URL: http://127.0.0.1:3344/pair#token=freshlink")
 """
         launches = []
-        def opened(program, args):
-            launches.append((program, args, t3.browser_target(args[1])))
-            return True
+        original = QProcess.start
+        def opened(proc, program, args):
+            if args[0] == "--t3":
+                launches.append((program, args, t3.browser_target(args[1])))
+                # Exercise both a failed launch and a normal browser close.
+                args = ["-c", "import sys; sys.exit(%d)" % (len(launches) == 1)]
+            original(proc, program, args)
 
         def retry():
-            if len(launches) == 2:
-                qt.quit()
-            elif launches:
+            if len(launches) == 1:
                 for window in qt.topLevelWidgets():
                     if window.isVisible() and window.windowTitle() == "T3 Code · Local server":
                         for button in window.findChildren(QPushButton):
@@ -309,7 +313,7 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         deadline.start(5000)
         qt.clipboard().clear()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_RUNTIME_DIR=tmp), \
-                patch.object(t3, "BROWSER", sys.executable), patch.object(QProcess, "startDetached", opened):
+                patch.object(t3, "BROWSER", sys.executable), patch.object(QProcess, "start", opened):
             t3._web([sys.executable, "-c", fixture], dict(XDG_RUNTIME_DIR=tmp, LUMINUX_PIDS="shared"),
                     "")
             self.assertFalse(list(Path(tmp).glob("luminux-t3-*.html")))
@@ -352,7 +356,7 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         deadline.stop()
         report = " ".join(messages)
         self.assertIn("denied", report)
-        self.assertIn("Install T3 Code Web", report)
+        self.assertIn("Install T3 Code", report)
         self.assertNotIn("private-name", report)
         self.assertNotIn("secret", report)
 
@@ -410,22 +414,20 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
     @patch("os.geteuid", return_value=1000)
     @patch.object(t3, "_web")
     @patch.object(t3, "_desktop")
-    def test_standalone_after_electron_startup_failure(self, native, web, uid):
+    def test_always_prefer_standalone(self, native, web, uid):
         server = Path("/home/user/standalone/t3")
         env = dict(LUMINUX_PIDS="private", T3CODE_HOST="0.0.0.0", T3CODE_DEV_ALLOWED_ORIGINS="*",
                    ELECTRON_NO_ASAR="1", ELECTRON_DISABLE_SANDBOX="1")
-        for failure in (OSError("/private/path"), t3.DesktopUnavailable("Browser sandbox unavailable.")):
-            native.side_effect = failure
-            t3.launch("t3", APP, env, standalone=server)
-            cli, values, reason = web.call_args.args
-            self.assertEqual(cli, [str(server)])
-            self.assertNotIn("/private", reason)
-            self.assertNotIn("T3CODE_HOST", values)
-            self.assertNotIn("T3CODE_DEV_ALLOWED_ORIGINS", values)
-            self.assertNotIn("ELECTRON_NO_ASAR", values)
-            self.assertNotIn("ELECTRON_DISABLE_SANDBOX", values)
-            self.assertFalse(web.call_args.kwargs["bundled"])
-        native.reset_mock()
+        t3.launch("t3", APP, env, standalone=server)
+        cli, values, reason = web.call_args.args
+        self.assertEqual(cli, [str(server)])
+        self.assertFalse(reason)
+        self.assertNotIn("T3CODE_HOST", values)
+        self.assertNotIn("T3CODE_DEV_ALLOWED_ORIGINS", values)
+        self.assertNotIn("ELECTRON_NO_ASAR", values)
+        self.assertNotIn("ELECTRON_DISABLE_SANDBOX", values)
+        self.assertFalse(web.call_args.kwargs["bundled"])
+        self.assertEqual(web.call_args.kwargs["launcher"], "t3")
         t3.launch("t3", APP, {}, standalone=server)
         native.assert_not_called()
         self.assertEqual(web.call_args.args[0], [str(server)])
@@ -435,29 +437,88 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
     @patch.object(t3, "_desktop")
     def test_sessions(self, native, web, uid):
         env = dict(LUMINUX_PIDS="private", ELECTRON_DISABLE_SANDBOX="1", T3CODE_LAN="true")
-        native.return_value = True
         t3.launch("t3", APP, env)
-        native.assert_called_once()
-        web.assert_not_called()
-        self.assertNotIn("ELECTRON_DISABLE_SANDBOX", native.call_args.args[1])
-        self.assertEqual(native.call_args.args[1]["T3CODE_DISABLE_AUTO_UPDATE"], "true")
-        native.return_value = False
-        t3.launch("t3", APP, env)
+        native.assert_not_called()
+        self.assertNotIn("ELECTRON_DISABLE_SANDBOX", web.call_args.args[1])
+        self.assertEqual(web.call_args.args[1]["T3CODE_DISABLE_AUTO_UPDATE"], "true")
         cli, run_env, reason = web.call_args.args
         self.assertEqual(cli, ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", str(APP),
                                str(APP.parent / "resources/app.asar/apps/server/dist/bin.mjs")])
         self.assertEqual(run_env["T3CODE_LAN"], "false")
-        self.assertTrue(reason)
+        self.assertFalse(reason)
         self.assertTrue(web.call_args.kwargs["bundled"])
         native.reset_mock()
         t3.launch("t3", APP, {})
-        self.assertIn("PRoot", web.call_args.args[2])
+        self.assertEqual(web.call_args.kwargs["launcher"], "t3")
         t3.launch("t3-web", APP, env)
         native.assert_not_called()
         self.assertEqual(web.call_args.args[0], [str(APP)])
         uid.return_value = 0
         with self.assertRaises(RuntimeError):
             t3.launch("t3", APP, env)
+
+
+class WebApps(unittest.TestCase):
+    def test_persistent_scoped_windows(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp,
+                MOZ_DISABLE_CONTENT_SANDBOX="1", LD_PRELOAD="inherited", MOZ_NO_REMOTE="1",
+                BROWSER="untrusted", WAYLAND_DISPLAY="wayland-test"), patch.object(
+                    os, "access", return_value=True), patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            for key, target in {**CHAT_URLS, "t3": "http://127.0.0.1:3773"}.items():
+                self.assertEqual(apps.launch(key, target), 0)
+                cmd, env = run.call_args.args[0], run.call_args.kwargs["env"]
+                app_id = "luminux-coding-" + key
+                self.assertEqual(cmd[0], "/usr/bin/firefox-esr")
+                self.assertEqual(cmd[cmd.index("--class") + 1], app_id)
+                self.assertEqual(cmd[-2:], ["--new-window", target])
+                self.assertEqual(env["MOZ_APP_REMOTINGNAME"], app_id)
+                self.assertEqual(env["MOZ_ENABLE_WAYLAND"], "1")
+                self.assertFalse({"BROWSER", "LD_PRELOAD", "MOZ_DISABLE_CONTENT_SANDBOX", "MOZ_NO_REMOTE"} & env.keys())
+                profile = Path(cmd[cmd.index("--profile") + 1])
+                self.assertEqual(profile, Path(tmp, ".local/share/luminux-webapps", key))
+                self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+                saved = profile / "saved-login"
+                self.assertFalse(saved.exists())
+                saved.write_text(key)
+                self.assertEqual(apps.launch(key, target), 0)
+                self.assertEqual(run.call_args.args[0], cmd)
+                self.assertEqual(saved.read_text(), key)
+
+    def test_reject_unsafe_handoffs_and_offer_only_linux_installer(self):
+        with patch.object(subprocess, "run") as run, patch.object(subprocess, "Popen") as start, \
+                patch.object(os, "access", return_value=False):
+            for key, target in (("chatgpt", "https://example.org/"), ("../chatgpt", CHAT_URLS["chatgpt"]),
+                                ("t3", "http://localhost:3773"), ("t3", "file:///etc/passwd")):
+                self.assertEqual(apps.launch(key, target), 64)
+            with patch.object(os, "geteuid", return_value=0):
+                self.assertEqual(apps.launch("chatgpt", CHAT_URLS["chatgpt"]), 64)
+            start.assert_not_called()
+            self.assertEqual(apps.launch("chatgpt", CHAT_URLS["chatgpt"]), 1)
+            start.assert_called_once_with(["/tmp/luminux-store", "--firefox"], start_new_session=True)
+            run.assert_not_called()
+
+    def test_reject_linked_profile(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.object(os, "access", return_value=True), patch.object(subprocess, "run") as run, \
+                patch.object(apps, "_error", return_value=1):
+            path = Path(tmp, ".local/share/luminux-webapps")
+            path.mkdir(parents=True)
+            (path / "chatgpt").symlink_to(Path(tmp))
+            self.assertEqual(apps.launch("chatgpt", CHAT_URLS["chatgpt"]), 1)
+            self.assertFalse((Path(tmp) / "user.js").exists())
+            run.assert_not_called()
+
+    def test_reopening_t3_reuses_the_local_server(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(t3, "_serve") as serve, \
+                patch.object(subprocess, "Popen") as start:
+            def active(*args):
+                args[-1].write(b"http://127.0.0.1:3773")
+                t3._web([], {"XDG_RUNTIME_DIR": tmp}, "")
+            serve.side_effect = active
+            t3._web([], {"XDG_RUNTIME_DIR": tmp}, "")
+            serve.assert_called_once()
+            start.assert_called_once_with([t3.BROWSER, "--t3", "http://127.0.0.1:3773"], start_new_session=True)
 
 
 if __name__ == "__main__":

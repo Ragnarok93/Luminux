@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory() as stage:
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
 install_apt --no-install-recommends ca-certificates libglib2.0-bin python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
+install_apt --no-install-recommends firefox-esr xvfb xauth python3-xlib
 dbus-uuidgen --ensure
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps
@@ -58,6 +59,14 @@ export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
 export USER=$(id -un)
 export LOGNAME="$USER"
 dbus-run-session -- /usr/bin/true
+if [ -n "${LUMINUX_PIDS:-}" ]; then
+  timeout -k 10 140 xvfb-run -a dbus-run-session -- python3 -u tools/check-coding-firefox.py
+else
+  # PRoot traces syscalls. Some kernels reject Firefox's own sandbox there.
+  # Exercise the unmodified browser and distinguish a blocked probe from a pass.
+  timeout -k 10 140 xvfb-run -a dbus-run-session -- python3 -u tools/check-coding-firefox.py ||
+    echo "PRoot Firefox ESR probe did not pass (exit $?). PRoot web apps unverified."
+fi
 timeout 40 python3 -u check-mimeapps.py
 if [ -n "${LUMINUX_PIDS:-}" ]; then
   for name in sources tools t3 desktop chat ui; do python3 "tools/check-coding-$name.py"; done
@@ -84,7 +93,7 @@ with (display / "lease").open("wb") as lease:
     fcntl.lockf(lease, fcntl.LOCK_EX, 1)
     subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
     native = subprocess.run(["sudo", Path(os.environ["RUNNER_TEMP"]) / "chroot-helper",
-                             "desktop-browser", root, token], timeout=480)
+                             "desktop-browser", root, token], timeout=630)
 with tempfile.TemporaryDirectory() as tmp:
     session(Path(tmp))
     # Match provision.sh. The base tarball has no desktop user, so a
@@ -101,5 +110,5 @@ with tempfile.TemporaryDirectory() as tmp:
     hidden.touch(mode=0)
     compat = subprocess.run([*proot, "-i", "1000:1000", "-b", tmp + ":/tmp",
                              "-b", str(hidden) + ":/proc/sys/kernel/random/boot_id", *shell, "/tmp/desktop.sh"],
-                            timeout=480)
+                            timeout=630)
 assert native.returncode == compat.returncode == 0, (native.returncode, compat.returncode)

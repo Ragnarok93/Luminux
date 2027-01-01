@@ -56,6 +56,9 @@ ldconfig
 )
 tar -xzf /out/sources/compositor.tar.gz
 cp /out/sources/cutefish-request.h src/shell/controlcenter/luminux_request.h
+cp /out/sources/cutefish-app-id.h src/shell/common/luminux_app_id.h
+g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-app-id-test.cpp -o /work/check-app-id
+/work/check-app-id
 cp /out/sources/cutefish-host.cpp src/core/luminux_host.cpp
 cp /out/sources/cutefish-host.h src/core/luminux_host.h
 cp /out/sources/cutefish-direct.h src/core/cutefish-direct.h

@@ -55,9 +55,8 @@ CODING_MANAGER = Path(__file__).resolve().with_name("coding_tools.py")
 CODING_DEPS = "install-luminux-coding-deps"
 KVM_INSTALL = "install-luminux-kvm"
 CODING = {
-    "chatgpt": ("OpenAI · Debian package", "Chat with ChatGPT in the Linux desktop app.",
-                "Install OpenAI’s ARM64 desktop app in your Linux account. For coding projects, "
-                "install OpenAI Codex separately."),
+    "chatgpt": ("OpenAI", "Chat with ChatGPT.",
+                "Open chatgpt.com in its own Firefox window. For coding projects, install OpenAI Codex separately."),
     "deepseek": ("DeepSeek", "Chat with DeepSeek on the web.",
                  "Add a shortcut to chat.deepseek.com. Sign in on the provider’s website."),
     "gemini": ("Google", "Open Gemini on the web.",
@@ -66,25 +65,25 @@ CODING = {
              "Add a shortcut to grok.com. Sign in on the provider’s website."),
     "perplexity": ("Perplexity", "Search and ask questions on the web.",
                    "Add a shortcut to www.perplexity.ai. Sign in on the provider’s website."),
-    "t3": ("T3 Tools · GitHub", "Desktop workspace for Codex, Claude Code and other agents.",
-           "Try the Wayland app in chroot. PRoot and failed desktop launches use the local server. "
-           "T3 Code Web takes priority over the bundled server when installed. Choose Supervised permissions."),
-    "t3-web": ("T3 Tools · GitHub", "Standalone local server with a web interface.",
-               "Leave the server running while using T3 in Cutefish. This edition works "
-               "independently of T3 Code. Keep pairing links private and choose Supervised permissions."),
+    "t3": ("T3 Tools · GitHub", "Local workspace for coding agents.",
+           "T3 Code opens a dedicated Firefox window using the server included in your existing package. "
+           "Keep pairing links private and choose Supervised permissions."),
+    "t3-web": ("T3 Tools · GitHub", "Local workspace for coding agents.",
+               "Install the standalone T3 server. The workspace opens in its own Firefox window. "
+               "Keep pairing links private and choose Supervised permissions."),
     "codex": ("OpenAI · npm", "ChatGPT coding assistant in Cutefish.",
               "Choose a Git project. Sign in using a browser or a device code. Each message starts read-only "
               "unless you allow edits. Codex needs Linux namespaces for sandboxed commands. "
               "Choose Terminal to use the Codex CLI directly."),
-    "antigravity": ("Google · Debian package", "Open the Antigravity desktop app.",
-                    "Install Google’s ARM64 desktop package in your Linux account. The agy terminal command "
-                    "is a separate download under Terminal tools. Web opens Antigravity’s cloud workspace."),
-    "freebuff-desktop": ("Codebuff · Debian package", "Run coding agents in Freebuff Desktop.",
-                         "Choose a local project in the desktop app or use Web for Freebuff’s browser workspace. "
-                         "Install Freebuff under Terminal tools separately to use the freebuff command."),
-    "claude-desktop": ("Anthropic · Debian package", "Chat and work in the Claude desktop app.",
-                       "Sign in with Anthropic in the desktop app. Install Claude Code separately "
-                       "to use the claude command or connect a coding workspace."),
+    "antigravity": ("Google", "Open Antigravity’s cloud workspace.",
+                    "Open antigravity.google.com in its own Firefox window. "
+                    "Install Antigravity CLI separately for the agy command."),
+    "freebuff-desktop": ("Codebuff", "Use Freebuff’s online coding workspace.",
+                         "Open freebuff.com/app in its own Firefox window. "
+                         "Install Freebuff separately to run the freebuff command in Terminal."),
+    "claude-desktop": ("Anthropic", "Chat and work with Claude.",
+                       "Open claude.ai in its own Firefox window. "
+                       "Install Claude Code separately for local coding projects."),
     "opencode-desktop": ("OpenCode · GitHub", "Use OpenCode in a desktop window.",
                          "Choose a provider in the OpenCode desktop app. Install OpenCode under Terminal tools "
                          "if you also want the opencode command on your path."),
@@ -95,7 +94,7 @@ CODING = {
     "opencode": ("OpenCode · npm", "Work with a choice of AI providers in a Linux terminal.",
                  "Choose a provider and sign in from OpenCode."),
     "freebuff": ("Codebuff", "Use the Freebuff CLI in a Linux terminal.",
-                 "Terminal runs the freebuff command. Open uses Freebuff Desktop when installed. "
+                 "Terminal runs the freebuff command. "
                  "Review the files you want to share with the coding agent."),
 }
 
@@ -124,6 +123,7 @@ class Tool:
     opens: str
     web: bool
     chat: bool
+    shortcut: bool
 
 
 # Built from the guest's APT lists. Package names never become shell code.
@@ -662,7 +662,7 @@ class App:
     @property
     def source(self):
         if self.tool:
-            return CODING[self.tool.key][0] + (" · Web app" if self.tool.web else " · ARM64")
+            return CODING[self.tool.key][0] + (" · Firefox web app" if self.tool.chat else " · ARM64")
         if self.id == REEF:
             return "Cutefish Reef · ARM64"
         if self.id == HANGOVER:
@@ -690,13 +690,17 @@ class App:
     @property
     def installed(self):
         if self.tool:
-            return bool(self.version)
+            return bool(self.version or self.tool.shortcut)
         if self.id == HANGOVER:
             return HANGOVER_INFO.with_name("managed").is_file() and HANGOVER_PACKAGES <= installed_packages() and all(
                 os.access(f"/usr/bin/{tool}", os.X_OK) for tool in ("wine", "wineboot", "wineserver"))
         if self.repo:
             return self.id in installed_packages()
         return self.bundled or (self.binary.is_file() and self.launcher.is_file())
+
+    @property
+    def has_package(self):
+        return bool(self.tool and not self.tool.web and self.version)
 
     @property
     def can_open(self):
@@ -773,18 +777,20 @@ def coding_catalog():
                         state.get("busy", False), state.get("progress") or state.get("message", ""),
                         desktop=not terminal or key == "codex", terminal=terminal,
                         web=key in manager.WEB_APPS, chat=key in manager.CHAT_URLS,
-                        opens=manager.TOOLS[preferred] if preferred != key else "")
+                        shortcut=state.get("shortcut", False),
+                        opens=manager.TOOLS[manager.desktop_key(preferred)] if terminal and preferred != key else "")
             # A separate namespace prevents collisions with Debian and offline IDs.
             ident = "coding:" + key
-            result[ident] = App(ident, name, summary, str(manager.icon_path(key)), "AI", bundled=False,
-                                architecture="web" if tool.web else "arm64", details=details, tool=tool,
+            result[ident] = App(ident, manager.TOOLS[manager.desktop_key(key)], summary, str(manager.icon_path(key)),
+                                "AI", bundled=False, architecture="web" if tool.chat else "arm64",
+                                details=details, tool=tool,
                                 version=state.get("version", ""), size=state.get("size", 0))
     return result
 
 
 def tool_version(app):
     if app.tool.web:
-        return "Web app · Shortcut installed" if app.installed else ""
+        return "Shortcut added" if app.tool.shortcut else ""
     version = f"Installed {app.version}" if app.version else ""
     if app.tool.latest and app.tool.latest != app.version:
         version += (" → " if app.version else "Available ") + app.tool.latest
@@ -1198,7 +1204,7 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
         os.close(lock)
 
 
-def window(apps, updates=False, query=None, reef_office=False, compatibility=False):
+def window(apps, updates=False, query=None, reef_office=False, compatibility=False, firefox=False):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -1358,6 +1364,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
     allow_install = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
     tools = coding_manager()
     initial = "Updates" if updates and allow_install else "Discover"
+    if firefox:
+        query = "firefox-esr"
     if compatibility and tools and os.getenv("LUMINUX_KVM") == "1":
         initial = "AI"
     with package_db() as db:
@@ -1638,15 +1646,15 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             box.setSpacing(12)
             box.addWidget(label("Open apps in Cutefish", "groupHeading", True))
             if installed:
-                setup = "Ready. Open apps normally from the dock or App Store. Rebuild to update Debian."
+                setup = "Ready. Choose Open with compatibility in the app’s details. Rebuild to update Debian."
             elif outdated:
                 setup = "Rebuild to update the installed image. Keep 5 GiB free. Home and the workspace disk are preserved."
             else:
                 setup = "Allow 5 GiB of internal space for setup. This requires a rooted chroot with KVM support."
             for text in (
                 setup,
-                "When an app needs extra Linux features, Luminux can run it in the background "
-                "and adjust CPU and memory use automatically.",
+                "Use this option for desktop packages that require additional Linux features. "
+                "CPU and memory adjust automatically. Firefox web apps run directly in Cutefish.",
                 "Apps share /home/luminux, including private keys and credentials. Only open apps "
                 "you trust. Windows may use the clipboard. Browser data outside Home is temporary."):
                 detail = label(text, "sub")
@@ -1685,7 +1693,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
 
         def tool_summary(self, rows):
             header = QHBoxLayout()
-            header.addWidget(label("AI apps" if self.on_updates() else "Chat and coding", "groupHeading"), 1)
+            if self.on_updates():
+                rows.addWidget(label("AI apps", "groupHeading"))
             if os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file():
                 vm = QPushButton("App compatibility…")
                 vm.setObjectName("action")
@@ -1694,6 +1703,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 header.addWidget(vm)
             choose = QPushButton("Browser…")
             choose.setAccessibleName("Default browser")
+            choose.setToolTip("Default browser for links and external sign-ins")
             choose.setObjectName("action")
             choose.setFixedHeight(30)
             choose.clicked.connect(self.browser_picker)
@@ -1704,12 +1714,23 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             check.setEnabled(not self.tools_busy())
             check.clicked.connect(lambda: self.run_tool("check"))
             header.addWidget(check)
+            header.addStretch()
             rows.addLayout(header)
-            note = "PRoot" if tools.is_proot() else "Native chroot"
-            note += " · Choose Browser… for AI sites and sign-ins."
-            caption = label(note + " Installed packages can update daily while Cutefish is open.", "sub")
+            rows.addSpacing(6)
+            caption = label("Web apps and T3 Code open in their own Firefox windows. "
+                            "Select an app’s name for more options.", "sub")
             caption.setWordWrap(True)
             rows.addWidget(caption)
+            browser = apps.get("firefox-esr")
+            if not self.on_updates() and allow_install and browser and browser.repo and not browser.installed:
+                install = QPushButton("Install Firefox ESR")
+                install.setAccessibleName("Install Firefox ESR")
+                install.setObjectName("action")
+                install.setFixedHeight(30)
+                install.setEnabled(not self.working() and not self.tools_busy())
+                install.clicked.connect(lambda: self.request(browser, "install"))
+                rows.addSpacing(6)
+                rows.addWidget(install, alignment=Qt.AlignmentFlag.AlignLeft)
             rows.addSpacing(10)
 
         def cancel_transfer(self):
@@ -1781,19 +1802,18 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
 
         def confirm_tool(self, app, action):
             missing = action == "install" and not app.tool.web and tools.needs_dependencies()
-            if app.tool.web:
-                destination = "Opens in your default Cutefish browser."
-                text = (f"{app.details} {destination} No package download is needed." if action == "install"
-                        else "Remove the desktop shortcut? Your browser data and account will stay unchanged.")
-            elif action == "remove":
-                text = "Remove the managed app and launcher? Your projects and account settings will be kept."
+            if action == "remove":
+                text = ("Remove the ARM64 desktop package? The web app remains available in AI." if app.tool.chat else
+                        "Remove the managed app? Your projects and account settings will be kept.")
             else:
                 size = f"  ·  {app.size / 1048576:.1f} MiB download" if app.size else ""
-                text = f"{app.source}\n{tool_version(app)}{size}\n\n{app.details}"
-                if app.tool.chat and (tools.is_proot() or os.getenv("LUMINUX_BROWSER_NS") != "ready"):
-                    text += ("\n\nThis desktop app may fail to start on this kernel. "
-                             "Choose Web in AI to open the provider in your Cutefish browser.")
-                elif tools.is_proot():
+                if app.tool.chat:
+                    text = (f"{CODING[app.tool.key][0]} · ARM64 desktop package\n{tool_version(app)}{size}\n\n"
+                            "The desktop package runs with access to your Linux files. "
+                            "It needs a supported Linux sandbox. Open it from the app’s details.")
+                else:
+                    text = f"{app.source}\n{tool_version(app)}{size}\n\n{app.details}"
+                if tools.is_proot():
                     text += "\nPRoot can block browser and command sandboxes."
                 if action == "install":
                     if missing:
@@ -1801,7 +1821,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                                  if allow_install else
                                  "\n\nSome Debian packages are missing. Install Git, ripgrep, bubblewrap and "
                                  "any required desktop libraries in this imported system before opening the tool.")
-                    text += "\n\nDaily updates start enabled. You can turn them off for this tool in AI."
+                    text += "\n\nDaily updates start enabled. You can turn them off under Updates."
             choice = QMessageBox.question(self, f"{action.capitalize()} {app.name}?", text,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if choice == QMessageBox.StandardButton.Yes:
@@ -1867,7 +1887,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 rows.addWidget(self.row(apps[REEF], False))
             if windows:
                 rows.addWidget(self.row(apps[HANGOVER], False))
-            installed_tools = [app for app in apps.values() if app.tool and not app.tool.web and app.installed]
+            installed_tools = [app for app in apps.values() if app.has_package]
             if installed_tools:
                 self.tool_summary(rows)
                 for app in installed_tools:
@@ -1962,7 +1982,12 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.heading.setText("Search results" if query else section)
             if self.on_updates():
                 return self.updates()
-            choices = list(apps.values())
+            # One T3 window and launcher. Show the bundled server only if
+            # it is the user's sole install. Updates still manages both.
+            bundled = apps.get("coding:t3")
+            standalone = apps.get("coding:t3-web")
+            hidden = standalone if bundled and bundled.installed and not (standalone and standalone.installed) else bundled
+            choices = [a for a in apps.values() if a is not hidden]
             error = ""
             if self.reef_office:
                 self.heading.setText("LibreOffice for Linux · ARM64")
@@ -2022,8 +2047,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 stride = 6 if featured else 12
                 if coding:
                     groups = [
-                        ("Desktop apps", [a for a in choices if a.tool and a.tool.chat and not a.tool.web]),
-                        ("Web apps", [a for a in choices if a.tool and a.tool.web]),
+                        ("Web apps", [a for a in choices if a.tool and a.tool.chat]),
                         ("Coding workspaces", [a for a in choices if a.tool and a.tool.desktop and not a.tool.chat]),
                         ("Terminal tools", [a for a in choices if a.tool and not a.tool.desktop]),
                         ("", [a for a in choices if not a.tool]),
@@ -2092,6 +2116,11 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 subtitle = f"{app.source}  ·  {subtitle}"
             if app.tool:
                 subtitle = tool_version(app) or app.description
+                if app.tool.chat:
+                    subtitle = ("Desktop package · " + subtitle) if app.has_package else app.description
+                if self.on_updates() and app.tool.key in ("t3", "t3-web"):
+                    edition = "Bundled server" if app.tool.key == "t3" else "Standalone server"
+                    subtitle = f"{edition} · {subtitle}"
             detail.addWidget(label(subtitle, "sub", True))
             if app.tool and app.tool.opens:
                 detail.addWidget(label("Opens " + app.tool.opens, "sub", True))
@@ -2100,12 +2129,9 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             for widget in info.findChildren(QLabel):
                 widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             if app.tool:
-                if app.tool.chat and not (app.tool.web and app.installed):
-                    line.addWidget(self.action(app, "Web"))
-                if app.tool.web:
-                    if app.installed:
-                        line.addWidget(self.action(app, "Remove"))
-                elif app.installed:
+                if app.tool.chat and not self.on_updates():
+                    line.addWidget(self.action(app, "Remove shortcut" if app.tool.shortcut else "Add shortcut"))
+                elif app.has_package:
                     if app.tool.latest and app.tool.latest != app.version:
                         line.addWidget(self.action(app, "Update"))
                     controls = QHBoxLayout()
@@ -2119,7 +2145,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     controls.addStretch()
                     if app.tool.terminal and (app.tool.desktop or app.tool.opens):
                         controls.addWidget(self.action(app, "Terminal"))
-                    controls.addWidget(self.action(app, "Remove"))
+                    controls.addWidget(self.action(app, "Remove package" if app.tool.chat else "Remove"))
                     card.addLayout(controls)
                 if app.tool.message:
                     note = label(app.tool.message, "sub")
@@ -2143,7 +2169,9 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                         repo=True, architecture="arm64"), "install"))
                 return button
             if not title:
-                if app.installed:
+                if app.tool and app.tool.chat:
+                    title = "Open"
+                elif app.installed:
                     if app.tool and not app.tool.desktop and not app.tool.opens:
                         title = "Terminal"
                     else:
@@ -2154,12 +2182,15 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             button.setAccessibleName(f"{title} {app.name}")
             if title == "Open" and app.tool and app.tool.opens:
                 button.setToolTip("Open " + app.tool.opens)
-            if title == "Web":
-                button.setToolTip("Open " + tools.CHAT_URLS[app.tool.key] +
-                                  " in your default Cutefish browser")
+            if title == "Open" and app.tool and app.tool.chat:
+                button.setToolTip("Open " + tools.CHAT_URLS[app.tool.key] + " in its own Firefox window")
+            if title == "Add shortcut":
+                button.setToolTip("Add to the Cutefish launcher without downloading the desktop package")
+            if title == "Remove shortcut":
+                button.setToolTip("Keep your account, files and installed packages")
             if title == "Terminal":
                 button.setToolTip(f"Run {app.name} directly in Cutefish Terminal")
-            button.setObjectName("remove" if title == "Remove" else "action")
+            button.setObjectName("remove" if title.startswith("Remove") else "action")
             button.setFixedHeight(29)
             if app.tool and (self.tools_busy() or app.tool.busy):
                 button.setEnabled(False)
@@ -2168,7 +2199,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             elif title == "Use terminal":
                 button.clicked.connect(lambda: self.details(app))
             else:
-                button.clicked.connect(lambda: self.request(app, "console" if title == "Terminal" else title.lower()))
+                action = {"Terminal": "console", "Add shortcut": "shortcut", "Remove shortcut": "unshortcut",
+                          "Install desktop package": "install", "Open desktop package": "native",
+                          "Remove package": "remove", "Open with compatibility": "compatible"}.get(title, title.lower())
+                button.clicked.connect(lambda: self.request(app, action))
             return button
 
         def details(self, app):
@@ -2189,15 +2223,39 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             text.setWordWrap(True)
             box.addWidget(text)
             if app.tool and not app.tool.web:
-                version = label(tool_version(app) or "Check the latest release when installing.", "sub")
-                version.setWordWrap(True)
-                box.addWidget(version)
-                if app.installed:
+                def option(title):
+                    button = self.action(app, title)
+                    button.clicked.connect(dialog.accept)
+                    return button
+
+                if app.tool.chat:
+                    box.addWidget(label("Optional ARM64 desktop package", "groupHeading"))
+                if app.has_package or not app.tool.chat:
+                    version = label(tool_version(app) or "Check the latest release when installing.", "sub")
+                    version.setWordWrap(True)
+                    box.addWidget(version)
+                if app.tool.chat:
+                    if app.has_package:
+                        box.addWidget(option("Open desktop package"))
+                    else:
+                        box.addWidget(option("Install desktop package"))
+                if (app.has_package and (app.tool.chat or app.tool.key == "codex")
+                        and os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file()):
+                    import kvm_session
+                    if kvm_session.installed():
+                        box.addWidget(option("Open with compatibility"))
+                if app.has_package:
+                    package_actions = QHBoxLayout()
                     check = QPushButton("Check for updates")
                     check.setEnabled(not self.tools_busy() and not app.tool.busy)
                     check.clicked.connect(lambda: self.run_tool("check", app))
                     check.clicked.connect(dialog.accept)
-                    box.addWidget(check)
+                    package_actions.addWidget(check)
+                    if app.tool.chat:
+                        if app.tool.latest and app.tool.latest != app.version:
+                            package_actions.addWidget(option("Update"))
+                        package_actions.addWidget(option("Remove package"))
+                    box.addLayout(package_actions)
             if app.repo:
                 size = f"   ·   {app.size / 1048576:.1f} MiB" if app.size else ""
                 base = label(f"{app.id}   {app.version}{size}", "sub")
@@ -2226,10 +2284,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             close.clicked.connect(dialog.reject)
             close.setDefault(True)
             actions.addWidget(close)
-            if app.tool and app.tool.chat and not (app.tool.web and app.installed):
-                web = self.action(app, "Web")
-                web.clicked.connect(dialog.accept)
-                actions.addWidget(web)
+            if app.tool and app.tool.chat:
+                shortcut = self.action(app, "Remove shortcut" if app.tool.shortcut else "Add shortcut")
+                shortcut.clicked.connect(dialog.accept)
+                actions.addWidget(shortcut)
             if app.tool and app.installed and app.tool.terminal and (app.tool.desktop or app.tool.opens):
                 console = self.action(app, "Terminal")
                 console.clicked.connect(dialog.accept)
@@ -2261,8 +2319,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             if self.job:
                 return
             if app.tool:
-                if action == "web" and app.tool.chat:
-                    self.run_tool("web", app)
+                if app.tool.chat and action in ("open", "shortcut", "unshortcut"):
+                    self.run_tool("web" if action == "open" else action, app)
+                elif action in ("native", "compatible") and app.has_package:
+                    self.run_tool(action, app)
                 elif action == "install" and not app.tool.web:
                     self.run_tool("check", app, then=lambda current: self.confirm_tool(current, action))
                 elif action == "console":
@@ -2387,6 +2447,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
     palette_timer.timeout.connect(apply_theme)
     palette_timer.start(2000)
     store.show()
+    if firefox and allow_install:
+        browser = apps.get("firefox-esr")
+        if browser and browser.repo and not browser.installed:
+            QTimer.singleShot(0, lambda: store.request(browser, "install"))
     if compatibility and initial == "AI":
         QTimer.singleShot(0, store.kvm_browser)
     return qt.exec()
@@ -2402,6 +2466,7 @@ def main():
     actions.add_argument("--search", metavar="QUERY")
     actions.add_argument("--reef-libreoffice", action="store_true")
     actions.add_argument("--compatibility", action="store_true")
+    actions.add_argument("--firefox", action="store_true")
     for action in ("install", "remove", "open"):
         actions.add_argument("--" + action, metavar="ID")
     args = parser.parse_args()
@@ -2421,13 +2486,14 @@ def main():
         query = vars(args).pop("search")
         reef_office = vars(args).pop("reef_libreoffice")
         compatibility = vars(args).pop("compatibility")
+        firefox = vars(args).pop("firefox")
         for action, key in vars(args).items():
             if key is not None:
                 if key not in apps:
                     raise StoreError("Unknown app.")
                 perform(apps[key], action)
                 return 0
-        return window(apps, updates, query, reef_office, compatibility)
+        return window(apps, updates, query, reef_office, compatibility, firefox)
     except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1

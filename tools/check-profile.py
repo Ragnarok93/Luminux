@@ -993,7 +993,7 @@ TEST_REEF
                 (directory / tool).chmod(0o700)
             shutil.copytree("app/src/main/assets/coding-icons", directory / "coding-icons")
             shutil.copyfile("app/src/main/assets/brave.svg", directory / "brave.svg")
-            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_desktop.py", "coding_chat.py"):
+            for module in ("coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
             for asset, launcher in (("defaults", "defaults"), ("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
@@ -1236,7 +1236,9 @@ service = SimpleNamespace(CHAT_URLS={"deepseek": "https://chat.deepseek.com/"})
 sample = "https://example.org/login?code=a%2Bz&state=x%26y#intact"
 local = "http://127.0.0.1:3773"
 t3 = SimpleNamespace(browser_target=lambda url: "" if url == local else None)
-with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
+windows = []
+apps = SimpleNamespace(launch=lambda key, target: windows.append((key, target)) or 0)
+with patch.dict(sys.modules, coding_tools=service, coding_t3=t3, coding_firefox=apps), patch.dict(
         os.environ, LUMINUX_PIDS="private", LUMINUX_BROWSER_NS="ready", BROWSER="ignored"), patch.dict(
         api, installed_browsers=lambda: {"chromium": "Chromium", "brave-browser": "Brave"},
         mime=lambda kind: "chromium", select_browser=unexpected,
@@ -1257,12 +1259,15 @@ with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
     sys.argv = [launcher, "--ai", "deepseek"]
     with patch.object(os, "geteuid", return_value=0):
         assert browser["main"]() == 64 and not calls
-    assert browser["main"]() == 0 and [c[2] for c in calls] == ["vulkan", "retry"]
-    assert all(c[0] == "chromium" and c[1] == [service.CHAT_URLS["deepseek"]] and "BROWSER" not in c[3]
-               for c in calls)
+    assert not windows
+    assert browser["main"]() == 0 and not calls
+    assert windows.pop() == ("deepseek", service.CHAT_URLS["deepseek"])
+    sys.argv = [launcher, "--t3", local]
+    assert browser["main"]() == 0 and not calls
+    assert windows.pop() == ("t3", local)
     os.environ["LUMINUX_PIDS"] = "shared"
     with patch.dict(api, mime=lambda kind: "brave-browser"):
-        for operation,target in (("--login",sample), ("--t3",local), ("--login","http://[::1]:8080/")):
+        for operation,target in (("--login",sample), ("--login","http://[::1]:8080/")):
             sys.argv = [launcher, operation, target]
             assert browser["main"]() == 0
             assert calls[-1][:2] == ("brave",[target])
@@ -1278,6 +1283,7 @@ with patch.dict(sys.modules, coding_tools=service, coding_t3=t3), patch.dict(
     with patch.dict(api, run=lambda *args: ("sandbox failure", "sandbox"), select_browser=cancel):
         assert browser["main"]() == 1
         sys.argv = [launcher, "--ai", "deepseek"]
+        apps.launch = lambda *args: 1
         assert browser["main"]() == 1
         assert not Path("/tmp/luminux-ai-deepseek.request").exists()
 sys.argv = [launcher]
