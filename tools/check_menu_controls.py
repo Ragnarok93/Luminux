@@ -47,13 +47,27 @@ def check_faces(image, tmp, name, runtime, window):
     from PIL import ImageChops, ImageStat
     refs = dict(faces(tmp))
     gray = image.convert("L")
+    embedded = name in ("gnome", "gtk3-header")
+
     def distance(key, x, y):
         sample = gray.crop((x - 7, y - 7, x + 7, y + 7))
         if sample.getextrema()[0] > 160:
             return 255
+        if embedded:
+            # The same translucent plate blends onto gray Adwaita headers
+            # and white libadwaita headers. Compare the shape using normalized
+            # cross-correlation, independent of the underlying brightness.
+            ref = refs[key]
+            a, b = ImageStat.Stat(sample), ImageStat.Stat(ref)
+            if min(a.stddev[0], b.stddev[0]) < 12:
+                return 255
+            am, bm = a.mean[0], b.mean[0]
+            dot = sum((p - am) * (q - bm) for p, q in zip(sample.getdata(), ref.getdata()))
+            similarity = dot / (a.count[0] * a.stddev[0] * b.stddev[0])
+            return 100 * (1 - similarity)
         return ImageStat.Stat(ImageChops.difference(sample, refs[key])).mean[0]
 
-    if name not in ("gnome", "gtk3-header"):
+    if not embedded:
         controls = centers(window)
         scores = [distance("close", *controls[0]), distance("minimize", *controls[1]),
                   min(distance(k, *controls[2]) for k in ("maximize", "restore"))]
