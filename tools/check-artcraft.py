@@ -138,7 +138,8 @@ for _ in range(100):
     if name.exists(): break
     time.sleep(0.01)
 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
-    sender.sendto(b'M', str(name))
+    sender.connect(str(name))
+    sender.send(b'M')
 sys.stderr.buffer.write(b'x' * 120000 + b'VK_ERROR_INVALID_EXTERNAL_HANDLE /home/private')
 sys.exit(1)
 """

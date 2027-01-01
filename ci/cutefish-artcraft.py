@@ -56,7 +56,10 @@ change(surface, "    m_window = m_manager->createWindow(m_surface, init);",
             addr.sun_family = AF_UNIX;
             std::snprintf(addr.sun_path, sizeof(addr.sun_path), "/tmp/w/ac-%lld",
                           static_cast<long long>(m_processId));
-            ::sendto(fd, "M", 1, MSG_NOSIGNAL, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr));
+            // Termux PRoot translates AF_UNIX paths on bind/connect but not
+            // on sendto. Connect first to reach the session's private /tmp.
+            if (::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0)
+                ::send(fd, "M", 1, MSG_NOSIGNAL);
             ::close(fd);
         }
     }
