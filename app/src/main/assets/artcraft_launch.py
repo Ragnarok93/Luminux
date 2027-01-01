@@ -237,12 +237,47 @@ def graphics(key, retry=False, args=()):
     return "manual" if manual else "software", env
 
 
-def report(key, route, state, code=0, reason="none"):
+def write_status(path, message):
     # Do not record arguments, file paths, environment values or raw stderr.
     with contextlib.suppress(OSError):
-        with tempfile.NamedTemporaryFile(dir=STATUS.parent, delete=False) as out:
-            out.write(f"{key} {route} {state} {code} {reason}\n".encode("ascii"))
-        os.replace(out.name, STATUS)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            out.write((message + "\n").encode("ascii"))
+        os.replace(out.name, path)
+
+
+def report(key, route, state, code=0, reason="none"):
+    write_status(STATUS, f"{key} {route} {state} {code} {reason}")
+
+
+def filmcraft_fallback(data):
+    """FilmCraft 0.21.1 preview can fall back after the window has mapped."""
+    tag = b"] filmcraft_ui_egui::app::gpu: "
+    if tag not in data:
+        return None
+    for record in data.splitlines():
+        message = record.partition(tag)[2]
+        if message.startswith(b"GPU compositor disabled (software rasterizer"):
+            return "software"
+        if message.startswith(b"GPU compositor disabled (Rgba16Float"):
+            return "format"
+        if message.startswith((b"GPU compositor disabled (max texture size",
+                               b"GPU compositor disabled: frame larger")):
+            return "size"
+        if message.startswith(b"GPU compositor disabled: compositor panicked"):
+            return "panic"
+        if message.startswith(b"GPU error, switching to the CPU compositor:"):
+            text = message.lower()
+            if any(marker in text for marker in (b"out of memory", b"out_of_device_memory",
+                                                 b"out_of_host_memory", b"outofmemory")):
+                return "memory"
+            if b"validation" in text:
+                return "validation"
+            return "device"
+        if message.startswith(b"GPU compositor disabled: device error"):
+            return "device"
+        if message.startswith(b"GPU compositor failed to initialise"):
+            return "init"
+    return None
 
 
 def classify(code, tail):
@@ -288,7 +323,7 @@ def mapping(pid):
             path.unlink(missing_ok=True)
 
 
-def monitor(proc, on_map):
+def monitor(proc, on_map, filmcraft=False):
     tail, mapped = b"", False
     with selectors.DefaultSelector() as events, mapping(proc.pid) as listener:
         if listener:
@@ -308,6 +343,14 @@ def monitor(proc, on_map):
                     # after the editor exited, or keep unbounded diagnostic data.
                     data = os.read(event.fd, 16384)
                     if data:
+                        if filmcraft:
+                            # Join split log writes, keep only the first cause.
+                            # An open project must never be restarted on a
+                            # compositor error. The editor owns its recovery.
+                            fallback = filmcraft_fallback(tail[-512:] + data)
+                            if fallback:
+                                write_status(STATUS.with_name("filmcraft.status"), fallback)
+                                filmcraft = False
                         tail = (tail + data)[-32768:]
                     else:
                         events.unregister(proc.stderr)
@@ -342,7 +385,8 @@ def launch(key, args):
             notify(key, "Could not start the installed program. Check the package in the App Store.")
             return 127
         with child:
-            mapped, observed, reason = monitor(child, lambda: report(key, route, "mapped", *previous))
+            mapped, observed, reason = monitor(child, lambda: report(key, route, "mapped", *previous),
+                                               key == "filmcraft")
         code = child.returncode
         if not code:
             report(key, route, "exited")

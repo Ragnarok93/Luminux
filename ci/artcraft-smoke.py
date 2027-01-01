@@ -76,6 +76,8 @@ def smoke(screen, pid_atom, slug):
     print(f"START {slug} {info} via {desktop.name}", flush=True)
     status = Path("/tmp/artcraft.status")
     status.unlink(missing_ok=True)
+    preview = Path("/tmp/filmcraft.status")
+    preview.unlink(missing_ok=True)
     started = time.monotonic()
     launcher = subprocess.Popen(["/usr/bin/gio", "launch", desktop], start_new_session=True)
     try:
@@ -97,6 +99,11 @@ def smoke(screen, pid_atom, slug):
                 # This independently observed window must have used our adapter.
                 if not status.is_file() or status.read_text() != f"{slug} software starting 0 none\n":
                     raise RuntimeError("the desktop command bypassed the session adapter")
+                if slug == "filmcraft" and info.endswith(" 0.21.1-1"):
+                    # The release build detects the actual software adapter in
+                    # this guest. Require a separate live preview diagnosis.
+                    assert preview.read_bytes() == b"software\n"
+                    print("Verified FilmCraft CPU preview diagnosis on a live window", flush=True)
                 if screen is None:
                     return f"mapped Wayland window {window} after {since - started:.1f}s"
                 _, pid, width, height = window

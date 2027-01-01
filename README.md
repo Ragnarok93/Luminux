@@ -154,6 +154,15 @@ process-only `/proc`, Cutefish launches Debian’s installed Office binary
 directly and honors its first-run profile restart. No extra Android
 processes or system files need to be exposed.
 
+For **Audacity** on native Cutefish, save your work and end the desktop
+session once after updating Luminux. Start it again and open the installed
+editor from Launchpad or the Store. The session redirects Debian's X11
+launcher to Wayland. For Debian 13's Audacity 3.7.3 it also keeps the
+single-instance lock and port in the private session directory, so kernels
+without System V IPC can open a project and forward subsequent file opens.
+This leaves Debian's package and your preferences intact. Audio input and
+playback depend on the device and the session audio service.
+
 Cutefish [translates Metal to OpenGL](https://cutefish.org/blog/mac-apps-first-milestone/).
 With **Try GPU acceleration** and **Use Zink for Cutefish and OpenGL**
 enabled, Reef requests Zink over the verified Adreno or Xclipse Vulkan driver.
@@ -572,6 +581,15 @@ The launch route in Luminux session details describes the requested
 backend. Only the editor can confirm which renderer it actually used. For
 startup failures, copy the test results before launching another editor.
 
+In **FilmCraft**, the window and video preview can use different renderers.
+The launcher can request Vulkan for ordinary starts using the default profile.
+An explicit graphics selection is preserved. If the editor offers a reset
+after a failed start, save your work and use that control to retry the default
+on the next launch. A preview fallback during editing leaves the project open.
+For recognized FilmCraft 0.21.1 warnings, **Session details** shows the last
+CPU preview fallback in this session. Luminux records a reason code without
+copying the editor log or document names.
+
 These independent apps are still in development. Test a copy of your files
 before relying on format compatibility. GPU performance and Wayland startup
 on Android require device testing.
@@ -981,6 +999,11 @@ temporary profile. The next launch tries the sandbox again.
    composition. Luminux checks hardware Vulkan, the shell's own EGL renderer
    and first frame. It retries with software EGL if startup fails. **Session
    details** shows the result separately from outer labwc and Xwayland.
+   **App graphics check** tests a Vulkan presentation on the inner Wayland
+   display and, when enabled, a separate Zink EGL window, pixel readback
+   and buffer submission. Vulkan apps can use the verified route even when
+   OpenGL stays in software. Each application can still choose its own
+   renderer. The shell, client checks and Android viewer can differ.
    The shell follows the session refresh target, including display changes.
    The target alone cannot tell you how many frames reached the screen.
 2. **Direct Cutefish frames** is on by default for the native shell.

@@ -301,6 +301,33 @@ class Desktop(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs["env"]["WGPU_BACKEND"], "vulkan")
         self.assertNotIn("WGPU_BACKEND", self.adapter["graphics"]("effectcraft")[1])
 
+    def test_filmcraft_preview_diagnostic_is_bounded_and_independent_of_exit(self):
+        tag = b"ERROR [main] filmcraft_ui_egui::app::gpu: "
+        classify = self.adapter["filmcraft_fallback"]
+        for event, cause in (
+            (b"GPU compositor disabled (software rasterizer (llvmpipe, Cpu))", "software"),
+            (b"GPU compositor disabled (Rgba16Float is not renderable)", "format"),
+            (b"GPU compositor disabled: frame larger than the GPU's maximum texture size", "size"),
+            (b"GPU compositor disabled: compositor panicked", "panic"),
+            (b"GPU error, switching to the CPU compositor: Validation Error", "validation"),
+            (b"GPU error, switching to the CPU compositor: VK_ERROR_OUT_OF_DEVICE_MEMORY", "memory"),
+            (b"GPU error, switching to the CPU compositor: VK_ERROR_OUT_OF_DATE_KHR", "device"),
+            (b"GPU compositor failed to initialise", "init"),
+        ):
+            self.assertEqual(classify(tag + event), cause)
+            self.assertIsNone(classify(event))
+        script = """
+import os, time
+os.write(2, b'ERROR [main] filmcraft_ui_egui::app::g')
+time.sleep(.05)
+os.write(2, b'pu: GPU error, switching to the CPU compositor: Validation Error /home/private\\n')
+os.write(2, b'ERROR [main] filmcraft_ui_egui::app::gpu: GPU compositor disabled: device error\\n')
+"""
+        with subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.PIPE) as child:
+            result = self.adapter["monitor"](child, Mock(), True)
+        self.assertEqual(result, (False, True, "none"))
+        self.assertEqual((self.root / "filmcraft.status").read_text(), "validation\n")
+
     def test_real_map_notice_and_bounded_error_stream(self):
         script = """
 import os, socket, sys, time

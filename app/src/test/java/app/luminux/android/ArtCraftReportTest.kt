@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArtCraftReportTest {
+    @Test fun previewFailureIsIndependentOfTheWindowBackend() {
+        assertEquals("Last FilmCraft CPU preview fallback · Texture size limit",filmcraftFallback("size\n"))
+        for(value in listOf("software","format","panic","memory","validation","device","init"))
+            assertNotNull(filmcraftFallback("$value\n"))
+        for(value in listOf("size","software /home/private\n","format\nextra\n","unknown\n"))
+            assertNull(filmcraftFallback(value))
+    }
+
     @Test fun openedWindowDoesNotConfirmAcceleration() {
         val names=listOf("PhotoCraft","VectorCraft","FilmCraft","LightCraft","EffectCraft",
             "DesignCraft","PdfCraft","AniCraft","TextureCraft","MaterialCraft")
