@@ -189,10 +189,8 @@ def check_toplevels():
     try:
         check([True, False, False])
         windows[1].set_decorated(True)
-        windows[1].queue_draw()
         check([True, True, False])
         windows[1].set_decorated(False)
-        windows[1].queue_draw()
         check([True, False, False])
     finally:
         for win in windows:
@@ -269,7 +267,8 @@ def guest():
     with (ROOT / "frame-status").open("wb") as out:
         result = subprocess.run(["/usr/bin/python3", "-I", __file__, "--frames"],
                                 stdout=out, stderr=out, timeout=30,
-                                env={k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"})
+                                env=dict({k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"},
+                                         LUMINUX_MENU_TRACE="1", WAYLAND_DEBUG="client"))
     (ROOT / "complete").write_text(str(result.returncode))
 
 
@@ -598,8 +597,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 if failures and failures[-1][0] == name and errors.is_file():
                     print("Guest diagnostics", runtime, name, errors.read_bytes(), flush=True)
         wait_for((folder / "complete").exists, 40, "Guest did not finish")
+        status = (folder / "frame-status").read_bytes()
+        for line in status.splitlines():
+            if any(marker in line for marker in (b"luminux-gtk3:", b"request_mode(", b"CRITICAL", b"WARNING")):
+                print("GTK 3 decoration", runtime, line[:160], flush=True)
         if (folder / "complete").read_text() != "0":
-            print("Frame test error", runtime, (folder / "frame-status").read_bytes()[-1000:], flush=True)
+            print("Frame test error", runtime, status[-1000:], flush=True)
             failures.append(("GTK 3", "Incorrect per-window frame state"))
         else:
             print("Verified GTK 3 native, embedded and frameless windows and switching modes", runtime, flush=True)

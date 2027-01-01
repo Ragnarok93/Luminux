@@ -433,12 +433,19 @@ static void sync_frameless(GtkWindow *window, GParamSpec *property, gpointer unu
         !gdk_wayland_display_prefers_ssd(display))
         return;
     if (!gtk_window_get_decorated(window)) {
+        trace_stage("frameless window requested");
         gdk_wayland_window_announce_csd(native);
         g_object_set_data(G_OBJECT(native), "luminux-frameless", GINT_TO_POINTER(1));
     } else if (g_object_steal_data(G_OBJECT(native), "luminux-frameless")) {
         // Restore only a suppression made on this exact GdkWindow.
+        trace_stage("restored native frame");
         gdk_wayland_window_announce_ssd(native);
-    }
+    } else
+        return;
+    // A changed decoration is applied at the next surface commit, even
+    // when the window's content and size have not changed.
+    if (gtk_widget_get_mapped(GTK_WIDGET(window)))
+        gtk_widget_queue_draw(GTK_WIDGET(window));
 }
 
 static gboolean realized(GSignalInvocationHint *hint, guint count, const GValue *args, gpointer unused)
@@ -473,9 +480,14 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
     if (GDK_IS_WAYLAND_DISPLAY(display)) {
         static gulong frame_hook;
         g_object_set_data(G_OBJECT(display), "luminux-cutefish-display", GINT_TO_POINTER(1));
-        if (!frame_hook)
+        if (!frame_hook) {
+            // A module can load before the first widget is constructed.
+            // GtkWidget class initialization registers the realize signal.
+            gpointer widget_class = g_type_class_ref(GTK_TYPE_WIDGET);
             frame_hook = g_signal_add_emission_hook(g_signal_lookup("realize", GTK_TYPE_WIDGET),
                                                     0, realized, NULL, NULL);
+            g_type_class_unref(widget_class);
+        }
         GdkScreen *screen = gdk_display_get_default_screen(display);
         const char *sheet = "/tmp/w/luminux-controls/gtk.css";
         if (g_file_test(sheet, G_FILE_TEST_IS_REGULAR)) {
