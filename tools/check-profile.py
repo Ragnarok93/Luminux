@@ -1093,7 +1093,7 @@ TEST_REEF
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
-            for client in ("menu_integration.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
+            for client in ("menu_integration.py", "electron_controls.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
                 source = Path("bridge" if client.endswith(".so") else "app/src/main/assets")
                 shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)

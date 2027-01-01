@@ -1072,3 +1072,12 @@ target_sources(cutefish-compositor PRIVATE src/core/luminux_host.cpp)
 target_link_libraries(cutefish-compositor PRIVATE PkgConfig::WaylandCaptureClient PkgConfig::GlesV2)
 set_source_files_properties(src/core/luminux_host.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 """)
+
+# Reuse the same toolkit and icon lookup as the running nested compositor.
+# GTK clients with their own embedded controls read the current sheet on open.
+controls = "src/decoration/theme_preferences.cpp"
+Path("src/decoration/luminux_controls.h").write_bytes(Path(__file__).with_name("cutefish-controls.h").read_bytes())
+change(controls, '#include "decoration/decoration_theme.h"',
+       '#include "decoration/decoration_theme.h"\n#include "decoration/luminux_controls.h"')
+for setter in ("setColoredWindowControls(colored)", "setDarkMode(dark)"):
+    change(controls, "    m_theme." + setter + ";", "    m_theme." + setter + ";\n    publishGtkControls(m_theme);")

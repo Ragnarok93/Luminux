@@ -13,6 +13,12 @@ on:
       - 'ci/cutefish-menu.patch'
       - 'ci/cutefish-corners*'
       - 'ci/cutefish-gtk3-controls*'
+      - 'ci/cutefish-controls.h'
+      - 'ci/cutefish-decoration-*'
+      - 'ci/cutefish-adapter.py'
+      - 'app/src/main/assets/electron_controls.py'
+      - 'app/src/main/assets/cutefish-chromium.py'
+      - 'tools/check-electron-controls.py'
       - 'tools/desktop.sh'
       - 'ci/menu-electron.sh'
       - 'tools/check-menus.py'
@@ -51,6 +57,7 @@ jobs:
       - name: Check policy, migration, cache invalidation and Store details
         run: |
           python3 tools/check-menus.py
+          python3 -I tools/check-electron-controls.py
           python3 ci/cutefish-settings-test.py
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |

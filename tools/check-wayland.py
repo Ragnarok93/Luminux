@@ -479,7 +479,7 @@ def native_preview():
                 time.sleep(.8)
                 assert not marker.exists(), "Non-editable page text requested the keyboard"
             marker.unlink(missing_ok=True)
-            click(500,94)  # Omnibox in the 1280x720 fixture.
+            click(500,130)  # Omnibox below the 36px native Cutefish frame.
             time.sleep(.8)
             print("Address bar hint",family,runtime,marker.exists(),flush=True)
             assert marker.is_file() and marker.stat().st_size==0

@@ -108,6 +108,13 @@ g++ -std=c++20 -Wall -Wextra -Werror -Isrc -I/usr/include/cutefish-toolkit-base 
   /out/sources/cutefish-corners-test.cpp src/wm/window_snap.cpp src/wm/work_area.cpp -lcutefish-toolkit-base -o /work/check-corners
 /work/check-corners
 python3 /out/sources/cutefish-artcraft.py
+# Debian GTK 3 and 4 negotiate native Wayland frames with KDE's original
+# server-decoration protocol. Use Cutefish's scanner and window manager.
+echo 'c5f857734bb190dc9adfb65fb05550a6245f12af1a2be5eefd05be199805a68c  /out/sources/cutefish-decoration-kde.xml' | sha256sum -c -
+cp /out/sources/cutefish-decoration-kde.xml protocols/kde-decoration.xml
+cp /out/sources/cutefish-decoration-kde.h src/wayland/protocols/kde_decoration.h
+cp /out/sources/cutefish-decoration-kde.cpp src/wayland/protocols/kde_decoration.cpp
+patch -p1 --batch --forward --fuzz=0 -i /out/sources/cutefish-decoration-kde.patch
 bash /out/sources/cutefish-qt.sh
 g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-menu-test.cpp -o /work/check-menu
 /work/check-menu
@@ -121,6 +128,7 @@ cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
+cat /out/sources/cutefish-decoration-license.txt /usr/share/common-licenses/LGPL-2.1 > /out/guest/LICENSE.kde-decoration
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
   luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

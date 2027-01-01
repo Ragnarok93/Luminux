@@ -1,50 +1,57 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Click actual client-side browser controls on the 1280 × 720 Wayland fixture."""
+"""Click actual Cutefish window controls on the 1280 × 720 Wayland fixture."""
 import json
 import time
 
 
-def glyphs(image, bounds):
-    """Find the browser's dash and square inside the two ends of its tab strip."""
-    x, y, width, _ = bounds
-    pixels = image.convert("RGB").load()
-    points = set()
-    for left in (x, x + width - 130):
-        for px in range(max(0, left), min(image.width, left + 130)):
-            for py in range(max(0, y + 5), min(image.height, y + 35)):
-                if max(pixels[px, py]) < 155:
-                    points.add((px, py))
+def faces(tmp):
+    """Locate the actual neutral Cutefish glyphs within the top of the screen."""
+    from PIL import Image
+    from pathlib import Path
+    # Compare the central 14x14 region. This excludes drop shadow,
+    # wallpaper, window radius and extra padding in application toolbars.
+    sheet = tmp / "w/luminux-controls/gtk.css"
+    import re
+    text = (tmp / sheet.readlink().relative_to("/tmp")).read_text()
+    for name in ("close", "minimize", "maximize", "restore"):
+        path = re.search(r'file://(/tmp/[a-zA-Z0-9/-]+/' + name + r'\.png)', text)
+        assert path, name
+        ref = Image.open(tmp / Path(path[1]).relative_to("/tmp"))
+        yield name, ref.convert("L").resize((32, 32)).crop((9, 9, 23, 23))
 
-    while points:
-        queue = [points.pop()]
-        for px, py in queue:
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    pair = (px + dx, py + dy)
-                    if pair in points:
-                        points.remove(pair)
-                        queue.append(pair)
-        columns, rows = zip(*queue)
-        w, h = max(columns) - min(columns) + 1, max(rows) - min(rows) + 1
-        if 5 <= w <= 14 and h <= 14:
-            yield ((max(columns) + min(columns)) // 2, (max(rows) + min(rows)) // 2, w, h)
+
+def check_faces(image, tmp, name, runtime):
+    from PIL import ImageChops, ImageStat
+    refs = dict(faces(tmp))
+    gray = image.convert("L")
+    # Restrict the search to the area where the window title changed.
+    # A dark pixel at the center of the close glyph seeds each candidate.
+    px = gray.load()
+    def distance(key, x, y):
+        sample = gray.crop((x - 7, y - 7, x + 7, y + 7))
+        return ImageStat.Stat(ImageChops.difference(sample, refs[key])).mean[0]
+    candidates = []
+    for y in range(44, 201):
+        for x in range(10, 625):
+            if px[x, y] > 175 or px[x-6, y] < 216 or px[x+6, y] < 216:
+                continue
+            close = distance("close", x, y)
+            if close < 20:
+                candidates.append((close, x, y))
+    print("Native glyph candidates", name, runtime, sorted(candidates)[:4], flush=True)
+    assert candidates, ("Missing Cutefish Close", name)
+    for score, x, y in sorted(candidates)[:12]:
+        dash, dx = min((distance("minimize", x + i, y), i) for i in range(23, 47))
+        zoom, zx = min((distance(key, x + i, y), i) for i in range(46, 93) for key in ("maximize", "restore"))
+        if dash < 18 and zoom < 20 and abs(dx * 2 - zx) <= 3:
+            print("Verified Cutefish faces", name, runtime, x, y, dx, zx, flush=True)
+            return
+    raise AssertionError(("Missing Cutefish Minimize or Maximize", name))
 
 
 def buttons(image, bounds):
-    icons = sorted(glyphs(image, bounds))
-    # In both supported title layouts Minimize is immediately before
-    # Maximize. The active window may instead show the Restore symbol.
-    pairs = [((x, y), (sx, sy)) for x, y, w, h in icons if h <= 3 and w >= 6
-             for sx, sy, sw, sh in icons if 24 <= sx - x <= 45 and abs(sy - y) <= 7
-             and abs(sw - sh) <= 3 and sh >= 5]
-    # Chromium draws Restore as two separate outlines offset by 3 px.
-    # Both belong to the same button. Reject any other ambiguity.
-    if len(pairs) == 2 and pairs[0][0] == pairs[1][0]:
-        a, b = (p[1] for p in pairs)
-        if max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 4:
-            pairs = pairs[:1]
-    assert len(pairs) == 1, ("Expected visible minimize and maximize buttons", bounds, icons)
-    return pairs[0]
+    x, y = bounds[:2]
+    return (x+46, y+18), (x+74, y+18)
 
 
 def check_controls(name, runtime, folder, click, capture, keys, wire):
@@ -101,7 +108,7 @@ def check_controls(name, runtime, folder, click, capture, keys, wire):
     if name == "firefox":
         requests = wire()[start:]
         for interaction in (b".set_maximized(", b".unset_maximized(", b".set_minimized("):
-            assert interaction in requests, (name, interaction)
+            assert interaction not in requests, ("Firefox still draws its own controls", interaction)
     # The dock reports the minimized icon's output-relative bounds.
     x, y, w, h = minimized["minimizedGeometry"]
     if w > 0 and h > 0 and 0 <= x + w // 2 < image.width and 0 <= y + h // 2 < image.height:

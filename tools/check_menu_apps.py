@@ -80,6 +80,7 @@ def client(name, env):
             # Test the same document with the GTK startup list cleared and
             # the Cutefish adapter disabled, even if loaded via GTK settings.
             env.pop("GTK3_MODULES", None)
+            env.pop("MOZ_GTK_TITLEBAR_DECORATION", None)
             env["LUMINUX_MENU_DISABLE"] = "1"
         profile = ROOT / (name + "-profile")
         profile.mkdir()
@@ -121,13 +122,20 @@ def client(name, env):
     if name in ("tea", "featherpad"):
         env["QT_LOGGING_RULES"] = "qt.qpa.menu.debug=true"
     if name in ("codium", "codiumclassic"):
-        data = ROOT / (name + "-data")
+        config = ROOT / (name + "-config")
+        env.update(XDG_CONFIG_HOME=str(config), XDG_CACHE_HOME=str(ROOT / (name + "-cache")))
+        data = config / "VSCodium"
         (data / "User").mkdir(parents=True)
         settings = {"workbench.startupEditor": "none", "update.mode": "none", "telemetry.telemetryLevel": "off",
                     "extensions.autoCheckUpdates": False, "extensions.autoUpdate": False}
         if name == "codiumclassic":
             settings.update({"window.titleBarStyle": "native", "window.menuBarVisibility": "classic"})
         (data / "User/settings.json").write_text(json.dumps(settings))
+        # codiumclassic supplies the setting explicitly. The ordinary editor
+        # must get a native frame via actual installation discovery.
+        subprocess.run(["python3", "-I", "/tmp/menu_integration.py", "sync"], env=env, timeout=24, check=True)
+        print("VSCodium native setting", name, '"window.titleBarStyle"' in
+              (data / "User/settings.json").read_text(), flush=True)
         return [SANDBOXED[name], "--ozone-platform=wayland", "--disable-gpu",
                 "--disable-extensions", "--skip-welcome", "--skip-release-notes", "--new-window",
                 "--user-data-dir=" + str(data), "--extensions-dir=" + str(ROOT / "extensions"), str(path)]
@@ -375,6 +383,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         image = capture(name)
         delta = ImageChops.difference(before, image).convert("L")
         assert sum(delta.histogram()[24:]) > 3500, "No visible application change"
+        if name in ("gnome", "writer", "calc", "firefox", "chromium", "codium", "codiumclassic"):
+            for line in wire().splitlines():
+                if b"decoration" in line and (b".request_mode(" in line or b".mode(" in line or b".set_mode(" in line):
+                    print("Title mode", name, line[:135], flush=True)
+            from check_menu_controls import check_faces
+            check_faces(image, tmp, name, runtime)
         protocols = [p.decode() for p in (b"set_dbus_properties", b"set_address", b"set_main_menu") if p in wire()]
         print("Mapped", name, runtime, "export requests", protocols, flush=True)
         if name == "settings":
@@ -413,17 +427,8 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             # Firefox application menu, or use GTK 4's F10 menu access.
             if name == "gnome":
                 keys(0xffc7)
-            elif name == "codium":
-                # At this width Electron collapses File into the three-line
-                # menu when the restored title buttons occupy the left end.
-                # Match the three strokes, otherwise click the File label.
-                tracks = [x for x in range(136, 216)
-                          if all(min(image.getpixel((x, y))[:3]) > 90 for y in (44, 48, 52))
-                          and all(max(image.getpixel((x, y))[:3]) < 70 for y in (46, 50))]
-                click(tracks[len(tracks) // 2] if len(tracks) >= 10 else 156, 48)
-            elif name == "codiumclassic":
-                # Probe Electron's native menu only in the additional
-                # disposable profile. Keep the default-profile control.
+            elif name in ("codium", "codiumclassic"):
+                # Both native profiles retain Electron's File menu.
                 title = image.crop((145, 8, 285, 24)).convert("L")
                 if sum(title.histogram()[170:]) > 75:
                     click(166, 16)
@@ -432,7 +437,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                     click(55, 79)
             else:
                 target = {"writer": (223, 16), "calc": (206, 16), "chromium": (268, 16),
-                          "firefox": (1255, 95), "firefox-baseline": (1255, 95)}
+                          "firefox": (1255, 131), "firefox-baseline": (1255, 95)}
                 click(*target[name])
             popup = capture(name + "-menu")
             changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
@@ -450,7 +455,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             if name == "chromium":
                 click(294, 55)  # File > New tab
                 new_tab = capture("chromium-new-tab")
-                heading = (138, 126, 450, 164)
+                heading = (138, 162, 450, 200)
                 def changes(other):
                     delta = ImageChops.difference(image.crop(heading), other.crop(heading)).convert("L")
                     return sum(delta.histogram()[32:])
@@ -464,7 +469,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             if name == "gnome":
                 assert b".get_popup(" in wire(), "GTK 4 application menu did not open"
         if name == "chromium":
-            click(220, 196)
+            click(220, 232)
             type_command("menutestchromium")
             result = capture("chromium-typed")
             assert sum(rgb[:3] == (187, 239, 200) for rgb in result.getdata()) > 6000, "Lost page input"

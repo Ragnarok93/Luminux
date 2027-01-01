@@ -52,6 +52,46 @@ class BrowserLogin(unittest.TestCase):
                     "redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=example_state&"
                     "code_challenge=" + "A"*43 + "&code_challenge_method=S256&originator=opencode")
 
+    def test_native_frame_defaults_are_scoped_and_preserve_existing_profiles(self):
+        b = self.browser
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(XDG_CURRENT_DESKTOP="Cutefish", WAYLAND_DISPLAY="cutefish-0", XDG_CONFIG_HOME=tmp)
+            chrome = b.BROWSERS["chromium"]
+            data = Path(tmp) / "chromium"
+            prefs = data / "Default/Preferences"
+            b.native_frame(chrome, dict(env, WAYLAND_DISPLAY="wayland-1"))
+            b.native_frame(chrome, dict(env, XDG_CURRENT_DESKTOP="LXQt"))
+            self.assertFalse(data.exists())
+            b.native_frame(chrome, env)
+            self.assertEqual(prefs.read_text(), '{"browser":{"custom_chrome_frame":false}}')
+            existing = data / "Profile 1/Preferences"
+            existing.parent.mkdir()
+            original = r'{"browser": { "homepage":"\u003C", "value":12003456789012345678 }}'
+            existing.write_text(original)
+            chosen = '{"browser":{"custom_chrome_frame":true}}'
+            prefs.write_text(chosen)
+            lock = data / "SingletonLock"
+            lock.symlink_to("host-123")
+            b.native_frame(chrome, env)
+            self.assertEqual(existing.read_text(), original)
+            lock.unlink()
+            b.native_frame(chrome, env)
+            self.assertEqual(existing.read_text().replace('"custom_chrome_frame":false,', ''), original)
+            self.assertEqual(prefs.read_text(), chosen)
+            old = existing.stat()
+            b.native_frame(chrome, env)
+            self.assertTrue(os.path.samestat(old, existing.stat()))
+            prefs.write_text("invalid")
+            existing.unlink()
+            existing.symlink_to(prefs)
+            b.native_frame(chrome, env)
+            self.assertTrue(existing.is_symlink())
+            self.assertEqual(prefs.read_text(), "invalid")
+            once = Path(tmp) / "temporary"
+            b.native_frame(b.BROWSERS["brave-browser"], env, once)
+            self.assertIn('"custom_chrome_frame":false', (once / "Default/Preferences").read_text())
+            self.assertFalse((Path(tmp) / "BraveSoftware").exists())
+
     def test_sign_in_stays_in_cutefish_even_with_old_phone_preferences(self):
         b = self.browser
         vm = SimpleNamespace(installed=lambda: True, launch=Mock(return_value=True))
