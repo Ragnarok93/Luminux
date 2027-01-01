@@ -65,7 +65,7 @@ ldconfig
   cp /out/sources/cutefish-monitor.h src/luminux_monitor.h
   cp /out/sources/cutefish-request.h src/luminux_request.h
   python3 /out/sources/cutefish-monitor.py
-  c++ -std=c++20 -Wall -Wextra -Werror -Isrc /out/sources/cutefish-monitor-test.cpp src/fileutil.cpp src/diskreader.cpp src/networkreader.cpp -o /work/check-monitor
+  c++ -std=c++20 -Wall -Wextra -Werror -Isrc /out/sources/cutefish-monitor-test.cpp src/fileutil.cpp src/diskreader.cpp src/networkreader.cpp src/gpureader.cpp src/nvmlreader.cpp -ldl -o /work/check-monitor
   /work/check-monitor
   cmake -S . -B build -G Ninja -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'

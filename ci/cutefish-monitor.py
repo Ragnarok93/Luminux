@@ -18,7 +18,8 @@ def insert(file, anchor, extra):
 insert("metrics.h", "struct Metrics\n{", """    std::string networkSource, diskSource;
     bool networkReady = true;
     bool networkRate() const { return networkReady && !networkSource.empty(); }""")
-insert("metrics.h", "struct Gpu\n{", """    bool hasShared = false;
+insert("metrics.h", "struct Gpu\n{", """    bool clientBusy = false;
+    bool hasShared = false;
     uint64_t sharedBytes = 0;""")
 for file in ["procreader.h", "networkreader.cpp", "diskreader.cpp"]:
     anchor = '#include "metrics.h"' if file.endswith(".h") else '#include "fileutil.h"'
@@ -37,7 +38,7 @@ change("procreader.cpp", '''    if (!stat.starts_with("cpu ") || memory.empty())
 insert("procreader.cpp", "    m_gpus.sample(&metrics, snapshot.processes, elapsed);", """    const auto host = luminux::hostSample(sent ? requested : 0);
     luminux::network(metrics, host, m_android);
     luminux::diskScope(metrics, snapshot.processes);
-    luminux::mobileGpu(metrics, host.model, memory);""")
+    luminux::mobileGpu(metrics, host, memory);""")
 
 change("networkreader.cpp", 'const bool physical = fileExists(directory + "/device");',
        'const bool physical = luminux::networkLink(name) || fileExists(directory + "/device");')
@@ -112,9 +113,12 @@ insert(page, '            section.rows[9]->setVisible(gpu->hasPower);',
        '''            section.rows[10]->setValue(Monitor::formatBytes(double(gpu->sharedBytes)));
             section.rows[10]->setVisible(gpu->hasShared);''')
 change(page, '''section.rows[1]->setValue(gpu->active ? tr("Active") : tr("Powered off"));''',
-       '''section.rows[1]->setValue(gpu->id == "android"
+       '''section.rows[0]->setVisible(gpu->id != "android" || !gpu->driver.empty());
+            section.rows[1]->setText(gpu->id == "android"
+                ? (gpu->hasBusy ? tr("Usage source") : tr("Source")) : tr("State"));
+            section.rows[1]->setValue(gpu->id == "android"
                 ? (gpu->hasBusy || gpu->hasTemperature || gpu->hasFrequency || gpu->hasShared
-                    ? tr("Device-wide") : tr("Counters unavailable"))
+                    ? (gpu->clientBusy ? tr("Visible GPU clients") : tr("Android device")) : tr("Counters unavailable"))
                 : (gpu->active ? tr("Active") : tr("Powered off")));''')
 change(page, "    const bool temperature = gpu && !gpu->hasBusy;",
        """    const bool temperature = gpu && !gpu->hasBusy && gpu->hasTemperature;
@@ -159,3 +163,80 @@ for field, anchor in (("cpuAvailable", "Monitor::formatPercent(metrics.cpuPercen
 change(page, '        addHeading(tr("Logical processors"));',
        '        if (!metrics.cores.empty()) addHeading(tr("Logical processors"));')
 insert(page, "    case 2: {", "        m_card->setVisible(metrics.memory.total > 0);")
+
+# If Android withholds device load, use the existing per-user DRM sampler.
+# The guest can have a render node without the matching /sys/class/drm card.
+gh, gc = "gpureader.h", "gpureader.cpp"
+insert(gh, "    uint64_t m_samples = 0;", "    DrmClients m_mobileClients;")
+insert(gh, "    static DrmClient parseDrmFdinfo(std::string_view contents);",
+       """    void visibleClients(Metrics& metrics, const std::vector<ProcessRecord>& processes,
+                        double elapsed, const std::string& node);""")
+change(gc, "std::vector<DrmClients> clients(m_cards.size());", "std::vector<DrmClients> clients(wanted.size());")
+# A PID and descriptor number alone can be reused or duplicated.
+change(gc, "if (client.engines.empty())", "if (client.engines.empty() || (m_cards.empty() && client.id.empty()))")
+
+# Distinguish a valid idle interval from missing, new or reset counters.
+insert(gh, "    bool hasCycles = false;", "    bool hasTotalCycles = false;")
+change(gc, "            client.engines[std::string(key.substr(17))].totalCycles = number;",
+       """            auto& engine = client.engines[std::string(key.substr(17))];
+            engine.totalCycles = number;
+            engine.hasTotalCycles = true;""")
+for file, arg in ((gh, "bool* measured = nullptr"), (gc, "bool* measured")):
+    change(file, "const DrmClients& previous, double elapsedTime)",
+           f"const DrmClients& previous, double elapsedTime, {arg})")
+change(gc, "engine.hasCycles && before.hasCycles && engine.totalCycles > before.totalCycles",
+       """engine.hasCycles && before.hasCycles && engine.hasTotalCycles && before.hasTotalCycles
+                && engine.cycles >= before.cycles && engine.totalCycles > before.totalCycles""")
+change(gc, "engine.hasTime && before.hasTime && elapsedTime > 0",
+       "engine.hasTime && before.hasTime && engine.busyTime >= before.busyTime && elapsedTime > 0")
+change(gc, "            loads[name] += load;", """            else
+                continue;
+            loads[name] += load;""")
+insert(gc, "    // The busiest engine sets the GPU's activity.", "    if (measured) *measured = !loads.empty();")
+
+insert(gc, "    return std::clamp(100.0 * busy, 0.0, 100.0);\n}", """
+void GpuReader::visibleClients(Metrics& metrics, const std::vector<ProcessRecord>& processes,
+                               double elapsed, const std::string& node)
+{
+    if (!m_cards.empty()) return; // Normal sysfs discovery owns these descriptors.
+    const bool enabled = !metrics.gpuHasBusy && metrics.gpus.size() == 1
+                      && metrics.gpus.front().id == "android" && !node.empty();
+    if (!enabled || !m_nodeOwners.contains(node)) {
+        m_nodeOwners.clear();
+        m_descriptors.clear();
+        m_mobileClients.clear();
+        if (!enabled) return;
+        m_nodeOwners.emplace(node, 0);
+    }
+    auto clients = drmClients(processes, {true});
+    bool measured = false;
+    const double load = drmBusy(clients.front(), m_mobileClients, elapsed * 1e9, &measured);
+    m_mobileClients = std::move(clients.front());
+    if (!measured || elapsed <= 0) return;
+    auto& gpu = metrics.gpus.front();
+    metrics.gpuHasBusy = gpu.hasBusy = gpu.clientBusy = true;
+    metrics.gpuPercent = gpu.busy = int(std::lround(load));
+}""")
+insert("procreader.cpp", "    luminux::mobileGpu(metrics, host, memory);",
+       """    std::string node;
+    if (!metrics.gpuHasBusy) {
+        // The session exposes at most one of these devices. Never open it for monitoring.
+        for (const char* path : {"/dev/dri/renderD128", "/dev/dri/renderD129"}) {
+            struct stat st{};
+            if (!lstat(path, &st) && S_ISCHR(st.st_mode) && !access(path, R_OK)) {
+                node = path;
+                break;
+            }
+        }
+    }
+    m_gpus.visibleClients(metrics, snapshot.processes, elapsed, node);""")
+
+# A change in the accounting scope also starts a separate load history.
+change("monitor.cpp", "history.id == gpu.id", "history.id == (gpu.clientBusy ? \"android-clients\" : gpu.id)")
+change("monitor.cpp", "history.id = gpu.id;", "history.id = gpu.clientBusy ? \"android-clients\" : gpu.id;")
+
+# Credit the monitoring projects in the native client's About dialog too.
+change(window, 'm_about->setDescription(tr("Shows what your computer is doing."));',
+       r'''m_about->setDescription(std::string(tr("Shows what your computer is doing.")) +
+            "\nGPU monitoring references include GameNative, DroidDeck and The412Banner’s FusionHUD.\n"
+            "https://github.com/The412Banner/FusionHUD");''')
