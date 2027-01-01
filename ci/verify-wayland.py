@@ -274,7 +274,7 @@ def native_preview():
 
     (tmp/"testcraft").write_text("""#!/bin/sh
 set -eu
-dbus-monitor --session "type='method_call',interface='org.freedesktop.portal.FileChooser',member='OpenFile'" > /tmp/requests &
+stdbuf -oL dbus-monitor --session "type='method_call',interface='org.freedesktop.portal.FileChooser',member='OpenFile'" > /tmp/requests &
 sleep .25
 gio launch /usr/share/applications/ai.storyteller.anicraft.desktop
 """)
@@ -292,7 +292,7 @@ gio launch /usr/share/applications/ai.storyteller.anicraft.desktop
         result.save(tmp/("wayland-artcraft-"+label+".png"))
         return result
     im=shot("opened")
-    assert record.is_file() and "anicraft software mapped 0 none" in record.read_text()
+    mapped = record.is_file() and "anicraft software mapped 0 none" in record.read_text()
     # Identify the three labels by their rendered foreground pixels, excluding
     # the logo and clock. Click File after the AniCraft title.
     spans=[]
@@ -314,6 +314,7 @@ gio launch /usr/share/applications/ai.storyteller.anicraft.desktop
     assert matches.is_file() and "member=OpenFile" in matches.read_text(), "No portal OpenFile call from status bar"
     print("Verified native Cutefish File > Open dispatch from AniCraft to Files portal",runtime,flush=True)
     shot("dialog")
+    assert mapped, "Missing mapped window event"
     return
 
 if native:
