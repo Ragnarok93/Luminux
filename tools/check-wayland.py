@@ -1111,7 +1111,7 @@ open("/tmp/login-returned", "w").close()
         click(282,369)
         snapshot("device-display",lambda im: True)
         click(282,529)
-        snapshot("device-sound",lambda im: True)
+        sound_page=snapshot("device-sound",lambda im: True)
         click(1022,169)
         confirm("control-volume-up")
         assert not marker("bluetooth").exists() and not marker("sound").exists()
@@ -1119,8 +1119,17 @@ open("/tmp/login-returned", "w").close()
         device.unlink(missing_ok=True)
     print("Verified live radio status and background media controls",runtime,flush=True)
 
+    # The date and hour shift Control Center along the bar. In this 720p
+    # fixture its two slider lines contrast with the gap between them on
+    # both the light and dark wallpapers. Click inside the actual glyph.
+    bar=sound_page.convert("L")
+    def slider_contrast(x):
+        return min(abs(bar.getpixel((u,y))-bar.getpixel((u,15)))
+                   for u in range(x-5,x+6) for y in (12,18))
+    control_x=max(range(1040,1140),key=slider_contrast)
+    assert slider_contrast(control_x)>24,("Missing Control Center icon",runtime)
     for panel,x,y in (("wifi",982,75),("bluetooth",1045,142),("privacy",980,272)):
-        click(1094,15)
+        click(control_x,15)
         # Translucent panel gaps change colour with the wallpaper. Look
         # for the Wi-Fi tile's icon and label above the Settings card.
         snapshot("controls",lambda im: sharp_edges(im.crop((964,55,1068,95)))>100)
