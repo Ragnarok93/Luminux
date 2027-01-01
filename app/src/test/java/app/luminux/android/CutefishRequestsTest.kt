@@ -151,6 +151,25 @@ class CutefishRequestsTest {
             assertNull(invalid,parse(invalid))
     }
 
+    @Test fun localPackageMarkerRequiresAnExactDigestAndTrustedDesktop() {
+        val digest="0123456789abcdef".repeat(4)
+        val dir=temp.newFolder()
+        val action=CutefishRequest.Install("debfile-$digest")
+        val filename="luminux-install-debfile-$digest.request"
+        val marker=File(dir,filename)
+        assertTrue(marker.createNewFile())
+        assertNull(CutefishInbox(dir,false).readMarker(filename))
+        assertEquals(action,CutefishInbox(dir,true).readMarker(filename))
+        assertTrue(validStoreOperation(action.operation))
+        marker.writeText("/home/luminux/Downloads/file.deb")
+        assertNull(CutefishInbox(dir,true).readMarker(filename))
+        for(bad in listOf("",digest.drop(1),digest+"a",digest.uppercase(),"z".repeat(64),
+            "$digest.deb","../$digest","file-name","$digest\n")) {
+            assertNull(CutefishRequest.parse("luminux-install-debfile-$bad.request",true))
+            assertFalse(validStoreOperation("install-debfile-$bad"))
+        }
+    }
+
     @Test fun acceptOnlyEmptyRegularSessionMarkersAndDiscardOldOrRepeatedEvents() {
         val dir=temp.newFolder()
         val inbox=CutefishInbox(dir,true)

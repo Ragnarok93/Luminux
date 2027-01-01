@@ -97,7 +97,8 @@ Chromium package.
    a failed shell launch, turn off the native shell switch and start again.
 4. With the current Store on a catalog Debian installation, review **Trust
    this Cutefish desktop** before starting. **Trust and start** lets apps
-   in this desktop request package changes, downloads, media volume and
+   in this desktop request package changes including local `.deb` installs,
+   downloads, media volume and
    window adjustments. Native chroot also allows KVM workers with access
    to your Linux Home, including credentials. Only grant this to software
    you trust. Any app running as your desktop user can make these requests.
@@ -381,6 +382,23 @@ the ARM64 version and its dependencies, and updates the catalog. Choose
 **Open** when the app is ready. Some packages require a terminal, X11 or
 additional services. Use APT for removal or for imported systems.
 
+**Local Debian packages.** After installing this APK, restart the Cutefish
+session. Open a local `.deb` in Files or choose **App Store → Open .deb…**.
+The Store is the default in Cutefish on Debian 13 and respects an existing
+file association. Use **Open With** for a one-time choice. Enable **Trust
+this Cutefish desktop** only on a guest you trust. Review the package name,
+version, architecture and file size before choosing **Install** or **Update**.
+The SHA-256 under **Show Details** identifies the file. It cannot authenticate
+the publisher. Package scripts can change your guest, repositories and files.
+
+The installer accepts regular ARM64 and architecture-independent (`all`)
+packages up to 2 GiB. Leave room for two temporary copies and unpacked files.
+Self-contained packages can install offline. Dependencies may require a
+network connection. APT preserves holds and refuses downgrades and removals.
+**Installed** tracks the package through dpkg. To update a standalone package,
+open a newer file or use an enabled repository that provides the package.
+The Store does not infer a repository from a local file.
+
 **App Store → Updates** shows available updates from the last package lists.
 Choose **Check for updates** to refresh them online, then **Update all** to
 review and confirm the available upgrades. Held packages and local configuration
@@ -431,8 +449,13 @@ without setting up KVM, Wine or a web browser.
 Luminux verifies each GitHub download against the version, size and SHA-256
 in the APK. APT installs the publisher's package and Debian dependencies.
 Choose **Open** or use the app's own launcher. APT can remove the package
-by its lowercase name. These releases have no automatic ArtCraft update
-feed. If verification fails, check for a newer Luminux build and retry.
+by its lowercase name. **Check for updates** and **Update all** use
+[ArtCraft's signed ARM64 APT repository](https://getartcraft.com/linux)
+for installed apps. The Store checks this source separately and limits
+it to the ten suite members. If a package or user has already registered
+the source, ordinary APT handles it and any disabled entry stays disabled.
+Local imports rely on configured repositories or a newer file. If the
+initial download fails verification, check for a newer Luminux build and retry.
 These independent apps are still in development. Test a copy of your files
 before relying on format compatibility. GPU performance and Wayland startup
 on Android require device testing.

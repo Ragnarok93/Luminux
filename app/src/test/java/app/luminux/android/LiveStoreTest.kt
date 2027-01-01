@@ -4,6 +4,7 @@ package app.luminux.android
 import android.os.Looper
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -62,6 +63,79 @@ class LiveStoreTest {
         assertEquals("safe",target.readText())
         assertEquals("2 update index off\n",path.readText())
         assertFalse(Files.isSymbolicLink(path.toPath()))
+    }
+
+    @Test fun localPackageMovesOnlyThePrivateRegularCopyIntoItsOwnWorker() {
+        val digest="cd".repeat(32)
+        val op="install-debfile-$digest"
+        val session=temp.newFolder()
+        val stage=temp.newFolder()
+        val copy=File(session,"luminux-deb-$digest.deb")
+        val target=File(stage,"luminux-local.deb")
+        val original=temp.newFile().apply { writeText("private") }
+        assertFalse(claimLocalDeb(session,stage,op))
+        Files.createSymbolicLink(copy.toPath(),original.toPath())
+        assertFalse(claimLocalDeb(session,stage,op))
+        assertTrue(copy.delete())
+        assertTrue(copy.mkdir())
+        val keep=File(copy,"keep").apply { writeText("not a package") }
+        assertFalse(claimLocalDeb(session,stage,op))
+        assertEquals("not a package",keep.readText())
+        assertTrue(keep.delete() && copy.delete())
+        copy.writeText("")
+        Files.setPosixFilePermissions(copy.toPath(),PosixFilePermissions.fromString("rw-------"))
+        assertFalse(claimLocalDeb(session,stage,op))
+        java.io.RandomAccessFile(copy,"rw").use { it.setLength(2L*1024*1024*1024+1) }
+        assertFalse(claimLocalDeb(session,stage,op))
+        copy.writeText("package")
+        Files.setPosixFilePermissions(copy.toPath(),PosixFilePermissions.fromString("rw-r--r--"))
+        assertFalse(claimLocalDeb(session,stage,op))
+        Files.setPosixFilePermissions(copy.toPath(),PosixFilePermissions.fromString("rw-------"))
+        assertFalse(claimLocalDeb(session,stage,op.dropLast(1)))
+        assertFalse(claimLocalDeb(temp.newFolder(),stage,op))
+        assertFalse(target.exists())
+        Files.createSymbolicLink(target.toPath(),original.toPath())
+        assertFalse(claimLocalDeb(session,stage,op))
+        assertEquals("private",original.readText())
+        assertTrue(target.delete())
+        val before=Files.getAttribute(copy.toPath(),"unix:ino")
+        assertTrue(claimLocalDeb(session,stage,op))
+        assertFalse(copy.exists())
+        assertEquals(before,Files.getAttribute(target.toPath(),"unix:ino"))
+        assertEquals("package",target.readText())
+        assertFalse(claimLocalDeb(session,stage,op))
+    }
+
+    @Test fun localDebUsesOnlyConfirmedPRootAndReportsTheVerificationStage() {
+        val dir=temp.newFolder()
+        val item=Installed(dir,"Debian",Mode.CHROOT,0,cutefishBase.sha)
+        val action=CutefishRequest.Install("debfile-"+"a".repeat(64))
+        val op=action.operation
+        val status=File(dir,"luminux-store.status")
+        val release=CountDownLatch(1)
+        val jobs=mutableListOf<String>()
+        val store=LiveStore(RuntimeEnvironment.getApplication(),item,dir,nativeDesktop=true,
+            executeNative={ _,_ -> fail("must never invoke chroot"); 125 }) { job,_ ->
+            jobs.add(job)
+            release.await(10,TimeUnit.SECONDS)
+            108
+        }
+        assertFalse(store.supportsNative(op))
+        store.submit(action)
+        assertFalse(store.busy)
+        store.prompt(op)
+        store.submit(action,true)
+        assertFalse(store.busy)
+        store.submit(action)
+        try { await { status.isFile && status.readText().endsWith(" $op verify off\n") } }
+        finally { release.countDown() }
+        finish(store)
+        assertEquals(listOf(op),jobs)
+        assertTrue(status.readText().endsWith(" $op deb-blocked off\n"))
+        assertEquals("deb-invalid",storeResult(op,"verify",107))
+        assertEquals("offline",storeResult(op,"refresh",101))
+        assertEquals("space",storeResult(op,"verify",102))
+        for(code in listOf(107,108)) assertEquals("failed",storeResult("install-vim","install",code))
     }
 
     @Test fun artcraftAcceptsOnlyBoundedPercentagesAndReportsVerificationFailures() {

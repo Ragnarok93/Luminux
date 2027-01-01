@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 import runpy
 import tempfile
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QLineEdit, QListWidget, QPushButton
@@ -147,3 +147,82 @@ with tempfile.TemporaryDirectory() as tmp:
         assert d["dispatch"]([str(file)]) == 0
         api["start"].assert_called_once_with([d["FILES"], "--select", str(file)])
     print("Verified installed choices, cancellation, one decision for a batch, removal, reset and launcher safety")
+
+    # Exercise the session files used by both shells. This makes no changes
+    # to the user's applications directory or existing MIME preferences.
+    package = root / "sample #100% ; $(echo test).deb"
+    package.write_bytes(b"!<arch>\n")
+    second = root / "-other.DEB"
+    second.touch()
+    session = root / "session"
+    entry = session / "applications/luminux-deb.desktop"
+    kind = d["DEB_TYPES"][0]
+    previous = config.read_bytes()
+    with patch.dict(os.environ, XDG_DATA_DIRS=f"{session}:{root}/other", LUMINUX_CATALOG_INSTALL="1"), \
+         patch.dict(api, STORE="/bin/true", DEB_ENTRY=entry, start=Mock()):
+        d["register_deb"]()
+        assert "NoDisplay=true" in entry.read_text() and "Exec=/bin/true --deb %f" in entry.read_text()
+        assert not (apps / entry.name).exists()
+
+        def gio_default():
+            return subprocess.check_output(["/usr/bin/gio", "mime", kind],
+                                           text=True).splitlines()[0].split()[-1]
+
+        assert gio_default() == entry.name
+        primary, others = d["choices"]("text/plain", d["installed"]())
+        assert entry.name not in primary | others
+        assert d["dispatch"]([package.as_uri(), str(second)]) == 0
+        assert api["start"].call_args_list == [call(["/bin/true", "--deb", str(file)])
+                                               for file in (package, second)]
+        api["start"].reset_mock()
+        for url in ("file://other/share/app.deb", "file:///tmp/app.deb?x", "file:///tmp/app%00.deb"):
+            assert d["dispatch"]([url]) == 64
+        with patch.dict(os.environ, LUMINUX_CATALOG_INSTALL="0"), patch.object(d["QMessageBox"], "warning") as warning:
+            assert d["dispatch"]([str(package)]) == 1
+            assert "Trust this Cutefish desktop" in warning.call_args.args[-1]
+        QTimer.singleShot(10, cancel)
+        assert d["dispatch"]([str(package)], True) == 1
+        api["start"].assert_not_called()
+        assert config.read_bytes() == previous
+
+        # Upgraded installations can have per-desktop overrides or a legacy
+        # data-home association. NoDisplay hides a launcher, not a saved choice.
+        legacy = apps / "mimeapps.list"
+        override = config.with_name("cutefish-mimeapps.list")
+        viewer = apps / "package-viewer.desktop"
+        viewer.write_text("[Desktop Entry]\nType=Application\nName=View package\nNoDisplay=true\n"
+                          f"Exec=/bin/true %f\nMimeType={kind};\n")
+        (apps / "another.desktop").write_text("[Desktop Entry]\nType=Application\nName=Another\n"
+                                              f"Exec=/bin/true %f\nMimeType={kind};\n")
+        (apps / "mimeinfo.cache").write_text(f"[MIME Cache]\n{kind}=another.desktop;{viewer.name};\n")
+        assert viewer.name not in d["installed"]()
+        legacy.write_text(f"[Default Applications]\n{kind}={viewer.name};\n")
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP="Cutefish:labwc"), \
+             patch.dict(api, launch=Mock(return_value=True)):
+            assert gio_default() == viewer.name
+            assert d["dispatch"]([str(package)]) == 0
+            assert api["launch"].call_args.args[0] == viewer.name
+            primary, others = d["choices"]("text/plain", d["installed"]())
+            assert viewer.name not in primary | others
+            override.write_text(f"[Default Applications]\n{kind}=another.desktop;\n")
+            assert gio_default() == "another.desktop"
+            assert d["dispatch"]([package.as_uri()]) == 0
+            assert api["launch"].call_args.args[0] == "another.desktop"
+        override.unlink()
+        legacy.unlink()
+        assert config.read_bytes() == previous
+
+        # Retain a different user-selected handler for plain opens. Open
+        # With can choose the Store for one file without changing that choice.
+        assert d["save"](kind, "another.desktop")
+        assert gio_default() == "another.desktop"
+        with patch.dict(api, launch=Mock(return_value=True)):
+            assert d["dispatch"]([str(package)]) == 0
+            assert api["launch"].call_args.args[0] == "another.desktop"
+        with patch.dict(api, pick=Mock(return_value=(entry.name, False))):
+            assert d["dispatch"]([str(package)], True) == 0
+        api["start"].assert_called_once_with(["/bin/true", "--deb", str(package)])
+        assert gio_default() == "another.desktop"
+        assert d["reset"]([kind])
+        assert d["chosen"](kind, d["installed"](), d["preferences"]()) == entry.name
+    print("Verified the session Debian installer, local URI routing, trust, Open With and user preferences")

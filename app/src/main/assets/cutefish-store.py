@@ -18,7 +18,7 @@ import shutil
 import stat
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
 
@@ -55,7 +55,11 @@ BRAVE_ICON = Path(__file__).resolve().with_name("brave.svg")
 ARTCRAFT_FILE = Path(__file__).resolve().with_name("artcraft.py")
 ARTCRAFT = runpy.run_path(str(ARTCRAFT_FILE))["RELEASES"] if ARTCRAFT_FILE.is_file() else {}
 ARTCRAFT_INSTALL = "install-artcraft-"
+ARTCRAFT_INFO = Path("/var/lib/luminux-artcraft/versions")
 ARTCRAFT_DOWNLOADS = {f"artcraft-{i}" for i in range(101)}
+DEB_FILE = Path(__file__).resolve().with_name("deb_installer.py")
+DEB = runpy.run_path(str(DEB_FILE)) if DEB_FILE.is_file() else None
+DEB_INSTALL = "install-debfile-"
 
 # Only the session copy of the Store has the APK's coding manager. Index
 # rebuilds and older installation bundles can operate independently.
@@ -361,11 +365,20 @@ def build_index(root, refresh=False):
 
 
 @functools.lru_cache(maxsize=1)
+def installed_versions():
+    rows = subprocess.check_output(["dpkg-query", "-W",
+        "-f=${Package} ${Architecture} ${db:Status-Status} ${Version}\n"], text=True, timeout=15)
+    versions = {}
+    for line in rows.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[1] in ("arm64", "all") and parts[2] == "installed":
+            versions[parts[0]] = (parts[1], parts[3])
+    return versions
+
+
+@functools.lru_cache(maxsize=1)
 def installed_packages():
-    # Invalidated whenever an in-session APT job finishes.
-    result = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Status}\n"],
-                            capture_output=True, text=True, timeout=15)
-    return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" arm64 installed")}
+    return {key for key, (arch, _) in installed_versions().items() if arch == "arm64"}
 
 
 def desktop_launcher(path):
@@ -503,12 +516,15 @@ BRAVE_ERRORS = {
     "brave-verify-failed": "Couldn’t verify the installed browser. Check Brave under Installed.",
     "brave-index-failed": "Catalog refresh failed after Brave setup. Choose Check for updates.",
 }
-ACTIVE_PHASES = {"reef", "windows", "confirm", "refresh", "install", "upgrade", "index", *BRAVE_PROGRESS,
+ACTIVE_PHASES = {"reef", "windows", "confirm", "verify", "refresh", "install", "upgrade", "index", *BRAVE_PROGRESS,
                  *ARTCRAFT_DOWNLOADS}
-RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space", "artcraft-invalid", *BRAVE_ERRORS}
+RESULT_PHASES = {"done", "cancelled", "failed", "busy", "offline", "space", "artcraft-invalid",
+                 "deb-invalid", "deb-blocked", *BRAVE_ERRORS}
 
 
 def is_install(operation):
+    if operation.startswith(DEB_INSTALL):
+        return bool(re.fullmatch("[0-9a-f]{64}", operation[len(DEB_INSTALL):]))
     return operation.startswith("install-") and bool(SAFE_PACKAGE.fullmatch(operation[8:]))
 
 
@@ -545,6 +561,8 @@ def package_status():
         if not seq.isdigit() or len(seq) > 20 or auto not in ("on", "off"):
             return None
         if phase.startswith("brave-") and action != BRAVE_INSTALL:
+            return None
+        if phase in {"verify", "deb-invalid", "deb-blocked"} and not action.startswith(DEB_INSTALL):
             return None
         if phase.startswith("artcraft-") and (not action.startswith(ARTCRAFT_INSTALL)
                                              or action[len(ARTCRAFT_INSTALL):] not in ARTCRAFT):
@@ -593,7 +611,18 @@ def operation_message(status):
         if hint:
             return hint
     name = status.action[8:] if is_install(status.action) else ""
-    if status.action.startswith(ARTCRAFT_INSTALL) and (release := ARTCRAFT.get(status.action[len(ARTCRAFT_INSTALL):])):
+    if status.action.startswith(DEB_INSTALL):
+        name = "the local package"
+        hint = {
+            "verify": "Checking the local package against the reviewed file…",
+            "deb-invalid": "Package unavailable or changed. Reopen the original .deb file.",
+            "deb-blocked": "Check the installed version, package holds and Debian package state.",
+            "failed": "Installation failed. Check dependencies and available space, then retry.",
+            "done": "Installation complete. Find the package in Installed.",
+        }.get(status.phase)
+        if hint:
+            return hint
+    elif status.action.startswith(ARTCRAFT_INSTALL) and (release := ARTCRAFT.get(status.action[len(ARTCRAFT_INSTALL):])):
         name = release.name
         if status.phase in ARTCRAFT_DOWNLOADS:
             return f"Downloading {name}  ·  {status.phase.split('-')[1]}% of {release.size / 1048576:.1f} MiB"
@@ -662,6 +691,12 @@ def update_plan():
             package, old, new = line.split()
             if package in allowed and not any(p[0] == package for p in items):
                 items.append((package, "" if old == "-" else old, new))
+    if ARTCRAFT_INFO.is_file():
+        for line in read_file(ARTCRAFT_INFO, 4096, allow_empty=True).decode("ascii").splitlines():
+            key, old, new = line.split()
+            if (key in ARTCRAFT and installed_versions().get(key) == ("arm64", old)
+                    and not any(p[0] == key for p in items)):
+                items.append((key, old, new))
     return sorted(items), shared
 
 
@@ -680,6 +715,7 @@ class App:
     details: str = ""
     architecture: str = ""
     tool: Tool | None = None
+    local_deb: bool = False
 
     @property
     def artcraft(self):
@@ -687,6 +723,8 @@ class App:
 
     @property
     def source(self):
+        if self.local_deb:
+            return f"Local .deb · {self.architecture.upper()}"
         if self.artcraft:
             return "ArtCraft · GitHub · ARM64"
         if self.tool:
@@ -719,6 +757,8 @@ class App:
 
     @property
     def installed(self):
+        if self.local_deb:
+            return True  # Only populated from an installed dpkg record.
         if self.tool:
             return bool(self.version or self.tool.shortcut)
         if self.id == HANGOVER:
@@ -798,9 +838,12 @@ def artcraft_catalog():
         if not trusted and key not in installed_packages():
             continue
         icon = ARTCRAFT_FILE.parent / "artcraft-icons" / (key + ".png")
+        installed = installed_versions().get(key) if key in installed_packages() else None
         apps[key] = App(key, release.name, release.summary, str(icon), "ArtCraft",
-                        bundled=False, repo=True, architecture="arm64", version=release.version,
-                        size=release.size, details=release.summary + " This independent, early release from ArtCraft "
+                        bundled=False, repo=True, architecture="arm64",
+                        version=installed[1] if installed else release.version,
+                        size=0 if installed else release.size,
+                        details=release.summary + " This independent, early release from ArtCraft "
                         "runs directly on Linux ARM64. Features and file compatibility may vary.")
     return apps
 
@@ -883,6 +926,20 @@ def catalog():
                              "Luminux verifies both downloads from GitHub. Manage automatic Windows Apps updates in session settings.")
     apps.update(artcraft_catalog())
     apps.update(coding_catalog())
+    if DEB:
+        for key in DEB["tracked"]():
+            if key not in installed_versions() or key in RUNTIMES:
+                continue
+            arch, version = installed_versions()[key]
+            current = apps.get(key)
+            # Keep an unrelated bundled or offline launcher of the same name.
+            ident = "deb:" + key if current and not current.repo else key
+            current = apps.get(ident)
+            app = current or App(key, key, "Installed from a local Debian package.", key,
+                                 "Local packages", bundled=False, repo=True)
+            apps[ident] = replace(app, architecture=arch, version=version, size=0, local_deb=True,
+                                details="APT can update this package if an enabled repository offers a newer "
+                                "version. Otherwise, open a newer .deb file to update it.")
     return apps
 
 
@@ -1268,12 +1325,12 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
         os.close(lock)
 
 
-def window(apps, updates=False, query=None, reef_office=False, compatibility=False, firefox=False):
+def window(apps, updates=False, query=None, reef_office=False, compatibility=False, firefox=False, deb=None):
     from PyQt6.QtCore import Qt, QSettings, QThread, QProcess, QTimer, QSize, QRectF
     from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QPainter, QPainterPath, QColor
     from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                  QCheckBox, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-                                 QVBoxLayout, QWidget)
+                                 QFileDialog, QVBoxLayout, QWidget)
 
     qt = QApplication(sys.argv[:1])
     qt.setApplicationName("App Store")
@@ -1436,6 +1493,19 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
     with package_db() as db:
         index_ready = db is not None
 
+    class ReviewDeb(QThread):
+        def __init__(self, path):
+            super().__init__()
+            self.path, self.error = path, ""
+
+        def run(self):
+            try:
+                self.review, self.staged = DEB["prepare"](self.path)
+            except ValueError as error:
+                self.error = str(error)
+            except (OSError, subprocess.SubprocessError):
+                self.error = "Couldn’t read this package. Check the file and free space, then try again."
+
     class Scan(QThread):
         def __init__(self, revision):
             super().__init__()
@@ -1455,6 +1525,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             self.pending_tool = None
             self.state = package_status() if allow_install else None
             self.awaiting = None
+            self.handoff = None
             self.scan = None
             self.revision = 0
             self.plan = None
@@ -1504,6 +1575,13 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 nav.addWidget(button)
             nav.addStretch()
             self.scroller(rail).setWidget(links)
+            if allow_install and DEB:
+                open_deb = QPushButton("Open .deb…")
+                open_deb.setAccessibleName("Open a local Debian package")
+                open_deb.setObjectName("action")
+                open_deb.setFixedHeight(32)
+                open_deb.clicked.connect(lambda: self.open_deb())
+                rail.addWidget(open_deb)
 
             right = QWidget()
             root.addWidget(right, 1)
@@ -1606,6 +1684,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 self.expire.start(9000)
             if not new or (self.state and new.seq <= self.state.seq):
                 if self.awaiting and time.monotonic() > self.awaiting:
+                    self.discard_deb()
                     self.awaiting = None
                     self.pending_tool = None
                     self.redraw()
@@ -1613,6 +1692,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     self.expire.start(9000)
                 return
             old, self.state = self.state, new
+            if self.handoff and (new.action != self.handoff[0] or new.phase in RESULT_PHASES):
+                self.discard_deb()
             self.awaiting = None
             # This signal belongs to the Android APT worker. A different
             # request, cancellation, error or timeout must never start an app
@@ -1631,12 +1712,13 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             if old and old.action == new.action and old.phase in ARTCRAFT_DOWNLOADS and new.phase in ARTCRAFT_DOWNLOADS:
                 self.hint(message)
                 return
-            if new.action != "darling" and new.phase in {"done", "failed", "offline", "space", "artcraft-invalid", *BRAVE_ERRORS}:
+            if new.action != "darling" and new.phase in RESULT_PHASES - {"busy", "cancelled"}:
                 # A failed operation can still have refreshed indexes or
                 # installed some packages. Read dpkg again in either case.
                 self.revision += 1
                 self.plan, self.scan_failed = None, False
                 installed_packages.cache_clear()
+                installed_versions.cache_clear()
                 installed_desktop_apps.cache_clear()
                 try:
                     fresh = catalog()
@@ -1655,6 +1737,74 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     self.hint("Some coding packages are still missing. Check Debian packages and retry.")
                 else:
                     self.run_tool("install", resume)
+
+        def discard_deb(self):
+            if self.handoff:
+                with contextlib.suppress(OSError):
+                    self.handoff[1].unlink(missing_ok=True)
+                self.handoff = None
+
+        def open_deb(self, path=None):
+            if not allow_install or not DEB:
+                QMessageBox.warning(self, "App Store", "Use a Luminux Debian 13 installation and enable "
+                                    "“Trust this Cutefish desktop” to install Debian packages.")
+                return
+            if self.working() or self.job:
+                self.hint("Finish the current request first.")
+                return
+            if path is None:
+                path, _ = QFileDialog.getOpenFileName(self, "Open Debian package", str(Path.home()),
+                                                       "Debian packages (*.deb *.DEB)")
+                if not path:
+                    return
+            self.hint("Reading the local package…")
+            self.job = ReviewDeb(Path(path))
+            self.job.finished.connect(self.review_deb)
+            self.job.start()
+
+        def review_deb(self):
+            job, self.job = self.job, None
+            job.deleteLater()
+            self.hint()
+            if job.error:
+                QMessageBox.warning(self, "Debian package", job.error)
+                return
+            item = job.review
+            try:
+                verb = "Update" if item.previous else "Install"
+                version = f"{item.previous} → {item.version}" if item.previous else item.version
+                box = QMessageBox(self)
+                box.setWindowTitle("Local Debian package")
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setText(f"{verb} {item.package}?\n{version}   ·   {item.architecture.upper()}   ·   "
+                            f"{item.size / 1048576:.2f} MiB")
+                box.setInformativeText("Publisher unverified. Install only if you trust the source. "
+                                       "Package scripts can change this Linux installation, its repositories "
+                                       "and your files. APT may download dependencies.")
+                box.setDetailedText("SHA-256\n" + item.digest)
+                box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+                confirm = box.button(QMessageBox.StandardButton.Yes)
+                confirm.setText(verb)
+                box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+                box.exec()
+                accepted = box.clickedButton() == confirm
+                box.deleteLater()
+                if not accepted:
+                    return
+                if self.job or self.working():
+                    self.hint("Another request started. Reopen the file when it finishes.")
+                    return
+                op = DEB_INSTALL + item.digest
+                self.handoff = op, DEB["publish"](job.staged, item.digest)
+                if not self.manage(op):
+                    self.discard_deb()
+                else:
+                    next(b for b in self.group.buttons() if b.accessibleName() == "Installed").click()
+            except (OSError, ValueError):
+                self.hint("Couldn’t send the package. Check free space and reopen it.")
+            finally:
+                with contextlib.suppress(OSError):
+                    job.staged.unlink(missing_ok=True)
 
         def manage(self, operation):
             if self.working() or self.job:
@@ -1981,6 +2131,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             heading = label(title, "groupHeading")
             heading.setWordWrap(True)
             rows.addWidget(heading)
+            if ARTCRAFT_INFO.with_name("unavailable").is_file():
+                notice = label("Couldn’t check ArtCraft. Check for updates again when online.", "sub")
+                notice.setWordWrap(True)
+                rows.addWidget(notice)
             if not self.working() and items:
                 # Keep large system updates scrollable without constructing
                 # hundreds of individual app cards and icon pixmaps.
@@ -2086,7 +2240,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             elif section == "Offline":
                 choices = [a for a in choices if not a.repo and not a.bundled and not a.tool]
             elif section == "Discover":
-                choices = [a for a in choices if a.repo and a.version and a.id not in RUNTIMES and not a.artcraft]
+                choices = [a for a in choices if a.repo and a.version and a.id not in RUNTIMES
+                           and not a.artcraft and not a.local_deb]
             else:
                 choices = [a for a in choices if a.category == section or (a.artcraft and a.artcraft.category == section)]
             content = QWidget()
@@ -2423,7 +2578,9 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 if app.artcraft:
                     note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
                             "from ArtCraft on GitHub and install its Debian dependencies. "
-                            "Luminux checks the package’s SHA-256 before installation. Allow 2 GiB free.")
+                            "Luminux checks the package’s SHA-256 before installation. Updates use the "
+                            "publisher’s signed APT repository. The package may register it in Debian. "
+                            "Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:
@@ -2530,6 +2687,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
     palette_timer.timeout.connect(apply_theme)
     palette_timer.start(2000)
     store.show()
+    if deb is not None:
+        QTimer.singleShot(0, lambda: store.open_deb(deb))
     if firefox and allow_install:
         browser = apps.get("firefox-esr")
         if browser and browser.repo and not browser.installed:
@@ -2546,6 +2705,7 @@ def main():
     actions.add_argument("--refresh-index", action="store_true")
     actions.add_argument("--sync-icons", action="store_true")
     actions.add_argument("--updates", action="store_true")
+    actions.add_argument("--deb", metavar="FILE")
     actions.add_argument("--search", metavar="QUERY")
     actions.add_argument("--reef-libreoffice", action="store_true")
     actions.add_argument("--compatibility", action="store_true")
@@ -2570,13 +2730,14 @@ def main():
         reef_office = vars(args).pop("reef_libreoffice")
         compatibility = vars(args).pop("compatibility")
         firefox = vars(args).pop("firefox")
+        deb = vars(args).pop("deb")
         for action, key in vars(args).items():
             if key is not None:
                 if key not in apps:
                     raise StoreError("Unknown app.")
                 perform(apps[key], action)
                 return 0
-        return window(apps, updates, query, reef_office, compatibility, firefox)
+        return window(apps, updates, query, reef_office, compatibility, firefox, deb)
     except (StoreError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"App Store: {error}", file=sys.stderr)
         return 1

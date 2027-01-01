@@ -13,6 +13,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val DEB_FILE_PREFIX="debfile-"
+internal const val DEB_FILE_INSTALL="install-$DEB_FILE_PREFIX"
+
 // Background services only. In particular, old desktop launchers cannot
 // request an Activity, a WebView, a permission dialog or a host chooser.
 // Never read a URL, credentials, shell command or arguments from a marker.
@@ -26,7 +29,9 @@ internal sealed interface CutefishRequest {
 
     companion object {
         private val binaryName=Regex("[a-z0-9][a-z0-9.+-]{0,78}[a-z0-9]")
-        fun valid(name:String)=binaryName.matches(name)
+        private val localDebName=Regex("${DEB_FILE_PREFIX}[0-9a-f]{64}")
+        fun valid(name:String)=if(name.startsWith(DEB_FILE_PREFIX)) localDebName.matches(name)
+            else binaryName.matches(name)
 
         fun parse(filename:String,catalog:Boolean,kvm:Boolean=false):CutefishRequest? {
             if(!catalog) return null
