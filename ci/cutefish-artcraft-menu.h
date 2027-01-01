@@ -92,7 +92,7 @@ public:
         // Let the menu release its keyboard grab. The timer belongs to this
         // window's model and is cancelled when Cutefish switches menus.
         m_pending = id;
-        m_deadline = Clock::now() + std::chrono::milliseconds(350);
+        m_deadline = Clock::now() + std::chrono::milliseconds(600);
         m_timer.start(std::chrono::milliseconds(16));
     }
 
@@ -114,18 +114,24 @@ private:
 
     void dispatch()
     {
-        if (Clock::now() > m_deadline || !m_target.focused(m_manager))
+        if (Clock::now() > m_deadline || !m_target.active(m_manager))
             return;
         auto *seat = m_manager.seat();
+        if (!seat || !m_manager.popupGrabs().empty())
+            return;
         // A menu chosen by keyboard can fire before Enter is released. Never
         // combine a held key, mouse button or modifier with the shortcut.
         const auto &keys = seat->pressedKeys();
-        if (!keys.empty() || seat->pressedButtons() != input::NoButton) {
-            if (keys.size() == 1 && (keys.contains(KEY_ENTER) || keys.contains(KEY_KPENTER)
-                                     || keys.contains(KEY_SPACE)))
-                m_timer.start(std::chrono::milliseconds(16));
+        if (!keys.empty() && !(keys.size() == 1 && (keys.contains(KEY_ENTER)
+                || keys.contains(KEY_KPENTER) || keys.contains(KEY_SPACE))))
+            return;
+        if (!keys.empty() || seat->pressedButtons() != input::NoButton
+                || seat->focusIsBorrowed() || m_manager.keyboardGrab() || !seat->focusedSurface()) {
+            m_timer.start(std::chrono::milliseconds(16));
             return;
         }
+        if (!m_target.focused(m_manager))
+            return;
         const auto &action = m_actions.at(m_pending);
         // Match the client layout at the base shift level, including Caps
         // Lock and Cutefish's Latin key equivalents for non-Latin layouts.
