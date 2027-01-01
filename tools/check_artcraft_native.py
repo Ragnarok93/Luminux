@@ -5,6 +5,31 @@ import time
 from PIL import ImageChops
 
 
+def cpu_notice(image):
+    """Recognize PhotoCraft's fallback sheet on the 1280×720 software fixture."""
+    def pixels(rect, color):
+        return sum(1 for p in image.crop(rect).convert("RGB").getdata()
+                   if max(abs(a - b) for a, b in zip(p, color)) <= 2)
+
+    # Header, Retry GPU and Keep Using CPU. Never click on the basis of
+    # a blue spot in the open document alone.
+    return (pixels((415, 240, 866, 273), (94, 94, 94)) > 10500 and
+            pixels((590, 410, 720, 440), (98, 98, 98)) > 1900 and
+            pixels((720, 405, 850, 445), (27, 119, 215)) > 2000)
+
+
+def toolbar_offset(original, integrated):
+    # The options bar and open-document tab must move up together.
+    original_strip = original.crop((15, 101, 810, 159))
+    def changed(dy):
+        strip = integrated.crop((15, 101-dy, 810, 159-dy))
+        return sum(ImageChops.difference(original_strip, strip).convert("L").histogram()[12:])
+
+    offset = min(range(41), key=changed)
+    assert changed(offset) < 1000 and changed(0) > 5000, "Toolbar or document tab missing or unchanged"
+    return offset
+
+
 def file_rows(trace):
     """Read the actual File tree, including state changes and replaced objects."""
     menus, items = {}, {}
@@ -107,18 +132,40 @@ run enable integrated
     def opens(obj):
         return len(re.findall(rb"cutefish_menu_v1[@#]" + obj + rb"\.will_open\(", trace()))
 
+    def editor_ready(mode, label):
+        image = shot(label)
+        if editor != "photocraft" or not cpu_notice(image):
+            return image
+        image.save(tmp / f"wayland-{editor}-{label}-cpu-notice.png")
+        if mode == "integrated":
+            _, rows = file_rows(trace())
+            assert any(not row[4] and row[2].startswith(b"New") for row in rows[:1]), \
+                "File > New remained enabled under PhotoCraft's modal"
+        click(783, 426)  # Keep Using CPU in this disposable profile.
+        time.sleep(2)
+        image = shot(label)
+        assert not cpu_notice(image), "PhotoCraft's fallback sheet remained open"
+        if mode == "integrated":
+            await_event(lambda: file_rows(trace())[1][0][4], 12, "File > New stayed disabled")
+            print("Verified File > New disabled for the CPU sheet and restored after dismissal", flush=True)
+        return image
+
     type_command("sh /tmp/crafttest")
     try:
         await_event(lambda: mapped("original"), 105, "Publisher editor did not map")
         time.sleep(6)
-        original = shot("01-original")
+        original = editor_ready("original", "01-original")
         assert b".set_main_menu(" not in trace("original")
         start = time.monotonic()
         (tmp / "craft-original.close").touch()
         await_event(lambda: mapped("integrated"), 180, "Source editor did not map")
         print(editor, runtime, "relaunch through first Wayland buffer, seconds", time.monotonic()-start, flush=True)
         time.sleep(7)
-        integrated = shot("02-integrated")
+        integrated = editor_ready("integrated", "02-integrated")
+        if editor == "photocraft":
+            offset = toolbar_offset(original, integrated)
+            print("PhotoCraft reclaimed menu height", runtime, offset, "px", flush=True)
+            assert offset == 32, "The local menu row still occupies space"
         wire = trace()
         assert b".set_main_menu(" in wire and b'.set_title("File")' in wire, "Missing native menu"
         assert b'.set_title("Edit")' in wire and b'.set_title("Help")' in wire

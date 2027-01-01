@@ -24,6 +24,16 @@ def check_local(name, tmp, runtime, point, click, frame, keys, capture, wire):
     assert result.count(b".get_popup(") > initial.count(b".get_popup("), "Local Qt File menu did not open"
     assert b".set_address(" not in result and b"qt-timeout" not in result, "Export during opt-out"
     keys(0xff1b)
+    if name == "tea-local":
+        # A SIGTERM leaves TEA's QSharedMemory single-instance marker
+        # behind. Let TEA close its own clean document and detach first.
+        time.sleep(.35)
+        keys(0xffe3, ord("q"))
+        exited = tmp / "menutest/tea-local.exit"
+        deadline = time.monotonic() + 5
+        while not exited.exists() and time.monotonic() < deadline:
+            time.sleep(.1)
+        assert exited.is_file() and exited.read_text() == "0", "TEA did not exit cleanly"
     print("Verified immediate local Qt menu with integration off", name, runtime, flush=True)
 
 

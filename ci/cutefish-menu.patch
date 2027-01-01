@@ -208,7 +208,7 @@ index 6bb57c1..1943488 100644
  }
 
 diff --git a/src/shell/menubar/application_menu.cpp b/src/shell/menubar/application_menu.cpp
-index f1d2c30..89518b7 100644
+index f1d2c30..1f6688d 100644
 --- a/src/shell/menubar/application_menu.cpp
 +++ b/src/shell/menubar/application_menu.cpp
 @@ -27,9 +27,4 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
@@ -358,37 +358,57 @@ index f1d2c30..89518b7 100644
 +        importFor(addressOf(window));
  }
 
-@@ -164,6 +205,27 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+@@ -164,6 +205,43 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
      if (!parent)
          return;
--    if (id == 0)
++    const bool wasReady = import.ready;
++    const auto &root = import.menu->root();
+     if (id == 0)
 -        import.ready = true;
-+    if (id == 0) {
-+        import.ready = parent->childrenLoaded && !parent->children.empty();
-+        if (key == importKey(addressOf(m_windows.menuWindow())))
-+            scheduleUpdate(); // resolve focus and address again after the D-Bus reply
-+    }
++        import.ready = root.childrenLoaded && !root.children.empty();
 +
-+    if (!import.qtService.empty() && import.qtConfirmed != import.ready) {
-+        // Let the Qt adapter fall back if this export never produces
-+        // actionable menu content. A title or empty menu is insufficient.
-+        bool content = false;
-+        for (int32_t child : import.menu->root().children) {
-+            const auto *top = import.menu->item(child);
-+            if (top && top->visible && top->hasSubmenu && top->childrenLoaded && !top->children.empty()) {
-+                content = true;
-+                break;
++    if (!import.qtService.empty()) {
++        // Permit empty Recent or plugin submenus, but don't publish a
++        // partially loaded Qt export. Every visible top-level submenu
++        // must have answered GetLayout. Missing replies leave the client
++        // unconfirmed, so its timeout restores the in-window menu.
++        if (!import.qtConfirmed) {
++            bool content = false;
++            bool loaded = root.childrenLoaded;
++            for (int32_t child : root.children) {
++                const auto *top = import.menu->item(child);
++                if (!top || (top->visible && top->hasSubmenu && !top->childrenLoaded)) {
++                    loaded = false;
++                    break;
++                }
++                if (!top->visible || !top->hasSubmenu)
++                    continue;
++                for (int32_t entry : top->children) {
++                    const auto *row = import.menu->item(entry);
++                    if (row && row->visible && !row->separator) {
++                        content = true;
++                        break;
++                    }
++                }
 +            }
++            import.ready = loaded && content;
 +        }
-+        if (!import.ready || content) {
++        if (import.qtConfirmed != import.ready) {
 +            const base::dbus::Proxy client(m_bus, import.qtService, "/org/luminux/QtMenu", "org.luminux.QtMenu1");
 +            if (client.send(import.ready ? "Imported" : "Withdrawn", base::dbus::ObjectPath{import.qtPath}))
 +                import.qtConfirmed = import.ready;
 +        }
 +    }
++    if ((id == 0 || wasReady != import.ready) && key == importKey(addressOf(m_windows.menuWindow())))
++        scheduleUpdate(); // resolve focus and address again after the D-Bus reply
 
      // Prefetches every level below, one more as each arrives, without an
-@@ -175,7 +237,4 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+@@ -172,10 +250,8 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+     for (int32_t child : std::vector<int32_t>(parent->children)) {
+         const compositor::MenuItem *item = import.menu->item(child);
+-        if (item && item->hasSubmenu && !item->childrenLoaded && item->children.empty())
++        const bool awaitingQt = id == 0 && !import.qtService.empty() && !import.qtConfirmed;
++        if (item && item->hasSubmenu && !item->childrenLoaded && (item->children.empty() || awaitingQt))
              import.menu->prepare(child);
      }
 -
@@ -396,14 +416,14 @@ index f1d2c30..89518b7 100644
 -        commitPending();
  }
 
-@@ -195,6 +254,4 @@ void ApplicationMenu::dropService(const std::string &service)
+@@ -195,6 +271,4 @@ void ApplicationMenu::dropService(const std::string &service)
              m_menu = nullptr;
          }
 -        if (it->first == m_pendingKey)
 -            m_pendingKey.clear();
          it->second.subscriptions.clear();
          gone.push_back(std::move(it->second));
-@@ -206,6 +263,8 @@ void ApplicationMenu::dropService(const std::string &service)
+@@ -206,6 +280,8 @@ void ApplicationMenu::dropService(const std::string &service)
      gone.clear();
 
 -    // Last: the watch is what called.
@@ -414,7 +434,7 @@ index f1d2c30..89518b7 100644
 +        m_serviceWatches.erase(service);
  }
 
-@@ -221,10 +280,21 @@ void ApplicationMenu::pruneImports()
+@@ -221,10 +297,21 @@ void ApplicationMenu::pruneImports()
  {
      std::set<std::string> used;
 +    std::set<std::string> owners;
@@ -439,7 +459,7 @@ index f1d2c30..89518b7 100644
 +        if (used.count(it->first) || it->second.menu.get() == m_menu) {
              ++it;
              continue;
-@@ -232,54 +302,44 @@ void ApplicationMenu::pruneImports()
+@@ -232,54 +319,44 @@ void ApplicationMenu::pruneImports()
          it = m_imports.erase(it);
      }
 +    std::erase_if(m_verified, [&](const auto &entry) { return !owners.count(entry.first); });
@@ -519,7 +539,7 @@ index f1d2c30..89518b7 100644
 +    return it == m_imports.end() ? !m_menu : it->second.ready && it->second.menu.get() == m_menu;
  }
 
-@@ -288,5 +348,6 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
+@@ -288,5 +365,6 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
  {
      const bool shown = !title.empty();
 -    if (shown == m_shown && menu == m_menu) {
@@ -527,27 +547,27 @@ index f1d2c30..89518b7 100644
 +    if (window == m_window && shown == m_shown && menu == m_menu) {
          if (title != m_title) {
              m_title = title;
-@@ -296,4 +357,5 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
+@@ -296,4 +374,5 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
      }
      m_title = title;
 +    m_window = window;
      m_menu = menu;
      m_shown = shown;
-@@ -328,5 +390,5 @@ void ApplicationMenu::quitApplication()
+@@ -328,5 +407,5 @@ void ApplicationMenu::quitApplication()
      const uint64_t window = m_windows.activeWindow();
      const TaskWindow *client = m_windows.window(window);
 -    if (client && client->isTaskListWindow())
 +    if (current() && m_window == window && client && client->isTaskListWindow())
          m_windows.quitApplication(window);
  }
-@@ -336,5 +398,5 @@ void ApplicationMenu::hideApplication()
+@@ -336,5 +415,5 @@ void ApplicationMenu::hideApplication()
      const uint64_t window = m_windows.activeWindow();
      const TaskWindow *client = m_windows.window(window);
 -    if (!m_desktop && client && client->isTaskListWindow())
 +    if (current() && m_window == window && client && client->isTaskListWindow())
          m_windows.hideApplication(window);
  }
-@@ -344,4 +406,6 @@ void ApplicationMenu::hideOtherApplications()
+@@ -344,4 +423,6 @@ void ApplicationMenu::hideOtherApplications()
      const uint64_t window = m_windows.activeWindow();
      const TaskWindow *client = m_windows.window(window);
 +    if (!m_desktop && (!current() || m_window != window))

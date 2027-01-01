@@ -179,13 +179,15 @@ Wayland environments. In the 26.12 Mutter run, the working Quit action
 was on the menu object path. Looking it up only on the window action
 path would miss it. These are exporter tests outside Cutefish.
 
-[Cutefish importer and L3afpad](https://github.com/Ragnarok93/Luminux/actions/runs/53101071913)
+[Cutefish importer and L3afpad](https://github.com/Ragnarok93/Luminux/actions/runs/53102499481)
 ran in Xvfb on ARM64. The tree was observed at the first 25 ms poll on
 both initial import and recovery. The test changed Word Wrap, opened a
 real file chooser, and verified restored bar pixels after importer exit.
 The original and restored frames were byte-identical. Ctrl+O opened the
-dialog again after reconnection. This measures the
-importer in isolation from the desktop.
+dialog again after reconnection. In the same test, Geany's Tools → Reload
+Configuration command replaced two Python templates in succession.
+The old menu group subscriptions ended while the importer was running.
+This exercises the importer in isolation from the desktop.
 
 A separate x86-64 development host had 57 graphical launchers and no
 guest dpkg database. Seven forced inventory rebuilds had median 90.86 ms.
@@ -195,8 +197,48 @@ clock and exclude interpreter startup. These measurements do not estimate
 Android frame time, power, or presentation overhead.
 
 The [two-surface test](ci/artcraft-protocol/README.md) uses the real
-Cutefish main-menu server and the ArtCraft transport. On x86-64, 21 runs
-gave median initial publication and Wayland round-trip times of 0.110 ms
-for four rows and 16.258 ms for 4,096. These include no rendering, editor
+Cutefish main-menu server and the ArtCraft transport. With a 4 KiB socket send buffer
+request the ARM64 run measured 0.068 ms for four rows and 24.121 ms
+for 4,096. On Debian 13 x86-64, 21 runs with libwayland 1.23.1 gave
+medians of 0.140 ms and 25.557 ms respectively. These include no rendering, editor
 commands or Android transport. They measure the cost of building the
 initial tree, not steady-state frame time.
+
+### Nested Cutefish interaction results
+
+[The first GTK interaction pass](https://github.com/Ragnarok93/Luminux/actions/runs/53102135440)
+used 1280 × 720 Debian 13 ARM64 desktops on a software renderer. Both
+PRoot and chroot ran Geany 2.0-2 from an actual locally reviewed Debian
+package. The GTK startup module and the importer removed 24 pixels of
+menu space, opened File → New (with Template), and dispatched File → Open
+to a new dialog. The desktop menu returned to Terminal after the editor
+closed. L3afpad opened its own file chooser. Cutefish Terminal created
+and closed tabs in the second of two windows, and returned to the first
+shell. The Settings test searched for FeatherPad and verified global and
+individual policy changes in the persisted and live profiles.
+
+Writer and Calc opened their File menus in the desktop bar. GTK 4 Text
+Editor and VSCodium retained their own controls. Document markers were
+saved and read back. Firefox ESR opened its local application menu.
+Chromium opened its desktop File menu in chroot. The protected Chromium
+and VSCodium tests require browser namespaces and were skipped in PRoot.
+The full job failed on the Qt editors. TEA's second process exited and
+FeatherPad's Qt 6 acknowledgement failed. The Qt clients and tests were
+changed subsequently. Check later runs separately.
+
+After the session, the test removed Geany, repeated local package review
+and installation, and checked the opt-out, restore and original launcher
+bytes. In that disposable PRoot guest with 29 launchers, the first sync
+took 246.71 ms. Seven warm scans had median 69.15 ms and seven prepare
+calls had median 63.0 ms. Each invocation includes starting PRoot and
+Python. Inventory runs in a worker. Prepare runs once before desktop
+clients start. These times do not measure chroot or Android rendering.
+
+[PhotoCraft 0.25.0 in both runtimes](https://github.com/Ragnarok93/Luminux/actions/runs/53101927226)
+showed the publisher's menu in the window and the separately compiled
+editor's menu in Cutefish. The toolbar and document tab moved up 32 px.
+The File and Open Recent popups rendered while a CPU-rendering notice was
+open. New was disabled and the attempted click produced no activation.
+The relaunch through first buffer took 3.759 s in PRoot and 3.509 s in
+chroot, including previous process exit and a policy change. The runner
+had no Xclipse hardware. This initial run did not verify command execution.

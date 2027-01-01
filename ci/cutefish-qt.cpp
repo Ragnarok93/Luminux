@@ -112,6 +112,27 @@ class Bridge final : public QObject, protected QDBusContext {
         }
     }
 
+    void requestAddress(Binding *binding)
+    {
+        auto msg = QDBusMessage::createMethodCall(binding->importer, "/com/canonical/AppMenu/Registrar",
+                                                   registrar, "GetOwnMenu");
+        msg << quint32(binding->window->winId());
+        auto *reply = new QDBusPendingCallWatcher(bus.asyncCall(msg, 2000), binding);
+        connect(reply, &QDBusPendingCallWatcher::finished, binding, [this, binding, reply] {
+            QDBusPendingReply<QDBusObjectPath> result = *reply;
+            reply->deleteLater();
+            if (!result.isValid())
+                return;
+            const auto path = result.value().path();
+            if (!path.startsWith("/MenuBar/") || !bus.objectRegisteredAt(path))
+                return;
+            binding->path = path;
+            if (qEnvironmentVariableIsSet("WAYLAND_DEBUG"))
+                qInfo("luminux QtMenu1 publish %s %s", qPrintable(path), qPrintable(binding->importer));
+            publish(binding);
+        });
+    }
+
     void observe(QMenuBar *bar)
     {
         if (pending.contains(bar))
@@ -140,23 +161,20 @@ class Bridge final : public QObject, protected QDBusContext {
             // its QMenuBar or closing the D-Bus session.
             connect(platform, &QObject::destroyed, binding, [this, bar] { removed(bar); });
             binding->eventPath = eventPrefix + QString::number(window->winId()) + ".event";
-            auto msg = QDBusMessage::createMethodCall(registrar, "/com/canonical/AppMenu/Registrar",
-                                                       registrar, "GetOwnMenu");
-            msg << quint32(window->winId());
+            // Qt 6 may omit the sender from a pending call's reply.
+            // Resolve it explicitly before asking for our own export.
+            // Both GetOwnMenu and the acknowledgement must use this owner.
+            auto msg = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                                       "org.freedesktop.DBus", "GetNameOwner");
+            msg << registrar;
             auto *reply = new QDBusPendingCallWatcher(bus.asyncCall(msg, 2000), binding);
             connect(reply, &QDBusPendingCallWatcher::finished, binding, [this, binding, reply] {
-                QDBusPendingReply<QDBusObjectPath> result = *reply;
+                QDBusPendingReply<QString> result = *reply;
                 reply->deleteLater();
-                if (!result.isValid())
+                if (!result.isValid() || !result.value().startsWith(':') || !binding->window)
                     return;
-                const auto path = result.value().path();
-                if (!path.startsWith("/MenuBar/") || !bus.objectRegisteredAt(path))
-                    return;
-                binding->path = path;
-                binding->importer = result.reply().service();
-                if (qEnvironmentVariableIsSet("WAYLAND_DEBUG"))
-                    qInfo("luminux QtMenu1 publish %s %s", qPrintable(path), qPrintable(binding->importer));
-                publish(binding);
+                binding->importer = result.value();
+                requestAddress(binding);
             });
             QTimer::singleShot(5000, binding, [this, binding] {
                 if (!binding->confirmed) {

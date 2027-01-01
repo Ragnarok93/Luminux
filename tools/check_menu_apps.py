@@ -90,6 +90,12 @@ def client(name, env):
                 "--nologo", "--norestore", "--nofirststartwizard", str(path)]
     path = ROOT / (name + ".txt")
     path.write_text("Menu test document.\n")
+    if name.startswith("tea"):
+        # TEA 63.3.0 uses a singleton QSharedMemory key. Isolate its Qt
+        # temporary IPC files between baseline and integrated launches.
+        ipc = ROOT / (name + "-tmp")
+        ipc.mkdir(mode=0o700)
+        env["TMPDIR"] = str(ipc)
     if name.endswith("-local"):
         # Baseline for the same Debian Qt application, isolated to this
         # process. No persistent changes to the user's preference file.
@@ -350,6 +356,11 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             keys(0xffe3, ord("n"))
             wait_for(lambda: wire().count(b".get_toplevel(") > initial, 10, "Firefox New Window failed")
             image = capture(name + "-second")
+        if name in ("writer", "calc"):
+            keys(0xffe3, 0xff57)
+            type_command("menutest" + name)
+            image = capture(name + "-edited")
+            assert not edited(name), "Document was saved before clicking File > Save"
         if name in ("tea", "featherpad"):
             from check_menu_qt import check_qt
             check_qt(name, tmp, runtime, point, click, frame, keys, capture, wire)
@@ -364,10 +375,10 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 # disposable profile. Keep the default-profile control.
                 title = image.crop((145, 8, 285, 24)).convert("L")
                 if sum(title.histogram()[170:]) > 75:
-                    click(181, 16)
+                    click(166, 16)
                 else:
-                    print("No global labels beside VSCodium. Probing the local menu with F10.", flush=True)
-                    keys(0xffc7)
+                    print("No global labels beside VSCodium. Opening the classic local File menu.", flush=True)
+                    click(55, 79)
             else:
                 target = {"writer": (223, 16), "calc": (206, 16), "chromium": (268, 16),
                           "codium": (156, 48), "firefox": (1255, 95)}
@@ -376,10 +387,29 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
             print("Menu interaction", name, "pixels changed", changed,
                   "popup requests", wire().count(b".get_popup("), flush=True)
-            keys(0xff1b)
-            time.sleep(.25)
-            if name != "codiumclassic" or sum(title.histogram()[170:]) > 75:
-                assert changed > 3000, "No visible menu"
+            assert changed > 3000, "No visible menu"
+            if name in ("writer", "calc"):
+                # File > Save on both Debian VCL menus. Require the
+                # document change without sending a keyboard shortcut.
+                click(238 if name == "writer" else 219, 377)
+                wait_for(lambda: edited(name), 12, "Global Save did not write the OpenDocument marker")
+                capture(name + "-saved")
+                print("Verified global File > Save on disk", name, runtime, flush=True)
+                return
+            if name == "chromium":
+                click(294, 55)  # File > New tab
+                new_tab = capture("chromium-new-tab")
+                heading = (138, 126, 450, 164)
+                def changes(other):
+                    delta = ImageChops.difference(image.crop(heading), other.crop(heading)).convert("L")
+                    return sum(delta.histogram()[32:])
+                assert changes(new_tab) > 500, "New tab did not replace the local page"
+                keys(0xffe3, ord("w"))
+                assert changes(capture("chromium-returned")) < 150, "Original page did not return"
+                print("Verified Chromium global File > New tab and return", runtime, flush=True)
+            else:
+                keys(0xff1b)
+                time.sleep(.25)
             if name == "gnome":
                 assert b".get_popup(" in wire(), "GTK 4 application menu did not open"
         if name == "chromium":
@@ -405,6 +435,11 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         wait_for(lambda: edited(name), 10, "Save did not write the typed document marker")
         capture(name + "-saved")
         print("Verified document edit and save", name, runtime, flush=True)
+        if name == "tea":
+            # Let Qt release its single-instance key before the next run.
+            keys(0xffe3, ord("q"))
+            wait_for(ended.exists, 6, "TEA did not quit")
+            assert ended.read_text() == "0", "TEA exited abnormally"
 
     failures = []
     try:
