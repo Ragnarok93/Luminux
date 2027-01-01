@@ -1,0 +1,65 @@
+diff --git a/apps/photocraft/src/main.rs b/apps/photocraft/src/main.rs
+index aa35269..b6c77f0 100644
+--- a/apps/photocraft/src/main.rs
++++ b/apps/photocraft/src/main.rs
+@@ -1004,4 +1004,8 @@ fn main() -> eframe::Result {
+             #[cfg(not(target_os = "macos"))]
+             let _ = in_window_menus;
++            #[cfg(target_os = "linux")]
++            if !in_window_menus {
++                app.services.native_menu = photocraft_ui_egui::native_menu::cutefish(cc, &mut app);
++            }
+             // Files from later launches (Explorer, file managers) open here as new tabs.
+             #[cfg(not(target_os = "macos"))]
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index e93c504..2c412c1 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -296,5 +296,6 @@ impl PhotocraftApp {
+             .edge_reveal(auto_show_hidden_panels)
+             .delay_side_reveal(true)
+-            .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
++            .title_bar_if(menu_bar && !(cfg!(target_os = "linux") && self.services.native_menu.is_some()
++                && matches!(WindowHost::of(&ctx).frame(), craft::ui::shell::Frame::Native)), |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
+             .options_bar(
+                 options_shown,
+diff --git a/crates/ui-egui/src/menus/native_menu.rs b/crates/ui-egui/src/menus/native_menu.rs
+index 371eb31..87389a6 100644
+--- a/crates/ui-egui/src/menus/native_menu.rs
++++ b/crates/ui-egui/src/menus/native_menu.rs
+@@ -24,5 +24,5 @@ pub const APP_NAME: &str = "PhotoCraft";
+
+ /// The Mac menu layout in the saved interface language.
+-#[cfg(any(target_os = "macos", test))]
++#[cfg(any(target_os = "macos", target_os = "linux", test))]
+ pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
+     let lang = Lang::from_pref(&app.session.prefs().interface.language);
+@@ -71,4 +71,8 @@ fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang, keyless: &[
+     let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
+     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
++    #[cfg(target_os = "linux")]
++    if !cfg!(test) {
++        return craft::menu::desktop_layout(model.source(), craft::menu::Target::Linux, &options);
++    }
+     let mut laid = mac_layout(model.source(), &options);
+     if !keyless.is_empty() {
+@@ -94,4 +98,8 @@ pub fn install(_ctx: &egui::Context, _app: &mut PhotocraftApp) -> Option<NativeM
+ /// Key equivalents reach egui as key presses inside craft-menu's driver.
+ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
++    #[cfg(target_os = "linux")]
++    if crate::cutefish_menu::failed(ctx) {
++        app.services.native_menu = None;
++    }
+     let Some(native) = app.services.native_menu.as_mut() else { return };
+     native.poll(ctx);
+@@ -128,4 +136,10 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
+ }
+
++#[cfg(target_os = "linux")]
++pub fn cutefish(cc: &eframe::CreationContext<'_>, app: &mut PhotocraftApp) -> Option<NativeMenu> {
++    let layout = laid_out(app, &cc.egui_ctx);
++    crate::cutefish_menu::install(cc, &layout.bar)
++}
++
+ #[cfg(test)]
+ mod tests;

@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Prepare a disposable upstream checkout. Never runs on the user's desktop."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tomllib
+
+HERE = Path(__file__).resolve().parent
+PINS = json.loads((HERE / "artcraft-pins.json").read_text())
+RELEASES = runpy.run_path(str(HERE.parent / "app/src/main/assets/artcraft.py"))["RELEASES"]
+PROTOCOL = "4ec7686fb3d0cb5d409744484589817f543f2aadbb894e8800fe1be2053970a4"
+
+
+def git(source, *args):
+    return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+
+
+def check(name, source):
+    pin = PINS[name]
+    lock = (source / "Cargo.lock").read_bytes()
+    if (git(source, "rev-parse", "HEAD") != pin["source"]
+            or hashlib.sha256(lock).hexdigest() != pin["lock"]
+            or git(source, "status", "--porcelain", "--untracked-files=normal")):
+        raise ValueError("Use a fresh checkout of the pinned upstream source")
+    packages = tomllib.loads(lock.decode())["package"]
+    menu = [p for p in packages if p["name"] == "craft-menu"]
+    rev = "git+https://github.com/storytold/craft-libs?rev={0}#{0}".format(pin["framework"])
+    if (not any(p["name"] == name and p["version"] == pin["version"] for p in packages)
+            or pin["version"] != RELEASES[name].version
+            or not any(p.get("source") == rev for p in packages)
+            or bool(menu) != pin["menu"] or any(p["source"] != rev for p in menu)
+            or not (source / "LICENSE-MIT").is_file()):
+        raise ValueError("The editor, framework, license or Store release changed")
+    print(name, pin["version"], pin["source"], "craft-menu" if menu else "custom menu", flush=True)
+
+
+def prepare(name, source, xml):
+    check(name, source)
+    if hashlib.sha256(xml.read_bytes()).hexdigest() != PROTOCOL:
+        raise ValueError("Unexpected Cutefish protocol definition")
+    patch = HERE / "artcraft-patches" / (name + ".patch")
+    if not patch.is_file():
+        raise ValueError("No reviewed patch for this editor. Keep publisher menus.")
+    git(source, "apply", "--check", str(patch))
+    git(source, "apply", str(patch))
+    client = source / "luminux-artcraft-wayland"
+    shutil.copytree(HERE / "artcraft-wayland", client)
+    shutil.copyfile(xml, client / xml.name)
+    ui = source / "crates/ui-egui"
+    adapter = (HERE / "artcraft-backend.rs").read_text()
+    if name in ("materialcraft", "texturecraft"):
+        adapter = adapter.replace("use craft::menu::", "use craft_menu::")
+    if name in ("materialcraft", "pdfcraft"):
+        adapter = adapter.replace("                ItemKind::Mixed => 2,\n", "")
+    if name == "pdfcraft":
+        adapter = adapter.replace("                out.push(Event::Opened);\n", "")
+        adapter = adapter.replace("                Node::Heading(label) => {self.add(parent, label, 0, 0, false, None)?;}\n", "")
+    (ui / "src/cutefish_menu.rs").write_text(adapter)
+    with (ui / "src/lib.rs").open("a") as f:
+        f.write('\n#[cfg(target_os = "linux")]\nmod cutefish_menu;\n')
+    manifest = ui / "Cargo.toml"
+    deps = 'luminux-artcraft-wayland = { path = "../../luminux-artcraft-wayland" }\n'
+    extra = [' "luminux-artcraft-wayland",']
+    if name == "vectorcraft":
+        deps += "eframe = { workspace = true }\n"
+        extra.append(' "eframe",')
+    if name == "texturecraft":
+        deps += "craft-menu = { workspace = true }\n"
+    manifest.write_text(manifest.read_text().replace("[dependencies]\n", "[dependencies]\n" + deps, 1))
+    # Only introduce the local crate. Retain every upstream dependency pin
+    # and checksum, including the existing raw-window-handle 0.6.2.
+    lock = source / "Cargo.lock"
+    data = lock.read_text()
+    start = data.index('dependencies = [\n', data.index(f'name = "{name}-ui-egui"\n')) + len('dependencies = [\n')
+    stop = data.index("]\n", start)
+    updated = "\n".join(sorted(data[start:stop].splitlines() + extra)) + "\n"
+    data = data[:start] + updated + data[stop:]
+    lock.write_text(data + '''
+[[package]]
+name = "luminux-artcraft-wayland"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
+]
+''')
+    print("Prepared Cutefish source for", name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", choices=sorted(PINS))
+    parser.add_argument("checkout", type=Path)
+    parser.add_argument("--protocol", type=Path, help="Apply the patch against this protocol after validation")
+    args = parser.parse_args()
+    if args.protocol:
+        prepare(args.name, args.checkout, args.protocol)
+    else:
+        check(args.name, args.checkout)

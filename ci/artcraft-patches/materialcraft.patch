@@ -1,0 +1,95 @@
+diff --git a/crates/ui-egui/src/material_craft_app.rs b/crates/ui-egui/src/material_craft_app.rs
+index 520761e..f7f63ad 100644
+--- a/crates/ui-egui/src/material_craft_app.rs
++++ b/crates/ui-egui/src/material_craft_app.rs
+@@ -79,5 +79,5 @@ pub struct MaterialCraftApp {
+     pub(crate) menu: craft_tracked::Tracked<craft_menu::MenuBar>,
+     /// The native menu bar (macOS).
+-    #[cfg(target_os = "macos")]
++    #[cfg(any(target_os = "macos", target_os = "linux"))]
+     pub(crate) native_menu: Option<craft_menu::NativeMenu>,
+     /// The drop under way arrived while input was blocked: its files are refused when they are delivered, which on the
+@@ -252,4 +252,8 @@ impl MaterialCraftApp {
+                 menu_or_quit_fallback(craft_menu::mac::install(&cc.egui_ctx, &app.menu), || craft_menu::mac::install_app_menu(&cc.egui_ctx, name));
+         }
++        #[cfg(target_os = "linux")]
++        {
++            app.native_menu = crate::cutefish_menu::install(cc, &app.menu);
++        }
+         app
+     }
+@@ -289,5 +293,5 @@ impl MaterialCraftApp {
+             overrides: Default::default(),
+             menu: Default::default(),
+-            #[cfg(target_os = "macos")]
++            #[cfg(any(target_os = "macos", target_os = "linux"))]
+             native_menu: None,
+             drop_refused: false,
+@@ -708,6 +712,12 @@ impl MaterialCraftApp {
+             self.agent_input = false;
+         }
+-        #[cfg(target_os = "macos")]
++        #[cfg(target_os = "linux")]
++        if crate::cutefish_menu::failed(ctx) {
++            self.native_menu = None;
++        }
++        #[cfg(any(target_os = "macos", target_os = "linux"))]
+         if let Some(mut native) = self.native_menu.take() {
++            #[cfg(target_os = "linux")]
++            native.set_gate(craft_menu::Gate::default().modal(crate::shell::modality::Modality::capture(self, ctx).is_blocked()));
+             native.poll(ctx);
+             for command in native.take_clicks(ctx) {
+@@ -719,4 +729,29 @@ impl MaterialCraftApp {
+         commands::menu_bar(self, crate::shell::modality::Modality::capture(self, ctx), &mut menu);
+         self.menu = menu;
++        #[cfg(target_os = "linux")]
++        if let Some(native) = self.native_menu.as_mut() {
++            let mut bar = (*self.menu).clone();
++            fn resolve(ctx: &egui::Context, nodes: &mut [craft_menu::Node]) {
++                for node in nodes {
++                    match node {
++                        craft_menu::Node::Item(item) => {
++                            let state = craft_ui::runtime::commands::resolve(ctx, item.command.clone());
++                            item.enabled &= state.enabled;
++                            item.shortcut = state.chord;
++                            if let Some(checked) = state.checked {
++                                item.kind = craft_menu::ItemKind::Check(checked);
++                            }
++                        }
++                        craft_menu::Node::Submenu { children, .. } => resolve(ctx, children),
++                        _ => {}
++                    }
++                }
++            }
++            for menu in &mut bar.menus {
++                resolve(ctx, &mut menu.children);
++            }
++            native.sync_with(&bar, || craft_menu::desktop_layout(&bar, craft_menu::Target::Linux,
++                &craft_menu::LayoutOptions::new("MaterialCraft")));
++        }
+
+         self.reconcile_editors();
+@@ -749,4 +784,9 @@ impl MaterialCraftApp {
+         crate::annotation::activate(self, crate::annotation::target(self));
+         let t0 = now_ms();
++        #[cfg(target_os = "linux")]
++        let show_title = self.native_menu.is_none()
++            || !matches!(craft_ui::runtime::windows::WindowHost::of(ui.ctx()).frame(), craft_ui::shell::Frame::Native);
++        #[cfg(not(target_os = "linux"))]
++        let show_title = true;
+         let show_toolbar = self.ui.prefs.show_toolbar;
+         // A drop is judged when it arrives: egui reports it in this pass only, its files can come passes later.
+@@ -757,5 +797,5 @@ impl MaterialCraftApp {
+             craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
+                 // The bars read session state that has no version of its own, so they run every pass.
+-                .title_bar(|_: &MaterialCraftApp| None, |ui, _, app: &mut MaterialCraftApp| title_bar(app, ui))
++                .title_bar_if(show_title, |_: &MaterialCraftApp| None, |ui, _, app: &mut MaterialCraftApp| title_bar(app, ui))
+                 .options_bar(show_toolbar, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::main_toolbar(app, ui, cx))
+                 .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
+@@ -808,4 +848,6 @@ fn title_bar(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
+                 let _ = craft_ui::display::Picture::new(name, 0, &icon_image).show(ui);
+             }
++            #[cfg(target_os = "linux")]
++            if app.native_menu.is_some() {return;}
+             craft_menu::MenuBarUi::new(menu).show(ui);
+         },

@@ -1,0 +1,71 @@
+name: ArtCraft Cutefish source adapters
+on:
+  push:
+    branches: [feature/cutefish-global-menus]
+    paths:
+      - '.github/workflows/artcraft-source.yml'
+      - 'ci/artcraft-patches/**'
+      - 'ci/artcraft-wayland/**'
+      - 'ci/artcraft-source.py'
+      - 'ci/artcraft-backend.rs'
+      - 'ci/artcraft-pins.json'
+  workflow_dispatch:
+    inputs:
+      editor:
+        description: Editor to build
+        type: choice
+        default: photocraft
+        options: [photocraft, vectorcraft, texturecraft, pdfcraft, materialcraft]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 105
+    env:
+      EDITOR_NAME: ${{ inputs.editor || 'photocraft' }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_NET_RETRY: '5'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: cutefishos/cutefish-compositor
+          ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
+          path: compositor
+          persist-credentials: false
+          sparse-checkout: protocols
+      - name: Select the source revision paired with the Store package
+        id: pin
+        run: |
+          echo "revision=$(jq -er --arg name "$EDITOR_NAME" '.[$name].source' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: storytold/${{ env.EDITOR_NAME }}
+          ref: ${{ steps.pin.outputs.revision }}
+          path: editor
+          persist-credentials: false
+      - name: Apply the reviewed source patch in the disposable checkout
+        run: python3 ci/artcraft-source.py "$EDITOR_NAME" editor --protocol compositor/protocols/cutefish-main-menu-v1.xml
+      - name: Install dependencies for the native ARM64 build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm cmake nasm ninja-build pkg-config \
+            libxkbcommon-dev libwayland-dev libwayland-bin libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libgtk-3-dev libvulkan1 libasound2-dev libudev-dev libssl-dev
+          rustup toolchain install 1.100.0 --profile minimal
+      - name: Compile the Wayland client and test its validation on ARM64
+        working-directory: editor
+        run: cargo +1.100.0 test --locked -p luminux-artcraft-wayland
+      - name: Compile the complete editor with upstream locked dependencies
+        working-directory: editor
+        run: |
+          cargo +1.100.0 build --locked --bin "$EDITOR_NAME" -p "$EDITOR_NAME"
+          file "target/debug/$EDITOR_NAME" | grep 'ARM aarch64'
+          sha256sum "target/debug/$EDITOR_NAME"

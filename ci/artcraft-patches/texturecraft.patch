@@ -1,0 +1,123 @@
+diff --git a/crates/ui-egui/src/keymap.rs b/crates/ui-egui/src/keymap.rs
+index 6536ae0..d5c9e0f 100644
+--- a/crates/ui-egui/src/keymap.rs
++++ b/crates/ui-egui/src/keymap.rs
+@@ -491,5 +491,5 @@ impl Bindings {
+     }
+
+-    #[cfg(any(target_os = "macos", test))]
++    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+     pub(crate) fn menu_keymap(&self) -> &craft_keymap::Keymap {
+         &self.map
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 02846a7..501c664 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -515,5 +515,5 @@ pub struct TextureCraftApp {
+     /// The resolved keymap and its key dispatcher.
+     pub(crate) bindings: keymap::Bindings,
+-    #[cfg(any(target_os = "macos", test))]
++    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+     native_menu: Option<craft_menu::NativeMenu>,
+     /// The shortcuts Settings > Shortcuts edits, resolved to show shared shortcuts.
+@@ -703,5 +703,5 @@ impl TextureCraftApp {
+             prompt_saved: false,
+             bindings: keymap::Bindings::default(),
+-            #[cfg(any(target_os = "macos", test))]
++            #[cfg(any(target_os = "macos", target_os = "linux", test))]
+             native_menu: None,
+             settings_bindings: keymap::Bindings::default(),
+@@ -720,8 +720,10 @@ impl TextureCraftApp {
+         app.ui.windows.new_project = false;
+         i18n::set_language(&app.ui.prefs.language);
+-        #[cfg(any(target_os = "macos", test))]
++        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+         if cfg!(target_os = "macos") && cc.winit_window().is_some() {
+             menus::native::install(&mut app, &cc.egui_ctx);
+         }
++        #[cfg(target_os = "linux")]
++        menus::native::install_cutefish(&mut app, cc);
+         app.report_ui_storage_warning();
+         export_templates::load_library(&mut app, cc.storage);
+@@ -1529,5 +1531,5 @@ impl eframe::App for TextureCraftApp {
+
+         // Give the runtime AppKit's key equivalents before egui takes the frame's input
+-        #[cfg(any(target_os = "macos", test))]
++        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+         if let Some(native) = &mut self.native_menu {
+             native.poll(ctx);
+@@ -1682,5 +1684,5 @@ impl eframe::App for TextureCraftApp {
+         updates_ui::tick(self, ctx);
+
+-        #[cfg(any(target_os = "macos", test))]
++        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+         menus::native::clicks(self, ctx);
+         menus::shortcuts(self, ctx);
+@@ -1777,5 +1779,5 @@ impl eframe::App for TextureCraftApp {
+         windows::show(self, &ctx);
+         menus::after_edit(self, &ctx);
+-        #[cfg(any(target_os = "macos", test))]
++        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+         menus::native::sync(self, &ctx);
+
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index de4a9eb..4d2b9c6 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -13,5 +13,5 @@ use crate::theme::Tokens;
+ use crate::toolbar::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
+
+-#[cfg(any(target_os = "macos", test))]
++#[cfg(any(target_os = "macos", target_os = "linux", test))]
+ pub(crate) mod native;
+
+@@ -352,5 +352,5 @@ pub fn menu_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
+         let ctx = ui.ctx().clone();
+         let menus = TOP.as_slice();
+-        #[cfg(any(target_os = "macos", test))]
++        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+         let menus = if app.native_menu.is_some() { &[] } else { menus };
+         for &top in menus {
+diff --git a/crates/ui-egui/src/menus/native.rs b/crates/ui-egui/src/menus/native.rs
+index 558f6a6..bfc5fd5 100644
+--- a/crates/ui-egui/src/menus/native.rs
++++ b/crates/ui-egui/src/menus/native.rs
+@@ -23,4 +23,11 @@ pub(crate) fn install(app: &mut TextureCraftApp, ctx: &egui::Context) {
+ }
+
++#[cfg(target_os = "linux")]
++pub(crate) fn install_cutefish(app: &mut TextureCraftApp, cc: &eframe::CreationContext<'_>) {
++    app.bindings.sync(&app.ui.keymap, Platform::current());
++    let bar = layout(app, &states(app)).bar;
++    app.native_menu = crate::cutefish_menu::install(cc, &bar);
++}
++
+ fn language(app: &TextureCraftApp) -> Node {
+     let current = match app.ui.prefs.language.as_str() {
+@@ -115,4 +122,10 @@ fn layout(app: &TextureCraftApp, states: &States) -> Layout {
+     let keys = |chord: &craft_keymap::Chord| keymap.holder(chord);
+     let options = LayoutOptions::new(crate::os_window::name()).label(&label).keys(&keys);
++    if cfg!(target_os = "linux") && !cfg!(test) {
++        if let Some(help) = bar.menus.iter_mut().find(|m| m.role == MenuRole::Help) {
++            help.children.extend(updates.into_iter().chain(discord));
++        }
++        return craft_menu::desktop_layout(&bar, craft_menu::Target::Linux, &options);
++    }
+     let mut layout = craft_menu::mac_layout(&bar, &options);
+     if let Some(menu) = layout.bar.menus.first_mut() {
+@@ -142,4 +155,8 @@ fn gate(app: &TextureCraftApp, ctx: &egui::Context) -> Gate {
+
+ pub(crate) fn clicks(app: &mut TextureCraftApp, ctx: &egui::Context) {
++    #[cfg(target_os = "linux")]
++    if crate::cutefish_menu::failed(ctx) {
++        app.native_menu = None;
++    }
+     let Some(native) = &mut app.native_menu else { return };
+     for command in native.take_clicks(ctx) {
+@@ -176,5 +193,5 @@ pub(crate) fn sync(app: &mut TextureCraftApp, ctx: &egui::Context) {
+     native.set_gate(gate(app, ctx));
+     // Settings can apply a new binding in the UI pass, after the frame's keyboard dispatch.
+-    app.bindings.sync(&app.ui.keymap, Platform::Mac);
++    app.bindings.sync(&app.ui.keymap, Platform::current());
+     let states = states(app);
+     let prefs = &app.ui.prefs;
