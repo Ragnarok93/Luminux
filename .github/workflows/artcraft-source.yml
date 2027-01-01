@@ -101,6 +101,7 @@ jobs:
     env:
       EDITOR_NAME: ${{ matrix.editor }}
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_DEV_OPT_LEVEL: '0'
       CARGO_INCREMENTAL: '0'
       CARGO_NET_RETRY: '5'
@@ -147,6 +148,7 @@ jobs:
           # Use a diagnostic build here. Do not measure rendering performance with it.
           cargo +1.100.0 --config 'profile.dev.package."*".opt-level=0' build --timings --locked --bin "$EDITOR_NAME" -p "$EDITOR_NAME"
           file "target/debug/$EDITOR_NAME" | grep 'ARM aarch64'
+          stat -c '%s bytes' "target/debug/$EDITOR_NAME"
           sha256sum "target/debug/$EDITOR_NAME"
       - name: Stage a private overlay for guest tests and exercise rollback policy
         run: |

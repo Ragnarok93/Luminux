@@ -52,8 +52,10 @@ def editor(key, env):
                 return publisher
             if info.st_uid != 0 and (not pin or info.st_uid != os.getuid()):
                 return publisher
+        # Permit a larger diagnostic build only with an independent hash pin.
+        limit = 2**31 if pin else 2**30
         if (not candidate.is_file() or not os.access(candidate, os.X_OK)
-                or receipt.stat().st_size > 2048 or not 20 <= candidate.stat().st_size <= 2**30):
+                or receipt.stat().st_size > 2048 or not 20 <= candidate.stat().st_size <= limit):
             return publisher
         allowed = subprocess.run(["/usr/bin/python3", "-I", str(POLICY), "allowed",
                                   f"ai.storyteller.{key}.desktop"], timeout=3, check=False)

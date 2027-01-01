@@ -32,8 +32,10 @@ def stage(name, checkout, binary, dest):
     folder.mkdir(parents=True)
     target = folder / name
     shutil.copyfile(binary, target)
-    if not 64 <= target.stat().st_size <= 2**30:
-        raise ValueError("Unexpected build size")
+    # Unoptimized PhotoCraft plus its embedded resources exceeds 1 GiB.
+    size = target.stat().st_size
+    if not 64 <= size <= 2**31:
+        raise ValueError(f"Unexpected build size: {size} bytes")
     with target.open("rb") as file:
         header = file.read(20)
         if header[:6] != b"\x7fELF\x02\x01" or header[18:] != b"\xb7\x00":
