@@ -723,11 +723,14 @@ open("/tmp/login-returned", "w").close()
     def shell_tile(stem):
         files=list(icons.glob("*-"+stem+".png"))
         assert len(files)==1, ("Missing or duplicate shell icon",stem,files)
-        with Image.open(files[0]) as image:
+        return tile_art(files[0])
+
+    def tile_art(path):
+        with Image.open(path) as image:
             assert image.size==(128,128)
             thumb=image.convert("RGBA").resize((12,12))
         mask=thumb.getchannel("A").point(lambda a: 255 if a>230 else 0)
-        assert mask.histogram()[255]>100, ("Empty shell icon",stem)
+        assert mask.histogram()[255]>100, ("Empty shell icon",path)
         return thumb.convert("RGB"),mask
 
     def matches_tile(im,tile,centers,size):
@@ -1188,6 +1191,26 @@ open("/tmp/login-returned", "w").close()
                                       for y in range(140,161,2)),82)
     assert not in_dock(installed,tile) and not in_grid(grid,tile), "Matched an unrelated icon before launch"
     snapshot("featherpad-dock",lambda im: in_dock(im,tile))
+
+    # An app opened without adding a shortcut gets its own icon while
+    # running. The session-only entry must never appear in Launchpad.
+    web=tmp/"luminux-web"
+    keys=("chatgpt","claude-desktop","antigravity","freebuff-desktop","deepseek","gemini","grok","perplexity")
+    assert {file.stem for file in (web/"applications").glob("*.desktop")}=={"luminux-coding-"+key for key in keys}
+    for key in keys:
+        desktop="luminux-coding-"+key
+        config=ConfigParser(interpolation=None)
+        config.read(web/"applications"/(desktop+".desktop"))
+        entry=config["Desktop Entry"]
+        assert entry.getboolean("NoDisplay") and entry["StartupWMClass"]==desktop
+        assert entry["Exec"]=="/tmp/coding_tools.py web "+key and (web/(key+".png")).is_file()
+    web_tile=tile_art(web/"freebuff-desktop.png")
+    assert not in_dock(last,web_tile) and not in_grid(grid,web_tile), "Unexpected uninstalled web app"
+    (tmp/"show-web-tile").touch()
+    snapshot("web-dock",lambda im: in_dock(im,web_tile))
+    (tmp/"close-web-tile").touch()
+    snapshot("web-closed",lambda im: not in_dock(im,web_tile) and launched(im))
+    print("Verified Store-only app identity, dock icon and dismissal",runtime,flush=True)
     (tmp/"show-launchpad").touch()
     debian=shell_tile("galculator")
     snapshot("featherpad-launchpad",lambda im: in_grid(im,tile) and in_grid(im,debian))

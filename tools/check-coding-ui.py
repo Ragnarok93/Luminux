@@ -8,7 +8,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
@@ -169,6 +169,11 @@ if action == "remove":
         with patch.object(manager, "APPS", self.root), patch.dict(self.api, installed_desktop_apps=lambda: []):
             self.tools.launcher = manager.launcher
             self.tools.launcher_text = manager.launcher_text
+            STORE["sync_icons"](cache)
+            fallback = self.root / "luminux-web"
+            self.assertEqual({p.stem for p in fallback.glob("*.png")}, {*CHATS, "t3"})
+            self.assertFalse(list(cache.glob("*.png")))
+            self.assertFalse(list(self.root.glob("*.desktop")))
             self.installed.update(NAMES)
             for key in NAMES:
                 manager.launcher(key).write_text(manager.launcher_text(key))
@@ -180,6 +185,8 @@ if action == "remove":
                 self.assertTrue(STORE["app_icon"](app, 128).save(str(expected), "PNG"))
                 tile = tiles[manager.launcher(app.tool.key).stem]
                 self.assertEqual(tile.read_bytes(), expected.read_bytes(), app.name)
+                if app.tool.chat or app.tool.key == "t3":
+                    self.assertEqual((fallback / (app.tool.key + ".png")).read_bytes(), tile.read_bytes())
 
             custom = manager.launcher("codex")
             custom.write_text("[Desktop Entry]\nIcon=my-icon\n")
@@ -221,6 +228,10 @@ if action == "remove":
     @unittest.skipUnless(QApplication, "Install python3-pyqt6 for offscreen interactions")
     def test_window(self):
         apps = STORE["coding_catalog"]()
+        browser = STORE["App"]("firefox-esr", "Firefox ESR", "Web browser", "firefox-esr", "Internet",
+                               bundled=False, repo=True, architecture="arm64")
+        apps[browser.id] = browser
+
         real_exec = QMessageBox.exec
 
         def inspect(qt):
@@ -237,6 +248,20 @@ if action == "remove":
                 control.click()
 
             window = next(w for w in qt.topLevelWidgets() if w.objectName() == "store")
+            self.assertEqual(window.search.text(), browser.id)
+            with patch.object(window, "approve_package", return_value=False) as approve:
+                qt.processEvents()
+                approve.assert_called_once()
+                self.assertIn("firefox-esr", approve.call_args.args[1])
+                window.search.clear()
+                window.select("AI")
+                qt.processEvents()
+                next(w for w in window.scroll.findChildren(QPushButton) if w.text() == "Install Firefox ESR").click()
+                self.assertEqual(approve.call_count, 2)
+            self.assertFalse(window.job)
+            self.assertEqual(self.requests, [])
+            apps.pop(browser.id)
+            window.refresh()
             with patch.object(QMessageBox, "exec", lambda box: real_exec(box)):
                 self.check_local_package_approval(qt, window)
             window.resize(644, 404)
@@ -419,8 +444,9 @@ if action == "remove":
 
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No) as question, \
              patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Retry) as retry, \
+             patch.dict(self.api, installed_packages=Mock(return_value=set()), repository=lambda query: []), \
              patch.object(QApplication, "exec", inspect):
-            self.assertEqual(STORE["window"](apps), 0)
+            self.assertEqual(STORE["window"](apps, firefox=True), 0)
 
 
 if __name__ == "__main__":

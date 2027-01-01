@@ -525,8 +525,8 @@ def _serve(cli, env, reason, bundled, launcher, session=None):
         pending.clear()
         instructions.hide()
         if bundled and not link:
-            hint.setText("The bundled server uses Electron too. Install T3 Code from AI for an "
-                         "independent ARM64 server, then reopen T3 Code.")
+            hint.setText("The bundled server also needs Electron. In App Store → AI, open the T3 Code "
+                         "details, choose Install standalone server, then reopen T3 Code.")
             store.setVisible(os.access("/tmp/luminux-store", os.X_OK))
         else:
             hint.setText("Check for updates in App Store → AI and reopen T3 Code.")

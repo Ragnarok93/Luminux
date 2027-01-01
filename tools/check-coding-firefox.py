@@ -10,6 +10,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -72,7 +73,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.server.ready.add(key)
 
 
-def windows(screen, server):
+def x11_windows(screen, server):
     result = {}
     for window in screen.screen().root.query_tree().children:
         try:
@@ -89,20 +90,52 @@ def windows(screen, server):
     return result
 
 
+def wayland_windows(trace, server):
+    # Only the compositor logs protocol data. Never expose browser logs,
+    # application URLs or the generated pairing fragment in Actions output.
+    wire = os.pread(trace.fileno(), 4 * 1024 * 1024, 0)
+    return {key for key in APPS if f'.set_app_id("luminux-coding-{key}")'.encode() in wire
+            and b'.set_title("' + server.title[key].encode() in wire}
+
+
 def stop(proc):
     if proc.poll() is None:
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=5)
 
 
-def exercise(screen, server, restart):
-    server.restart = restart
+def exercise(screen, server, trace=None):
+    server.restart = trace is not None
     server.ready, server.failed = set(), set()
     server.fragment = "#token=" + secrets.token_hex(18)
     server.title = {key: "fixture-" + secrets.token_hex(6) for key in APPS}
     origin = f"http://127.0.0.1:{server.server_port}"
     with contextlib.ExitStack() as scope:
+        env = dict(os.environ, XDG_CURRENT_DESKTOP="Cutefish", XDG_SESSION_TYPE="x11", GDK_BACKEND="x11")
+        if trace is not None:
+            # A bare headless Weston has no input seat. Nest it on Xvfb,
+            # then require native Wayland clients with no X11 fallback.
+            socket = "firefox-wayland"
+            weston = subprocess.Popen(["weston", "--backend=x11", "--renderer=pixman",
+                                       "--shell=kiosk-shell.so", "--socket=" + socket],
+                                      env=dict(os.environ, WAYLAND_DEBUG="server"), start_new_session=True,
+                                      stdout=trace, stderr=trace)
+            scope.callback(stop, weston)
+            for _ in range(100):
+                if Path(env["XDG_RUNTIME_DIR"], socket).is_socket():
+                    break
+                assert weston.poll() is None, "Weston X11 backend stopped"
+                time.sleep(.1)
+            else:
+                raise AssertionError("Weston socket timeout")
+            env.update(WAYLAND_DISPLAY=socket, XDG_SESSION_TYPE="wayland", GDK_BACKEND="wayland")
+            env.pop("DISPLAY", None)
         children = {}
         for key in APPS:
             if key == "t3":
@@ -111,19 +144,22 @@ def exercise(screen, server, restart):
                 args = ["/tmp/luminux-browser", "--t3", page.as_uri()]
             else:
                 args = [__file__, "--fixture", key, origin + "/" + key]
-            proc = subprocess.Popen([sys.executable, *args], start_new_session=True, stdin=subprocess.DEVNULL)
+            proc = subprocess.Popen([sys.executable, *args], env=env, start_new_session=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             scope.callback(stop, proc)
             children[key] = proc
         deadline = time.monotonic() + 45
         while True:
-            found = windows(screen, server)
+            found = x11_windows(screen, server) if trace is None else wayland_windows(trace, server)
             assert not server.failed, (MODE, "unexpected cookie or pairing result", server.failed)
             for key, proc in children.items():
                 assert proc.poll() is None, (MODE, key, "launcher exited", proc.returncode)
-            if found.keys() == server.ready == children.keys():
+            if set(found) == server.ready == children.keys():
                 break
             assert time.monotonic() < deadline, (MODE, "window timeout", list(found), "loaded", server.ready)
             time.sleep(.2)
+        if trace is not None:
+            return
         assert len({w.id for w in found.values()}) == len(APPS)
         # Close as the window manager would. Let Firefox finish writing its profile.
         for window in found.values():
@@ -139,9 +175,10 @@ print(MODE, subprocess.check_output(["firefox-esr", "--version"], text=True).str
 with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server, contextlib.closing(display.Display()) as screen:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        exercise(screen, server, False)
-        print(MODE, "verified distinct ChatGPT, Claude and T3 windows and local pairing")
-        exercise(screen, server, True)
-        print(MODE, "verified Firefox profile cookies after closing and reopening all three windows")
+        exercise(screen, server)
+        print(MODE, "verified distinct ChatGPT, Claude and T3 X11 windows and local pairing")
+        with tempfile.TemporaryFile() as trace:
+            exercise(screen, server, trace)
+        print(MODE, "verified all three Wayland app IDs, pairing and separate cookies after Firefox restart")
     finally:
         server.shutdown()

@@ -922,6 +922,27 @@ CHECK_CODING
   fi
   QT_QPA_PLATFORM=wayland timeout 15 /tmp/luminux-reef --self-test || exit 1
   (
+    # Advertise the same Wayland application ID as a Store-launched web
+    # app. Exercise its shell integration without visiting a remote site.
+    while [ ! -f /tmp/show-web-tile ]; do sleep .2; done
+    unset LD_LIBRARY_PATH
+    QT_QPA_PLATFORM=wayland timeout 45 python3 - <<'TEST_WEB_TILE'
+from pathlib import Path
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication, QWidget
+qt = QApplication(["web-tile-test"])
+qt.setDesktopFileName("luminux-coding-freebuff-desktop")
+window = QWidget()
+window.setWindowTitle("Firefox ESR")
+window.resize(300, 120)
+window.show()
+timer = QTimer()
+timer.timeout.connect(lambda: qt.quit() if Path("/tmp/close-web-tile").exists() else None)
+timer.start(100)
+qt.exec()
+TEST_WEB_TILE
+  ) &
+  (
     while [ ! -f /tmp/show-launchpad ]; do sleep .2; done
     dbus-send --session --print-reply --reply-timeout=3000 --dest=org.cutefish.Launchpad \
       /Launchpad org.cutefish.Launchpad.show >/dev/null || exit 1

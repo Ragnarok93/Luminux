@@ -684,6 +684,11 @@ def executable(key):
 def run_command(key, args, interactive=False):
     if key == "t3" and available_tool("t3-web"):
         key = "t3-web"
+    # Only the default graphical invocation uses the managed browser
+    # handoff. Preserve headless servers and every custom CLI option.
+    if (key in T3 and (not args or args == ["start"])
+            and (os.getenv("WAYLAND_DISPLAY") or os.getenv("DISPLAY"))):
+        return desktop(key)
     program = executable(key)
     env = environment(key)
     if key in T3:
@@ -833,10 +838,10 @@ def desktop(key):
             workspace = next((app for app in T3 if available_tool(app)), None)
             if companion in T3_AGENTS and workspace:
                 message += " Select " + TOOLS[companion] + " in T3 Code’s provider settings."
-                alternative[dialog.addButton("Open " + TOOLS[workspace], QMessageBox.ButtonRole.ActionRole)] = workspace
+                alternative[dialog.addButton("Open T3 Code", QMessageBox.ButtonRole.ActionRole)] = workspace
             alternative[dialog.addButton("Terminal", QMessageBox.ButtonRole.ActionRole)] = companion
         elif companion in T3_AGENTS:
-            message += " For a local alternative, install " + TOOLS[companion] + " and T3 Code Web in AI."
+            message += " For a local alternative, install " + TOOLS[companion] + " and T3 Code in AI."
     web = None
     if key in CHAT_URLS:
         web = dialog.addButton("Open web app", QMessageBox.ButtonRole.ActionRole)
@@ -917,7 +922,7 @@ def main(args):
         open_tool(key, terminal=action == "console")
         if key in WEB_APPS:
             return 0
-        print("Starting " + TOOLS[key if action == "console" else preferred(key)] + "…")
+        print("Starting " + TOOLS[key if action == "console" else desktop_key(preferred(key))] + "…")
         return 0
     if action not in ("check", "install", "update", "auto-on", "auto-off", "remove"):
         return 64

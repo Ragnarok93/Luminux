@@ -650,7 +650,8 @@ terminal you can also enter a project directory and run `codex`, `claude`,
 and passes Firefox a private local redirect page. The pairing token stays
 out of command arguments. Closing the last T3 Firefox window stops that
 server. Only a delayed startup or failure shows server controls. Keep
-pairing links private.
+pairing links private. If the older bundled server fails, open T3 Code’s details in AI and
+choose **Install standalone server**.
 
 **Compatibility.** Try native chroot first on a rooted phone. PRoot uses the
 same ARM64 executables. Linux namespace support depends on the Android kernel

@@ -807,7 +807,8 @@ sys.path.insert(0, "/tmp")
 import coding_tools as tools
 tools.main(["prepare"])
 apps = Path("/tmp/luminux-web/applications")
-apps.mkdir(mode=0o700, parents=True)
+apps.parent.mkdir(mode=0o700)
+apps.mkdir(mode=0o700)
 for key in tools.CHAT_URLS:
     entry = apps / tools.launcher(key).name
     with entry.open("x", encoding="utf-8") as output:

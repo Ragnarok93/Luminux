@@ -474,6 +474,36 @@ class CodingTools(unittest.TestCase):
         t.wrappers()
         self.assertFalse((self.commands / "t3").exists())
 
+    def test_t3_cli_default_graphical_start_and_custom_arguments(self):
+        import coding_t3
+        t = self.tools
+        program = self.home / "t3"
+        with patch.object(os, "geteuid", return_value=1000), patch.object(t, "executable", return_value=program), \
+                patch.object(t, "available_tool", return_value=True) as installed, \
+                patch.object(coding_t3, "launch") as launch, patch.object(t.os, "execvpe") as execute:
+            for display in ("WAYLAND_DISPLAY", "DISPLAY"):
+                with patch.dict(os.environ, {"WAYLAND_DISPLAY": "", "DISPLAY": "", display: "test"}):
+                    for args in ([], ["start"]):
+                        self.assertEqual(t.main(["run", "t3", *args]), 0)
+                        self.assertEqual(launch.call_args.args[:2], ("t3-web", program))
+                        launch.reset_mock()
+                        execute.assert_not_called()
+                    for args in (["--help"], ["--no-browser"], ["start", "--no-browser"],
+                                 ["start", "--port", "3774"], ["--version"]):
+                        t.main(["run", "t3", *args])
+                        self.assertEqual(execute.call_args.args[:2], (str(program), [str(program), *args]))
+                        execute.reset_mock()
+                    launch.assert_not_called()
+            with patch.dict(os.environ, WAYLAND_DISPLAY="", DISPLAY=""):
+                for args in ([], ["start"]):
+                    t.main(["run", "t3", *args])
+                    self.assertEqual(execute.call_args.args[:2], (str(program), [str(program), *args]))
+                launch.assert_not_called()
+            installed.return_value = False
+            with patch.dict(os.environ, WAYLAND_DISPLAY="test"):
+                self.assertEqual(t.main(["run", "t3"]), 0)
+                self.assertEqual(launch.call_args.args[:2], ("t3", program))
+
     def test_cleanup_only_collects_staging_and_marked_release_directories(self):
         t = self.tools
         self.action("install")

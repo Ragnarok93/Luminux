@@ -291,8 +291,9 @@ change(applications + ".cpp", "    update();\n    if (base::EventLoop *loop", ''
         if (size <= 0 || size != st.st_size)
             continue;
         auto entry = base::DesktopEntry::parse(id, path, std::string(contents, size), "C");
+        const std::string icon = id == "luminux-coding-freebuff-desktop" ? "freebuff" : key;
         if (!entry || !entry->noDisplay || entry->exec != std::string("/tmp/coding_tools.py web ") + key
-            || !entry->icon.starts_with("/tmp/coding-icons/") || entry->icon.find("..") != std::string::npos)
+            || entry->icon != "/tmp/coding-icons/" + icon + ".png")
             continue;
         auto copy = std::make_shared<base::DesktopEntry>(*entry);
         copy->noDisplay = false; // A saved dock pin must remain launchable.
@@ -332,6 +333,7 @@ change(applications + ".cpp", '''            ui::reloadThemeIcons();
         loadStoreIcons();''')
 change(applications + ".cpp", '    watchTree(base::paths::dataHome() + "/icons", 3);',
        '''    addWatch("/tmp/luminux-icons");
+    addWatch("/tmp/luminux-web");
     watchTree(base::paths::dataHome() + "/icons", 3);''')
 change(applications + ".cpp", "void RegistryApplications::update()", '''void RegistryApplications::loadStoreIcons()
 {
@@ -351,6 +353,13 @@ change(applications + ".cpp", "void RegistryApplications::update()", '''void Reg
             std::error_code statusError;
             if (fs::is_regular_file(it->symlink_status(statusError)))
                 icons.emplace(name.substr(65, name.size() - 69), it->path().string());
+        }
+        // A per-session shortcut can appear before offscreen rendering
+        // finishes. Replace only its temporary icon, never a personal one.
+        for (const auto *key : luminux_apps::webKeys) {
+            const std::string tile = std::string("/tmp/luminux-web/") + key + ".png";
+            if (fs::is_regular_file(fs::symlink_status(tile, error)))
+                icons.emplace(std::string("web:luminux-coding-") + key, tile);
         }
         return icons;
     }, [this](std::map<std::string, std::string> icons) {
@@ -392,6 +401,14 @@ void RegistryApplications::update()''')
 change(applications + ".cpp", "    m_applications = m_registry.applications();", '''    m_applications = m_registry.applications();
     m_storeEntries.clear();
     m_storePrograms.clear();
+    for (const auto &[id, fallback] : m_webFallbacks) {
+        const auto icon = m_storeIcons.find("web:" + id);
+        if (icon == m_storeIcons.end() || m_registry.byId(id))
+            continue;
+        auto copy = std::make_shared<base::DesktopEntry>(*fallback);
+        copy->icon = icon->second;
+        m_storeEntries.emplace(id, copy);
+    }
     for (DesktopEntryPtr &entry : m_applications) {
         const auto icon = m_storeIcons.find(entry->id);
         if (icon == m_storeIcons.end() || entry->bundle || !storeLauncher(*entry))
@@ -421,7 +438,7 @@ change(applications + ".cpp", "return id.empty() ? nullptr : m_registry.byId(id)
     if (entry)
         return withStoreIcon(entry);
     const auto fallback = m_webFallbacks.find(id);
-    return fallback == m_webFallbacks.end() ? nullptr : fallback->second;""")
+    return fallback == m_webFallbacks.end() ? nullptr : withStoreIcon(fallback->second);""")
 change(applications + ".cpp", "return path.empty() ? nullptr : m_registry.byPath(path);",
        "return path.empty() ? nullptr : withStoreIcon(m_registry.byPath(path));")
 change(applications + ".cpp",

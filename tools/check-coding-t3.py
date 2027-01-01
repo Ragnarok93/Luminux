@@ -356,7 +356,7 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
         deadline.stop()
         report = " ".join(messages)
         self.assertIn("denied", report)
-        self.assertIn("Install T3 Code", report)
+        self.assertIn("Install standalone server", report)
         self.assertNotIn("private-name", report)
         self.assertNotIn("secret", report)
 
@@ -465,7 +465,7 @@ class WebApps(unittest.TestCase):
                 BROWSER="untrusted", WAYLAND_DISPLAY="wayland-test"), patch.object(
                     os, "access", return_value=True), patch.object(subprocess, "run") as run:
             run.return_value.returncode = 0
-            for key, target in {**CHAT_URLS, "t3": "http://127.0.0.1:3773"}.items():
+            for key, target in CHAT_URLS.items():
                 self.assertEqual(apps.launch(key, target), 0)
                 cmd, env = run.call_args.args[0], run.call_args.kwargs["env"]
                 app_id = "luminux-coding-" + key
@@ -484,6 +484,20 @@ class WebApps(unittest.TestCase):
                 self.assertEqual(apps.launch(key, target), 0)
                 self.assertEqual(run.call_args.args[0], cmd)
                 self.assertEqual(saved.read_text(), key)
+
+    def test_controller_owns_firefox_process(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp), \
+                patch.object(os, "access", return_value=True), patch.object(os, "chdir"), \
+                patch.object(os, "execve", side_effect=SystemExit) as replace:
+            page = t3._handoff(tmp, "http://127.0.0.1:3773/pair#token=private")
+            with self.assertRaises(SystemExit):
+                apps.launch("t3", page.as_uri())
+            program, args, env = replace.call_args.args
+            self.assertEqual(program, "/usr/bin/firefox-esr")
+            self.assertEqual(env["MOZ_APP_REMOTINGNAME"], "luminux-coding-t3")
+            self.assertEqual(args[-1], page.as_uri())
+            self.assertNotIn("token=", str(args))
+            self.assertEqual(args[args.index("--profile") + 1], str(Path(tmp, ".local/share/luminux-webapps/t3")))
 
     def test_reject_unsafe_handoffs_and_offer_only_linux_installer(self):
         with patch.object(subprocess, "run") as run, patch.object(subprocess, "Popen") as start, \

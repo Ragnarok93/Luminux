@@ -766,7 +766,7 @@ def coding_catalog():
     manager = coding_manager()
     result = {}
     if manager:
-        for key, name in manager.TOOLS.items():
+        for key in manager.TOOLS:
             state = manager.status(key)
             _, summary, details = CODING[key]
             # A companion affects Open only. Install, Remove and updates
@@ -1159,6 +1159,14 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
     from PyQt6.QtGui import QGuiApplication, QIcon
 
     directory(cache, create=True)
+    web = cache.with_name("luminux-web")
+    directory(web, create=True)
+
+    def write_tile(path, data):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            out.write(data)
+        os.replace(out.name, path)
+
     # The registry and dpkg can finish at different times. Serialize snapshots
     # before reading the catalog so an old pass can't undo a later install.
     lock = os.open(cache, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -1175,28 +1183,39 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
         for app in apps.values():
             # Built-ins already use these same Cutefish SVGs natively.
             # Preserve the shell's SVG masks and live clock/calendar.
-            if app.bundled or not app.installed:
-                continue
-            try:
-                entry = shell_launcher(app)
-            except (OSError, StoreError):
-                continue  # Missing, user-edited or concurrently removed.
-            if not entry or not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,186}", entry.stem):
+            transient = app.tool and (app.tool.chat or app.tool.key == "t3")
+            if app.bundled or not (transient or app.installed):
                 continue
             buffer = QBuffer()
             buffer.open(QIODevice.OpenModeFlag.WriteOnly)
             if not app_icon(app, 128, runtime_icons=runtime_icons).save(buffer, "PNG"):
                 continue
             data = bytes(buffer.data())
+            if transient:
+                # An app opened directly from the Store has its own running
+                # tile even when the user has not added a launcher for it.
+                fallback = web / (app.tool.key + ".png")
+                try:
+                    same = read_file(fallback, 256 * 1024) == data
+                except (OSError, StoreError):
+                    same = False
+                if not same:
+                    write_tile(fallback, data)
+                if not app.installed:
+                    continue
+            try:
+                entry = shell_launcher(app)
+            except (OSError, StoreError):
+                continue  # Missing, user-edited or concurrently removed.
+            if not entry or not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,186}", entry.stem):
+                continue
             # The shell caches bitmaps by path. Publish complete files only,
             # and avoid touching the watched directory when nothing changed.
             path = cache / f"{hashlib.sha256(data).hexdigest()}-{entry.stem}.png"
             keep.add(path)
             if not path.is_symlink() and path.is_file():
                 continue
-            with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
-                out.write(data)
-            os.replace(out.name, path)
+            write_tile(path, data)
         for path in cache.glob("*.png"):
             if path not in keep and re.fullmatch(r"[0-9a-f]{64}-[a-zA-Z0-9_.+-]{1,186}\.png", path.name):
                 path.unlink(missing_ok=True)
@@ -2117,7 +2136,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             if app.tool:
                 subtitle = tool_version(app) or app.description
                 if app.tool.chat:
-                    subtitle = ("Desktop package · " + subtitle) if app.has_package else app.description
+                    subtitle = ("Desktop package · " + subtitle if self.on_updates() else
+                                tools.CHAT_URLS[app.tool.key].removeprefix("https://").rstrip("/"))
                 if self.on_updates() and app.tool.key in ("t3", "t3-web"):
                     edition = "Bundled server" if app.tool.key == "t3" else "Standalone server"
                     subtitle = f"{edition} · {subtitle}"
@@ -2201,6 +2221,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             else:
                 action = {"Terminal": "console", "Add shortcut": "shortcut", "Remove shortcut": "unshortcut",
                           "Install desktop package": "install", "Open desktop package": "native",
+                          "Install standalone server": "install",
                           "Remove package": "remove", "Open with compatibility": "compatible"}.get(title, title.lower())
                 button.clicked.connect(lambda: self.request(app, action))
             return button
@@ -2239,6 +2260,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                         box.addWidget(option("Open desktop package"))
                     else:
                         box.addWidget(option("Install desktop package"))
+                if app.tool.key == "t3" and app.has_package and not apps["coding:t3-web"].installed:
+                    standalone = self.action(apps["coding:t3-web"], "Install standalone server")
+                    standalone.clicked.connect(dialog.accept)
+                    box.addWidget(standalone)
                 if (app.has_package and (app.tool.chat or app.tool.key == "codex")
                         and os.getenv("LUMINUX_KVM") == "1" and Path("/tmp/kvm_session.py").is_file()):
                     import kvm_session

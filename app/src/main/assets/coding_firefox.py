@@ -90,6 +90,11 @@ def launch(key, target):
     command = [FIREFOX, "--name", app_id, "--class", app_id, "--profile", str(profile),
                "--new-window", target]
     try:
+        if key == "t3":
+            # The server controller owns this process. Replace the launcher
+            # so closing the controller cannot orphan a Firefox instance.
+            os.chdir(Path.home())
+            os.execve(FIREFOX, command, env)
         result = subprocess.run(command, cwd=Path.home(), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if result.returncode == 0:
