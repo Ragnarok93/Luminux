@@ -102,6 +102,8 @@ jobs:
     timeout-minutes: 150
     env:
       EDITOR_NAME: ${{ matrix.editor }}
+      PROFILE: debian
+      DESKTOP: cutefish-artcraft
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_DEV_OPT_LEVEL: '0'
@@ -178,7 +180,7 @@ jobs:
           tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
           rm -f /tmp/guest/etc/resolv.conf
           cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
-          /usr/bin/python3 -u tools/check-profile.py debian cutefish-artcraft
+          /usr/bin/python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
