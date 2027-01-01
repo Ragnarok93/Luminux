@@ -67,6 +67,9 @@ jobs:
           bash ci/menu-electron.sh /tmp/guest || echo "::warning::VSCodium unavailable. Retaining other application checks."
       - name: Exercise the application menus in PRoot and chroot
         run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - name: Check Geany removal, reinstall and policy persistence in the disposable guest
+        if: ${{ !cancelled() && hashFiles('proot/src/proot') != '' }}
+        run: python3 -u tools/check_menu_lifecycle.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

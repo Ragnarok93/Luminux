@@ -14,7 +14,8 @@ import subprocess
 import time
 import zipfile
 
-CASES = ("settings", "tea", "featherpad", "gnome", "writer", "calc", "firefox")
+CASES = ("settings", "tea-local", "tea", "featherpad-local", "featherpad",
+         "gnome", "writer", "calc", "firefox")
 SANDBOXED = {"chromium": "/usr/lib/chromium/chromium",
              "codium": "/usr/share/codium/codium", "codiumclassic": "/usr/share/codium/codium"}
 ROOT = Path("/tmp/menutest")
@@ -89,6 +90,11 @@ def client(name, env):
                 "--nologo", "--norestore", "--nofirststartwizard", str(path)]
     path = ROOT / (name + ".txt")
     path.write_text("Menu test document.\n")
+    if name.endswith("-local"):
+        # Baseline for the same Debian Qt application, isolated to this
+        # process. No persistent changes to the user's preference file.
+        env["LUMINUX_MENU_DISABLE"] = "1"
+        name = name.removesuffix("-local")
     if name in ("tea", "featherpad"):
         env["QT_LOGGING_RULES"] = "qt.qpa.menu.debug=true"
     if name in ("codium", "codiumclassic"):
@@ -219,22 +225,32 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         image.save(tmp / ("wayland-menu-" + label + ".png"))
         return image
 
-    def setting_toggle(image):
-        # Find the first blue switch in the native settings card. The
-        # active accent and the track move slightly with font metrics.
+    def setting_toggle(image, top=105):
+        # Locate the active track in the requested settings card.
         pixels = image.convert("RGB").load()
-        locations = [(x, y) for y in range(105, 207) for x in range(946, 1066)
+        locations = [(x, y) for y in range(top, top + 75) for x in range(946, 1066)
                      if pixels[x, y][2] > 175 and pixels[x, y][2] > pixels[x, y][0] + 75]
-        assert len(locations) > 65, "Automatic global menu control not enabled"
+        assert len(locations) > 65, "Expected an enabled switch"
         return tuple(sum(points) // len(locations) for points in zip(*locations))
 
-    def policy(on):
+    def policy(on, app=None):
         path = folder / "config/luminux/menu-preferences.json"
         cache = folder / "cache/luminux/menus.json"
         runtime_file = tmp / "w/luminux-menus/policy"
-        return (path.is_file() and json.loads(path.read_bytes())["automatic"] is on
-                and json.loads(cache.read_bytes())["automatic"] is on
-                and "automatic=" + str(on).lower() in runtime_file.read_text().splitlines())
+        if not (path.is_file() and cache.is_file() and runtime_file.is_file()):
+            return False
+        prefs, state = json.loads(path.read_bytes()), json.loads(cache.read_bytes())
+        active = runtime_file.read_text().splitlines()
+        if app is None:
+            return (prefs["automatic"] is on and state["automatic"] is on
+                    and "automatic=" + str(on).lower() in active)
+        aliases = next((r["aliases"] for r in state["inventory"] if r["id"] == app), [])
+        allowed = next((r["enabled"] for r in state["apps"] if r["id"] == app), None)
+        assert aliases and allowed is not None, f"No indexed aliases for {app}"
+        denied = {line.removesuffix("=true") for line in active if line.endswith("=true") and line != "automatic=true"}
+        return (prefs["automatic"] and state["automatic"] and "automatic=true" in active
+                and prefs["disabled"] == ([] if on else [app]) and allowed is on
+                and denied == (set() if on else set(aliases)))
 
     def edited(name):
         token = ("menutest" + name).encode()
@@ -278,6 +294,11 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             time.sleep(4 if name.startswith("codium") else 1)
         else:
             wait_for(mapped, 22, "No configured Wayland window and buffer")
+        if name.endswith("-local"):
+            from check_menu_qt import check_local
+            time.sleep(.85)
+            check_local(name, tmp, runtime, point, click, frame, keys, capture, wire)
+            return
         if name == "settings":
             wait_for((folder / "cache/luminux/menus.json").exists, 15, "Settings did not read menu profiles")
         if name == "firefox":
@@ -292,11 +313,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 wait_for(lambda: b"Cutefish Menu Probe" in wire(), 18, "Local Firefox document did not open")
             print("Firefox local document title observed", runtime, b"Cutefish Menu Probe" in wire(), flush=True)
         if name in ("tea", "featherpad"):
-            time.sleep(6)
+            capture(name + "-initial")
+            time.sleep(5)
             for line in wire().splitlines():
                 if b"qt.qpa.menu:" in line and b"depth" not in line:
                     continue
-                if any(key in line.lower() for key in (b"warning", b"set_address", b"qt.", b"appmenu", b"luminux",
+                if any(key in line.lower() for key in (b"warning", b"set_address", b"qt.", b"appmenu",
                                                         b"luminux", b"get_toplevel")):
                     print("Qt menu trace", name, line[:300], flush=True)
         else:
@@ -312,10 +334,17 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 click(*switch)
                 wait_for(lambda: policy(on), 12, f"Automatic integration did not switch to {on}")
                 capture("settings-" + ("enabled" if on else "disabled"))
-            print("Verified Settings switch, persisted policy and live session update", runtime, flush=True)
+            click(565, 284)
+            type_command("featherpad")
+            switch = setting_toggle(capture("settings-search"), 340)
+            for on in (False, True):
+                click(*switch)
+                wait_for(lambda: policy(on, "featherpad.desktop"), 12, f"FeatherPad did not switch to {on}")
+                capture("settings-featherpad-" + ("enabled" if on else "disabled"))
+            print("Verified Settings search, global and app switches, persisted and runtime policies", runtime, flush=True)
             return
         if name == "firefox":
-            # A second window must retain a usable File menu, even when the
+            # A second window must retain a usable application menu, even when the
             # browser can expose only local controls.
             initial = wire().count(b".get_toplevel(")
             keys(0xffe3, ord("n"))

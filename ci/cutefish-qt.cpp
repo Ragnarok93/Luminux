@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QTimer>
 #include <QWindow>
+#include <qpa/qplatformmenu.h>
 #include <qpa/qplatformnativeinterface.h>
 #include <wayland-client.h>
 #include "appmenu.h"
@@ -122,7 +123,10 @@ class Bridge final : public QObject, protected QDBusContext {
                 return;
             delete bindings.take(bar);
             QWindow *window = bar->window()->windowHandle();
-            if (!bar->isNativeMenuBar() || !window || !window->isVisible())
+            // Other themes can have a fully native menu platform. Only
+            // adapt the Qt Unix DBusMenu exporter with local window IDs.
+            auto *platform = bar->platformMenuBar();
+            if (!platform || !platform->inherits("QDBusMenuBar") || !window || !window->isVisible())
                 return;
             if (window->transientParent() || window->type() != Qt::Window) {
                 bar->setNativeMenuBar(false);
@@ -132,6 +136,9 @@ class Bridge final : public QObject, protected QDBusContext {
             bindings.insert(bar, binding);
             binding->bar = bar;
             binding->window = window;
+            // An application can switch to a local bar without destroying
+            // its QMenuBar or closing the D-Bus session.
+            connect(platform, &QObject::destroyed, binding, [this, bar] { removed(bar); });
             binding->eventPath = eventPrefix + QString::number(window->winId()) + ".event";
             auto msg = QDBusMessage::createMethodCall(registrar, "/com/canonical/AppMenu/Registrar",
                                                        registrar, "GetOwnMenu");
@@ -143,7 +150,6 @@ class Bridge final : public QObject, protected QDBusContext {
                 if (!result.isValid())
                     return;
                 const auto path = result.value().path();
-                // Other platform themes may own a different native protocol.
                 if (!path.startsWith("/MenuBar/") || !bus.objectRegisteredAt(path))
                     return;
                 binding->path = path;

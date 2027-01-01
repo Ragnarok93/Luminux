@@ -80,7 +80,7 @@ plugin lookup and custom platform themes need independent checks.
 | LibreOffice Writer and Calc | GTK 3 VCL and any menu the document exports. A shared soffice process does not identify a document. |
 | Electron | An existing window-specific export may work. A hidden, web-rendered or absent application menu cannot be inferred. |
 | Firefox ESR, Firefox derivatives | XUL and web content stay local. A GTK file chooser supplies no browser commands. |
-| Chromium, Brave | Preserve custom browser controls and renderer isolation. |
+| Chromium, Brave | Some builds expose desktop menus. Preserve custom browser controls and renderer isolation. |
 | Java Swing, JavaFX | A compatible application-side exporter is required. Styling with GTK is insufficient. |
 | egui and other custom UIs | Source integration needs explicit command and state access. See the editor matrix below. |
 | AppImage, Flatpak | Respect the bundled toolkit and existing sandbox bus permissions. No overrides to confinement. |
@@ -179,11 +179,12 @@ Wayland environments. In the 26.12 Mutter run, the working Quit action
 was on the menu object path. Looking it up only on the window action
 path would miss it. These are exporter tests outside Cutefish.
 
-[Cutefish importer and L3afpad](https://github.com/Ragnarok93/Luminux/actions/runs/53098101338)
+[Cutefish importer and L3afpad](https://github.com/Ragnarok93/Luminux/actions/runs/53101071913)
 ran in Xvfb on ARM64. The tree was observed at the first 25 ms poll on
 both initial import and recovery. The test changed Word Wrap, opened a
 real file chooser, and verified restored bar pixels after importer exit.
-The original and restored frames were byte-identical. This measures the
+The original and restored frames were byte-identical. Ctrl+O opened the
+dialog again after reconnection. This measures the
 importer in isolation from the desktop.
 
 A separate x86-64 development host had 57 graphical launchers and no
@@ -192,3 +193,10 @@ Thirty incremental scans had median 5.75 ms. Thirty session policy
 preparations had median 0.44 ms. Timings use the in-process monotonic
 clock and exclude interpreter startup. These measurements do not estimate
 Android frame time, power, or presentation overhead.
+
+The [two-surface test](ci/artcraft-protocol/README.md) uses the real
+Cutefish main-menu server and the ArtCraft transport. On x86-64, 21 runs
+gave median initial publication and Wayland round-trip times of 0.110 ms
+for four rows and 16.258 ms for 4,096. These include no rendering, editor
+commands or Android transport. They measure the cost of building the
+initial tree, not steady-state frame time.

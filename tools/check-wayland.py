@@ -281,8 +281,14 @@ def native_preview():
         from check_menu_apps import check_apps
         from check_menu_terminal import check_terminal
         errors = []
-        for test in (check_geany, check_l3afpad, check_apps, check_terminal):
+        for test in (check_terminal, check_geany, check_apps, check_l3afpad):
             try:
+                # A click outside an editor's popup or dismissal of its last
+                # dialog can leave the desktop focused. Begin each independent
+                # application scenario from the original terminal shell.
+                if test != check_terminal:
+                    click(w//2, h//2)
+                    time.sleep(.3)
                 test(tmp, runtime, point, click, frame, type_command, s)
             except Exception as exc:
                 import traceback

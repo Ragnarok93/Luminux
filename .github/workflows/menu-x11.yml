@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/menu-x11.yml'
       - 'ci/menu-x11.*'
+      - 'ci/artcraft-protocol/**'
+      - 'ci/artcraft-wayland/client.c'
       - 'ci/cutefish-gtk3.*'
       - 'ci/cutefish-menu*'
       - 'ci/cutefish-artcraft.py'
@@ -36,6 +38,11 @@ jobs:
           ref: 34d3989de4ea9f24624d5f7634693f1d80da3ba1
           path: vala
           persist-credentials: false
+      - name: Test two native Wayland menu surfaces before the separate X11 run
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin
+          bash ci/artcraft-protocol/test.sh upstream toolkit
       - name: Exercise L3afpad, the GTK module and the Cutefish importer
         run: |
           set -euo pipefail

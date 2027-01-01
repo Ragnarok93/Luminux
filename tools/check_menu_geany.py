@@ -67,7 +67,7 @@ touch /tmp/geanydone
         wait(lambda: b".attach(wl_buffer" in trace("integrated"), 25, "Geany did not reopen")
         start = time.monotonic()
         def imported():
-            return any(p.read_text() == "imported" for p in (tmp / "w/luminux-menus").glob("*.event"))
+            return b"luminux-gtk3: imported" in trace("integrated")
         try:
             wait(imported, 10, "No confirmed GTK action tree")
             print("Geany import observed after first buffer check (s)", runtime,
@@ -122,6 +122,7 @@ touch /tmp/geanydone
                     print(which, line[:300], flush=True)
         print("Module reports", [p.read_text() for p in (tmp/"w/luminux-menus").glob("*.event")], flush=True)
         wait((tmp/"geanydone").exists, 12, "Geany test did not finish")
+        click(630, 360)
         terminal = shot("06-terminal")
     assert changed(terminal, integrated, (44, 1, 750, 32)) > 150, "Stale Geany menu"
 

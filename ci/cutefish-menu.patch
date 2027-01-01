@@ -610,10 +610,17 @@ index 26a4d45..98e49f6 100644
      base::Timer m_updateTimer;
      std::vector<base::Subscription> m_subscriptions;
 diff --git a/src/shell/menubar/gtk_menu.cpp b/src/shell/menubar/gtk_menu.cpp
-index 9616b3e..c3ecb83 100644
+index 9616b3e..60bd2d4 100644
 --- a/src/shell/menubar/gtk_menu.cpp
 +++ b/src/shell/menubar/gtk_menu.cpp
-@@ -113,6 +113,10 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
+@@ -94,4 +94,6 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
+     m_items.emplace(0, std::move(root));
+
++    m_settleTimer.setSingleShot(true);
++    m_settleTimer.onTimeout = [this] { rebuild(true); };
+     m_rebuildTimer.setSingleShot(true);
+     m_rebuildTimer.onTimeout = [this] { rebuild(); };
+@@ -113,6 +115,10 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
          start(exporter, {0});
      }
 +    // Vala's gtk-shell adapter exports unity.* alongside its GMenu.
@@ -625,25 +632,25 @@ index 9616b3e..c3ecb83 100644
 +                                       std::pair<std::string, std::string>("unity", unity)}) {
          if (path.empty())
              continue;
-@@ -131,4 +135,5 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
+@@ -131,4 +137,5 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
  GtkMenu::~GtkMenu()
  {
 +    acknowledge(false);
      for (int exporter = 0; exporter < kExporterCount; ++exporter) {
          const std::set<uint32_t> &groups = m_subscribed[exporter];
-@@ -193,4 +198,5 @@ void GtkMenu::start(int exporter, std::vector<uint32_t> requested)
+@@ -193,4 +200,5 @@ void GtkMenu::start(int exporter, std::vector<uint32_t> requested)
                      std::vector<Entry> linked;
                      if (reply.read(menus)) {
 +                        m_loaded[exporter].insert(groups.begin(), groups.end());
                          for (const auto &[group, menu, items] : menus) {
                              if (std::find(groups.begin(), groups.end(), group) == groups.end())
-@@ -206,5 +212,4 @@ void GtkMenu::start(int exporter, std::vector<uint32_t> requested)
+@@ -206,5 +214,4 @@ void GtkMenu::start(int exporter, std::vector<uint32_t> requested)
                          }
                      }
 -                    m_loaded[exporter].insert(groups.begin(), groups.end());
                      subscribeLinks(exporter, linked);
                      if (initial)
-@@ -378,9 +383,17 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+@@ -378,9 +385,17 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
  {
      // Links may form a cycle.
 -    if (depth > kMaxDepth)
@@ -663,7 +670,7 @@ index 9616b3e..c3ecb83 100644
 +    }
 
      const auto addSeparator = [&](const std::string &separatorKey) {
-@@ -421,4 +434,11 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+@@ -421,4 +436,11 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
              target.parameter = parameter->second;
          applyAction(item, entry, target);
 +        // Model indices are positions, not identities. Give a replacement
@@ -675,17 +682,33 @@ index 9616b3e..c3ecb83 100644
 +        }
 
          const int32_t id = item.id;
-@@ -444,4 +464,5 @@ void GtkMenu::rebuild()
+@@ -439,9 +461,10 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+ }
+
+-void GtkMenu::rebuild()
++void GtkMenu::rebuild(bool expired)
+ {
+     if (m_loading > 0)
          return;
      m_built = true;
 +    m_complete = true;
 
      std::unordered_map<int32_t, compositor::MenuItem> items;
-@@ -466,4 +487,17 @@ void GtkMenu::rebuild()
+@@ -466,4 +489,27 @@ void GtkMenu::rebuild()
      flatten(kMenuBar, 0, 0, {}, "m", 0, 0, items, targets);
 
 +    if (m_address.menubarPath.starts_with("/org/luminux/Menu/")) {
 +        const bool ready = completeTree(items, targets);
++        // A submenu show can replace its groups and actions. GMenu and
++        // GAction signal these changes separately, and new groups need an
++        // asynchronous Start. Retain the displayed rows during that gap,
++        // with activation blocked. Never extend the deadline on churn.
++        if (!ready && m_acknowledged && !expired) {
++            if (!m_settleTimer.isActive())
++                m_settleTimer.start(std::chrono::milliseconds(250));
++            return;
++        }
++        m_settleTimer.stop();
 +        acknowledge(ready);
 +        if (!ready) {
 +            // Keep the application in control. Do not expose a second,
@@ -699,7 +722,7 @@ index 9616b3e..c3ecb83 100644
 +
      std::vector<int32_t> updated;
      std::vector<int32_t> changed;
-@@ -493,4 +527,41 @@ void GtkMenu::rebuild()
+@@ -493,4 +539,41 @@ void GtkMenu::rebuild()
  }
 
 +// The module is allowed to reclaim its widget space only for a usable
@@ -741,18 +764,25 @@ index 9616b3e..c3ecb83 100644
 +
  void GtkMenu::refresh(int32_t id)
  {
-@@ -534,4 +605,7 @@ void GtkMenu::closed(int32_t id)
+@@ -534,4 +617,7 @@ void GtkMenu::closed(int32_t id)
  void GtkMenu::activate(int32_t id)
  {
 +    const auto *entry = item(id);
-+    if (m_rebuildTimer.isActive() || !entry || !entry->enabled || !entry->visible)
++    if (m_rebuildTimer.isActive() || m_settleTimer.isActive() || !entry || !entry->enabled || !entry->visible)
 +        return;
      const auto it = m_targets.find(id);
      if (it == m_targets.end() || it->second.action.empty())
 diff --git a/src/shell/menubar/gtk_menu.h b/src/shell/menubar/gtk_menu.h
-index 89139c1..1704bf6 100644
+index 89139c1..aa7887f 100644
 --- a/src/shell/menubar/gtk_menu.h
 +++ b/src/shell/menubar/gtk_menu.h
+@@ -83,5 +83,5 @@ private:
+     void onActionsChanged(const std::string &prefix, const base::dbus::Message &message);
+     void scheduleRebuild();
+-    void rebuild();
++    void rebuild(bool expired = false);
+     void flatten(int exporter, uint32_t group, uint32_t menu, const std::string &actionNamespace,
+                  const std::string &key, int depth, int32_t parent,
 @@ -98,5 +98,5 @@ private:
      SenderFilter m_sender;
      std::array<base::dbus::Proxy, kExporterCount> m_menuProxies;
@@ -770,6 +800,12 @@ index 89139c1..1704bf6 100644
 +    void acknowledge(bool imported);
 
      std::unordered_map<int32_t, compositor::MenuItem> m_items;
+@@ -117,4 +122,5 @@ private:
+     std::set<int32_t> m_prepared;
+     base::Timer m_rebuildTimer;
++    base::Timer m_settleTimer;
+     base::Timer m_preparedTimer;
+ };
 diff --git a/src/shell/menubar/gtk_settings.h b/src/shell/menubar/gtk_settings.h
 index c7e8ac1..2453e43 100644
 --- a/src/shell/menubar/gtk_settings.h

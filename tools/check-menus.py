@@ -84,6 +84,32 @@ class Policy(unittest.TestCase):
         with patch.dict(api, libraries=lambda _: ["libKF6WindowSystem.so.6"]):
             self.assertEqual("KDE / Qt 6", self.rows()[0]["toolkit"])
 
+    def test_cold_optout_and_binary_change_before_background_scan(self):
+        self.rows("disable", self.entry.name)
+        policy = api["RUNTIME"] / "policy"
+        self.paths["CACHE"].unlink()
+        with patch.dict(api, packages=lambda: self.fail("dpkg on startup")):
+            self.run_helper("prepare")
+            self.assertIn(api["key"]("editor") + "=true", policy.read_text())
+            self.create(self.entry, "new-editor")
+            self.run_helper("prepare")
+            self.assertIn(api["key"]("new-editor") + "=true", policy.read_text())
+        with patch.dict(os.environ, PATH=str(self.root)):
+            self.assertEqual("GTK 3", self.rows()[0]["toolkit"])
+            (self.root / "new-editor").symlink_to(self.exe)
+            with patch.dict(api, libraries=lambda _: ["libqt6widgets"]):
+                self.assertEqual("Qt 6", self.rows()[0]["toolkit"])
+
+    def test_browser_and_custom_toolkits(self):
+        for command, name, status in (("chromium", "Chromium", api["PARTIAL"]),
+                                      ("java -jar Studio.jar", "Java / Swing", api["UNSUPPORTED"]),
+                                      ("wine studio.exe", "Windows", api["UNSUPPORTED"]),
+                                      ("firefox-esr", "Firefox", api["UNSUPPORTED"]),
+                                      ("flatpak run org.demo", "Flatpak", api["UNSUPPORTED"])):
+            self.create(self.entry, command)
+            row, = self.rows()
+            self.assertEqual((name, status), (row["toolkit"], row["status"]))
+
     def test_publisher_ownership_and_no_exec(self):
         malicious = self.user / self.entry.name
         marker = self.root / "unexpected"

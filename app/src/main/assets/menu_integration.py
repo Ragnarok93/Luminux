@@ -24,7 +24,7 @@ import tempfile
 import time
 
 SCHEMA = 1
-PROFILE_VERSION = 3
+PROFILE_VERSION = 4
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "luminux/menu-preferences.json"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "luminux/menus.json"
 RUNTIME = Path(os.getenv("XDG_RUNTIME_DIR", "/tmp/w")) / "luminux-menus"
@@ -54,8 +54,8 @@ PROFILES = (
      "The browser draws XUL menus. GTK file dialogs do not expose browser actions."),
     ("Electron", r"electron|app\.asar|libnode\.so", "dbusmenu",
      "Requires an application menu and a matching window export from Electron."),
-    ("Chromium", r"chromium|chrome-sandbox|brave-browser|libchrome\.so", "local",
-     "The browser uses a custom toolbar and provides no standard menu tree."),
+    ("Chromium", r"chromium|chrome-sandbox|brave-browser|libchrome\.so", "dbusmenu",
+     "Some builds export a window menu. Browser toolbars and page controls stay local."),
     ("JavaFX", r"javafx|libglass\.so", "local", "Requires an application-side JavaFX menu adapter."),
     ("Java / Swing", r"^javaw?$|\.jar$|libjvm|swing", "local",
      "Java applications need an explicit menu export. Swing cannot be inferred from GTK styling."),
@@ -117,7 +117,7 @@ def cached_inventory():
         return {}
     for app in apps:
         if not isinstance(app, dict) or not all(isinstance(app.get(k), str) for k in (
-                "id", "name", "route", "reason", "toolkit", "version", "package", "executable")):
+                "id", "name", "route", "reason", "toolkit", "version", "package", "executable", "command")):
             return {}
         if (not ID.fullmatch(app["id"]) or not isinstance(app.get("aliases"), list)
                 or not isinstance(app.get("since"), int)
@@ -238,7 +238,9 @@ def discover(path, ident, owner, old, force=False):
     fingerprint = [stamp(path), list(owner or ()), PROFILE_VERSION, str(path)]
     if old.get("fingerprint") == fingerprint and not force:
         exe = old.get("executable")
-        if not exe or stamp(Path(exe)) == old.get("binary"):
+        if exe and stamp(Path(exe)) == old.get("binary"):
+            return old
+        if not exe and not shutil.which(old.get("command", "")):
             return old
     if not fingerprint[0] or fingerprint[0][1] > 512 * 1024 or not path.is_file():
         return None
@@ -278,7 +280,7 @@ def discover(path, ident, owner, old, force=False):
         since = max(since, old.get("since", 0))
     return dict(id=ident, name=entry.get("Name", ident[:-8]), package=package, version=version,
                 toolkit=family, route=route, reason=reason, aliases=sorted({key(x) for x in aliases if x}),
-                executable=str(program or ""), binary=binary, fingerprint=fingerprint, since=since)
+                command=name, executable=str(program or ""), binary=binary, fingerprint=fingerprint, since=since)
 
 
 def inventory(cache, force=False):
@@ -386,6 +388,33 @@ def session_policy(pref, apps):
     write(RUNTIME / "policy", data + "".join(x + "=true\n" for x in sorted(denied)))
 
 
+def startup_choices(pref, cache):
+    # Settings belong to the account. Clearing the cache or changing the
+    # profile format must not briefly enable an opted-out application.
+    # Only parse disabled entries here. Leave the dpkg scan to the worker.
+    off = set(pref["disabled"])
+    if not pref["automatic"] or not off:
+        return []
+    old = {row["id"]: row for row in cache.get("inventory", []) if row["id"] in off}
+    apps = []
+    for root in directories():
+        if not off:
+            break
+        for path in sorted(root.rglob("*.desktop")):
+            ident = "-".join(path.relative_to(root).parts)
+            if ident not in off:
+                continue
+            off.remove(ident)
+            try:
+                app = discover(path, ident, cache.get("owners", {}).get(str(path)),
+                               old.get(ident, {}), force=True)
+            except (configparser.Error, KeyError, ValueError, OSError, UnicodeError):
+                app = None
+            if app:
+                apps.append(app)
+    return apps
+
+
 def run(command, value=None):
     pref = preferences()
     if command == "allowed":
@@ -398,7 +427,7 @@ def run(command, value=None):
             if re.fullmatch(r"[0-9a-f]{64}-[0-9]+-[0-9]+\.event", path.name):
                 with contextlib.suppress(OSError):
                     path.unlink()
-        session_policy(pref, cache.get("inventory", []))
+        session_policy(pref, startup_choices(pref, cache))
         return 0
     if command not in ("automatic", "enable", "disable", "restore", "sync", "list", "rows", "reapply"):
         return 64

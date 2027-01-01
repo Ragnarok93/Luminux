@@ -4,13 +4,60 @@ import re
 import time
 
 
-def check_qt(name, tmp, runtime, point, click, frame, keys, capture, wire):
+def window_origin(image):
+    # The default Debian clients have a light content surface against
+    # Cutefish's dark wallpaper at the left of this 1280 x 720 test output.
+    y = next((p for p in range(33, 98) if min(image.getpixel((412, p))[:3]) > 235), None)
+    assert y is not None, "The Qt window's top edge was not visible"
+    x = next((p for p in range(125, 474) if min(image.getpixel((p, y + 31))[:3]) > 235), None)
+    assert x is not None, "The Qt window's left edge was not visible"
+    return x, y
+
+
+def check_local(name, tmp, runtime, point, click, frame, keys, capture, wire):
+    initial = wire()
+    image = capture(name)
+    x, y = window_origin(image)
+    click(x + 17, y + 46)
+    capture(name + "-file")
+    result = wire()
+    assert result.count(b".get_popup(") > initial.count(b".get_popup("), "Local Qt File menu did not open"
+    assert b".set_address(" not in result and b"qt-timeout" not in result, "Export during opt-out"
+    keys(0xff1b)
+    print("Verified immediate local Qt menu with integration off", name, runtime, flush=True)
+
+
+def toolbar_offset(local, integrated):
+    # Match real toolbar pixels with and without the client menu row.
+    # No offset means the menu consumed the original layout space.
     from PIL import ImageChops
+
+    def toolbar(image, delta):
+        x, y = window_origin(image)
+        return image.crop((x + 6, y + 40 + delta, x + 314, y + 59 + delta))
+
+    current = toolbar(integrated, 0)
+    errors = []
+    for dy in range(34):
+        delta = ImageChops.difference(current, toolbar(local, dy)).convert("L")
+        errors.append(sum(delta.histogram()[30:]))
+    shift = errors.index(min(errors))
+    assert shift >= 12 and errors[shift] * 2 < errors[0], ("No reclaimed Qt menu space", shift, errors)
+    return shift
+
+
+def check_qt(name, tmp, runtime, point, click, frame, keys, capture, wire):
+    from PIL import Image, ImageChops
 
     initial = wire()
     assert b".set_address(" in initial, f"No Qt {name} surface association"
     assert b"qt-imported" in initial, f"Cutefish did not confirm the {name} DBusMenu"
     image = capture(name + "-focused")
+    original = tmp / ("wayland-menu-" + name + "-local.png")
+    assert original.is_file(), "Missing Qt local baseline"
+    with Image.open(original) as local:
+        shift = toolbar_offset(local, image)
+    print("Qt toolbar moved up", name, shift, "pixels", flush=True)
     # Locate File after the application title, tolerating per-shell metrics.
     runs = []
     for x in range(44, 420):
