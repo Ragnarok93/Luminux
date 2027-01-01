@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/artcraft.yml'
       - 'app/src/main/assets/artcraft.py'
+      - 'app/src/main/assets/cutefish-store.py'
+      - 'tools/apt.sh'
       - 'app/src/main/assets/artcraft-icons/**'
       - 'ci/artcraft-*'
       - 'tools/check-artcraft*.py'

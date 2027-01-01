@@ -6,8 +6,10 @@ export DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
 source tools/apt.sh
 refresh_apt
 install_apt --no-install-recommends ca-certificates python3 python3-pyqt6 libqt6svg6 \
-    python3-xlib libglib2.0-bin dbus dbus-x11 xvfb xauth fonts-dejavu-core mesa-vulkan-drivers libgl1-mesa-dri
+    python3-xlib libglib2.0-bin dbus dbus-x11 xvfb xauth fonts-dejavu-core mesa-vulkan-drivers libgl1-mesa-dri \
+    labwc wlrctl libwayland-egl1 libegl-mesa0
 mkdir -p /opt/luminux-cutefish/current/store
+echo '[]' > /opt/luminux-cutefish/current/store/catalog.json
 cp app/src/main/assets/{artcraft,cutefish-store}.py /tmp
 useradd -m -s /bin/bash studio
 dbus-uuidgen --ensure
@@ -22,5 +24,40 @@ for slug in photocraft vectorcraft filmcraft lightcraft effectcraft designcraft 
     artcraft_install "$slug"
 done
 install -d -m 700 -o studio /tmp/runtime
+runuser -u studio -- python3 - <<'PY'
+from pathlib import Path
+import runpy
+api = runpy.run_path("app/src/main/assets/cutefish-store.py")
+api["sync_icons"]()
+apps = api["artcraft_catalog"]()
+assert len(apps) == 10
+for slug, app in apps.items():
+    desktop = Path(f"/usr/share/applications/ai.storyteller.{slug}.desktop")
+    assert app.installed and api["shell_launcher"](app) == desktop
+    assert api["launch_args"](app) == ("/usr/bin/gio", ["launch", str(desktop)])
+    tile, = Path("/tmp/luminux-icons").glob(f"*-{desktop.stem}.png")
+    assert tile.stat().st_size > 0
+print("Verified all ten installed Store entries, desktop IDs and shell icons")
+PY
 runuser -u studio -- env XDG_RUNTIME_DIR=/tmp/runtime LIBGL_ALWAYS_SOFTWARE=1 \
     xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 -u ci/artcraft-smoke.py
+# The nested Cutefish desktop has no XWayland server. Require the
+# compositor to report each mapped native window with X11 unavailable.
+runuser -u studio -- env -u DISPLAY XDG_RUNTIME_DIR=/tmp/runtime LIBGL_ALWAYS_SOFTWARE=1 \
+    XDG_SESSION_TYPE=wayland dbus-run-session -- bash -ec '
+    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+        WAYLAND_DEBUG=server labwc 2>"$XDG_RUNTIME_DIR/wire" &
+    wm=$!
+    trap "kill $wm || true" EXIT
+    for n in {1..100}; do
+        for path in "$XDG_RUNTIME_DIR"/wayland-*; do
+            if [ -S "$path" ]; then export WAYLAND_DISPLAY="${path##*/}"; break 2; fi
+        done
+        sleep .1
+    done
+    test -n "$WAYLAND_DISPLAY" || { tail -40 "$XDG_RUNTIME_DIR/wire"; exit 1; }
+    python3 -u ci/artcraft-smoke.py --wayland || {
+        grep -F .set_app_id "$XDG_RUNTIME_DIR/wire" | tail -40
+        exit 1
+    }
+'

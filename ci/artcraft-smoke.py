@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run as the desktop user under xvfb-run and dbus-run-session, without a WM."""
+"""Check publisher launchers as the desktop user on Xvfb or native Wayland."""
 import argparse
 import ctypes
 import os
@@ -80,10 +80,17 @@ def smoke(screen, pid_atom, slug):
         while time.monotonic() - started < 60:
             if not running():
                 raise RuntimeError("application exited before a stable window appeared")
-            window = visible_window(screen, pid_atom, launcher.pid, slug)
+            if screen is None:
+                mapped = subprocess.run(["wlrctl", "toplevel", "find", "app_id:" + desktop.stem,
+                                         "app_id:" + slug], timeout=5)
+                window = desktop.stem if mapped.returncode == 0 else None
+            else:
+                window = visible_window(screen, pid_atom, launcher.pid, slug)
             if window != previous:
                 previous, since = window, time.monotonic()
             if window and time.monotonic() - since >= 3:
+                if screen is None:
+                    return f"mapped Wayland window after {since - started:.1f}s"
                 _, pid, width, height = window
                 return f"visible X11 window {width}x{height} pid={pid} after {since - started:.1f}s"
             time.sleep(0.25)
@@ -97,26 +104,34 @@ def smoke(screen, pid_atom, slug):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wayland", action="store_true")
     parser.add_argument("apps", nargs="*", metavar="SLUG", help="default: all ten ArtCraft apps")
-    apps = parser.parse_args().apps or APPS
+    args = parser.parse_args()
+    apps = args.apps or APPS
     if set(apps) - set(APPS):
         parser.error(f"expected package names from {APPS}")
     if not os.geteuid() or os.uname().machine != "aarch64":
         raise SystemExit("BLOCKED: run as an unprivileged user on Linux ARM64")
     if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
         raise SystemExit("BLOCKED: cannot supervise detached desktop applications")
-    os.environ.pop("WAYLAND_DISPLAY", None)
-    connection = display.Display()
-    pid_atom = connection.intern_atom("_NET_WM_PID")
+    connection = screen = pid_atom = None
+    if args.wayland:
+        os.environ.pop("DISPLAY", None)
+    else:
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        connection = display.Display()
+        screen = connection.screen()
+        pid_atom = connection.intern_atom("_NET_WM_PID")
     failures = []
     for slug in apps:
         try:
-            result = smoke(connection.screen(), pid_atom, slug)
+            result = smoke(screen, pid_atom, slug)
             print(f"PASS {slug} {result}", flush=True)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             failures.append(slug)
             print(f"FAIL {slug} {exc}", flush=True)
-    connection.close()
+    if connection is not None:
+        connection.close()
     if failures:
         raise SystemExit("Failed ArtCraft launches: " + ", ".join(failures))
 

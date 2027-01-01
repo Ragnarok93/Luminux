@@ -114,8 +114,12 @@ class ArtCraftStore(unittest.TestCase):
                 finish()
                 self.assertEqual(approve.call_count, 2)
             self.assertEqual(self.requests, ["install-artcraft-photocraft"])
+            self.signal = STORE["PackageStatus"](1, self.requests[0], "artcraft-32", False)
+            window.check_status()
+            self.assertIn("32%", window.status.original)
+            self.assertFalse(actions()["Install PhotoCraft"].isEnabled())
             self.installed.add("photocraft")
-            self.signal = STORE["PackageStatus"](1, self.requests[0], "done", False)
+            self.signal = STORE["PackageStatus"](2, self.requests[0], "done", False)
             window.check_status()
             nav["Installed"].click()
             with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch:
