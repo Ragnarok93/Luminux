@@ -53,15 +53,15 @@ def check_faces(image, tmp, name, runtime, window):
             return 255
         return ImageStat.Stat(ImageChops.difference(sample, refs[key])).mean[0]
 
-    if name != "gnome":
+    if name not in ("gnome", "gtk3-header"):
         controls = centers(window)
         scores = [distance("close", *controls[0]), distance("minimize", *controls[1]),
                   min(distance(k, *controls[2]) for k in ("maximize", "restore"))]
         print("Cutefish button error", name, runtime, scores, flush=True)
         assert max(scores) < 20, (name, scores)
         return controls
-    # GTK 4 keeps a single header with its own hit targets and our artwork.
-    assert not window["decorated"] and not window["captionButtons"], "Duplicate GTK 4 frame"
+    # GTK keeps a single header with its own hit targets and our artwork.
+    assert not window["decorated"] and not window["captionButtons"], "Duplicate GTK frame"
     left, top, width, _ = window["bounds"]
     px = gray.load()
     candidates = []

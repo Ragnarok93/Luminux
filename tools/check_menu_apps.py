@@ -166,6 +166,7 @@ def check_toplevels():
     header = Gtk.HeaderBar(title="Fixture 2", show_close_button=True)
     header.pack_start(Gtk.Button(label="Keep this action"))
     windows[2].set_titlebar(header)
+    windows[2].set_default_size(560, 240)
     for win in windows:
         win.show_all()
 
@@ -178,11 +179,11 @@ def check_toplevels():
             reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
                 "--reply-timeout=3000", "--dest=org.cutefish.WindowDebug1", "/org/cutefish/WindowDebug1",
                 "org.cutefish.WindowDebug1.ListWindows"], timeout=5)
-            last = {w["title"]: (w["decorated"], len(w.get("captionButtons", [])))
-                    for w in json.loads(reply) if w["visible"] and w["title"].startswith("Fixture ")}
+            shown = [w for w in json.loads(reply) if w["visible"] and w["title"].startswith("Fixture ")]
+            last = {w["title"]: (w["decorated"], len(w.get("captionButtons", []))) for w in shown}
             goal = {"Fixture " + str(i): (value, 3 if value else 0) for i, value in enumerate(expected)}
             if last == goal:
-                return
+                return next(w for w in shown if w["title"] == "Fixture 2")
             time.sleep(.08)
         raise AssertionError((last, goal))
 
@@ -191,7 +192,17 @@ def check_toplevels():
         windows[1].set_decorated(True)
         check([True, True, False])
         windows[1].set_decorated(False)
-        check([True, False, False])
+        embedded = check([True, False, False])
+        assert embedded["active"], "Expected the last GTK window to have focus"
+        stage = ROOT / "header.writing"
+        stage.write_text(json.dumps({k: embedded[k] for k in ("bounds", "decorated", "captionButtons")}))
+        stage.replace(ROOT / "header.ready")
+        end = time.monotonic() + 8
+        while not (ROOT / "header.captured").exists():
+            assert time.monotonic() < end, "No GTK 3 capture"
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            time.sleep(.03)
     finally:
         for win in windows:
             win.destroy()
@@ -596,7 +607,17 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 errors = folder / (name + ".errors")
                 if failures and failures[-1][0] == name and errors.is_file():
                     print("Guest diagnostics", runtime, name, errors.read_bytes(), flush=True)
-        wait_for((folder / "complete").exists, 40, "Guest did not finish")
+        ready = folder / "header.ready"
+        wait_for(lambda: ready.exists() or (folder / "complete").exists(), 40, "Guest did not finish")
+        if ready.exists():
+            from check_menu_controls import check_faces
+            try:
+                check_faces(capture("gtk3-header"), tmp, "gtk3-header", runtime, json.loads(ready.read_text()))
+            except AssertionError as error:
+                failures.append(("GTK 3 header", str(error)))
+            finally:
+                (folder / "header.captured").touch()
+        wait_for((folder / "complete").exists, 12, "GTK 3 fixture did not exit")
         status = (folder / "frame-status").read_bytes()
         for line in status.splitlines():
             if any(marker in line for marker in (b"luminux-gtk3:", b"request_mode(", b"CRITICAL", b"WARNING")):
