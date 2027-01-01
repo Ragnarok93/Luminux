@@ -520,21 +520,6 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         argv.addAll(listOf("-b","${shm.path}:/dev/shm"))
     }
     if(node!=null) argv.addAll(listOf("-b",node.path))
-    if(desktop && cutefish) {
-        // PRoot has no read-only remount. Offer only fixed, already
-        // read-only attributes accessible to this Android app.
-        for((path,name) in listOf(
-            "/sys/kernel/gpu/gpu_busy" to "gpu-busy",
-            "/sys/kernel/gpu/gpu_clock" to "gpu-khz",
-            "/sys/kernel/gpu/gpu_tmu" to "gpu-tmu",
-            "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage" to "kgsl-busy",
-            "/sys/class/kgsl/kgsl-3d0/gpuclk" to "kgsl-hz"
-        )) {
-            val file=File(path)
-            if(file.isFile && file.canRead() && !file.canWrite())
-                argv.addAll(listOf("-b","$path:/dev/luminux-$name"))
-        }
-    }
     for(path in listOf("/proc","/dev/null","/dev/zero","/dev/random","/dev/urandom","/dev/ptmx","/dev/pts")) {
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }

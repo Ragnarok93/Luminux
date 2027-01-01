@@ -65,7 +65,7 @@ inline std::string readCounter(const std::string& path)
     if (fd < 0)
         return {};
     struct stat st {};
-    char bytes[160];
+    char bytes[256];
     const ssize_t n = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? read(fd, bytes, sizeof(bytes)) : -1;
     close(fd);
     return n > 0 && size_t(n) < sizeof(bytes) ? std::string(trimmed({bytes, size_t(n)})) : std::string();
@@ -74,13 +74,28 @@ inline std::string readCounter(const std::string& path)
 struct Sample {
     uint64_t time = 0, rx = 0, tx = 0;
     std::string scope, model;
+    std::optional<uint64_t> busyPercent, clockKHz, tempMilliC, allocatedBytes;
 };
+
+inline constexpr uint64_t maxGpuBytes = 1ULL << 40;
+
+// An unavailable (-1) or invalid GPU field must not discard valid traffic
+// or other counters. Zero is a real idle reading for load and clocks.
+inline std::optional<uint64_t> gpuCounter(std::string_view text, uint64_t minimum, uint64_t maximum)
+{
+    uint64_t n;
+    if (parseNumber(text, &n) && n >= minimum && n <= maximum)
+        return n;
+    return {};
+}
 
 inline Sample parseSample(std::string_view record, uint64_t now)
 {
     const auto fields = splitFields(record);
     Sample value;
-    if (fields.size() != 6 || fields[0] != "v1" || !parseNumber(fields[1], &value.time)
+    const bool v1 = fields.size() == 6 && fields[0] == "v1";
+    const bool v2 = fields.size() == 10 && fields[0] == "v2";
+    if ((!v1 && !v2) || !parseNumber(fields[1], &value.time)
         || value.time > now || now - value.time > 6000)
         return {};
     if (fields[2] == "device" || fields[2] == "uid") {
@@ -92,7 +107,17 @@ inline Sample parseSample(std::string_view record, uint64_t now)
         return {};
     }
     const auto model = fields[5];
-    if (model != "unknown") {
+    if (v2) {
+        constexpr auto safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+        if (model != "unknown" && model.size() <= 40 && model.find_first_not_of(safe) == model.npos) {
+            value.model = model;
+            std::replace(value.model.begin(), value.model.end(), '_', ' ');
+        }
+        value.busyPercent = gpuCounter(fields[6], 0, 100);
+        value.clockKHz = gpuCounter(fields[7], 0, 5000000);
+        value.tempMilliC = gpuCounter(fields[8], 1, 150000);
+        value.allocatedBytes = gpuCounter(fields[9], 0, maxGpuBytes);
+    } else if (model != "unknown") {
         const size_t separator = model.find('_');
         if (!(model.starts_with("Xclipse_") || model.starts_with("Adreno_"))
             || (model.size() != separator + 4 && model.size() != separator + 5)
@@ -157,7 +182,7 @@ inline std::optional<uint64_t> gpuMemory(std::string_view memory)
             continue;
         auto parts = splitFields(line);
         uint64_t kb;
-        if (parts.size() == 3 && parts[2] == "kB" && parseNumber(parts[1], &kb) && kb <= UINT64_MAX / 1024)
+        if (parts.size() == 3 && parts[2] == "kB" && parseNumber(parts[1], &kb) && kb <= maxGpuBytes / 1024)
             return kb * 1024;
     }
     return {};
@@ -172,10 +197,12 @@ inline std::optional<double> sgpuTemperature(std::string_view text)
     if (parts.empty() || parts.size() > 2 || !parseNumber(parts[0], &whole) || whole > 150
         || (parts.size() == 2 && (parts[1].size() > 3 || !parseNumber(parts[1], &fraction))))
         return {};
+    if (whole * 1000 + fraction < 1 || whole * 1000 + fraction > 150000)
+        return {};
     return whole + fraction / 1000.0;
 }
 
-inline void mobileGpu(Metrics& metrics, const std::string& model, std::string_view memory,
+inline void mobileGpu(Metrics& metrics, const Sample& host, std::string_view memory,
                       const std::string& prefix = "/dev/luminux-")
 {
     if (!metrics.gpus.empty())
@@ -183,36 +210,50 @@ inline void mobileGpu(Metrics& metrics, const std::string& model, std::string_vi
     Gpu gpu;
     gpu.id = "android";
     gpu.active = true;
-    auto busy = readCounter(prefix + "gpu-busy");
-    auto clock = readCounter(prefix + "gpu-khz");
-    const auto temperature = sgpuTemperature(readCounter(prefix + "gpu-tmu"));
-    const bool sgpu = !busy.empty() || !clock.empty() || temperature.has_value();
-    bool kgsl = false;
-    if (!sgpu) {
-        busy = readCounter(prefix + "kgsl-busy");
-        clock = readCounter(prefix + "kgsl-hz");
-        kgsl = !busy.empty() || !clock.empty();
-        if (busy.ends_with('%'))
-            busy.pop_back();
+    // The Android app and guest can read different subsets of the device's
+    // counters. Consult the narrowly mounted files only for missing fields.
+    auto busy = host.busyPercent;
+    if (!busy)
+        busy = gpuCounter(readCounter(prefix + "gpu-busy"), 0, 100);
+    if (!busy) {
+        auto text = readCounter(prefix + "kgsl-busy");
+        if (text.ends_with('%'))
+            text.pop_back();
+        busy = gpuCounter(text, 0, 100);
+        if (busy)
+            gpu.driver = "KGSL";
     }
-    gpu.name = !model.empty() ? model : sgpu ? "Samsung Xclipse" : kgsl ? "Adreno" : "Android GPU";
-    gpu.driver = sgpu ? "SGPU" : kgsl ? "KGSL" : "";
-    uint64_t count;
-    if (parseNumber(busy, &count) && count <= 100) {
+    if (busy) {
         gpu.hasBusy = true;
-        gpu.busy = int(count);
+        gpu.busy = int(*busy);
     }
-    const uint64_t units = sgpu ? 1000 : 1000000;
-    if (parseNumber(clock, &count) && count <= 5000 * units) {
+    auto khz = host.clockKHz;
+    if (!khz)
+        khz = gpuCounter(readCounter(prefix + "gpu-khz"), 0, 5000000);
+    if (khz) {
         gpu.hasFrequency = true;
-        gpu.frequency = double(count) / units;
+        gpu.frequency = *khz / 1000.0;
+    } else if (auto hz = gpuCounter(readCounter(prefix + "kgsl-hz"), 0, 5000000000ULL)) {
+        gpu.hasFrequency = true;
+        gpu.frequency = *hz / 1000000.0;
+        gpu.driver = "KGSL";
     }
-    if (temperature) {
+    if (host.tempMilliC) {
+        gpu.hasTemperature = true;
+        gpu.temperature = *host.tempMilliC / 1000.0;
+    } else if (auto temperature = sgpuTemperature(readCounter(prefix + "gpu-tmu"))) {
         gpu.hasTemperature = true;
         gpu.temperature = *temperature;
+        if (host.model.find("Xclipse") != std::string::npos)
+            gpu.driver = "SGPU";
     }
-    // GpuTotal is allocated shared RAM, not the size of a VRAM heap.
-    if (auto shared = gpuMemory(memory)) {
+    gpu.name = !host.model.empty() ? host.model : gpu.driver == "KGSL" ? "Adreno" : "Android GPU";
+    // GpuTotal already counts shared GPU RAM. Never add KGSL allocations
+    // to that device total or present them as dedicated VRAM capacity.
+    auto shared = gpuMemory(memory);
+    if (!shared)
+        shared = host.allocatedBytes;
+    if (shared) {
         gpu.hasShared = true;
         gpu.sharedBytes = *shared;
     }
@@ -221,7 +262,7 @@ inline void mobileGpu(Metrics& metrics, const std::string& model, std::string_vi
     metrics.gpuHasBusy = gpu.hasBusy;
     metrics.gpuPercent = gpu.busy;
     metrics.gpuHasTemperature = gpu.hasTemperature;
-    metrics.gpuTemperature = temperature.value_or(0);
+    metrics.gpuTemperature = gpu.hasTemperature ? gpu.temperature : 0;
     metrics.gpus.push_back(std::move(gpu));
 }
 

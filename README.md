@@ -276,18 +276,24 @@ APK, including on existing Debian installations. No reinstall is needed.
   and RAM disks. When the kernel hides block counters, the chart identifies
   I/O from visible processes instead. Storage reads can stay at zero for
   cached files. The Processes tab keeps each app's own storage accounting.
-- **GPU** reports device-wide measurements. On Samsung Xclipse the kernel
-  can supply utilization, clock speed, temperature and allocated shared
-  memory. Adreno can supply KGSL utilization and clock speed. Android
-  permissions and the kernel determine which fields appear. A dash or
-  unavailable status means a measurement is missing. Use the graphics
-  diagnostics to verify the renderer of a Linux app.
+- **GPU** shows the Android GPU model and any readable utilization, clock,
+  temperature and shared memory counters. Luminux looks for available counters
+  across Adreno, Mali, Immortalis, Xclipse, PowerVR and other GPU drivers.
+  The Linux Vulkan driver selection does not control this search. Use graphics
+  diagnostics to check which renderer a Linux application actually uses.
+- On the GPU page, **Android device** means device-wide counters. If Android
+  hides utilization, **Visible GPU clients** shows the busiest engine measured
+  for accessible Linux clients on the session's DRM render node. Other Android
+  apps may be outside this view. Clock, temperature and shared memory remain
+  device measurements. If neither source can measure load, the monitor shows
+  other available readings and leaves usage unavailable. Idle can read 0%.
 
-Android supplies traffic totals and the GPU model on demand. Cutefish
-receives only specific read-only GPU counters, never a host sysfs mount.
-PRoot uses existing app permissions. To check a phone, start a download,
-write a file and run **Show Vulkan cube** while watching the three pages.
-Compare idle and active readings separately in chroot and PRoot.
+Android reads traffic and GPU counters on demand. PRoot uses the app's existing
+permissions. Chroot can also read a small set of read-only counters through its
+private device directory. Neither mode needs a host sysfs tree. Availability
+depends on the kernel and Android permissions. To check a phone, start a
+download, write a file and run **Show Vulkan cube** while watching the three
+pages. Compare idle and active readings separately in chroot and PRoot.
 
 #### Default apps and file types
 

@@ -294,6 +294,16 @@ The [System Monitor adapter](ci/cutefish-monitor.py) adds
 [network, disk and GPU readings](ci/cutefish-monitor.h) to the native
 Cutefish client. It uses the existing Cutefish toolkit and Debian ICU.
 
+The [Android GPU reader](app/src/main/java/app/luminux/android/GpuSensors.kt)
+independently implements the readable-counter discovery and sampling methods
+studied in [GameNative's SystemMetricsReader](https://github.com/utkarshdalal/GameNative/blob/7d1aa3683c2f35ab7b9060b7af9a0ea972d78ddb/app/src/main/java/app/gamenative/powercontrol/metrics/SystemMetricsReader.kt)
+and [PerfSampler](https://github.com/utkarshdalal/GameNative/blob/7d1aa3683c2f35ab7b9060b7af9a0ea972d78ddb/app/src/main/java/app/gamenative/utils/PerfSampler.kt),
+and the [DroidDeck mirror's GPU statistics and memory readers](https://github.com/The412Banner/DroidDeck/tree/3f3b4618436bddd0bf3ef33cf50d589afea2c500/app/src/main/java/com/droiddeck/launcher/session)
+(both repositories GPL-3.0). DroidDeck's [HudMetrics](https://github.com/The412Banner/DroidDeck/blob/3f3b4618436bddd0bf3ef33cf50d589afea2c500/app/src/main/java/com/droiddeck/launcher/hud/HudMetrics.java)
+credits [FusionHUD by The412Banner](https://github.com/The412Banner/FusionHUD)
+and xXJSONDeruloXx. These references add no runtime dependencies. For scoped
+client activity, Luminux reuses Cutefish's own DRM time and cycle counters.
+
 The [Files adapter](ci/cutefish-files.py) customizes Favorites and dispatches
 documents to the [Luminux chooser](app/src/main/assets/cutefish-defaults.py)
 under GPL-3.0-or-later. The [Settings adapter](ci/cutefish-settings.py) uses
