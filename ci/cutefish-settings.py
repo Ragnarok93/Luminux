@@ -136,6 +136,13 @@ change("pages/shortcuts/shortcutsmodel.cpp",
        '''        {"toggle-app-list", kGeneral, trNoop("Open Apps")},
         {"open-terminal", kGeneral, trNoop("Open Terminal")},
         {"open-files", kGeneral, trNoop("Open Files")},''')
+change("pages/shortcuts/shortcutsmodel.cpp",
+       '        {"window-cycle-snap-right", kWindows, trNoop("Snap the window to the right")},',
+       '''        {"window-cycle-snap-right", kWindows, trNoop("Snap the window to the right")},
+        {"window-snap-top-left", kWindows, trNoop("Snap the window to the top left")},
+        {"window-snap-top-right", kWindows, trNoop("Snap the window to the top right")},
+        {"window-snap-bottom-left", kWindows, trNoop("Snap the window to the bottom left")},
+        {"window-snap-bottom-right", kWindows, trNoop("Snap the window to the bottom right")},''')
 
 adapt("pages/network/networkpage.cpp", "Card* card = content()->addChild<Card>(Card::Style::List);",
       """luminux::addPanel(*this, luminux_android::internet);

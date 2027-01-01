@@ -280,8 +280,9 @@ def native_preview():
         from check_menu_geany import check_geany, check_l3afpad
         from check_menu_apps import check_apps
         from check_menu_terminal import check_terminal
+        from check_menu_snapping import check_snapping
         errors = []
-        for test in (check_terminal, check_geany, check_apps, check_l3afpad):
+        for test in (check_terminal, check_geany, check_apps, check_l3afpad, check_snapping):
             try:
                 # A click outside an editor's popup or dismissal of its last
                 # dialog can leave the desktop focused. Begin each independent

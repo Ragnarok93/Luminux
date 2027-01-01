@@ -218,7 +218,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                     if "--artcraft" in reader:
                         shutil.copy("tools/check_artcraft_native.py", files)
                     if "--menus" in reader:
-                        for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py", "check_menu_qt.py"):
+                        for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py",
+                                     "check_menu_qt.py", "check_menu_snapping.py", "check_menu_controls.py"):
                             shutil.copy(Path("tools") / test, files)
                     shutil.copy("tools/check-defaults-live.py", Path(files) / "check_defaults_live.py")
                     Path(files).chmod(0o755)

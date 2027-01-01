@@ -252,6 +252,21 @@ These shortcuts apply when Android passes the keys through to Linux.
 If the kernel cannot pass the private Wayland connection, Files still
 serves file dialogs and the dock, but the desktop icon layer is unavailable.
 
+Drag a resizable window to a corner to fill that quarter of the workspace.
+Use the middle of a side for a half, or pause at the top center to maximize.
+The menu bar and dock keep their space. If a window is too tall for a
+quarter, Cutefish offers the corresponding half when it fits.
+
+The default corner shortcuts use **Super+Alt** with the top-row number keys.
+Use **7** and **9** for top left and top right, or **1** and **3** for
+bottom left and bottom right. Repeat the same shortcut to restore the
+window. Change these bindings under **Settings → Shortcuts**.
+
+On native Cutefish, a GTK 3 client that receives an incomplete window
+button layout gets Close, Minimize and Maximize on the left. Firefox
+and Chromium can draw the buttons in their own tab strips. Complete
+layouts keep their existing order. Restart the desktop after updating.
+
 **Settings → Sound** controls desktop mute, output volume and balance.
 Android chooses the output device and sets the overall media volume.
 **Settings → Display** reports the Linux workspace and, in the native

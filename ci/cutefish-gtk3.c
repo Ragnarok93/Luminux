@@ -7,6 +7,7 @@
 #include <appmenu-gtk-parser.h>
 #include <wayland-client.h>
 #include "gtk-shell-client.h"
+#include "cutefish-gtk3-controls.h"
 #include <unistd.h>
 
 #define REGISTRAR "com.canonical.AppMenu.Registrar"
@@ -420,9 +421,27 @@ static const struct wl_registry_listener listeners = { global, removed };
 G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
 {
     trace_stage("display init");
+    if (g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0") ||
+        g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish"))
+        return;
+    // Cutefish normally supplies these buttons via its login session's
+    // GSettings keyfile. Our nested session keeps each user's backend.
+    // Supply a complete default before browsers build their own tab strips,
+    // independently of application menus. The layout is local to this
+    // display. GTK still decides which actions each window supports.
+    if (GDK_IS_WAYLAND_DISPLAY(display)) {
+        GtkSettings *settings = gtk_settings_get_for_screen(gdk_display_get_default_screen(display));
+        if (settings) {
+            g_autofree char *layout = NULL;
+            g_object_get(settings, "gtk-decoration-layout", &layout, NULL);
+            const char *buttons = luminux_title_layout(layout);
+            if (buttons != layout) {
+                g_object_set(settings, "gtk-decoration-layout", buttons, NULL);
+                trace_stage("restored title buttons");
+            }
+        }
+    }
     if (registry || x11 || (!GDK_IS_WAYLAND_DISPLAY(display) && !GDK_IS_X11_DISPLAY(display)) ||
-        g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0") ||
-        g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish") ||
         g_getenv("LUMINUX_MENU_DISABLE") || g_type_from_name("UnityGtkActionGroup"))
         return;
     g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), POLICY, "policy", NULL);

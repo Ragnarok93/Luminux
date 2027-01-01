@@ -1,0 +1,665 @@
+diff --git a/src/accelerators/accelerator_actions.cpp b/src/accelerators/accelerator_actions.cpp
+index ad2763e..916067e 100644
+--- a/src/accelerators/accelerator_actions.cpp
++++ b/src/accelerators/accelerator_actions.cpp
+@@ -15,7 +15,7 @@ namespace cutefish::accelerators {
+
+ namespace {
+
+-constexpr std::array<std::pair<AcceleratorAction, const char *>, 53> kActionNames = {{
++constexpr std::array<std::pair<AcceleratorAction, const char *>, 57> kActionNames = {{
+         {AcceleratorAction::ToggleAppList, "toggle-app-list"},
+         {AcceleratorAction::OpenFiles, "open-files"},
+         {AcceleratorAction::OpenTerminal, "open-terminal"},
+@@ -30,6 +30,10 @@ constexpr std::array<std::pair<AcceleratorAction, const char *>, 53> kActionName
+         {AcceleratorAction::ToggleFullscreen, "toggle-fullscreen"},
+         {AcceleratorAction::WindowCycleSnapLeft, "window-cycle-snap-left"},
+         {AcceleratorAction::WindowCycleSnapRight, "window-cycle-snap-right"},
++        {AcceleratorAction::WindowSnapTopLeft, "window-snap-top-left"},
++        {AcceleratorAction::WindowSnapTopRight, "window-snap-top-right"},
++        {AcceleratorAction::WindowSnapBottomLeft, "window-snap-bottom-left"},
++        {AcceleratorAction::WindowSnapBottomRight, "window-snap-bottom-right"},
+         {AcceleratorAction::CloseWindow, "close-window"},
+         {AcceleratorAction::MoveActiveWindowBetweenDisplays, "move-active-window-between-displays"},
+         {AcceleratorAction::ToggleOverview, "toggle-overview"},
+diff --git a/src/accelerators/accelerator_actions.h b/src/accelerators/accelerator_actions.h
+index 98a267f..cb889cc 100644
+--- a/src/accelerators/accelerator_actions.h
++++ b/src/accelerators/accelerator_actions.h
+@@ -33,6 +33,10 @@ enum class AcceleratorAction : uint32_t {
+     ToggleFullscreen,
+     WindowCycleSnapLeft,
+     WindowCycleSnapRight,
++    WindowSnapTopLeft,
++    WindowSnapTopRight,
++    WindowSnapBottomLeft,
++    WindowSnapBottomRight,
+     CloseWindow,
+     MoveActiveWindowBetweenDisplays,
+     ToggleOverview,
+diff --git a/src/accelerators/accelerator_commands.cpp b/src/accelerators/accelerator_commands.cpp
+index 08f2d99..c2da348 100644
+--- a/src/accelerators/accelerator_commands.cpp
++++ b/src/accelerators/accelerator_commands.cpp
+@@ -137,18 +137,36 @@ void windowSnap(const CommandContext &context, AcceleratorAction action)
+     wm::Window *window = targetWindow(context);
+     if (!window)
+         return;
+-    const wm::WindowStateType desired = action == AcceleratorAction::WindowCycleSnapLeft
+-            ? wm::WindowStateType::PrimarySnapped
+-            : wm::WindowStateType::SecondarySnapped;
+-    if (window->isResizable() && window->stateType() != desired) {
+-        if (desired == wm::WindowStateType::PrimarySnapped)
+-            window->snapPrimary();
+-        else
+-            window->snapSecondary();
++    wm::SnapType requested;
++    switch (action) {
++    case AcceleratorAction::WindowCycleSnapLeft:
++        requested = wm::SnapType::Primary;
++        break;
++    case AcceleratorAction::WindowCycleSnapRight:
++        requested = wm::SnapType::Secondary;
++        break;
++    case AcceleratorAction::WindowSnapTopLeft:
++        requested = wm::SnapType::TopLeft;
++        break;
++    case AcceleratorAction::WindowSnapTopRight:
++        requested = wm::SnapType::TopRight;
++        break;
++    case AcceleratorAction::WindowSnapBottomLeft:
++        requested = wm::SnapType::BottomLeft;
++        break;
++    case AcceleratorAction::WindowSnapBottomRight:
++        requested = wm::SnapType::BottomRight;
++        break;
++    default:
+         return;
+     }
+-    if (window->state()->isSnapped())
++    const auto target = window->state()->constrainedSnap(requested);
++    if (target == wm::SnapType::None)
++        return;
++    if (window->stateType() == wm::snapStateType(target))
+         window->restore();
++    else
++        window->state()->snapTo(target);
+ }
+
+ void closeWindow(const CommandContext &context)
+diff --git a/src/accelerators/accelerator_controller.cpp b/src/accelerators/accelerator_controller.cpp
+index 91dcd11..2197714 100644
+--- a/src/accelerators/accelerator_controller.cpp
++++ b/src/accelerators/accelerator_controller.cpp
+@@ -163,6 +163,10 @@ bool AcceleratorController::canPerformAction(AcceleratorAction action,
+         return canHandleToggleAppList(accelerator, m_launchpadStateMachine);
+     case AcceleratorAction::WindowCycleSnapLeft:
+     case AcceleratorAction::WindowCycleSnapRight:
++    case AcceleratorAction::WindowSnapTopLeft:
++    case AcceleratorAction::WindowSnapTopRight:
++    case AcceleratorAction::WindowSnapBottomLeft:
++    case AcceleratorAction::WindowSnapBottomRight:
+         return commands::canWindowSnap(m_context);
+     case AcceleratorAction::CloseWindow:
+         return commands::canCloseWindow(m_context);
+@@ -258,6 +262,10 @@ void AcceleratorController::performAction(AcceleratorAction action, const Accele
+         break;
+     case AcceleratorAction::WindowCycleSnapLeft:
+     case AcceleratorAction::WindowCycleSnapRight:
++    case AcceleratorAction::WindowSnapTopLeft:
++    case AcceleratorAction::WindowSnapTopRight:
++    case AcceleratorAction::WindowSnapBottomLeft:
++    case AcceleratorAction::WindowSnapBottomRight:
+         commands::windowSnap(m_context, action);
+         break;
+     case AcceleratorAction::WindowMinimize:
+diff --git a/src/accelerators/accelerator_table.h b/src/accelerators/accelerator_table.h
+index a78d139..64e386d 100644
+--- a/src/accelerators/accelerator_table.h
++++ b/src/accelerators/accelerator_table.h
+@@ -50,6 +50,10 @@ inline constexpr auto kAcceleratorData = std::to_array<AcceleratorData>({
+         {true, XKB_KEY_Left, MetaDown, AcceleratorAction::WindowCycleSnapLeft},
+         {true, XKB_KEY_bracketright, AltDown, AcceleratorAction::WindowCycleSnapRight},
+         {true, XKB_KEY_Right, MetaDown, AcceleratorAction::WindowCycleSnapRight},
++        {true, XKB_KEY_7, MetaDown | AltDown, AcceleratorAction::WindowSnapTopLeft},
++        {true, XKB_KEY_9, MetaDown | AltDown, AcceleratorAction::WindowSnapTopRight},
++        {true, XKB_KEY_1, MetaDown | AltDown, AcceleratorAction::WindowSnapBottomLeft},
++        {true, XKB_KEY_3, MetaDown | AltDown, AcceleratorAction::WindowSnapBottomRight},
+         {true, XKB_KEY_F4, AltDown, AcceleratorAction::CloseWindow},
+         {true, XKB_KEY_m, MetaDown | AltDown, AcceleratorAction::MoveActiveWindowBetweenDisplays},
+         {true, XKB_KEY_Tab, MetaDown, AcceleratorAction::ToggleOverview},
+@@ -114,6 +118,10 @@ inline constexpr auto kCommandAcceleratorData = std::to_array<AcceleratorData>({
+         {true, XKB_KEY_Up, ControlDown | MetaDown, AcceleratorAction::ToggleMaximized},
+         {true, XKB_KEY_Left, ControlDown | MetaDown, AcceleratorAction::WindowCycleSnapLeft},
+         {true, XKB_KEY_Right, ControlDown | MetaDown, AcceleratorAction::WindowCycleSnapRight},
++        {true, XKB_KEY_7, MetaDown | AltDown, AcceleratorAction::WindowSnapTopLeft},
++        {true, XKB_KEY_9, MetaDown | AltDown, AcceleratorAction::WindowSnapTopRight},
++        {true, XKB_KEY_1, MetaDown | AltDown, AcceleratorAction::WindowSnapBottomLeft},
++        {true, XKB_KEY_3, MetaDown | AltDown, AcceleratorAction::WindowSnapBottomRight},
+         {true, XKB_KEY_m, ControlDown | MetaDown,
+          AcceleratorAction::MoveActiveWindowBetweenDisplays},
+         {true, XKB_KEY_Up, ControlDown, AcceleratorAction::ToggleOverview},
+@@ -218,6 +226,10 @@ inline constexpr std::array kActionsNeedingWindow = {
+         AcceleratorAction::ToggleMaximized,
+         AcceleratorAction::WindowCycleSnapLeft,
+         AcceleratorAction::WindowCycleSnapRight,
++        AcceleratorAction::WindowSnapTopLeft,
++        AcceleratorAction::WindowSnapTopRight,
++        AcceleratorAction::WindowSnapBottomLeft,
++        AcceleratorAction::WindowSnapBottomRight,
+         AcceleratorAction::WindowMinimize,
+         AcceleratorAction::QuitApplication,
+         AcceleratorAction::HideApplication,
+@@ -233,6 +245,10 @@ inline constexpr std::array kActionsBlockedInOverview = {
+         AcceleratorAction::ToggleMaximized,
+         AcceleratorAction::WindowCycleSnapLeft,
+         AcceleratorAction::WindowCycleSnapRight,
++        AcceleratorAction::WindowSnapTopLeft,
++        AcceleratorAction::WindowSnapTopRight,
++        AcceleratorAction::WindowSnapBottomLeft,
++        AcceleratorAction::WindowSnapBottomRight,
+         AcceleratorAction::WindowMinimize,
+         AcceleratorAction::QuitApplication,
+         AcceleratorAction::HideApplication,
+diff --git a/src/wayland/protocols/xdg_shell.cpp b/src/wayland/protocols/xdg_shell.cpp
+index 7b44ef0..a0ea514 100644
+--- a/src/wayland/protocols/xdg_shell.cpp
++++ b/src/wayland/protocols/xdg_shell.cpp
+@@ -374,12 +374,14 @@ public:
+                 if (isSnappedStateType(state.stateType)
+                     && wl_resource_get_version(toplevel)
+                             >= XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION) {
+-                    // Half the work area: flush against three of its edges,
+-                    // free along the one the other half is on.
+-                    addToplevelState(&states, XDG_TOPLEVEL_STATE_TILED_TOP);
+-                    addToplevelState(&states, XDG_TOPLEVEL_STATE_TILED_BOTTOM);
++                    // Only mark edges flush with the work area. A quarter leaves
++                    // both interior edges free for client-side resizing.
++                    if (!isBottomQuarter(state.stateType))
++                        addToplevelState(&states, XDG_TOPLEVEL_STATE_TILED_TOP);
++                    if (!isTopQuarter(state.stateType))
++                        addToplevelState(&states, XDG_TOPLEVEL_STATE_TILED_BOTTOM);
+                     addToplevelState(&states,
+-                                     state.stateType == WindowStateType::PrimarySnapped
++                                     isLeftSnap(state.stateType)
+                                              ? XDG_TOPLEVEL_STATE_TILED_LEFT
+                                              : XDG_TOPLEVEL_STATE_TILED_RIGHT);
+                 }
+diff --git a/src/wm/shell_surface.cpp b/src/wm/shell_surface.cpp
+index 284cd26..7efc7d9 100644
+--- a/src/wm/shell_surface.cpp
++++ b/src/wm/shell_surface.cpp
+@@ -840,6 +840,10 @@ void ShellSurface::mapToplevel()
+     case WindowStateType::Normal:
+     case WindowStateType::PrimarySnapped:
+     case WindowStateType::SecondarySnapped:
++    case WindowStateType::TopLeftSnapped:
++    case WindowStateType::TopRightSnapped:
++    case WindowStateType::BottomLeftSnapped:
++    case WindowStateType::BottomRightSnapped:
+         break;
+     }
+
+diff --git a/src/wm/shell_surface_geometry.cpp b/src/wm/shell_surface_geometry.cpp
+index e715992..5a1b4e8 100644
+--- a/src/wm/shell_surface_geometry.cpp
++++ b/src/wm/shell_surface_geometry.cpp
+@@ -263,6 +263,10 @@ base::Size ShellSurface::initialSizeForState(WindowStateType stateType) const
+     case WindowStateType::Minimized:
+     case WindowStateType::PrimarySnapped:
+     case WindowStateType::SecondarySnapped:
++    case WindowStateType::TopLeftSnapped:
++    case WindowStateType::TopRightSnapped:
++    case WindowStateType::BottomLeftSnapped:
++    case WindowStateType::BottomRightSnapped:
+         // Zero lets the client pick, as xdg-shell asks of a compositor with no opinion.
+         return base::Size(0, 0);
+     }
+diff --git a/src/wm/snap_drag_controller.cpp b/src/wm/snap_drag_controller.cpp
+index a75c5e1..a9ea18b 100644
+--- a/src/wm/snap_drag_controller.cpp
++++ b/src/wm/snap_drag_controller.cpp
+@@ -76,18 +76,7 @@ void SnapDragController::fireDwell()
+
+ SnapType SnapDragController::constrained(SnapType type) const
+ {
+-    if (!m_window)
+-        return SnapType::None;
+-    switch (type) {
+-    case SnapType::Primary:
+-    case SnapType::Secondary:
+-        return m_window->state()->canSnap() ? type : SnapType::None;
+-    case SnapType::Maximize:
+-        return m_window->isResizable() ? type : SnapType::None;
+-    case SnapType::None:
+-        break;
+-    }
+-    return SnapType::None;
++    return m_window ? m_window->state()->constrainedSnap(type) : SnapType::None;
+ }
+
+ void SnapDragController::update(const base::PointF &location)
+@@ -102,6 +91,10 @@ void SnapDragController::update(const base::PointF &location)
+                                                  m_manager->outputBoundsFor(m_window)));
+
+     if (type == SnapType::Maximize) {
++        // A corner stops being the target as soon as the pointer leaves
++        // the side edge, even during the maximize dwell.
++        if (m_snapType != SnapType::Maximize)
++            setSnapType(SnapType::None);
+         if (m_canSnapToMaximize) {
+             const bool movedAway = m_dwellLocation
+                     && (location - *m_dwellLocation).length() > kDwellResetThreshold;
+diff --git a/src/wm/toplevel_event_handler.cpp b/src/wm/toplevel_event_handler.cpp
+index d68595f..9d022a2 100644
+--- a/src/wm/toplevel_event_handler.cpp
++++ b/src/wm/toplevel_event_handler.cpp
+@@ -268,19 +268,7 @@ void ToplevelEventHandler::settleDrag(WindowResizer *resizer, SnapType snapped,
+             state->setRestoreBounds(initialRestoreBounds.isEmpty() ? resizer->initialBounds()
+                                                                    : initialRestoreBounds);
+         }
+-        switch (snapped) {
+-        case SnapType::Primary:
+-            window->snapPrimary();
+-            break;
+-        case SnapType::Secondary:
+-            window->snapSecondary();
+-            break;
+-        case SnapType::Maximize:
+-            window->maximize();
+-            break;
+-        case SnapType::None:
+-            break;
+-        }
++        state->snapTo(snapped);
+         if (state->stateType() == snapStateType(snapped)) {
+             const base::Rect dragged = window->bounds();
+             state->onEvent(WMEvent(WMEventType::WorkAreaChanged));
+diff --git a/src/wm/types.cpp b/src/wm/types.cpp
+index e317e59..8ed65e1 100644
+--- a/src/wm/types.cpp
++++ b/src/wm/types.cpp
+@@ -15,6 +15,14 @@ const char* toString(WindowStateType type)
+         return "primary-snapped";
+     case WindowStateType::SecondarySnapped:
+         return "secondary-snapped";
++    case WindowStateType::TopLeftSnapped:
++        return "top-left-snapped";
++    case WindowStateType::TopRightSnapped:
++        return "top-right-snapped";
++    case WindowStateType::BottomLeftSnapped:
++        return "bottom-left-snapped";
++    case WindowStateType::BottomRightSnapped:
++        return "bottom-right-snapped";
+     case WindowStateType::Maximized:
+         return "maximized";
+     case WindowStateType::Fullscreen:
+diff --git a/src/wm/types.h b/src/wm/types.h
+index 06b71c0..6b28a70 100644
+--- a/src/wm/types.h
++++ b/src/wm/types.h
+@@ -23,11 +23,32 @@ enum class WindowStateType {
+     Maximized,
+     Fullscreen,
+     Minimized,
++    TopLeftSnapped,
++    TopRightSnapped,
++    BottomLeftSnapped,
++    BottomRightSnapped,
+ };
+
++constexpr bool isTopQuarter(WindowStateType type)
++{
++    return type == WindowStateType::TopLeftSnapped || type == WindowStateType::TopRightSnapped;
++}
++
++constexpr bool isBottomQuarter(WindowStateType type)
++{
++    return type == WindowStateType::BottomLeftSnapped || type == WindowStateType::BottomRightSnapped;
++}
++
++constexpr bool isLeftSnap(WindowStateType type)
++{
++    return type == WindowStateType::PrimarySnapped || type == WindowStateType::TopLeftSnapped
++            || type == WindowStateType::BottomLeftSnapped;
++}
++
+ constexpr bool isSnappedStateType(WindowStateType type)
+ {
+-    return type == WindowStateType::PrimarySnapped || type == WindowStateType::SecondarySnapped;
++    return type == WindowStateType::PrimarySnapped || type == WindowStateType::SecondarySnapped
++            || isTopQuarter(type) || isBottomQuarter(type);
+ }
+
+ constexpr bool isRoundedStateType(WindowStateType type)
+diff --git a/src/wm/window_snap.cpp b/src/wm/window_snap.cpp
+index 60c4d54..063f3ba 100644
+--- a/src/wm/window_snap.cpp
++++ b/src/wm/window_snap.cpp
+@@ -4,6 +4,8 @@
+
+ #include "wm/window_snap.h"
+
++#include <algorithm>
++
+ namespace cutefish::wm {
+
+ namespace {
+@@ -37,28 +39,39 @@ SnapType snapTypeAt(const base::PointF &location, const base::Rect &workArea, co
+     if (area.isEmpty())
+         return SnapType::None;
+
+-    if (location.x() <= area.left())
+-        return SnapType::Primary;
+-    if (location.x() >= area.right() - 1)
+-        return SnapType::Secondary;
++    // Keep the middle of each side for half windows. Extend the corner
++    // targets through reserved panel and dock space, without placing windows there.
++    const int corner = std::min(64, workArea.height() / 6);
++    const bool left = location.x() <= area.left();
++    if (left || location.x() >= area.right() - 1) {
++        if (location.y() < workArea.top() + corner)
++            return left ? SnapType::TopLeft : SnapType::TopRight;
++        if (location.y() >= workArea.bottom() - corner)
++            return left ? SnapType::BottomLeft : SnapType::BottomRight;
++        return left ? SnapType::Primary : SnapType::Secondary;
++    }
+     return location.y() <= area.top() ? SnapType::Maximize : SnapType::None;
+ }
+
+ base::Rect snapBounds(SnapType type, const base::Rect &workArea)
+ {
+-    switch (type) {
+-    case SnapType::Primary:
+-        return base::Rect(workArea.x(), workArea.y(), workArea.width() / 2, workArea.height());
+-    case SnapType::Secondary: {
+-        const int width = workArea.width() / 2;
+-        return base::Rect(workArea.right() - width, workArea.y(), width, workArea.height());
+-    }
+-    case SnapType::Maximize:
++    return snapBounds(snapStateType(type), workArea);
++}
++
++base::Rect snapBounds(WindowStateType state, const base::Rect &workArea)
++{
++    if (state == WindowStateType::Maximized)
+         return workArea;
+-    case SnapType::None:
+-        break;
+-    }
+-    return base::Rect();
++    if (!isSnappedStateType(state) || workArea.isEmpty())
++        return {};
++
++    // Use a shared split coordinate so odd sizes do not leave a gap.
++    const int midX = workArea.left() + workArea.width() / 2;
++    const int midY = workArea.top() + workArea.height() / 2;
++    return base::Rect::fromEdges(isLeftSnap(state) ? workArea.left() : midX,
++                                 isBottomQuarter(state) ? midY : workArea.top(),
++                                 isLeftSnap(state) ? midX : workArea.right(),
++                                 isTopQuarter(state) ? midY : workArea.bottom());
+ }
+
+ WindowStateType snapStateType(SnapType type)
+@@ -68,6 +81,14 @@ WindowStateType snapStateType(SnapType type)
+         return WindowStateType::PrimarySnapped;
+     case SnapType::Secondary:
+         return WindowStateType::SecondarySnapped;
++    case SnapType::TopLeft:
++        return WindowStateType::TopLeftSnapped;
++    case SnapType::TopRight:
++        return WindowStateType::TopRightSnapped;
++    case SnapType::BottomLeft:
++        return WindowStateType::BottomLeftSnapped;
++    case SnapType::BottomRight:
++        return WindowStateType::BottomRightSnapped;
+     case SnapType::Maximize:
+         return WindowStateType::Maximized;
+     case SnapType::None:
+@@ -76,20 +97,37 @@ WindowStateType snapStateType(SnapType type)
+     return WindowStateType::Normal;
+ }
+
+-bool canSnapSize(const base::Size &minimumOuterSize, const base::Rect &workArea)
++bool fitsSnapBounds(WindowStateType state, const base::Rect &workArea,
++                    const base::Size &minimum, const base::Size &maximum)
+ {
+-    return !workArea.isEmpty() && minimumOuterSize.width() <= workArea.width() / 2
+-            && minimumOuterSize.height() <= workArea.height();
++    const base::Rect bounds = snapBounds(state, workArea);
++    return !bounds.isEmpty() && bounds.width() >= minimum.width() && bounds.height() >= minimum.height()
++            && (maximum.width() <= 0 || bounds.width() <= maximum.width())
++            && (maximum.height() <= 0 || bounds.height() <= maximum.height());
++}
++
++SnapType fitSnap(SnapType type, const base::Rect &workArea,
++                 const base::Size &minimum, const base::Size &maximum)
++{
++    const auto state = snapStateType(type);
++    if (fitsSnapBounds(state, workArea, minimum, maximum))
++        return type;
++    if (isTopQuarter(state) || isBottomQuarter(state)) {
++        const auto half = isLeftSnap(state) ? SnapType::Primary : SnapType::Secondary;
++        if (fitsSnapBounds(snapStateType(half), workArea, minimum, maximum))
++            return half;
++    }
++    return SnapType::None;
+ }
+
+ bool areBoundsValidSnappedBounds(WindowStateType type, const base::Rect &bounds, const base::Rect &workArea)
+ {
+-    if (!isSnappedStateType(type) || workArea.isEmpty())
++    if (!isSnappedStateType(type) || workArea.isEmpty() || bounds.isEmpty())
+         return false;
+-    if (bounds.y() != workArea.y() || bounds.height() != workArea.height())
++    if ((!isBottomQuarter(type) && bounds.top() != workArea.top())
++        || (!isTopQuarter(type) && bounds.bottom() != workArea.bottom()))
+         return false;
+-    return type == WindowStateType::PrimarySnapped ? bounds.x() == workArea.x()
+-                                                   : bounds.right() == workArea.right();
++    return isLeftSnap(type) ? bounds.left() == workArea.left() : bounds.right() == workArea.right();
+ }
+
+ const char *toString(SnapType type)
+@@ -101,6 +139,14 @@ const char *toString(SnapType type)
+         return "primary";
+     case SnapType::Secondary:
+         return "secondary";
++    case SnapType::TopLeft:
++        return "top-left";
++    case SnapType::TopRight:
++        return "top-right";
++    case SnapType::BottomLeft:
++        return "bottom-left";
++    case SnapType::BottomRight:
++        return "bottom-right";
+     case SnapType::Maximize:
+         return "maximize";
+     }
+diff --git a/src/wm/window_snap.h b/src/wm/window_snap.h
+index 654482b..bd6c191 100644
+--- a/src/wm/window_snap.h
++++ b/src/wm/window_snap.h
+@@ -18,6 +18,10 @@ enum class SnapType {
+     Primary, // Left half.
+     Secondary, // Right half.
+     Maximize,
++    TopLeft,
++    TopRight,
++    BottomLeft,
++    BottomRight,
+ };
+
+ // The tolerance is only added on edges where the work area reaches the output.
+@@ -31,9 +35,16 @@ base::Rect snapBounds(SnapType type, const base::Rect &workArea);
+
+ WindowStateType snapStateType(SnapType type);
+
+-bool canSnapSize(const base::Size &minimumOuterSize, const base::Rect &workArea);
++base::Rect snapBounds(WindowStateType state, const base::Rect &workArea);
+
+-// Full work-area height, against one of its vertical edges.
++// Use the same constraints for the preview, pointer release and shortcuts.
++// A tall window may still fit the corresponding half.
++SnapType fitSnap(SnapType type, const base::Rect &workArea, const base::Size &minimum,
++                 const base::Size &maximum);
++bool fitsSnapBounds(WindowStateType state, const base::Rect &workArea,
++                    const base::Size &minimum, const base::Size &maximum);
++
++// Keep a manual resize snapped while the original outside edges remain anchored.
+ bool areBoundsValidSnappedBounds(WindowStateType type, const base::Rect &bounds, const base::Rect &workArea);
+
+ const char *toString(SnapType type);
+diff --git a/src/wm/window_state.cpp b/src/wm/window_state.cpp
+index 1e4903b..6817d9d 100644
+--- a/src/wm/window_state.cpp
++++ b/src/wm/window_state.cpp
+@@ -57,6 +57,10 @@ int restoreLayer(WindowStateType type)
+         return 0;
+     case WindowStateType::PrimarySnapped:
+     case WindowStateType::SecondarySnapped:
++    case WindowStateType::TopLeftSnapped:
++    case WindowStateType::TopRightSnapped:
++    case WindowStateType::BottomLeftSnapped:
++    case WindowStateType::BottomRightSnapped:
+         return 1;
+     case WindowStateType::Maximized:
+         return 2;
+@@ -89,11 +93,27 @@ void WindowState::saveCurrentBoundsForRestore()
+     m_restoreBounds = m_window->bounds();
+ }
+
+-bool WindowState::canSnap() const
++SnapType WindowState::constrainedSnap(SnapType type) const
++{
++    if (type == SnapType::None || !m_window->isResizable() || m_window->isPopup())
++        return SnapType::None;
++    if (type == SnapType::Maximize)
++        return type;
++    return fitSnap(type, m_window->manager()->workAreaFor(m_window),
++                   m_window->minimumOuterSize(), m_window->maximumOuterSize());
++}
++
++void WindowState::snapTo(SnapType type)
++{
++    if (const auto target = constrainedSnap(type); target != SnapType::None)
++        enterState(snapStateType(target));
++}
++
++bool WindowState::fitsSnap(WindowStateType state) const
+ {
+     return m_window->isResizable()
+-            && canSnapSize(m_window->minimumOuterSize(),
+-                           m_window->manager()->workAreaFor(m_window));
++            && fitsSnapBounds(state, m_window->manager()->workAreaFor(m_window),
++                              m_window->minimumOuterSize(), m_window->maximumOuterSize());
+ }
+
+ WindowStateType WindowState::restoreStateType() const
+@@ -119,10 +139,10 @@ void WindowState::onEvent(const WMEvent &event)
+         enterState(WindowStateType::Fullscreen);
+         break;
+     case WMEventType::SnapPrimary:
+-        enterState(WindowStateType::PrimarySnapped);
++        snapTo(SnapType::Primary);
+         break;
+     case WMEventType::SnapSecondary:
+-        enterState(WindowStateType::SecondarySnapped);
++        snapTo(SnapType::Secondary);
+         break;
+     case WMEventType::Restore:
+         enterState(restoreStateType());
+@@ -150,8 +170,12 @@ void WindowState::onEvent(const WMEvent &event)
+         break;
+     }
+     case WMEventType::WorkAreaChanged:
+-        if (!m_window->manager()->outputBounds().isEmpty())
+-            updateBoundsFromState(m_type);
++        if (!m_window->manager()->outputBounds().isEmpty()) {
++            if (isSnapped() && !fitsSnap(m_type))
++                enterState(WindowStateType::Normal);
++            else
++                updateBoundsFromState(m_type);
++        }
+         break;
+     }
+ }
+@@ -160,15 +184,17 @@ void WindowState::enterState(WindowStateType next)
+ {
+     if (next == WindowStateType::Maximized && !m_window->isResizable())
+         return;
+-    if (isSnappedStateType(next) && !canSnap())
+-        return;
++    // The previous tile may no longer fit after rotation while minimized.
++    if (isSnappedStateType(next) && !fitsSnap(next))
++        next = WindowStateType::Normal;
+     if (next == m_type)
+         return;
+
+     const WindowStateType previous = m_type;
+     const base::Rect previousBounds = m_window->bounds();
+
+-    if (previous == WindowStateType::Normal)
++    // A completed drag has already stored the pre-drag bounds.
++    if (previous == WindowStateType::Normal && !hasRestoreBounds())
+         saveCurrentBoundsForRestore();
+
+     m_type = next;
+@@ -325,9 +351,11 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
+     }
+     case WindowStateType::PrimarySnapped:
+     case WindowStateType::SecondarySnapped:
+-        setBoundsDirect(snapBounds(m_type == WindowStateType::PrimarySnapped ? SnapType::Primary
+-                                                                             : SnapType::Secondary,
+-                                   workArea));
++    case WindowStateType::TopLeftSnapped:
++    case WindowStateType::TopRightSnapped:
++    case WindowStateType::BottomLeftSnapped:
++    case WindowStateType::BottomRightSnapped:
++        setBoundsDirect(snapBounds(m_type, workArea));
+         break;
+     case WindowStateType::Maximized:
+         setBoundsDirect(workArea);
+diff --git a/src/wm/window_state.h b/src/wm/window_state.h
+index 0d94d0e..689da44 100644
+--- a/src/wm/window_state.h
++++ b/src/wm/window_state.h
+@@ -22,6 +22,7 @@ namespace cutefish::wm {
+
+ class Window;
+ class WMEvent;
++enum class SnapType;
+
+ class WindowState
+ {
+@@ -42,7 +43,8 @@ public:
+
+     bool isSnapped() const { return isSnappedStateType(m_type); }
+
+-    bool canSnap() const;
++    SnapType constrainedSnap(SnapType type) const;
++    void snapTo(SnapType type);
+
+     void onEvent(const WMEvent& event);
+
+@@ -58,6 +60,7 @@ public:
+     void updateMinimizeTarget();
+
+ private:
++    bool fitsSnap(WindowStateType state) const;
+     void requestMinimizedSnapshot(scene::WindowAnimation* animation);
+     void enterState(WindowStateType next);
+     void updateBoundsFromState(WindowStateType previous);
+diff --git a/tests/wm_test.cpp b/tests/wm_test.cpp
+index 13e4fbc..5c4c5df 100644
+--- a/tests/wm_test.cpp
++++ b/tests/wm_test.cpp
+@@ -1594,7 +1594,7 @@ TEST_F(WmTest, TheEdgeTolerancesFollowTheWorkArea)
+     EXPECT_EQ(SnapType::Secondary, snapTypeAt(base::PointF(980, 400), kOutput, kOutput));
+     EXPECT_EQ(SnapType::Maximize, snapTypeAt(base::PointF(500, 4), kOutput, kOutput));
+     EXPECT_EQ(SnapType::None, snapTypeAt(base::PointF(500, 400), kOutput, kOutput));
+-    EXPECT_EQ(SnapType::Primary, snapTypeAt(base::PointF(4, 2), kOutput, kOutput));
++    EXPECT_EQ(SnapType::TopLeft, snapTypeAt(base::PointF(4, 2), kOutput, kOutput));
+ }
+
+ TEST_F(WmTest, DraggingToTheLeftEdgeSnapsTheWindowToThatHalf)

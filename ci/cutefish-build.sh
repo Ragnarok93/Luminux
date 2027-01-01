@@ -83,6 +83,8 @@ tar -xzf /out/sources/compositor.tar.gz
   python3 /out/sources/cutefish-gtk3.py lib
   wayland-scanner client-header ../protocols/gtk-shell.xml gtk-shell-client.h
   wayland-scanner private-code ../protocols/gtk-shell.xml gtk-shell-code.c
+  gcc -O2 -Wall -Werror /out/sources/cutefish-gtk3-controls-test.c $(pkg-config --cflags --libs glib-2.0) -o /work/check-controls
+  /work/check-controls
   gcc -O2 -Wall -Werror -Wno-deprecated-declarations -shared -fPIC \
     -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 -I. -Ilib \
     /out/sources/cutefish-gtk3.c lib/*.c gtk-shell-code.c \
@@ -101,6 +103,10 @@ protocols=/usr/share/wayland-protocols/stable
 wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/luminux-xdg.h
 wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
 python3 /out/sources/cutefish-adapter.py
+patch -p1 --batch --forward --fuzz=0 -i /out/sources/cutefish-corners.patch
+g++ -std=c++20 -Wall -Wextra -Werror -Isrc -I/usr/include/cutefish-toolkit-base \
+  /out/sources/cutefish-corners-test.cpp src/wm/window_snap.cpp -lcutefish-toolkit-base -o /work/check-corners
+/work/check-corners
 python3 /out/sources/cutefish-artcraft.py
 bash /out/sources/cutefish-qt.sh
 g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-menu-test.cpp -o /work/check-menu

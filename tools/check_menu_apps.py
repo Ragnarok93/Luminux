@@ -154,10 +154,23 @@ def guest():
                 (ROOT / (name + ".exit")).write_text("exec-" + str(exc.errno))
                 continue
             try:
-                deadline = time.monotonic() + (90 if name.startswith("firefox") else 65)
+                deadline = time.monotonic() + (90 if name.startswith("firefox") or name == "chromium" else 65)
+                query = ROOT / (name + ".query")
                 while not stop.exists() and not (ROOT / "abort").exists() and time.monotonic() < deadline:
                     if process.poll() is not None:
                         break
+                    if query.exists():
+                        query.unlink()
+                        # Query the same nested compositor that receives the pointer clicks.
+                        # Never record titles or any of the browser's document contents.
+                        reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
+                            "--reply-timeout=3000", "--dest=org.cutefish.WindowDebug1", "/org/cutefish/WindowDebug1",
+                            "org.cutefish.WindowDebug1.ListWindows"], timeout=5)
+                        fields = ("id", "appId", "bounds", "state", "active", "visible", "minimizedGeometry")
+                        state = [{key: w[key] for key in fields} for w in json.loads(reply) if not w["popup"]]
+                        stage = ROOT / (name + ".writing")
+                        stage.write_text(json.dumps(state))
+                        stage.replace(ROOT / (name + ".windows"))
                     time.sleep(.1)
             finally:
                 # This is the process group created above, never a user-wide
@@ -435,13 +448,17 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             type_command("menutestchromium")
             result = capture("chromium-typed")
             assert sum(rgb[:3] == (187, 239, 200) for rgb in result.getdata()) > 6000, "Lost page input"
-            return
         if name in ("firefox-baseline", "firefox"):
             assert b".get_popup(" in wire(), "Missing Firefox application popup"
             keys(0xffe3, ord("w"))
             capture(name + "-back")
             if name == "firefox" and firefox_titles.get("firefox-baseline"):
                 assert firefox_titles[name], "The Firefox content process regressed with integration on"
+            if name == "firefox-baseline":
+                return
+        if name in ("firefox", "chromium"):
+            from check_menu_controls import check_controls
+            check_controls(name, runtime, folder, click, capture, keys, wire)
             return
         # Save into the already-opened disposable document. Verify its bytes
         # rather than treating pixels, a keyboard event or a live PID as proof.
