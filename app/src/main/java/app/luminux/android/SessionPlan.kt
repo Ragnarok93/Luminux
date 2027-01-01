@@ -216,6 +216,7 @@ internal fun Installed.canUseNativeApt(task:Task,op:String?=null):Boolean {
     if(task==Task.REFRESH) return op==null && catalogProfile in setOf(DesktopProfile.DEBIAN,DesktopProfile.UBUNTU)
     if(task!=Task.INSTALL || catalogProfile!=DesktopProfile.DEBIAN || op==null) return false
     return op=="check" || (op.startsWith("install-") && validStoreOperation(op) &&
+        !op.startsWith(ARTCRAFT_INSTALL) &&
         op !in setOf("install-brave-browser","install-luminux-kvm","install-luminux-coding-deps",
             "install-cutefish-reef","install-hangover-wine"))
 }
@@ -437,16 +438,18 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
-                for(asset in listOf("coding_tools.py","coding_sources.py","coding_t3.py","coding_firefox.py","coding_desktop.py","coding_chat.py")) {
+                for(asset in listOf("artcraft.py","coding_tools.py","coding_sources.py","coding_t3.py","coding_firefox.py","coding_desktop.py","coding_chat.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
-                val icons=File(tmp,"coding-icons")
-                check(icons.mkdir())
-                for(name in checkNotNull(context.assets.list("coding-icons"))) {
-                    val file=File(icons,name)
-                    val length=context.assets.open("coding-icons/$name").use { Files.copy(it,file.toPath()) }
-                    check(length>0 && file.setReadOnly())
+                for(folder in listOf("coding-icons","artcraft-icons")) {
+                    val icons=File(tmp,folder)
+                    check(icons.mkdir())
+                    for(name in checkNotNull(context.assets.list(folder))) {
+                        val file=File(icons,name)
+                        val length=context.assets.open("$folder/$name").use { Files.copy(it,file.toPath()) }
+                        check(length>0 && file.setReadOnly())
+                    }
                 }
                 // T3 may have no system boot ID in a process-only chroot
                 // or under Android's procfs restrictions in PRoot.
@@ -549,6 +552,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
             if(storeOp!=null) stageAsset("cutefish-store.py")
+            if(storeOp?.startsWith(ARTCRAFT_INSTALL)==true) stageAsset("artcraft.py")
             if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
             if(storeOp=="install-luminux-kvm") {
                 stageAsset("kvm_image.py")

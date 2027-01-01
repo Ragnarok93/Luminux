@@ -1,0 +1,51 @@
+ArtCraft app icons
+
+Luminux uses these unmodified 128 × 128 PNGs to identify their corresponding
+applications in the Cutefish App Store. Each upstream assets/app-icon/LICENSE.txt
+covers the hicolor icons under MIT or Apache-2.0. These copies use MIT.
+The copyright and permission notices below come from each project's LICENSE-MIT.
+
+Source file for <app>.png at the indicated release and Git commit
+https://github.com/storytold/<app>/blob/<commit>/assets/app-icon/hicolor/128x128/apps/ai.storyteller.<app>.png
+
+photocraft      v0.25.0  ce1b4ec6683c161b9686fd20ccd735539a729eaa
+vectorcraft     v0.27.0  afcec8a0331eda50a9f2fd5063b6bf8b846bb099
+filmcraft       v0.21.1  b2853f13f27f3bafdaf96666f9c5f121bf98f7df
+lightcraft      v0.24.0  3fce8cc399e982319f362c7d819221fd1b379562
+effectcraft     v0.27.0  f34b176a0ced3c852ecc5be9addffcfdbbdc1573
+designcraft     v0.23.0  e5000ffe675b4e0fc1b992e2ae81367c9e4034f3
+pdfcraft        v0.23.2  1955e5635f37405e001a086eb00f06762d3296a7
+anicraft        v0.4.0   7d1f5c7881b156f70706359502947d20b9d0d2d5
+texturecraft    v0.7.4   a9bcffc905db6ae3d9c421474ac21b5c3d692227
+materialcraft   v0.5.0   c913d46dd0d04061be13b885212dc366e6a89123
+
+MIT License
+
+Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors
+Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors
+Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors
+Copyright (c) 2026 ArtCraft Team and the LightCraft contributors
+Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors
+Copyright (c) 2026 ArtCraft Team and the DesignCraft contributors
+Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors
+Copyright (c) 2026 ArtCraft Team and the AniCraft contributors
+Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors
+Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

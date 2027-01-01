@@ -168,6 +168,7 @@ class AptPlanTest {
                 assertFalse(File(dir,"cutefish-chromium.py").exists())
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",
                     "luminux-reef" to "cutefish-reef.py",
+                    "artcraft.py" to "artcraft.py",
                     "luminux-windows" to "cutefish-windows.py")) {
                     val staged=File(dir,name)
                     if(item.hasCutefishStore()) {
@@ -322,7 +323,16 @@ class AptPlanTest {
                 assertTrue(script.contains("install_store_package()"))
                 assertTrue(script.endsWith("live_store \"\$1\""))
                 assertTrue(File(command.aptStage,"cutefish-store.py").length()>0)
+                assertFalse(File(command.aptStage,"artcraft.py").exists())
             } finally { removeTree(checkNotNull(command.aptStage)) }
+            val craft=plan(context,item,Task.INSTALL,"",options,storeOp="install-artcraft-photocraft")
+            try {
+                verifyProot(craft)
+                val worker=File(craft.aptStage,"artcraft.py")
+                assertArrayEquals(context.assets.open("artcraft.py").use { it.readBytes() },worker.readBytes())
+                assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(worker.toPath()))
+                assertEquals(listOf("luminux-store","install-artcraft-photocraft"),craft.args.takeLast(2))
+            } finally { removeTree(checkNotNull(craft.aptStage)) }
             assertThrows(IllegalArgumentException::class.java) {
                 plan(context,item,Task.INSTALL,"",options,storeOp="install-nano git")
             }
@@ -391,7 +401,7 @@ class AptPlanTest {
         assertThrows(IllegalArgumentException::class.java) {
             plan(context,item,Task.REFRESH,"",options.copy(mode=Mode.PROOT))
         }
-        for(op in listOf("update","debian-update","install-brave-browser","install-hangover-wine",
+        for(op in listOf("update","debian-update","install-artcraft-photocraft","install-brave-browser","install-hangover-wine",
             "install-cutefish-reef","install-luminux-kvm","install-luminux-coding-deps","install-x;id")) {
             assertThrows(IllegalArgumentException::class.java) {
                 plan(context,item,Task.INSTALL,"",options,storeOp=op)

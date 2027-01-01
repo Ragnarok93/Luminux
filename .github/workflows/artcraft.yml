@@ -1,0 +1,25 @@
+name: ArtCraft ARM64
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/artcraft.yml'
+      - 'app/src/main/assets/artcraft.py'
+      - 'app/src/main/assets/artcraft-icons/**'
+      - 'ci/artcraft-*'
+      - 'tools/check-artcraft*.py'
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install and launch the pinned releases in Debian 13
+        run: |
+          bash tools/fixtures.sh 9ecb
+          docker import app/build/fixtures/9ecb* luminux-debian
+          docker run --rm --shm-size=512m -v "$PWD:/checks:ro" -w /checks luminux-debian /bin/bash ci/artcraft-guest.sh
