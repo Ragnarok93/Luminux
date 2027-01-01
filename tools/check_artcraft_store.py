@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Use Cutefish's live App Store and package worker in a clean desktop per runtime."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import tempfile
@@ -21,6 +21,13 @@ def stage_download(directory, publisher_only):
     if publisher_only:
         return
     source = Path("app/src/main/assets/artcraft_delivery.py").read_text()
+    # Never commit a test signing key or add a production bypass. Only the
+    # isolated guest trusts this run's ephemeral public key.
+    first, last = "-----BEGIN PUBLIC KEY-----", "-----END PUBLIC KEY-----"
+    assert source.count(first) == source.count(last) == 1
+    test_key = Path("catalog.pem").read_text().strip()
+    assert test_key.startswith(first) and test_key.endswith(last)
+    source = source[:source.index(first)] + test_key + source[source.index(last) + len(last):]
     remote = "https://github.com/Ragnarok93/Luminux/releases/download/"
     for original, local in ((remote + "artcraft-v1/catalog.json", "file:///tmp/artcraft_catalog.json"),
                             (remote, "file:///tmp/")):
@@ -65,6 +72,25 @@ def package_worker(session, root, operation):
     publish(3, "done")
 
 
+def check_strip(editor, original, integrated):
+    # Bound the publisher's File and Edit labels on this fixed 1280x720
+    # guest. Keep icons and mixed workspace tabs outside the sample. The
+    # LightCraft onboarding layer darkens the labels until it is dismissed.
+    x, y = {"designcraft": (70, 76), "filmcraft": (242, 78), "lightcraft": (130, 76),
+            "pdfcraft": (20, 114), "photocraft": (40, 76), "texturecraft": (33, 76),
+            "vectorcraft": (41, 76)}.get(editor, (6, 75))
+
+    def glyphs(image):
+        strip = image.crop((x, y, x + 210, y + 23)).convert("L")
+        edges = ImageChops.difference(strip, ImageChops.offset(strip, 1, 0))
+        return {i for i, value in enumerate(edges.getdata()) if value > (3 if editor == "lightcraft" else 35)}
+
+    before, after = glyphs(original), glyphs(integrated)
+    print("Publisher menu edges, retained", editor, len(before), len(before & after), flush=True)
+    assert len(before) > 300, "Missing publisher File/Edit strip in baseline"
+    assert len(before & after) < len(before) * .55, "Duplicate publisher menu strip"
+
+
 def check_install(tmp, runtime, point, click, frame, type_command, stream, editor, publisher_only):
     root = Path(os.environ["TEST_ROOT"])
     publisher = root / "usr/bin" / editor
@@ -82,8 +108,22 @@ key=""" + editor + """
 trap 'touch /tmp/craftstore.done' EXIT
 /tmp/luminux-store --search "$key" >/tmp/store.log 2>&1 &
 store=$!
-echo "$store" >/tmp/store.pid
 while kill -0 "$store" 2>/dev/null; do
+    # A native chroot can have its own PID namespace. Never interpret
+    # its Store or editor PID in the host's process table.
+    if [ -f /tmp/store-stop ]; then
+        env -u LD_LIBRARY_PATH /usr/bin/python3 -I - "$key" <<'STOP_EDITOR'
+import os, signal, sys
+from pathlib import Path
+sockets = [p for p in Path("/tmp/w").glob("ac-*") if p.is_socket()]
+assert len(sockets) == 1, sockets
+client = int(sockets[0].name[3:])
+argv = Path(f"/proc/{client}/cmdline").read_bytes().split(bytes([0]))
+assert argv[0].endswith(b"/usr/bin/" + sys.argv[1].encode())
+os.kill(client, signal.SIGTERM)
+STOP_EDITOR
+        rm /tmp/store-stop
+    fi
     for action in disable enable; do
         if [ -f /tmp/store-$action ]; then
             env -u LD_LIBRARY_PATH /usr/bin/python3 -I /tmp/menu_integration.py "$action" "ai.storyteller.$key.desktop"
@@ -124,13 +164,23 @@ done
         mark.touch()
         await_ready(lambda: not mark.exists(), 35, "Could not apply " + action)
 
-    def key(sym):
-        for pressed in (1, 0):
-            stream.sendall(struct.pack(">BBHI", 4, pressed, 0, sym))
-            time.sleep(.15)
+    def await_delivery():
+        await_ready(active.is_file, 180, "No approved editor after integration")
+        metadata = json.loads(active.read_bytes())
+        assert re.fullmatch("[0-9a-f]{64}", metadata["editor"])
+        build = active.parent / metadata["editor"]
+        assert all((build / f).is_file() for f in (editor, "NOTICE.txt", "inventory.json"))
+        return metadata
+
+    def key(*keys):
+        for pressed, order in ((1, keys), (0, reversed(keys))):
+            for sym in order:
+                stream.sendall(struct.pack(">BBHI", 4, pressed, 0, sym))
+                time.sleep(.15)
 
     def mapped():
-        return state.exists() and state.read_text().split()[::2][:2] == [editor, "mapped"]
+        row = state.read_text().split() if state.exists() else []
+        return len(row) == 5 and row[0] == editor and row[2] == "mapped"
 
     def observed():
         prefix = hashlib.sha256(editor.encode()).hexdigest()
@@ -170,7 +220,6 @@ done
     type_command("sh /tmp/craftstore")
     try:
         initial = button("store-01-install")
-        pid = int((tmp / "store.pid").read_text())
         click(1055, 163)
         confirm = shot("store-02-confirm")
         assert not request.exists() and diff(initial, confirm, (230, 120, 1080, 560)) > 1000
@@ -184,13 +233,17 @@ done
         assert (root / f"usr/share/applications/ai.storyteller.{editor}.desktop").is_file()
         alias = tmp / "luminux-bin" / editor
         await_ready(alias.is_symlink, 30, "Store did not refresh the editor launcher")
-        assert os.readlink(alias) == "/tmp/artcraft_launch.py"
-        os.kill(pid, 0)
+        assert os.readlink(alias) in ("/tmp/artcraft_launch.py", str(tmp / "artcraft_launch.py"))
+        assert not (tmp / "craftstore.done").exists(), "Store exited during package work"
         button("store-03-open")
         print("Verified real App Store installation", editor, runtime, time.monotonic() - start, flush=True)
         if not publisher_only:
-            await_ready(active.is_file, 160, "No approved download after installation")
+            delivered = await_delivery()
             print("Verified automatic editor delivery", editor, runtime, time.monotonic() - start, flush=True)
+            click(480, 163)
+            details = shot("store-04-details")
+            assert diff(initial, details, (400, 160, 900, 605)) > 2000
+            key(0xff1b)  # Dismiss the real installed-app details dialog.
             policy("disable")
         original, offset = open_from_store("01-original")
         assert not observed() and b".set_main_menu(" not in trace(offset)
@@ -199,19 +252,35 @@ done
             assert not active.exists()
             print("Publisher-only run. Native editor integration not exercised.", flush=True)
             return
-        # Close only the exact publisher client in this disposable session.
-        ids = subprocess.check_output(["pgrep", "-u", str(os.getuid()), "-f",
-                                       rf"^/usr/bin/{editor}( |$)"]).split()
-        assert len(ids) == 1, ids
-        os.kill(int(ids[0]), signal.SIGTERM)
+        # Ask Cutefish to close the unmodified publisher. If a first-run
+        # dialog blocked the close, stop only the exact editor observed by
+        # its launch supervisor in this disposable guest.
+        key(0xffe9, 0xffc1)  # Alt+F4
+        end = time.monotonic() + 6
+        while mapped() and time.monotonic() < end:
+            time.sleep(.2)
+        if mapped():
+            print("Publisher still open after Alt+F4, stopping test client", editor, flush=True)
+            (tmp / "store-stop").touch()
         await_ready(lambda: not mapped(), 20, "Publisher did not exit")
+        # Exercise discovery in an existing publisher installation. Clear
+        # only the test user's approved build, retaining the editor and
+        # preferences. Re-enable through the same backend used by the Store.
+        with tempfile.TemporaryDirectory(dir=active.parent.parent) as saved:
+            active.parent.rename(Path(saved) / "previous")
+            assert not active.exists()
+        installed = publisher.stat()
         policy("enable")
-        button("store-04-reopen")
+        assert await_delivery() == delivered, "Existing installation obtained a different editor"
+        assert publisher.stat().st_ino == installed.st_ino and publisher.stat().st_ctime_ns == installed.st_ctime_ns
+        print("Verified existing publisher migration without replacing the original", runtime, editor, flush=True)
+        button("store-05-reopen")
         integrated, offset = open_from_store("02-integrated")
         await_ready(lambda: observed() == "craft-exported", 15, "Missing native export")
         data = trace(offset)
         assert all(b'.set_title("' + name + b'")' in data for name in (b"File", b"Edit", b"Help"))
         assert diff(original, integrated, (44, 1, 750, 32)) > 150
+        check_strip(editor, original, integrated)
         file_menu, rows = file_rows(data)
         groups = []
         for x in range(44, 755):
@@ -239,7 +308,8 @@ done
     except Exception:
         if (tmp / "store.log").exists():
             print((tmp / "store.log").read_bytes()[-800:], flush=True)
-        if state.is_file():
-            print(state.read_text(), flush=True)
+        for diagnostic in (state, active.parent / "progress.json"):
+            if diagnostic.is_file():
+                print(diagnostic.name, diagnostic.read_text()[:300], flush=True)
         shot("store-failure")
         raise

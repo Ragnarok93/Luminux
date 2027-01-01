@@ -2,6 +2,14 @@ name: Cutefish Store editor delivery
 on:
   push:
     branches: [feature/artcraft-store-menus]
+    paths:
+      - '.github/workflows/editor-store.yml'
+      - 'ci/artcraft-*'
+      - 'ci/artcraft-patches/**'
+      - 'ci/artcraft-custom/**'
+      - 'ci/artcraft-wayland/**'
+      - 'tools/check_artcraft_store.py'
+      - 'app/src/main/assets/artcraft*.py'
   workflow_dispatch:
     inputs:
       editor:
@@ -32,8 +40,18 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('editors=' + json.dumps(names), file=f)
           PY
+  policy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -I tools/check-artcraft-delivery.py
+          python3 -I tools/check-artcraft.py
   editor:
-    needs: select
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test:') || contains(github.event.head_commit.message, '[editor-suite]') }}
+    needs: [select, wayland, native]
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +60,8 @@ jobs:
     timeout-minutes: 150
     env:
       EDITOR_NAME: ${{ matrix.editor }}
+      PROFILE: debian
+      DESKTOP: cutefish-artcraft-store
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -50,10 +70,13 @@ jobs:
         id: pin
         run: |
           echo "revision=$(jq -er --arg name "$EDITOR_NAME" '.[$name].source' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         id: cached
         with:
-          path: overlay
+          path: |
+            overlay
+            notices
+            editor/target/luminux-build.jsonl
           key: store-arm64-${{ matrix.editor }}-${{ steps.pin.outputs.revision }}-${{ hashFiles('ci/artcraft-private.sh', 'ci/artcraft-source.py', 'ci/artcraft-custom/**', 'ci/artcraft-patches/**', 'ci/artcraft-wayland/**', 'ci/artcraft-backend.rs', 'ci/artcraft-notices.py') }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         if: steps.cached.outputs.cache-hit != 'true'
@@ -82,11 +105,58 @@ jobs:
         if: steps.cached.outputs.cache-hit != 'true'
         run: bash ci/artcraft-private.sh "$EDITOR_NAME"
 
+      - name: Collect notices for the compiled dependencies
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: python3 -I ci/artcraft-notices.py collect "$EDITOR_NAME" editor notices
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: steps.cached.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.cached.outputs.cache-primary-key }}
+          path: |
+            overlay
+            notices
+            editor/target/luminux-build.jsonl
+      - name: Verify upstream package, assemble separate bundle and sign the isolated test catalog
+        run: |
+          python3 -I ci/artcraft-catalog.py "$EDITOR_NAME"
+          rm -rf editor/target craft-fonts craft-i18n overlay
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libtalloc-dev gawk python3-pil
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Install from Cutefish App Store and open with the mouse
+        run: |
+          set -euo pipefail
+          (cd bridge && sha256sum -c checksums && sha256sum -c luminux-wl.sha256 && chmod 700 cutefish-compositor luminux-wl)
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+          /usr/bin/python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: AppStore-captures-${{ env.EDITOR_NAME }}
+          path: 'debian-cutefish-native-artcraft-*.png'
+          if-no-files-found: warn
+
   wayland:
     uses: ./.github/workflows/debian-wayland.yml
   native:
     uses: ./.github/workflows/cutefish-native.yml
   store:
+    if: contains(github.event.head_commit.message, '[store-check]')
     needs: [wayland, native]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -126,6 +196,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ArtCraft-menu-captures-${{ env.EDITOR_NAME }}
+          name: Publisher-captures-${{ env.EDITOR_NAME }}
           path: 'debian-cutefish-native-artcraft-*.png'
           if-no-files-found: warn

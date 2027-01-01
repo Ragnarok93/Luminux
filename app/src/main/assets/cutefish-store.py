@@ -901,7 +901,9 @@ def artcraft_catalog():
                         version=installed[1] if installed else release.version,
                         size=0 if installed else release.size,
                         details=release.summary + " This independent, early release from ArtCraft "
-                        "runs directly on Linux ARM64. Features and file compatibility may vary.")
+                        "runs directly on Linux ARM64. With global menus enabled, Luminux downloads a separate "
+                        "unofficial editor when a verified match is available. Disable global menus for this app "
+                        "to use the publisher build.")
     return apps
 
 
@@ -2744,8 +2746,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
                             "from ArtCraft on GitHub and install its Debian dependencies and GTK dialogs. "
                             "Luminux checks the package’s SHA-256 before installation. Updates use the "
-                            "publisher’s signed APT repository. The package may register it in Debian. "
-                            "Allow 2 GiB free.")
+                            "publisher’s signed APT repository. With global menus enabled, a separate "
+                            "verified Luminux editor downloads when available. Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:

@@ -18,16 +18,29 @@ toolchain=1.100.0
 [[ $(rustc "+$toolchain" --version) == "rustc $toolchain "* ]]
 python3 -I ci/artcraft-source.py "$key" editor
 [[ -z $(git -C editor clean -ndx) ]]
+checkout_resource() {
+    local repo=$1 rev=$2
+    [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+    if [[ ! -e "$repo" ]]; then
+        git init --quiet "$repo"
+        git -C "$repo" fetch --quiet --no-tags --depth=1 "https://github.com/storytold/$repo.git" "$rev"
+        git -C "$repo" checkout --quiet --detach FETCH_HEAD
+    fi
+    [[ $(git -C "$repo" rev-parse HEAD) == "$rev" ]]
+    [[ -z $(git -C "$repo" status --porcelain --ignored) ]]
+}
+
+# As in the publisher's checkout-craft-i18n action, opt in only when the
+# release pins its interface catalogs. Never build against a moving branch.
+unset CRAFT_I18N_DIR CRAFT_I18N_REQUIRED
+if [[ -f editor/craft-i18n.rev ]]; then
+    checkout_resource craft-i18n "$(<editor/craft-i18n.rev)"
+    export CRAFT_I18N_DIR="$PWD/craft-i18n" CRAFT_I18N_REQUIRED=1
+fi
 unset CRAFT_FONTS_DIR CRAFT_FONTS_REQUIRED VECTORCRAFT_PACKAGED
 fonts=$(jq -r --arg key "$key" '.[$key].fonts // empty' ci/artcraft-pins.json)
 if [[ -n "$fonts" ]]; then
-    [[ "$fonts" =~ ^[0-9a-f]{40}$ ]]
-    if [[ ! -e craft-fonts ]]; then
-        git init --quiet craft-fonts
-        git -C craft-fonts fetch --quiet --no-tags --depth=1 https://github.com/storytold/craft-fonts.git "$fonts"
-        git -C craft-fonts checkout --quiet --detach FETCH_HEAD
-    fi
-    [[ -z $(git -C craft-fonts clean -ndx) ]]
+    checkout_resource craft-fonts "$fonts"
     python3 -I ci/artcraft-source.py "$key" editor --fonts craft-fonts
     export CRAFT_FONTS_DIR="$PWD/craft-fonts" CRAFT_FONTS_REQUIRED=1
     if [[ "$key" == vectorcraft ]]; then export VECTORCRAFT_PACKAGED=1; fi
@@ -59,7 +72,8 @@ export CARGO_NET_RETRY=5 CARGO_NET_GIT_FETCH_WITH_CLI=true
 (
     cd editor
     cargo "+$toolchain" test --release --locked -p luminux-artcraft-wayland
-    cargo "+$toolchain" build --release --locked --bin "$key" -p "$key" "${features[@]}"
+    cargo "+$toolchain" build --release --locked --bin "$key" -p "$key" "${features[@]}" \
+        --message-format=json-render-diagnostics > target/luminux-build.jsonl
 )
 binary="editor/target/release/$key"
 file "$binary"

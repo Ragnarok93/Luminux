@@ -445,7 +445,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
-                for(asset in listOf("artcraft.py","artcraft_launch.py","deb_installer.py","coding_tools.py","coding_sources.py",
+                for(asset in listOf("artcraft.py","artcraft_launch.py","artcraft_delivery.py","deb_installer.py","coding_tools.py","coding_sources.py",
                     "coding_t3.py","coding_firefox.py","coding_desktop.py","coding_chat.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
