@@ -98,6 +98,10 @@ live_store install-artcraft-anicraft | tee /tmp/artcraft-fresh.log
 for marker in LUMINUX_STORE_ARTCRAFT_100 LUMINUX_STORE_REFRESH LUMINUX_STORE_INSTALL; do
     grep -Fx "$marker" /tmp/artcraft-fresh.log
 done
+if grep -E '^Get:[0-9]+ https?://[^[:space:]]+ .* anicraft arm64 ' /tmp/artcraft-fresh.log; then
+    echo "APT downloaded AniCraft again after the verified release download" >&2
+    exit 1
+fi
 test "$(dpkg-query -W -f='${Version}' anicraft)" = "$expected"
 grep -F 'Verified AniCraft ' /tmp/artcraft-fresh.log
 echo "Verified fresh signed AniCraft install from a stale APK catalog"

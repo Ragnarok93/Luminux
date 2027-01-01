@@ -789,11 +789,18 @@ artcraft_install() (
         fi
     fi
     python3 -I /tmp/artcraft.py download "$1" "$work/app.deb" "$work/metadata"
+    # A configured publisher source can make APT prefer its own copy of
+    # this exact package, even with a local path. Supply the authenticated
+    # bytes in this transaction's private archive cache under APT's name.
+    version=$(dpkg-deb -f "$work/app.deb" Version)
+    archive="$work/archives/${1}_${version}_arm64.deb"
+    mkdir -p "$work/archives/partial"
+    mv "$work/app.deb" "$archive"
     echo LUMINUX_STORE_INSTALL
     LUMINUX_APT_CACHE=0
     # rfd uses our Files portal over libdbus and runs GTK Zenity for
     # messages and as the fallback picker. The .deb omits these helpers.
-    install_apt --no-install-recommends "$work/app.deb" libdbus-1-3 zenity
+    install_apt -o Dir::Cache::archives="$work/archives/" --no-install-recommends "$archive" libdbus-1-3 zenity
     apt-get -q check
     python3 -I /tmp/artcraft.py verify "$1" "$work/metadata"
 )

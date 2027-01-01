@@ -111,10 +111,13 @@ explicit reason. A fresh session discards runtime evidence.
 | FilmCraft | 0.21.1 | Editor-specific command tree |
 | AniCraft | 0.4.0 | Immediate-mode menu branches |
 
-The table lists source work. The ten official Debian binaries are
-unmodified. No verified alternate binary is distributed by this branch.
-A changed release, source checkout, lockfile, protocol or framework pin
-requires review. Keep the publisher build if any check fails. See
+These are the baseline versions. The Store installs the official Debian
+package and checks a signed catalog for a separately reviewed ARM64 editor.
+The publisher's binary stays intact. New package versions can reuse the
+same editor when the executable digest is identical. A new executable
+requires a new build and verification. Unsupported releases open with the
+publisher interface. The live status remains conservative even after
+the editor acknowledges a command. See
 [editor-specific behavior](ci/artcraft-menus.md), [source pins](ci/artcraft-pins.json) and
 [license details](THIRD_PARTY.md#cutefishos-compatibility-preview).
 
@@ -149,6 +152,13 @@ Inspect the screenshots alongside action logs. A mapped window, import
 request, keyboard shortcut or changed pixels alone cannot prove integration.
 The [editor job](.github/workflows/artcraft-source.yml) selects one source
 revision per run and compares against the publisher package.
+The [Store delivery job](.github/workflows/editor-store.yml) starts separate
+Debian 13 installations, clicks the real Store's Install and Open controls
+and tests policy rollback and migration through the desktop account.
+A host test driver relays the request to the same package worker Android
+uses. The production [release job](.github/workflows/editor-release.yml)
+repeats those interactions against the public catalog. Neither runs Android
+or emulates an Exynos GPU.
 
 For a release, repeat with a clean and an upgraded S25 FE guest, record
 the app and package versions, resolution, refresh rate, renderer and

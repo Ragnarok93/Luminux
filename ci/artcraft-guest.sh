@@ -74,6 +74,13 @@ fi
 # refresh for the rest so we don't fetch the same index ten times.
 live_store install-artcraft-anicraft
 export APT_CONFIG=/tmp/luminux-apt.conf
+# The first package can enroll its signed repository in postinst. Production
+# refreshes every configured source before each transaction. Fetch just this
+# newly added index once before reusing the same lists for the other editors.
+if list=$(artcraft_default_source); then
+    apt-get -o Dir::Etc::SourceList="$list" -o Dir::Etc::SourceParts=- \
+        -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update
+fi
 store_refresh() { test "$(dpkg --print-architecture)" = arm64; }
 for slug in photocraft vectorcraft filmcraft lightcraft effectcraft designcraft pdfcraft texturecraft materialcraft; do
     artcraft_install "$slug"
