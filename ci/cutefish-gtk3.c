@@ -3,6 +3,7 @@
 // parser owns action names, accelerators, radio groups and submenu signals.
 #include <gtk/gtk.h>
 #include <gdk/gdkwayland.h>
+#include <gdk/gdkx.h>
 #include <appmenu-gtk-parser.h>
 #include <wayland-client.h>
 #include "gtk-shell-client.h"
@@ -19,12 +20,15 @@ typedef struct {
     UnityGtkActionGroup *actions;
     GDBusConnection *bus;
     struct gtk_surface1 *surface;
+    GdkWindow *xwindow;
+    gboolean added_bus_name;
     char *path, *report;
     guint model_id, actions_id, control_id, timer;
     gboolean hidden, no_show_all;
 } Export;
 
 static struct gtk_shell1 *shell;
+static gboolean x11;
 static struct wl_registry *registry;
 static GDBusConnection *connection;
 static GDBusNodeInfo *info;
@@ -86,6 +90,66 @@ static void control(GDBusConnection *bus, const gchar *sender, const gchar *path
 
 static const GDBusInterfaceVTable callbacks = { .method_call = control };
 
+// GTK on X11 advertises its GMenu and action group addresses as properties
+// on the actual top-level XID. Leave any existing exporter in control.
+static char *read_x_property(GdkWindow *window, const char *key)
+{
+    GdkAtom type;
+    gint format, size;
+    g_autofree guchar *bytes = NULL;
+    if (!gdk_property_get(window, gdk_atom_intern(key, FALSE), GDK_NONE,
+                          0, 4096, FALSE, &type, &format, &size, &bytes))
+        return NULL;
+    if (format != 8 || size <= 0 || !bytes || memchr(bytes, 0, size))
+        return g_strdup(""); // unknown representation, do not overwrite
+    return g_strndup((const char *)bytes, size);
+}
+
+static void set_x_property(GdkWindow *window, const char *key, const char *text)
+{
+    gdk_property_change(window, gdk_atom_intern(key, FALSE),
+                        gdk_atom_intern_static_string("UTF8_STRING"), 8, GDK_PROP_MODE_REPLACE,
+                        (const guchar *)text, strlen(text));
+}
+
+static gboolean publish_x_properties(Export *e, GdkWindow *window)
+{
+    const char *bus = g_dbus_connection_get_unique_name(e->bus);
+    g_autofree char *existing = read_x_property(window, "_GTK_UNIQUE_BUS_NAME");
+    if (!bus || (existing && strcmp(existing, bus))) return FALSE;
+    const char *keys[] = {"_GTK_MENUBAR_OBJECT_PATH", "_GTK_APP_MENU_OBJECT_PATH",
+                          "_UNITY_OBJECT_PATH", "_KDE_NET_WM_APPMENU_SERVICE_NAME",
+                          "_KDE_NET_WM_APPMENU_OBJECT_PATH"};
+    for (guint i = 0; i < G_N_ELEMENTS(keys); ++i) {
+        g_autofree char *value = read_x_property(window, keys[i]);
+        if (value) return FALSE;
+    }
+    e->xwindow = g_object_ref(window);
+    e->added_bus_name = !existing;
+    if (!existing) set_x_property(window, "_GTK_UNIQUE_BUS_NAME", bus);
+    set_x_property(window, "_UNITY_OBJECT_PATH", e->path);
+    set_x_property(window, "_GTK_MENUBAR_OBJECT_PATH", e->path);
+    return TRUE;
+}
+
+static void clear_x_properties(Export *e)
+{
+    GdkWindow *window = e->xwindow;
+    if (window && !gdk_window_is_destroyed(window)) {
+        g_autofree char *path = read_x_property(window, "_GTK_MENUBAR_OBJECT_PATH");
+        g_autofree char *unity = read_x_property(window, "_UNITY_OBJECT_PATH");
+        g_autofree char *bus = read_x_property(window, "_GTK_UNIQUE_BUS_NAME");
+        if (!g_strcmp0(path, e->path) && !g_strcmp0(unity, e->path) &&
+            !g_strcmp0(bus, g_dbus_connection_get_unique_name(e->bus))) {
+            gdk_property_delete(window, gdk_atom_intern_static_string("_GTK_MENUBAR_OBJECT_PATH"));
+            gdk_property_delete(window, gdk_atom_intern_static_string("_UNITY_OBJECT_PATH"));
+            if (e->added_bus_name)
+                gdk_property_delete(window, gdk_atom_intern_static_string("_GTK_UNIQUE_BUS_NAME"));
+        }
+    }
+    g_clear_object(&e->xwindow);
+}
+
 static void release(gpointer data)
 {
     Export *e = data;
@@ -95,6 +159,7 @@ static void release(gpointer data)
         gtk_surface1_set_dbus_properties(e->surface, NULL, NULL, NULL, NULL, NULL, NULL);
         gtk_surface1_destroy(e->surface);
     }
+    clear_x_properties(e);
     if (e->control_id) g_dbus_connection_unregister_object(e->bus, e->control_id);
     if (e->model_id) g_dbus_connection_unexport_menu_model(e->bus, e->model_id);
     if (e->actions_id) g_dbus_connection_unexport_action_group(e->bus, e->actions_id);
@@ -121,7 +186,7 @@ static void detach(GtkWidget *bar, gpointer unused)
 
 static void attach(GtkWidget *bar)
 {
-    if (!shell || !owner || !connection || !gtk_widget_get_mapped(bar) ||
+    if ((!shell && !x11) || !owner || !connection || !gtk_widget_get_mapped(bar) ||
         g_object_get_data(G_OBJECT(bar), KEY))
         return;
     GtkWidget *window = gtk_widget_get_toplevel(bar);
@@ -132,9 +197,11 @@ static void attach(GtkWidget *bar)
     if (app && (gtk_application_get_menubar(app) || gtk_application_get_app_menu(app)))
         return; // native GMenu export wins
     GdkWindow *gdk = gtk_widget_get_window(window);
-    if (!GDK_IS_WAYLAND_WINDOW(gdk)) return;
-    struct wl_surface *surface = gdk_wayland_window_get_wl_surface(gdk);
-    if (!surface) return;
+    struct wl_surface *surface = NULL;
+    if (x11) {
+        if (!GDK_IS_X11_WINDOW(gdk)) return;
+    } else if (!GDK_IS_WAYLAND_WINDOW(gdk) ||
+               !(surface = gdk_wayland_window_get_wl_surface(gdk))) return;
     for (GList *it = exports; it; it = it->next)
         if (((Export *)it->data)->window == window) return;
 
@@ -153,7 +220,8 @@ static void attach(GtkWidget *bar)
     e->actions_id = g_dbus_connection_export_action_group(e->bus, e->path, G_ACTION_GROUP(e->actions), NULL);
     e->model_id = g_dbus_connection_export_menu_model(e->bus, e->path, G_MENU_MODEL(e->model), NULL);
     if (!e->actions_id || !e->model_id || !e->control_id ||
-        !(e->surface = gtk_shell1_get_gtk_surface(shell, surface))) {
+        (x11 ? !publish_x_properties(e, gdk) :
+               !(e->surface = gtk_shell1_get_gtk_surface(shell, surface)))) {
         report(e, "failed");
         release(e);
         return;
@@ -162,8 +230,9 @@ static void attach(GtkWidget *bar)
     g_object_set_data_full(G_OBJECT(bar), KEY, e, release);
     g_signal_connect(bar, "unrealize", G_CALLBACK(detach), NULL);
     // A separate gtk_surface1 leaves GDK's own application identity intact.
-    gtk_surface1_set_dbus_properties(e->surface, NULL, NULL, e->path, NULL, NULL,
-                                     g_dbus_connection_get_unique_name(e->bus));
+    if (e->surface)
+        gtk_surface1_set_dbus_properties(e->surface, NULL, NULL, e->path, NULL, NULL,
+                                         g_dbus_connection_get_unique_name(e->bus));
     e->timer = g_timeout_add_seconds(5, timeout, e);
     report(e, "exporting");
 }
@@ -176,7 +245,7 @@ static void visit(GtkWidget *widget, gpointer unused)
 
 static void discover(void)
 {
-    if (!shell || !owner) return;
+    if ((!shell && !x11) || !owner) return;
     GList *windows = gtk_window_list_toplevels();
     for (GList *it = windows; it; it = it->next)
         visit(it->data, NULL);
@@ -229,7 +298,7 @@ static const struct wl_registry_listener listeners = { global, removed };
 
 G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
 {
-    if (registry || !GDK_IS_WAYLAND_DISPLAY(display) ||
+    if (registry || x11 || (!GDK_IS_WAYLAND_DISPLAY(display) && !GDK_IS_X11_DISPLAY(display)) ||
         g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0") ||
         g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish") ||
         g_getenv("LUMINUX_MENU_DISABLE") || g_type_from_name("UnityGtkActionGroup"))
@@ -250,8 +319,11 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
     info = g_dbus_node_info_new_for_xml(
         "<node><interface name='org.luminux.Menu1'><method name='Imported'/>"
         "<method name='Withdrawn'/></interface></node>", NULL);
-    registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
-    wl_registry_add_listener(registry, &listeners, NULL);
+    x11 = GDK_IS_X11_DISPLAY(display);
+    if (!x11) {
+        registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
+        wl_registry_add_listener(registry, &listeners, NULL);
+    }
     g_signal_add_emission_hook(g_signal_lookup("map", GTK_TYPE_WIDGET), 0, mapped, NULL, NULL);
     g_bus_watch_name(G_BUS_TYPE_SESSION, REGISTRAR, G_BUS_NAME_WATCHER_FLAGS_NONE,
                      appeared, vanished, NULL, NULL);

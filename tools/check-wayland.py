@@ -271,6 +271,20 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    if "--menus" in sys.argv:
+        from check_menu_geany import check_geany
+        from check_menu_apps import check_apps
+        errors = []
+        for test in (check_geany, check_apps):
+            try:
+                test(tmp, runtime, point, click, frame, type_command, s)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                errors.append((test.__name__, str(exc)))
+        assert not errors, errors
+        return
+
     def approve_package(path):
         # A click alone cannot dispatch a package operation. Accept the
         # focused, desktop-local dialog through its explicit Yes shortcut.

@@ -416,6 +416,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
+                stageExecutable("guest/glibc/luminux-menu-gtk3.so","luminux-menu-gtk3.so")
+                stageExecutable("menu_integration.py","menu_integration.py")
+                check(File(tmp,"luminux-menu-gtk3.so").setReadOnly())
+                check(File(tmp,"menu_integration.py").setReadOnly())
             }
             // Update clients on every session, even on installations that
             // predate the App Store or still contain the nightly executables.

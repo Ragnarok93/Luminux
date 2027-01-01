@@ -26,6 +26,7 @@ on:
       - 'tools/chroot.c'
       - 'tools/check-brave.sh'
       - 'tools/test-pid-namespace.c'
+      - 'app/src/main/assets/menu_integration.py'
       - 'tools/check-profile.py'
       - 'tools/check_live_store.py'
       - 'tools/check-wayland.py'

@@ -96,6 +96,11 @@ for slug, app in apps.items():
     assert tile.stat().st_size > 0
 print("Verified all ten installed Store entries, desktop IDs and shell icons")
 PY
+# Exercise the Store's actual modal dialog and both transports in a scratch
+# profile. This verifies policy, independently of the Wayland command checks.
+runuser -u studio -- env XDG_RUNTIME_DIR=/tmp/runtime XDG_CURRENT_DESKTOP=Cutefish \
+    WAYLAND_DISPLAY=cutefish-0 QT_QPA_PLATFORM=offscreen timeout 90 \
+    python3 ci/cutefish-settings-test.py --store-ui
 runuser -u studio -- env XDG_RUNTIME_DIR=/tmp/runtime LIBGL_ALWAYS_SOFTWARE=1 \
     xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 -u ci/artcraft-smoke.py
 # The nested Cutefish desktop has no XWayland server. Require the

@@ -149,6 +149,15 @@ class AptPlanTest {
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
                 verifyDarwinTools(dir)
+                for(name in listOf("luminux-menu-gtk3.so","menu_integration.py")) {
+                    val staged=File(dir,name)
+                    assertEquals(options.nativeCutefish,staged.isFile)
+                    if(staged.isFile) {
+                        val asset=if(name.endsWith(".so")) "guest/glibc/$name" else name
+                        assertArrayEquals(context.assets.open(asset).use { it.readBytes() },staged.readBytes())
+                        assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(staged.toPath()))
+                    }
+                }
                 assertEquals(item.hasCutefishStore(),File(dir,"ReefFixture.app/Contents/MacOS/ReefFixture").canExecute())
                 val uid=android.os.Process.myUid()
                 assertFalse("-0" in command.args)

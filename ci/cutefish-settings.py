@@ -372,11 +372,23 @@ integration = Path("src/pages/integration")
 integration.mkdir()
 (integration / "integration.cpp").write_bytes(
     Path(__file__).with_name("cutefish-settings-integration.cpp").read_bytes())
-before_wallpaper = '    add({.id = "background", .name = "background",'
-change("window/pagelist.cpp", before_wallpaper,
+# Add a searchable Menu Bar subpage without reordering existing sidebar pages.
+about_anchor = '    add({.id = "about", .name = "about",'
+change("window/pagelist.cpp", about_anchor,
        '''    if (const auto* socket = std::getenv("WAYLAND_DISPLAY");
             socket && std::string_view(socket) == "cutefish-0" && ::geteuid() != 0)
         add({.id = "integration", .name = "integration", .title = trNoop("App Integration"),
-             .icon = "defaultapps.svg", .iconColor = Color::rgb(0x418CFF), .group = 2,
-             .keywords = trNoop("applications, global menus, menu bar, compatibility, restore")});
-''' + before_wallpaper)
+             .icon = "defaultapps.svg", .iconColor = Color::rgb(0x418CFF),
+             .keywords = trNoop("applications, global menus, menu bar, compatibility, restore"),
+             .parentId = "menubar"});
+''' + about_anchor)
+menu_anchor = '        Section* controls = content()->addChild<Section>(tr("Menu Bar Controls"));'
+change("pages/menubar/menubarpage.cpp", menu_anchor,
+       '''        if (const auto* info = findPage("integration")) {
+            auto* menus = appearance->addChild<NavigationItem>(tr(info->title.c_str()));
+            menus->setName("menubar:integration");
+            menus->setMinimumRowHeight(48);
+            menus->onClicked = [&window] { window.pushPage("integration"); };
+        }
+
+''' + menu_anchor)

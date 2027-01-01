@@ -1019,6 +1019,14 @@ if [ "${native_cutefish:-off}" = on ]; then
   parent=$WAYLAND_DISPLAY
   unset DISPLAY XAUTHORITY
   export WAYLAND_DISPLAY=cutefish-0
+  # Apply saved opt-outs before the first client starts. Inventory runs
+  # outside the compositor, coalesced by its existing package watcher.
+  if [ -r /tmp/menu_integration.py ]; then
+    /usr/bin/python3 -I /tmp/menu_integration.py prepare || echo "Menu policy unavailable. Keeping local controls."
+    if [ -z "${LUMINUX_STORE_ICONS:-}" ]; then
+      /usr/bin/python3 -I /tmp/menu_integration.py sync &
+    fi
+  fi
   cf_mode=software
   cf_reason=disabled
   if [ "$gpu" = auto ]; then
