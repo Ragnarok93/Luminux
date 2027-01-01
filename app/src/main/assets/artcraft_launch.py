@@ -144,7 +144,7 @@ def sync(commands=BIN, programs=Path("/usr/bin"), entries=Path("/usr/share/appli
                     link.unlink()
 
 
-def automatic_graphics(key, env):
+def graphics_preference(key, env):
     """Check the editors that save an explicit backend and crash recovery alike.
 
     FilmCraft's low-power/software and EffectCraft's OpenGL settings can be
@@ -159,27 +159,27 @@ def automatic_graphics(key, env):
     if not root and env.get("HOME"):
         root = Path(env["HOME"]) / fallback
     if not root or not Path(root).is_absolute():
-        return False
+        return "custom"
     path = Path(root) / key / name
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
+                return "custom"
             data = stream.read(65537)
         if len(data) > 65536:
-            return False
+            return "custom"
         prefs = json.loads(data)
         if not isinstance(prefs, dict):
-            return False
+            return "custom"
         if key == "filmcraft":
-            return prefs.get("mode") == "default"
+            return {"default": "auto", "software": "software"}.get(str(prefs.get("mode")), "custom")
         startup = prefs.get("startup", {})
-        return isinstance(startup, dict) and startup.get("windowGraphics", "auto") == "auto"
+        return "auto" if isinstance(startup, dict) and startup.get("windowGraphics", "auto") == "auto" else "custom"
     except FileNotFoundError:
-        return True
+        return "auto"
     except (OSError, ValueError, RecursionError):
-        return False
+        return "custom"
 
 
 def backend_guard(key, gpu):
@@ -201,11 +201,25 @@ def graphics(key, retry=False, args=()):
               "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2", "LIBGL_ALWAYS_SOFTWARE",
               "MESA_VK_WSI_DEBUG", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(k, None)
-    if env.get("WAYLAND_DISPLAY") == "cutefish-0":
+    native = env.get("WAYLAND_DISPLAY") == "cutefish-0"
+    if native:
         if not env.get("CRAFT_TITLEBAR"):
             env.setdefault(key.upper() + "_TITLEBAR", "system")
         env.update(GDK_BACKEND="wayland", GTK_USE_PORTAL="1", GSK_RENDERER="cairo")
     gpu = env.get("LUMINUX_ARTCRAFT_GPU")
+    if native and not retry and gpu in DRIVERS and key in ("filmcraft", "effectcraft"):
+        # FilmCraft needs an actual software adapter in this mode. Exposing
+        # only the hardware ICD plus Zink would make that selection fail.
+        preference = "custom"
+        if key == "filmcraft" and "--graphics" in args:
+            index = args.index("--graphics") + 1
+            if index < len(args) and args[index] == "software":
+                preference = "software"
+        elif not manual:
+            preference = graphics_preference(key, env)
+        if preference == "software":
+            gpu = None
+        manual = manual or preference != "auto"
     if not retry and gpu in DRIVERS and ICD.is_file() and ICD.with_suffix(".so").is_file():
         # Nested Cutefish presents wl_shm, even when the outer compositor
         # imports DMA-BUF. On Xclipse don't import wl_shm as GPU host memory.
@@ -214,9 +228,12 @@ def graphics(key, retry=False, args=()):
         # These editors remember an interrupted startup across sessions, even
         # after a driver change. Request the verified Vulkan route on ordinary
         # launches. Keep PhotoCraft's established behavior for document opens.
-        native = env.get("WAYLAND_DISPLAY") == "cutefish-0"
-        if native and not manual and not args and key in ("filmcraft", "effectcraft"):
-            manual = not automatic_graphics(key, env)
+        # Keep the independently verified EGL route for editor components
+        # and explicit OpenGL backends. Never inherit the shell's GL state.
+        if native and env.get("LUMINUX_CLIENT_GL") == "zink":
+            env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
+        elif native and env.get("LUMINUX_CLIENT_GL") == "software":
+            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         prefer = key == "photocraft" or (not args and key in ("filmcraft", "effectcraft", "designcraft"))
         if native and prefer and not manual and not backend_guard(key, gpu).exists():
             env["WGPU_BACKEND"] = "vulkan"
@@ -254,7 +271,7 @@ def filmcraft_fallback(data):
     tag = b"] filmcraft_ui_egui::app::gpu: "
     if tag not in data:
         return None
-    for record in data.splitlines():
+    for record in data.splitlines(keepends=True):
         message = record.partition(tag)[2]
         if message.startswith(b"GPU compositor disabled (software rasterizer"):
             return "software"
@@ -272,7 +289,8 @@ def filmcraft_fallback(data):
                 return "memory"
             if b"validation" in text:
                 return "validation"
-            return "device"
+            if message.endswith(b"\n") or len(message) >= 400:
+                return "device"
         if message.startswith(b"GPU compositor disabled: device error"):
             return "device"
         if message.startswith(b"GPU compositor failed to initialise"):

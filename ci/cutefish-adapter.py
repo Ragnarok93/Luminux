@@ -681,8 +681,8 @@ for card, panel, old_handler, detail in [
             on{detail}Detail();
     }};''', f'''    m_{card}->setHasDetail(true);
     m_{card}->onClicked = m_{card}->onDetail = [this] {{
-        if (cutefish::base::Process::startDetached("/usr/bin/env",
-                {{"-u", "LUMINUX_REQUIRE_ZINK", "LIBGL_ALWAYS_SOFTWARE=1", "/tmp/cutefish-settings", "-m", "{panel}"}}, {{}}, {{}}) <= 0)
+        if (cutefish::base::Process::startDetached("/tmp/luminux-client-env",
+                {{"/tmp/cutefish-settings", "-m", "{panel}"}}, {{}}, {{}}) <= 0)
             m_{card}->setStatus(tr("Unavailable"));
     }};''')
 
@@ -719,8 +719,8 @@ for device in ("camera", "microphone"):
     change(center,
            f"m_{device}->onClicked = [this] {{ m_services.set{device.title()}Enabled(!m_{device}->isChecked()); }};",
            f"""m_{device}->onClicked = [this] {{
-        if (cutefish::base::Process::startDetached("/usr/bin/env",
-                {{"-u", "LUMINUX_REQUIRE_ZINK", "LIBGL_ALWAYS_SOFTWARE=1", "/tmp/cutefish-settings", "-m", "privacy"}}, {{}}, {{}}) <= 0)
+        if (cutefish::base::Process::startDetached("/tmp/luminux-client-env",
+                {{"/tmp/cutefish-settings", "-m", "privacy"}}, {{}}, {{}}) <= 0)
             m_{device}->setStatus(tr("Unavailable"));
     }};""")
     change(center,

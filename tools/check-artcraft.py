@@ -199,6 +199,36 @@ class Desktop(unittest.TestCase):
                 self.assertEqual(choose(key, env), str(binary))
                 self.assertEqual(env[variable], "/custom")
 
+    def test_session_client_dispatch(self):
+        # Test argument preservation and the environment decision separately
+        # from the live native EGL and Wayland presentation checks.
+        script = Path(__file__).with_name("desktop.sh").read_text()
+        wrapper = script.split("<<'CLIENT_ENV'\n", 1)[1].split("\nCLIENT_ENV\n", 1)[0]
+        policy = self.root / "clients.status"
+        wrapper = wrapper.replace("/tmp/clients.status", str(policy))
+        document = "project one; $HOME"
+        command = ["python3", "-c", "import json,os,sys;print(json.dumps([sys.argv[1],dict(os.environ)]))", document]
+        for selection, gpu, gl in (
+                ("xclipse zink", "xclipse", True), ("adreno zink-off", "adreno", False),
+                ("xclipse gl-failed", "xclipse", False), ("software vk-failed", None, False),
+                ("adreno zink junk", None, False), (None, None, False)):
+            if selection:
+                policy.write_text(selection + "\n")
+            else:
+                policy.unlink()
+            child = subprocess.check_output(["/bin/sh", "-c", wrapper, "client", *command],
+                                            env=dict(os.environ, GALLIUM_DRIVER="zink", LUMINUX_REQUIRE_ZINK="1"))
+            argument, env = json.loads(child)
+            self.assertEqual(argument, document)
+            self.assertNotIn("LUMINUX_REQUIRE_ZINK", env)
+            for name in ("LUMINUX_ARTCRAFT_GPU", "LUMINUX_BROWSER_GPU", "LUMINUX_REEF_GPU"):
+                self.assertEqual(env.get(name), gpu)
+            self.assertEqual("LIBGL_ALWAYS_SOFTWARE" in env, not gl)
+            self.assertEqual(env.get("GALLIUM_DRIVER"), "zink" if gl else None)
+            self.assertEqual(env.get("LUMINUX_CLIENT_GL"), "zink" if gl else "software")
+            self.assertEqual(env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json", bool(gpu))
+            self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+
     def test_graphics_is_local_and_requires_a_verified_icd(self):
         graphics = self.adapter["graphics"]
         for key in api["RELEASES"]:
@@ -220,6 +250,15 @@ class Desktop(unittest.TestCase):
             self.assertEqual((route, env["WGPU_BACKEND"], env["PHOTOCRAFT_TITLEBAR"]), ("manual", "gl", "app"))
         with patch.dict(os.environ, LUMINUX_ARTCRAFT_GPU="adreno"):
             self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw")
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", WGPU_BACKEND="gl"):
+            route, gl = graphics("effectcraft")
+            self.assertEqual((route, gl["GALLIUM_DRIVER"], gl["WGPU_BACKEND"]), ("manual", "zink", "gl"))
+            self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", gl)
+            self.assertNotIn("GALLIUM_DRIVER", graphics("effectcraft", retry=True)[1])
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="software", GALLIUM_DRIVER="zink"):
+            route, vk = graphics("filmcraft")
+            self.assertEqual((vk["LIBGL_ALWAYS_SOFTWARE"], vk["WGPU_BACKEND"]), ("1", "vulkan"))
+            self.assertNotIn("GALLIUM_DRIVER", vk)
         self.icd.with_suffix(".so").unlink()
         route, env = graphics("photocraft")
         self.assertEqual((route, env["LIBGL_ALWAYS_SOFTWARE"]), ("software", "1"))
@@ -247,6 +286,20 @@ class Desktop(unittest.TestCase):
                 path.unlink()
                 path.symlink_to(self.root / "missing")
                 self.assertNotIn("WGPU_BACKEND", graphics(key)[1])
+
+    def test_filmcraft_software_still_has_an_adapter_when_zink_passes(self):
+        graphics = self.adapter["graphics"]
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", XDG_DATA_HOME=str(self.root)):
+            saved = self.root / "filmcraft/graphics-start.json"
+            saved.parent.mkdir()
+            saved.write_text('{"mode":"software","failures":0}')
+            for args in ([], ["project"], ["--graphics", "software"]):
+                route, env = graphics("filmcraft", args=args)
+                self.assertEqual((route, env["LIBGL_ALWAYS_SOFTWARE"]), ("manual", "1"))
+                self.assertNotIn("GALLIUM_DRIVER", env)
+                self.assertNotEqual(env["VK_DRIVER_FILES"], str(self.icd))
+            self.assertEqual(graphics("filmcraft", args=["--graphics", "default"])[1]["VK_DRIVER_FILES"],
+                             str(self.icd))
 
     def test_automatic_graphics_is_scoped_to_normal_cutefish_launches(self):
         graphics = self.adapter["graphics"]
@@ -314,13 +367,15 @@ class Desktop(unittest.TestCase):
             (b"GPU error, switching to the CPU compositor: VK_ERROR_OUT_OF_DATE_KHR", "device"),
             (b"GPU compositor failed to initialise", "init"),
         ):
-            self.assertEqual(classify(tag + event), cause)
+            self.assertEqual(classify(tag + event + b"\n"), cause)
             self.assertIsNone(classify(event))
         script = """
 import os, time
 os.write(2, b'ERROR [main] filmcraft_ui_egui::app::g')
 time.sleep(.05)
-os.write(2, b'pu: GPU error, switching to the CPU compositor: Validation Error /home/private\\n')
+os.write(2, b'pu: GPU error, switching to the CPU compositor: ')
+time.sleep(.05)
+os.write(2, b'Validation Error /home/private\\n')
 os.write(2, b'ERROR [main] filmcraft_ui_egui::app::gpu: GPU compositor disabled: device error\\n')
 """
         with subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.PIPE) as child:

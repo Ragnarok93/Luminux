@@ -1086,7 +1086,7 @@ if [ "${native_cutefish:-off}" = on ]; then
 unset LUMINUX_REQUIRE_ZINK EGL_PLATFORM GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
 unset VK_ADD_DRIVER_FILES MESA_VK_WSI_DEBUG NODEVICE_SELECT
 unset LUMINUX_BROWSER_GPU LUMINUX_REEF_GPU LUMINUX_REEF_GL LUMINUX_ARTCRAFT_GPU
-export LIBGL_ALWAYS_SOFTWARE=1
+export LIBGL_ALWAYS_SOFTWARE=1 LUMINUX_CLIENT_GL=software
 driver=software
 gl=unverified
 if [ -f /tmp/clients.status ]; then read -r driver gl < /tmp/clients.status || driver=software; fi
@@ -1098,7 +1098,8 @@ case "$driver $gl" in
     export LUMINUX_ARTCRAFT_GPU="$driver" LUMINUX_BROWSER_GPU="$driver" LUMINUX_REEF_GPU="$driver"
     if [ "$gl" = zink ]; then
       unset LIBGL_ALWAYS_SOFTWARE
-      export GALLIUM_DRIVER=zink MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=true LUMINUX_REEF_GL=zink
+      export GALLIUM_DRIVER=zink MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=true
+      export LUMINUX_CLIENT_GL=zink LUMINUX_REEF_GL=zink
     fi ;;
   *)
     export VK_DRIVER_FILES=/dev/null VK_ICD_FILENAMES=/dev/null
