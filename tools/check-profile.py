@@ -853,13 +853,15 @@ def check_profile(profile, environment):
   python3 - "$store" <<'CHECK_CODING'
 import os, runpy, sys
 apps = runpy.run_path(sys.argv[1])["coding_catalog"]()
-assert [(app.tool.key, app.name) for app in apps.values()] == [
+# Both compatible server receipts have the same user-facing T3 name.
+entries = [(app.tool.key, app.name) for app in apps.values()]
+assert entries == [
     ("chatgpt", "ChatGPT"), ("claude-desktop", "Claude Desktop"), ("antigravity", "Antigravity"),
     ("freebuff-desktop", "Freebuff Desktop"),
     ("deepseek", "DeepSeek"), ("gemini", "Gemini"), ("grok", "Grok"), ("perplexity", "Perplexity"),
-    ("t3", "T3 Code"), ("t3-web", "T3 Code Web"), ("codex", "OpenAI Codex"),
+    ("t3", "T3 Code"), ("t3-web", "T3 Code"), ("codex", "OpenAI Codex"),
     ("opencode-desktop", "OpenCode Desktop"), ("agy", "Antigravity CLI"), ("claude", "Claude Code"),
-    ("opencode", "OpenCode"), ("freebuff", "Freebuff")]
+    ("opencode", "OpenCode"), ("freebuff", "Freebuff")], entries
 assert all(app.category == "AI" for app in apps.values())
 assert all(app.icon_path.startswith("/tmp/coding-icons/") and os.path.isfile(app.icon_path)
            for app in apps.values())
