@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive CCACHE_DIR=/cc CCACHE_MAXSIZE=1G
 trap 'ccache -s || true; chmod -R a+rX /cc' EXIT
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essential cmake python3 ccache ninja-build pkg-config curl gpg ca-certificates \
- gettext libpulse-dev libcrypt-dev libxcursor-dev libexpat1-dev \
+ gettext qtbase5-private-dev qt6-base-private-dev libgtk-3-dev libpulse-dev libcrypt-dev libxcursor-dev libexpat1-dev \
  libarchive-dev libbz2-dev libcurl4-openssl-dev libfuse3-dev liblzfse-dev liblzma-dev libmtp-dev libsmbclient-dev libssh-dev libzip-dev zlib1g-dev \
  libabsl20240722 libhwy1t64 liblcms2-2 libopenjp2-7 libharfbuzz-subset0 \
  libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
@@ -74,6 +74,24 @@ ldconfig
   cp LICENSE /out/guest/MONITOR-LICENSE
 )
 tar -xzf /out/sources/compositor.tar.gz
+# Ship just the 26.12 GtkMenuShell parser and the per-window client. The
+# upstream module hides on registrar presence, before validating any actions.
+(
+  mkdir gtk3
+  cd gtk3
+  tar -xzf /out/sources/appmenu-gtk-module.tar.gz
+  python3 /out/sources/cutefish-gtk3.py lib
+  wayland-scanner client-header ../protocols/gtk-shell.xml gtk-shell-client.h
+  wayland-scanner private-code ../protocols/gtk-shell.xml gtk-shell-code.c
+  gcc -O2 -Wall -Werror /out/sources/cutefish-gtk3-controls-test.c $(pkg-config --cflags --libs glib-2.0) -o /work/check-controls
+  /work/check-controls
+  gcc -O2 -Wall -Werror -Wno-deprecated-declarations -shared -fPIC \
+    -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 -I. -Ilib \
+    /out/sources/cutefish-gtk3.c lib/*.c gtk-shell-code.c \
+    $(pkg-config --cflags --libs gtk+-3.0 wayland-client gmodule-2.0) -o /out/guest/luminux-menu-gtk3.so
+  cp LICENSE /out/guest/APPMENU-LICENSE
+  cp /usr/share/common-licenses/GPL-3 /out/guest/APPMENU-GPL-3
+)
 cp /out/sources/cutefish-request.h src/shell/controlcenter/luminux_request.h
 cp /out/sources/cutefish-app-id.h src/shell/common/luminux_app_id.h
 g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-app-id-test.cpp -o /work/check-app-id
@@ -85,11 +103,14 @@ protocols=/usr/share/wayland-protocols/stable
 wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/luminux-xdg.h
 wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
 python3 /out/sources/cutefish-adapter.py
+patch -p1 --batch --forward --fuzz=0 -i /out/sources/cutefish-corners.patch
+g++ -std=c++20 -Wall -Wextra -Werror -Isrc -I/usr/include/cutefish-toolkit-base \
+  /out/sources/cutefish-corners-test.cpp src/wm/window_snap.cpp src/wm/work_area.cpp -lcutefish-toolkit-base -o /work/check-corners
+/work/check-corners
 python3 /out/sources/cutefish-artcraft.py
-for check in actions policy; do
-  g++ -std=c++20 -Wall -Wextra -Werror "/out/sources/cutefish-artcraft-$check-test.cpp" -o "/work/check-artcraft-$check"
-  "/work/check-artcraft-$check"
-done
+bash /out/sources/cutefish-qt.sh
+g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-menu-test.cpp -o /work/check-menu
+/work/check-menu
 python3 /out/sources/cutefish-desktop.py
 python3 /out/sources/cutefish-lock.py
 python3 /out/sources/cutefish-render.py
@@ -99,6 +120,7 @@ ninja -C build -j4 -k 8 CMakeFiles/cutefish-compositor.dir/src/core/luminux_host
 cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
+cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

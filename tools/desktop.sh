@@ -1019,6 +1019,29 @@ if [ "${native_cutefish:-off}" = on ]; then
   parent=$WAYLAND_DISPLAY
   unset DISPLAY XAUTHORITY
   export WAYLAND_DISPLAY=cutefish-0
+  # Apply saved opt-outs before the first client starts. Inventory runs
+  # outside the compositor, coalesced by its existing package watcher.
+  if [ -r /tmp/menu_integration.py ]; then
+    /usr/bin/python3 -I /tmp/menu_integration.py prepare || echo "Menu policy unavailable. Keeping local controls."
+    if [ -z "${LUMINUX_STORE_ICONS:-}" ]; then
+      /usr/bin/python3 -I /tmp/menu_integration.py sync &
+    fi
+  fi
+  # GTK 3 reads its versioned startup list before creating any display.
+  # Do not depend on an asynchronous org.gtk.Settings notification arriving
+  # before a GtkMenuBar is mapped. GTK 2 and 4 have different module ABIs.
+  if [ -r /tmp/luminux-menu-gtk3.so ]; then
+    export GTK3_MODULES="/tmp/luminux-menu-gtk3.so${GTK3_MODULES:+:$GTK3_MODULES}"
+  fi
+  # The two ABI-specific clients use Qt's plugin metadata check. The
+  # plugin directory is private to this session and contains no themes.
+  if [ -r /tmp/luminux-menu-qt5.so ] && [ -r /tmp/luminux-menu-qt6.so ] &&
+      mkdir -m 700 /tmp/luminux-qt && mkdir -m 700 /tmp/luminux-qt/generic &&
+      ln -s /tmp/luminux-menu-qt5.so /tmp/luminux-qt/generic/libluminux-menu-qt5.so &&
+      ln -s /tmp/luminux-menu-qt6.so /tmp/luminux-qt/generic/libluminux-menu-qt6.so; then
+    export QT_PLUGIN_PATH="/tmp/luminux-qt${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+    export QT_QPA_GENERIC_PLUGINS="luminux${QT_QPA_GENERIC_PLUGINS:+,$QT_QPA_GENERIC_PLUGINS}"
+  fi
   cf_mode=software
   cf_reason=disabled
   if [ "$gpu" = auto ]; then

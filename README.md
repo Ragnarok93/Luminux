@@ -252,6 +252,30 @@ These shortcuts apply when Android passes the keys through to Linux.
 If the kernel cannot pass the private Wayland connection, Files still
 serves file dialogs and the dock, but the desktop icon layer is unavailable.
 
+Drag a resizable window to a corner to fill that quarter of the workspace.
+Use the middle of a side for a half, or pause at the top center to maximize.
+The menu bar keeps its space. If a window is too tall for a quarter,
+Cutefish offers the corresponding half when it fits.
+
+In **Settings → Dock**, **Smart Hide** gives maximized windows and
+windows snapped along the dock's edge the space occupied by the dock.
+A bottom dock yields to either half or either bottom corner. A side
+dock yields to the half and corners on its side. Visible tiles resize
+together when the dock's space is reclaimed or reserved again.
+**Always Hide** keeps that space available even with no snapped windows.
+Move the pointer to the edge to reveal the dock over the windows without
+resizing them.
+
+The default corner shortcuts use **Super+Alt** with the top-row number keys.
+Use **7** and **9** for top left and top right, or **1** and **3** for
+bottom left and bottom right. Repeat the same shortcut to restore the
+window. Change these bindings under **Settings → Shortcuts**.
+
+On native Cutefish, a GTK 3 client that receives an incomplete window
+button layout gets Close, Minimize and Maximize on the left. Firefox
+and Chromium can draw the buttons in their own tab strips. Complete
+layouts keep their existing order. Restart the desktop after updating.
+
 **Settings → Sound** controls desktop mute, output volume and balance.
 Android chooses the output device and sets the overall media volume.
 **Settings → Display** reports the Linux workspace and, in the native
@@ -497,11 +521,30 @@ Zenity. For older installations, open an installed app's details under
 **App Store → ArtCraft** and choose **Install GTK dialogs for all ArtCraft apps**
 once if offered.
 
-On native Cutefish, the focused editor gets **File** and **Edit** actions in
-the status bar. They use each release's default shortcuts. Custom key bindings
-can change their behavior. The editors retain their egui interfaces and local
-menus. File requests that use the desktop portal open Cutefish Files. GTK
-helpers handle supported fallback dialogs.
+### Application menus in native Cutefish
+
+Start a new desktop session after installing a Luminux update. **Settings →
+Menu Bar → App Integration** lets you search installed apps, inspect menu
+compatibility, turn automatic integration off for an app or reapply it to
+the installed set. You can also open an installed app’s details in the Store.
+Reopen the app after changing a setting. **Restore original menus** clears
+per-app choices and switches automatic adaptation off. It leaves native
+Cutefish menus, package files, documents and app preferences alone.
+
+A GTK 3 app can move a standard menu bar into the desktop after Cutefish
+checks its menu tree and actions. Qt 5 and Qt 6 applications can use a
+window-specific DBusMenu. TEA, FeatherPad, Geany and LibreOffice Writer
+and Calc have passed desktop menu command tests in both Debian ARM64
+runtimes. Toolbars, document tabs and custom controls
+stay in the app. Menus drawn inside a canvas require app-specific support.
+The official ArtCraft packages keep their original menus. The previous
+shortcut-based File and Edit entries have been removed. Alternative editor
+builds are being tested separately. See the [compatibility matrix](MENUS.md).
+
+#### ArtCraft graphics and dialogs
+
+File requests using the desktop portal open Cutefish Files. GTK helpers
+handle supported fallback dialogs.
 
 The launcher uses the guest's verified graphics path. An early graphics failure
 before the window appears can trigger one software retry when launching without

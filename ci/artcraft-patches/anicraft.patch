@@ -1,0 +1,100 @@
+diff --git a/src/app.rs b/src/app.rs
+index 7c1fcdc..7c33cca 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -767,4 +767,8 @@ pub struct App {
+     /// The menu bar from the keyboard: Alt, F10 and the arrows (ADR 0064).
+     pub menu_keys: menus::MenuKeys,
++    #[cfg(target_os = "linux")]
++    cutefish_menu: Option<crate::cutefish_menu::Menu>,
++    #[cfg(target_os = "linux")]
++    pub(crate) cutefish_onion: bool,
+     /// What the system last said about contrast and light or dark (ADR 0064, ADR 0077): each part
+     /// `None` until it has, or if it can't. Screenshot runs never ask, so they look the same
+@@ -880,4 +884,8 @@ pub fn new(cc: &eframe::CreationContext<'_>, session: Session, shot: Option<Path
+             app.tablet = Some(tablet);
+         }
++        #[cfg(target_os = "linux")]
++        {
++            app.cutefish_menu = crate::cutefish_menu::Menu::new(cc, &mut app);
++        }
+         app
+     }
+@@ -1104,4 +1112,8 @@ pub fn with_context(ctx: &egui::Context, session: Session, shot: Option<PathBuf>
+             tl_refocus: false,
+             menu_keys: Default::default(),
++            #[cfg(target_os = "linux")]
++            cutefish_menu: None,
++            #[cfg(target_os = "linux")]
++            cutefish_onion: false,
+             hidden_panels: None,
+             system_look: platform::SystemLook::default(),
+@@ -4825,5 +4837,9 @@ fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+         let alt_bound = |k: Key| self.shortcuts.iter().any(|(m, key, _)| *key == k && m.alt && !m.ctrl && !m.command && !m.shift);
+         let mut menu_keys = std::mem::take(&mut self.menu_keys);
+-        menu_keys.access_key(ctx, alt_bound);
++        #[cfg(target_os = "linux")]
++        let integrated = self.cutefish_menu.is_some();
++        #[cfg(not(target_os = "linux"))]
++        let integrated = false;
++        if !integrated { menu_keys.access_key(ctx, alt_bound); }
+         self.menu_keys = menu_keys;
+         // Palette, shortcut sheet, preferences and quit work even while a text field has focus.
+@@ -5702,10 +5718,29 @@ pub fn frame(&mut self, ui: &mut egui::Ui) {
+         let bar = |fill| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(8, 2));
+         crate::drop::begin_frame(self);
+-        let menu = egui::Panel::top("menu_bar").frame(bar(T.chrome)).show(ui, |ui| {
+-            if self.stagger.is_some() { ui.disable(); }
+-            menus::bar(self, ui);
+-        });
+-        // Floating windows stay below the menu bar (crate::windows).
+-        crate::windows::set_work_area(&ctx, menu.response.rect.max.y);
++        #[cfg(target_os = "linux")]
++        let integrated = {
++            let mut menu = self.cutefish_menu.take();
++            crate::cutefish_menu::Menu::poll(&mut menu, self, &ctx);
++            self.cutefish_menu = menu;
++            if self.cutefish_onion {
++                let mut open = true;
++                crate::windows::new(&ctx, tr!("Onion Skin Options")).open(&mut open)
++                    .show(&ctx, |ui| crate::onion::menu(self, ui));
++                self.cutefish_onion = open;
++            }
++            self.cutefish_menu.is_some()
++        };
++        #[cfg(not(target_os = "linux"))]
++        let integrated = false;
++        if integrated {
++            crate::windows::set_work_area(&ctx, ui.available_rect_before_wrap().min.y);
++        } else {
++            let menu = egui::Panel::top("menu_bar").frame(bar(T.chrome)).show(ui, |ui| {
++                if self.stagger.is_some() { ui.disable(); }
++                menus::bar(self, ui);
++            });
++            // Floating windows stay below the menu bar (crate::windows).
++            crate::windows::set_work_area(&ctx, menu.response.rect.max.y);
++        }
+         let tab_actions = if self.start.is_some() {
+             // The start screen takes the workspace's place (ADR 0059); the menus stay.
+diff --git a/src/menus.rs b/src/menus.rs
+index f708240..9234e9d 100644
+--- a/src/menus.rs
++++ b/src/menus.rs
+@@ -518,5 +518,5 @@ fn selected_shape(app: &App, has: impl Fn(&anicraft_engine::doc::Shape) -> bool)
+
+ /// Whether a registry command that switches a setting has it on (`None`: not a setting).
+-fn checked(app: &App, id: &str) -> Option<bool> {
++pub(crate) fn checked(app: &App, id: &str) -> Option<bool> {
+     match id {
+         "draw.snap_to_objects" => Some(app.s.style.snap_objects),
+diff --git a/src/plugins_ui.rs b/src/plugins_ui.rs
+index d8db958..f3232d5 100644
+--- a/src/plugins_ui.rs
++++ b/src/plugins_ui.rs
+@@ -48,5 +48,5 @@ fn plugin(app: &App, id: &str) -> Option<Arc<Plugin>> {
+
+ /// Why `p` can't run now (it works on the selection and nothing is selected).
+-fn blocked(s: &Session, p: &Plugin) -> Option<&'static str> {
++pub(crate) fn blocked(s: &Session, p: &Plugin) -> Option<&'static str> {
+     match p.manifest().kind {
+         anicraft_engine::plugins::Kind::FrameScript => return Some(tr!("A frame script: it runs while the movie plays. Pick it for a keyframe in the Actions panel (F9)")),

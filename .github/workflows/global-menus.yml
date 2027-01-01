@@ -1,0 +1,81 @@
+name: Cutefish application menu interactions
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/global-menus.yml'
+      - 'tools/check_menu_*.py'
+      - 'tools/check-profile.py'
+      - 'tools/check-wayland.py'
+      - 'app/src/main/assets/menu_integration.py'
+      - 'ci/cutefish-gtk3.*'
+      - 'ci/cutefish-qt.*'
+      - 'ci/cutefish-menu.patch'
+      - 'ci/cutefish-corners*'
+      - 'ci/cutefish-gtk3-controls*'
+      - 'tools/desktop.sh'
+      - 'ci/menu-electron.sh'
+      - 'tools/check-menus.py'
+permissions:
+  contents: read
+jobs:
+  wayland:
+    uses: ./.github/workflows/debian-wayland.yml
+  native:
+    uses: ./.github/workflows/cutefish-native.yml
+  desktop:
+    needs: [wayland, native]
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 35
+    env:
+      PROFILE: debian
+      DESKTOP: cutefish-menus
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - name: Verify the Debian capture client
+        working-directory: bridge
+        run: sha256sum -c luminux-wl.sha256 && chmod 700 luminux-wl
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Check the nested shell
+        working-directory: bridge
+        run: sha256sum -c checksums && chmod 700 cutefish-compositor
+      - name: Check policy, migration, cache invalidation and Store details
+        run: |
+          python3 tools/check-menus.py
+          python3 ci/cutefish-settings-test.py
+      - name: Build the fixed chroot helper and pinned Termux PRoot
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libtalloc-dev gawk clang lld llvm python3-pil
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+      - name: Prepare the pinned Debian 13 ARM64 image
+        run: |
+          bash tools/fixtures.sh 9ecb
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+          bash ci/menu-electron.sh /tmp/guest || echo "::warning::VSCodium unavailable. Retaining other application checks."
+      - name: Exercise the application menus in PRoot and chroot
+        run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - name: Check Geany removal, reinstall and policy persistence in the disposable guest
+        if: ${{ !cancelled() && hashFiles('proot/src/proot') != '' }}
+        run: python3 -u tools/check_menu_lifecycle.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Cutefish-menu-captures
+          path: '*.png'
+          if-no-files-found: warn

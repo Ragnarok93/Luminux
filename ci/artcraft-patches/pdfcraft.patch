@@ -1,0 +1,46 @@
+diff --git a/apps/pdfcraft/src/main.rs b/apps/pdfcraft/src/main.rs
+index 24becc3..00c98e0 100644
+--- a/apps/pdfcraft/src/main.rs
++++ b/apps/pdfcraft/src/main.rs
+@@ -719,4 +719,6 @@ fn app_creator<'a>(
+         }
+         app.set_startup_update_check(!is_nightly());
++        #[cfg(target_os = "linux")]
++        app.install_cutefish(cc);
+         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
+         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 45b2f02..a1771c8 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -515,5 +515,9 @@ impl PdfCraftApp {
+     /// bar.
+     pub(crate) fn native_bar(&self, ctx: &egui::Context) -> Layout {
+-        let mut layout = craft::menu::mac_layout(&self.menu_bar(ctx), &layout_options());
++        let mut layout = if cfg!(target_os = "linux") && !cfg!(test) {
++            craft::menu::desktop_layout(&self.menu_bar(ctx), Target::Linux, &layout_options())
++        } else {
++            craft::menu::mac_layout(&self.menu_bar(ctx), &layout_options())
++        };
+         let mut bar = craft::ui::contract::Tracked::new(std::mem::take(&mut layout.bar));
+         craft::menu::apply_state(&mut bar, |command| {
+@@ -538,4 +542,10 @@ impl PdfCraftApp {
+     }
+
++    #[cfg(target_os = "linux")]
++    pub fn install_cutefish(&mut self, cc: &eframe::CreationContext<'_>) {
++        crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.language));
++        self.native_menu = crate::cutefish_menu::install(cc, &self.native_bar(&cc.egui_ctx).bar);
++    }
++
+     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
+     /// AppKit refused it: the in-window bar stays.
+@@ -553,4 +563,8 @@ impl PdfCraftApp {
+ /// step with the app, last, after this frame's changes.
+ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
++    #[cfg(target_os = "linux")]
++    if crate::cutefish_menu::failed(ctx) {
++        app.native_menu = None;
++    }
+     if app.native_menu.is_none() {
+         return;

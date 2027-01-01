@@ -1,0 +1,221 @@
+name: ArtCraft Cutefish source adapters
+on:
+  push:
+    branches: [feature/cutefish-global-menus, main]
+    paths:
+      - '.github/workflows/artcraft-source.yml'
+      - 'ci/artcraft-patches/**'
+      - 'ci/artcraft-wayland/**'
+      - 'ci/artcraft-custom/**'
+      - 'ci/artcraft-source.py'
+      - 'ci/artcraft-bundle.py'
+      - 'ci/artcraft-backend.rs'
+      - 'ci/artcraft-pins.json'
+      - 'app/src/main/assets/artcraft.py'
+      - 'app/src/main/assets/artcraft_launch.py'
+      - 'tools/check_artcraft_native.py'
+  workflow_dispatch:
+    inputs:
+      editor:
+        description: Editor to build and exercise in Cutefish, or suite for all ten
+        type: choice
+        default: photocraft
+        options: [photocraft, vectorcraft, texturecraft, pdfcraft, materialcraft, effectcraft, designcraft, lightcraft, filmcraft, anicraft, suite]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      all: ${{ steps.select.outputs.all }}
+      build: ${{ steps.select.outputs.build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          # Before a new workflow reaches main, GitHub cannot dispatch it
+          # manually. Require an explicit opt-in on this branch for the full suite.
+          SELECTED: ${{ inputs.editor || (github.ref == 'refs/heads/feature/cutefish-global-menus' && contains(github.event.head_commit.message, '[artcraft-suite]') && 'suite') || 'photocraft' }}
+          # Recheck just the changed editors without rebuilding all ten.
+          CHANGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feature/cutefish-global-menus' && github.event.head_commit.message || '' }}
+        run: |
+          python3 - <<'PY_PLAN'
+          import json, os, re, runpy
+          from pathlib import Path
+          pins = json.loads(Path("ci/artcraft-pins.json").read_text())
+          releases = runpy.run_path("app/src/main/assets/artcraft.py")["RELEASES"]
+          assert sorted(releases) == sorted(pins)
+          selected = os.environ["SELECTED"]
+          assert selected == "suite" or selected in pins
+          build = sorted(pins) if selected == "suite" else [selected]
+          subset = re.search(r"\[artcraft:([a-z,]+)\]", os.environ["CHANGE"])
+          if selected != "suite" and subset:
+              build = sorted(set(subset[1].split(",")))
+              assert build and set(build) <= pins.keys()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("all=" + json.dumps(sorted(pins)), file=out)
+              print("build=" + json.dumps(build), file=out)
+          PY_PLAN
+  patches:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        editor: ${{ fromJSON(needs.plan.outputs.all) }}
+    env:
+      EDITOR_NAME: ${{ matrix.editor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: cutefishos/cutefish-compositor
+          ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
+          path: compositor
+          persist-credentials: false
+          sparse-checkout: protocols
+      - name: Verify the editor, framework and pinned lock, then apply and inspect the patch
+        run: |
+          set -euo pipefail
+          sha=$(jq -er --arg name "$EDITOR_NAME" '.[$name].source' ci/artcraft-pins.json)
+          git init --quiet editor
+          git -C editor fetch --quiet --no-tags --depth=1 "https://github.com/storytold/$EDITOR_NAME.git" "$sha"
+          git -C editor checkout --quiet --detach FETCH_HEAD
+          python3 ci/artcraft-source.py "$EDITOR_NAME" editor --protocol compositor/protocols/cutefish-main-menu-v1.xml
+          rustup toolchain install 1.100.0 --profile minimal
+          cd editor
+          cargo +1.100.0 metadata --locked --offline --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          jq -e 'any(.packages[]; .name == "luminux-artcraft-wayland")
+              and any(.packages[].dependencies[]; .name == "luminux-artcraft-wayland" and .path != null)' "$RUNNER_TEMP/metadata.json"
+  wayland:
+    uses: ./.github/workflows/debian-wayland.yml
+  native:
+    uses: ./.github/workflows/cutefish-native.yml
+  source:
+    needs: [plan, wayland, native]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        editor: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      EDITOR_NAME: ${{ matrix.editor }}
+      PROFILE: debian
+      DESKTOP: cutefish-artcraft
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_NET_RETRY: '5'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '3'
+      RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: cutefishos/cutefish-compositor
+          ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
+          path: compositor
+          persist-credentials: false
+          sparse-checkout: protocols
+      - name: Select the source revision paired with the Store package
+        id: pin
+        run: |
+          echo "revision=$(jq -er --arg name "$EDITOR_NAME" '.[$name].source' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
+          echo "fonts=$(jq -r --arg name "$EDITOR_NAME" '.[$name].fonts // empty' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: storytold/${{ env.EDITOR_NAME }}
+          ref: ${{ steps.pin.outputs.revision }}
+          path: editor
+          persist-credentials: false
+      - name: Check out the editor's matching font manifest
+        if: steps.pin.outputs.fonts != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ steps.pin.outputs.fonts }}
+          path: craft-fonts
+          persist-credentials: false
+      - name: Verify the release font set for the private build
+        if: steps.pin.outputs.fonts != ''
+        run: |
+          python3 ci/artcraft-source.py "$EDITOR_NAME" editor --fonts craft-fonts
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+          echo "CRAFT_FONTS_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "VECTORCRAFT_PACKAGED=1" >> "$GITHUB_ENV"
+      - name: Apply the reviewed source patch in the disposable checkout
+        run: python3 ci/artcraft-source.py "$EDITOR_NAME" editor --protocol compositor/protocols/cutefish-main-menu-v1.xml
+      - name: Install dependencies for the native ARM64 build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm cmake nasm ninja-build pkg-config \
+            libxkbcommon-dev libwayland-dev libwayland-bin libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libgtk-3-dev libvulkan1 libasound2-dev libudev-dev libssl-dev libtalloc-dev gawk python3-pil
+          rustup toolchain install 1.100.0 --profile minimal
+          # gemm-f16 0.19 emits FP16 assembly even in unoptimized builds.
+          # Run this diagnostic binary only on a capable ARM64 runner.
+          if [[ "$EDITOR_NAME" = lightcraft || "$EDITOR_NAME" = effectcraft ]]; then
+            grep -qw asimdhp /proc/cpuinfo && grep -qw fphp /proc/cpuinfo || {
+              echo "::error::The pinned editor requires ARM FP16 SIMD and scalar instructions."
+              exit 1
+            }
+            echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+fp16" >> "$GITHUB_ENV"
+          fi
+      - name: Compile the Wayland client and test its validation on ARM64
+        working-directory: editor
+        run: cargo +1.100.0 --config 'profile.dev.package."*".opt-level=0' test --locked -p luminux-artcraft-wayland
+      - name: Compile the complete editor with upstream locked dependencies
+        working-directory: editor
+        run: |
+          # Upstream forces all dependencies to opt-level=2 even in debug.
+          # Use a diagnostic build here. Do not measure rendering performance with it.
+          cargo +1.100.0 --config 'profile.dev.package."*".opt-level=0' build --timings --locked --bin "$EDITOR_NAME" -p "$EDITOR_NAME"
+          file "target/debug/$EDITOR_NAME" | grep 'ARM aarch64'
+          stat -c '%s bytes' "target/debug/$EDITOR_NAME"
+          sha256sum "target/debug/$EDITOR_NAME"
+      - name: Stage a private overlay for guest tests and exercise rollback policy
+        run: |
+          python3 ci/artcraft-bundle.py "$EDITOR_NAME" editor "editor/target/debug/$EDITOR_NAME" overlay
+          python3 tools/check-artcraft.py -k private_editor
+          # Reclaim the Cargo build directory before cloning the desktop guest.
+          cargo +1.100.0 clean --manifest-path editor/Cargo.toml
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Debian-Wayland
+          path: bridge
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Cutefish-native
+          path: bridge
+      - name: Exercise the publisher and source editor in native Cutefish
+        run: |
+          set -euo pipefail
+          (cd bridge && sha256sum -c checksums && sha256sum -c luminux-wl.sha256 && chmod 700 cutefish-compositor luminux-wl)
+          bash ci/build-proot.sh proot
+          gcc -O2 -Wall -Werror -shared -fPIC -Wl,-z,max-page-size=16384,-z,relro,-z,now tools/apt-links.c -o luminux-apt.so
+          gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          bash tools/fixtures.sh 9ecb
+          mkdir /tmp/guest
+          tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
+          rm -f /tmp/guest/etc/resolv.conf
+          cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+          /usr/bin/python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ArtCraft-menu-captures-${{ env.EDITOR_NAME }}
+          path: 'debian-cutefish-native-artcraft-*.png'
+          if-no-files-found: warn

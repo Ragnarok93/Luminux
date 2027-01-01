@@ -1,7 +1,9 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Session-only adapter for the unmodified ArtCraft desktop commands."""
+"""Keep the publisher command and select a compatible private build when installed."""
 import contextlib
+import hashlib
+import json
 import os
 from pathlib import Path
 import runpy
@@ -20,6 +22,74 @@ ICD = Path("/tmp/guest-vk.json")
 STATUS = Path("/tmp/artcraft.status")
 RUNTIME = Path("/tmp/w")
 DRIVERS = ("xclipse", "adreno")
+BUILDS = Path("/opt/luminux-artcraft")
+POLICY = HERE.with_name("menu_integration.py")
+# Signed APK pins for Android-owned guests. A receipt in writable /opt alone
+# cannot authorize an editor. Only reviewed builds belong in this table.
+PRIVATE_PINS = {}
+
+
+def editor(key, env):
+    """Prefer a trusted, version-matched guest build only inside Cutefish.
+
+    The package worker owns /opt. Never source a user-writable manifest or
+    execute an application from a path supplied by a launcher or a document.
+    """
+    env.pop("LUMINUX_ARTCRAFT_MENU", None)
+    env.pop("LUMINUX_ARTCRAFT_KEY", None)
+    publisher = "/usr/bin/" + key
+    release = RELEASES[key]
+    version = release.version + "-1"
+    directory = BUILDS / key / version
+    candidate = directory / key
+    receipt = directory / "verified.json"
+    if env.get("WAYLAND_DISPLAY") != "cutefish-0" or not receipt.is_file():
+        return publisher
+    try:
+        pin = PRIVATE_PINS.get((key, version))
+        for entry in (BUILDS.parent, BUILDS, directory.parent, directory, candidate, receipt):
+            info = entry.lstat()
+            if entry.is_symlink() or info.st_mode & 0o022:
+                return publisher
+            if info.st_uid != 0 and (not pin or info.st_uid != os.getuid()):
+                return publisher
+        # Permit a larger diagnostic build only with an independent hash pin.
+        limit = 2**31 if pin else 2**30
+        if (not candidate.is_file() or not os.access(candidate, os.X_OK)
+                or receipt.stat().st_size > 2048 or not 20 <= candidate.stat().st_size <= limit):
+            return publisher
+        allowed = subprocess.run(["/usr/bin/python3", "-I", str(POLICY), "allowed",
+                                  f"ai.storyteller.{key}.desktop"], timeout=3, check=False)
+        if allowed.returncode:
+            return publisher
+        state = subprocess.check_output(
+            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status} ${Architecture} ${Version}", key + ":arm64"],
+            text=True, timeout=3)
+        if state != "installed arm64 " + version:
+            return publisher
+        manifest = json.loads(receipt.read_text())
+        with candidate.open("rb") as source:
+            header = source.read(20)
+            if header[:6] != b"\x7fELF\x02\x01" or header[18:] != b"\xb7\x00":
+                return publisher
+            source.seek(0)
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if pin and pin != digest:
+            return publisher
+        if manifest != {"schema": 1, "package": key, "version": version,
+                        "publisher": release.sha256, "editor": digest, "protocol": "cutefish-main-menu-v1"}:
+            return publisher
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return publisher
+    env["LUMINUX_ARTCRAFT_MENU"] = "1"
+    env["LUMINUX_ARTCRAFT_KEY"] = hashlib.sha256(key.encode()).hexdigest()
+    # These two releases normally resolve their assets relative to /usr/bin.
+    # Point only the approved overlay at the publisher's installed resources.
+    if key == "vectorcraft":
+        env.setdefault("VECTORCRAFT_FONTS_DIR", "/usr/share/vectorcraft/fonts")
+    elif key == "pdfcraft":
+        env.setdefault("PDFCRAFT_MODELS", "/usr/share/pdfcraft/models")
+    return str(candidate)
 
 
 def sync(commands=BIN, programs=Path("/usr/bin"), entries=Path("/usr/share/applications")):
@@ -169,8 +239,20 @@ def launch(key, args):
         report(key, route, "starting", *previous)
         start = time.monotonic()
         try:
-            child = subprocess.Popen(["/usr/bin/" + key, *args], env=env, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            program = editor(key, env)
+            try:
+                child = subprocess.Popen([program, *args], env=env, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            except OSError:
+                # exec failed before the editor could see any document.
+                if not env.pop("LUMINUX_ARTCRAFT_MENU", None):
+                    raise
+                # Restore the user's resource paths for the publisher retry.
+                _, env = graphics(key, retry)
+                env.pop("LUMINUX_ARTCRAFT_MENU", None)
+                env.pop("LUMINUX_ARTCRAFT_KEY", None)
+                child = subprocess.Popen(["/usr/bin/" + key, *args], env=env, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except OSError:
             report(key, route, "failed", 127, "library")
             notify(key, "Could not start the installed program. Check the package in the App Store.")

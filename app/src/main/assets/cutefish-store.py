@@ -61,6 +61,8 @@ ARTCRAFT_DOWNLOADS = {f"artcraft-{i}" for i in range(101)}
 DEB_FILE = Path(__file__).resolve().with_name("deb_installer.py")
 DEB = runpy.run_path(str(DEB_FILE)) if DEB_FILE.is_file() else None
 DEB_INSTALL = "install-debfile-"
+MENU_HELPER = Path("/tmp/menu_integration.py")
+MENU_STATES = {"Native", "Fully integrated", "Partially integrated", "Unsupported", "Integration failed"}
 
 # Only the session copy of the Store has the APK's coding manager. Index
 # rebuilds and older installation bundles can operate independently.
@@ -839,6 +841,53 @@ def sync_artcraft():
         runpy.run_path(str(ARTCRAFT_LAUNCHER))["sync"]()
 
 
+def menu_session():
+    # Package maintenance also runs the Store for index updates, as guest
+    # root and with a different /tmp. Only the desktop user owns this policy.
+    return os.geteuid() != 0 and os.getenv("WAYLAND_DISPLAY") == "cutefish-0" and MENU_HELPER.is_file()
+
+
+def sync_menus():
+    """Called only from a worker, never from the Qt or compositor event loop."""
+    if menu_session():
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["/usr/bin/python3", "-I", str(MENU_HELPER), "sync"], timeout=30,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def menu_desktop_id(app):
+    # Match the exact entry opened by the Store. One .deb can contain
+    # several independent apps. Never infer a match from the display name.
+    if app.tool:
+        return coding_manager().launcher(app.tool.key).name
+    if app.id in RUNTIMES:
+        return REEF + ".desktop" if app.id == REEF else "luminux-windows.desktop"
+    if app.repo:
+        desktop = launcher_for(app.id)
+        return Path(desktop).name if desktop else None
+    return f"cutefish-{app.id}.desktop" if app.bundled else app.launcher.name
+
+
+def menu_details(data, desktop):
+    result = json.loads(data)
+    if not isinstance(result, dict) or type(result.get("automatic")) is not bool or not isinstance(result.get("apps"), list):
+        raise ValueError("Invalid menu policy")
+    records = [r for r in result["apps"] if isinstance(r, dict) and r.get("id") == desktop]
+    if not records:
+        return "No integration profile yet. Reapply in App Integration.", None
+    row = records[0]
+    if (len(records) != 1 or row.get("status") not in MENU_STATES or type(row.get("enabled")) is not bool
+            or not isinstance(row.get("reason"), str) or not isinstance(row.get("toolkit"), str)):
+        raise ValueError("Invalid menu profile")
+    parts = [row["status"], row["toolkit"]]
+    if not result["automatic"]:
+        parts.append("Automatic integration is off")
+    elif not row["enabled"]:
+        parts.append("Off for this app")
+    summary = "  ·  ".join(part for part in parts if part)
+    return summary + ("\n" + row["reason"] if row["reason"] else ""), row["enabled"]
+
+
 def artcraft_catalog():
     trusted = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
     apps = {}
@@ -1085,6 +1134,7 @@ def perform(app, action):
         install(app)
     elif action == "remove":
         remove(app)
+    sync_menus()
 
 
 def reef_office_choices(choices):
@@ -1291,6 +1341,9 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
         QIcon.setThemeName("Cutefish")
         runtime_icons = runtime_art()
         sync_artcraft()
+        # Cutefish coalesces registry and dpkg status changes into this worker.
+        # This catches external APT actions and installs after the Store closes.
+        sync_menus()
         apps = catalog()
         for app in installed_desktop_apps():
             apps.setdefault(app.id, app)
@@ -1530,6 +1583,79 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             except (OSError, StoreError, ValueError, subprocess.SubprocessError):
                 pass
 
+    class MenuDetails(QFrame):
+        """Read and change per-app policy through the same CLI as Settings."""
+        def __init__(self, desktop, parent):
+            super().__init__(parent)
+            self.desktop = desktop
+            self.setObjectName("group")
+            box = layout(self, margin=(12, 10, 12, 10), spacing=5)
+            self.summary = label("Checking compatibility…", "sub")
+            self.summary.setWordWrap(True)
+            self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.toggle = QCheckBox("Allow integration")
+            self.toggle.setToolTip("Close and reopen this app to apply your choice.")
+            self.toggle.clicked.connect(lambda on: self.run("enable" if on else "disable"))
+            manage = QPushButton("App Integration…")
+            manage.clicked.connect(self.settings)
+            row = QHBoxLayout()
+            row.addWidget(self.toggle)
+            row.addStretch()
+            row.addWidget(manage)
+            box.addWidget(label("Global menus", "name"))
+            box.addWidget(self.summary)
+            box.addLayout(row)
+            self.run("list")
+
+        def settings(self):
+            if not QProcess.startDetached("/tmp/cutefish-settings", ["-m", "integration"])[0]:
+                self.summary.setText("Could not open Settings. Restart the desktop and try again.")
+            else:
+                self.window().accept()
+
+        def run(self, action):
+            self.toggle.setEnabled(False)
+            self.action = action
+            args = ["-I", str(MENU_HELPER), action]
+            if action != "list":
+                self.summary.setText("Applying menu settings…")
+                args.append(self.desktop)
+            # A user can dismiss Details while a preference write is in
+            # progress. Let the process finish without keeping the dialog alive.
+            worker = self.worker = QProcess(qt)
+            worker.setStandardErrorFile(QProcess.nullDevice())
+            worker.finished.connect(self.done)
+            worker.finished.connect(worker.deleteLater)
+            worker.errorOccurred.connect(self.error)
+            timeout = QTimer(worker)
+            timeout.setSingleShot(True)
+            timeout.timeout.connect(worker.kill)
+            timeout.start(45000)
+            worker.start("/usr/bin/python3", args)
+
+        def error(self, error):
+            if error == QProcess.ProcessError.FailedToStart:
+                self.worker.deleteLater()
+                self.failed()
+
+        def failed(self):
+            self.toggle.hide()
+            self.summary.setText("Could not read or save menu settings. Reapply in App Integration.")
+
+        def done(self, code, status):
+            if code or status != QProcess.ExitStatus.NormalExit:
+                return self.failed()
+            if self.action != "list":
+                return self.run("list")
+            try:
+                summary, allowed = menu_details(bytes(self.worker.readAllStandardOutput()), self.desktop)
+            except (TypeError, ValueError, KeyError, RecursionError):
+                return self.failed()
+            self.summary.setText(summary)
+            self.toggle.setVisible(allowed is not None)
+            self.toggle.setChecked(bool(allowed))
+            self.toggle.setEnabled(allowed is not None)
+
     class Store(QWidget):
         def __init__(self):
             super().__init__()
@@ -1735,6 +1861,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 installed_desktop_apps.cache_clear()
                 try:
                     sync_artcraft()
+                    if menu_session():
+                        QProcess.startDetached("/usr/bin/python3", ["-I", str(MENU_HELPER), "sync"])
                     fresh = catalog()
                     apps.clear()
                     apps.update(fresh)
@@ -2006,6 +2134,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 proc.deleteLater()
                 self.transfer.hide()
                 apps.update(coding_catalog())
+                if action in ("install", "update", "remove", "shortcut", "unshortcut") and menu_session():
+                    QProcess.startDetached("/usr/bin/python3", ["-I", str(MENU_HELPER), "sync"])
                 self.redraw()
                 if cancelled and (then or not success):
                     self.hint(f"Cancelled the request for {name}.")
@@ -2462,6 +2592,14 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             names.addWidget(label(app.source, "sub"))
             head.addLayout(names, 1)
             box.addLayout(head)
+            outer = box
+            desktop = menu_desktop_id(app) if app.installed and menu_session() else None
+            if desktop:
+                # Keep Close and Open reachable even with long diagnostic
+                # text or optional coding package controls on a small display.
+                area = self.scroller(outer)
+                body = QWidget()
+                box = layout(body, margin=(0, 0, 8, 0), spacing=12)
             text = label((app.details or app.description)[:520])
             text.setWordWrap(True)
             box.addWidget(text)
@@ -2533,6 +2671,11 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     explain = label(note, "sub")
                     explain.setWordWrap(True)
                     box.addWidget(explain)
+            if desktop:
+                box.addWidget(MenuDetails(desktop, dialog))
+                box.addStretch()
+                area.setWidget(body)
+                dialog.resize(470, min(500, dialog.screen().availableGeometry().height() - 72))
             actions = QHBoxLayout()
             actions.addStretch()
             close = QPushButton("Close")
@@ -2551,7 +2694,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 button = self.action(app)
                 button.clicked.connect(dialog.accept)
                 actions.addWidget(button)
-            box.addLayout(actions)
+            outer.addLayout(actions)
             dialog.exec()
             dialog.deleteLater()
 

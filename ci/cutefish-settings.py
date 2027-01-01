@@ -136,6 +136,13 @@ change("pages/shortcuts/shortcutsmodel.cpp",
        '''        {"toggle-app-list", kGeneral, trNoop("Open Apps")},
         {"open-terminal", kGeneral, trNoop("Open Terminal")},
         {"open-files", kGeneral, trNoop("Open Files")},''')
+change("pages/shortcuts/shortcutsmodel.cpp",
+       '        {"window-cycle-snap-right", kWindows, trNoop("Snap the window to the right")},',
+       '''        {"window-cycle-snap-right", kWindows, trNoop("Snap the window to the right")},
+        {"window-snap-top-left", kWindows, trNoop("Snap the window to the top left")},
+        {"window-snap-top-right", kWindows, trNoop("Snap the window to the top right")},
+        {"window-snap-bottom-left", kWindows, trNoop("Snap the window to the bottom left")},
+        {"window-snap-bottom-right", kWindows, trNoop("Snap the window to the bottom right")},''')
 
 adapt("pages/network/networkpage.cpp", "Card* card = content()->addChild<Card>(Card::Style::List);",
       """luminux::addPanel(*this, luminux_android::internet);
@@ -365,3 +372,30 @@ change(page, '''            box->setCurrentIndex(index >= 0 ? index : (list.empt
             box->setDisplayText(list.empty() ? std::optional<std::string>(tr("No matching app")) : std::nullopt);''')
 change(page, "    DefaultApplications m_applications;",
        "    Footnote* m_hint = nullptr;\n    DefaultApplications m_applications;")
+
+# Cutefish discovers page sources in src/pages before CMake configures its
+# settings-ui target. Leave the LXQt panel's navigation unchanged.
+integration = Path("src/pages/integration")
+integration.mkdir()
+(integration / "integration.cpp").write_bytes(
+    Path(__file__).with_name("cutefish-settings-integration.cpp").read_bytes())
+# Add a searchable Menu Bar subpage without reordering existing sidebar pages.
+about_anchor = '    add({.id = "about", .name = "about",'
+change("window/pagelist.cpp", about_anchor,
+       '''    if (const auto* socket = std::getenv("WAYLAND_DISPLAY");
+            socket && std::string_view(socket) == "cutefish-0" && ::geteuid() != 0)
+        add({.id = "integration", .name = "integration", .title = trNoop("App Integration"),
+             .icon = "defaultapps.svg", .iconColor = Color::rgb(0x418CFF),
+             .keywords = trNoop("applications, global menus, menu bar, compatibility, restore"),
+             .parentId = "menubar"});
+''' + about_anchor)
+menu_anchor = '        Section* controls = content()->addChild<Section>(tr("Menu Bar Controls"));'
+change("pages/menubar/menubarpage.cpp", menu_anchor,
+       '''        if (const auto* info = findPage("integration")) {
+            auto* menus = appearance->addChild<NavigationItem>(tr(info->title.c_str()));
+            menus->setName("menubar:integration");
+            menus->setMinimumRowHeight(48);
+            menus->onClicked = [&window] { window.pushPage("integration"); };
+        }
+
+''' + menu_anchor)

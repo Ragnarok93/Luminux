@@ -1,0 +1,53 @@
+diff --git a/apps/lightcraft/src/main.rs b/apps/lightcraft/src/main.rs
+index 0e38acb..cd406ca 100644
+--- a/apps/lightcraft/src/main.rs
++++ b/apps/lightcraft/src/main.rs
+@@ -137,4 +137,6 @@ struct App(LightcraftApp, PrefsWriter, Option<HostWindow>, NightlyExit, #[cfg(ta
+ /// Host ownership, not a Context retained by its own plugin; the legacy `None` constructor remains valid.
+ struct HostWindow {
++    #[cfg(target_os = "linux")]
++    cutefish_menu: Option<cutefish_menu::Menu>,
+     ctx: egui::Context,
+     textures: Option<WindowTextures>,
+@@ -253,4 +255,8 @@ impl eframe::App for App {
+         remember_incomplete_image(MEMORY_SESSION.load(std::sync::atomic::Ordering::Relaxed), false);
+         self.0.drain_ui_completions(ctx);
++        #[cfg(target_os = "linux")]
++        if let Some(host) = self.2.as_mut() {
++            cutefish_menu::Menu::poll(&mut host.cutefish_menu, &mut self.0, ctx);
++        }
+         #[cfg(target_os = "macos")]
+         if let Some(m) = self.4.as_mut()
+@@ -877,8 +883,21 @@ fn main() -> eframe::Result {
+                 #[cfg(target_os = "macos")]
+                 let menu = app.native_menu.then(|| native_menu::NativeMenu::install(&mut app, &cc.egui_ctx));
++                #[cfg(target_os = "linux")]
++                let cutefish_menu = if std::env::var_os("LIGHTCRAFT_NO_NATIVE_MENU").is_none() {
++                    cutefish_menu::Menu::new(cc, &app)
++                } else {
++                    None
++                };
++                #[cfg(target_os = "linux")]
++                {
++                    app.native_menu = cutefish_menu.is_some();
++                }
+                 Ok(Box::new(App(
+                     app,
+                     writer,
+-                    Some(HostWindow { ctx: cc.egui_ctx.clone(), textures: window_textures }),
++                    Some(HostWindow { ctx: cc.egui_ctx.clone(), textures: window_textures,
++                        #[cfg(target_os = "linux")]
++                        cutefish_menu,
++                    }),
+                     NightlyExit { session: session_state_in_callback, notice_shown: notice_shown_in_callback },
+                     #[cfg(target_os = "macos")]
+@@ -997,5 +1016,8 @@ fn native_exit_drains_the_final_owned_output_before_shutdown() {
+         let inner = LightcraftApp::new(Session::new(), Services::default());
+         inner.install_framework(&ctx);
+-        let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None }), NightlyExit::none());
++        let mut app = App(inner, PrefsWriter::default(), Some(HostWindow { ctx: ctx.clone(), textures: None,
++            #[cfg(target_os = "linux")]
++            cutefish_menu: None,
++        }), NightlyExit::none());
+         for _ in 0..3 {
+             ctx.run_ui(egui::RawInput::default(), |ui| {

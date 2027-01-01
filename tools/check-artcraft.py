@@ -3,6 +3,7 @@
 """Offline negative cases for the ARM64 ArtCraft worker."""
 import hashlib
 import io
+import json
 import os
 import signal
 import sys
@@ -103,6 +104,99 @@ class Desktop(unittest.TestCase):
         self.adapter["sync"](commands, programs, entries)
         self.assertEqual(list(commands.iterdir()), [personal])
         self.assertEqual(personal.read_text(), "custom")
+
+    def test_private_editor_requires_trusted_receipt_enabled_policy_and_exact_version(self):
+        choose = self.adapter["editor"]
+        root = self.root / "opt/luminux-artcraft"
+        self.enterContext(patch.dict(choose.__globals__, BUILDS=root))
+        version = release.version + "-1"
+        key = "photocraft"
+        publisher = "/usr/bin/" + key
+        env = {"WAYLAND_DISPLAY": "cutefish-0", "LUMINUX_ARTCRAFT_MENU": "1"}
+        self.assertEqual(choose(key, env), publisher)
+        self.assertNotIn("LUMINUX_ARTCRAFT_MENU", env)
+        directory = root / key / version
+        directory.mkdir(parents=True)
+        candidate = directory / key
+        header = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
+        candidate.write_bytes(header)
+        candidate.chmod(0o755)
+        receipt = directory / "verified.json"
+        receipt.write_text(json.dumps({"schema": 1, "package": key, "version": version,
+                                       "publisher": release.sha256, "editor": hashlib.sha256(header).hexdigest(),
+                                       "protocol": "cutefish-main-menu-v1"}))
+        lstat = Path.lstat
+
+        def root_stat(path):
+            info = lstat(path)
+            return Mock(st_mode=info.st_mode, st_uid=0)
+
+        self.enterContext(patch.object(Path, "lstat", root_stat))
+        policy = self.enterContext(patch("subprocess.run", return_value=Mock(returncode=0)))
+        package = self.enterContext(patch("subprocess.check_output", return_value="installed arm64 " + version))
+        self.assertEqual(choose(key, env), str(candidate))
+        self.assertEqual(env["LUMINUX_ARTCRAFT_MENU"], "1")
+        self.assertEqual(env["LUMINUX_ARTCRAFT_KEY"], hashlib.sha256(key.encode()).hexdigest())
+        self.assertEqual(policy.call_args.args[0][-2:], ["allowed", "ai.storyteller.photocraft.desktop"])
+        policy.return_value.returncode = 1
+        self.assertEqual(choose(key, env), publisher)
+        self.assertNotIn("LUMINUX_ARTCRAFT_MENU", env)
+        self.assertNotIn("LUMINUX_ARTCRAFT_KEY", env)
+        policy.return_value.returncode = 0
+        package.return_value = "installed arm64 99.0.0-1"
+        self.assertEqual(choose(key, env), publisher)
+        package.return_value = "installed arm64 " + version
+        # Both Linux guests may remap ownership to the launching UID.
+        def guest_stat(path):
+            return Mock(st_mode=lstat(path).st_mode, st_uid=11001)
+        with patch.object(Path, "lstat", guest_stat), patch("os.getuid", return_value=11001):
+            self.assertEqual(choose(key, env), publisher)
+            with patch.dict(choose.__globals__, PRIVATE_PINS={(key, version): "0" * 64}):
+                self.assertEqual(choose(key, env), publisher)
+            pins = {(key, version): hashlib.sha256(header).hexdigest()}
+            with patch.dict(choose.__globals__, PRIVATE_PINS=pins):
+                self.assertEqual(choose(key, env), str(candidate))
+                with patch("os.getuid", return_value=1000):
+                    self.assertEqual(choose(key, env), publisher)
+        candidate.chmod(0o777)
+        self.assertEqual(choose(key, env), publisher)
+        candidate.chmod(0o755)
+        candidate.write_bytes(header + b"changed")
+        self.assertEqual(choose(key, env), publisher)
+        candidate.write_bytes(header)
+        receipt.write_text("{}")
+        self.assertEqual(choose(key, env), publisher)
+
+    def test_private_editor_resources_follow_the_version_matched_publisher(self):
+        choose = self.adapter["editor"]
+        root = self.root / "opt/luminux-artcraft"
+        self.enterContext(patch.dict(choose.__globals__, BUILDS=root))
+        self.enterContext(patch("subprocess.run", return_value=Mock(returncode=0)))
+        status = self.enterContext(patch("subprocess.check_output"))
+        for key, variable, path in (("vectorcraft", "VECTORCRAFT_FONTS_DIR", "/usr/share/vectorcraft/fonts"),
+                                    ("pdfcraft", "PDFCRAFT_MODELS", "/usr/share/pdfcraft/models")):
+            item = api["RELEASES"][key]
+            version = item.version + "-1"
+            folder = root / key / version
+            folder.mkdir(parents=True)
+            binary = folder / key
+            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00")
+            binary.chmod(0o755)
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            receipt = {"schema": 1, "package": key, "version": version, "publisher": item.sha256,
+                       "editor": digest, "protocol": "cutefish-main-menu-v1"}
+            (folder / "verified.json").write_text(json.dumps(receipt))
+            with patch.dict(choose.__globals__["PRIVATE_PINS"], {(key, version): digest}):
+                status.return_value = "installed arm64 99.0.0-1"
+                env = {"WAYLAND_DISPLAY": "cutefish-0"}
+                self.assertEqual(choose(key, env), "/usr/bin/" + key)
+                self.assertNotIn(variable, env)
+                status.return_value = "installed arm64 " + version
+                self.assertEqual(choose(key, env), str(binary))
+                self.assertEqual(env[variable], path)
+                env[variable] = "/custom"
+                self.assertEqual(choose(key, env), str(binary))
+                self.assertEqual(env[variable], "/custom")
 
     def test_graphics_is_local_and_requires_a_verified_icd(self):
         graphics = self.adapter["graphics"]

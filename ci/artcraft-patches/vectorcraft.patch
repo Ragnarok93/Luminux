@@ -1,0 +1,61 @@
+diff --git a/apps/vectorcraft/src/main.rs b/apps/vectorcraft/src/main.rs
+index 58e9c00..5dc32a9 100644
+--- a/apps/vectorcraft/src/main.rs
++++ b/apps/vectorcraft/src/main.rs
+@@ -1325,4 +1325,8 @@ fn main() -> std::process::ExitCode {
+                 {
+                     let _ = in_window_menus;
++                    #[cfg(target_os = "linux")]
++                    if !in_window_menus {
++                        app.services.native_menu = vectorcraft_ui_egui::menus::native::cutefish(cc, &mut app);
++                    }
+                     single_instance::set_ui(&cc.egui_ctx);
+                 }
+diff --git a/crates/ui-egui/src/menus/native.rs b/crates/ui-egui/src/menus/native.rs
+index a219576..4587539 100644
+--- a/crates/ui-egui/src/menus/native.rs
++++ b/crates/ui-egui/src/menus/native.rs
+@@ -23,6 +23,17 @@ pub fn install(ctx: &egui::Context, app: &mut VectorcraftApp) -> Option<NativeMe
+ }
+
++#[cfg(target_os = "linux")]
++pub fn cutefish(cc: &eframe::CreationContext<'_>, app: &mut VectorcraftApp) -> Option<NativeMenu> {
++    refresh(app, &cc.egui_ctx);
++    let layout = craft::menu::desktop_layout(&stated(app), craft::menu::Target::Linux, &options());
++    crate::cutefish_menu::install(cc, &layout.bar)
++}
++
+ /// Once per frame, before the UI: take what the native menu reported and run the clicks.
+ pub(crate) fn run(app: &mut VectorcraftApp, ctx: &egui::Context) {
++    #[cfg(target_os = "linux")]
++    if crate::cutefish_menu::failed(ctx) {
++        app.services.native_menu = None;
++    }
+     let gate = gate(app, ctx);
+     let Some(menu) = app.services.native_menu.as_mut() else { return };
+@@ -64,5 +75,9 @@ pub(crate) fn sync(app: &mut VectorcraftApp, ctx: &egui::Context) {
+     let read = || {
+         refresh(app, ctx);
+-        mac_layout(&stated(app), &options)
++        if cfg!(target_os = "linux") && !cfg!(test) {
++            craft::menu::desktop_layout(&stated(app), craft::menu::Target::Linux, &options)
++        } else {
++            mac_layout(&stated(app), &options)
++        }
+     };
+     for c in menu.sync_with(&state, read) {
+diff --git a/crates/ui-egui/src/palette.rs b/crates/ui-egui/src/palette.rs
+index dc5da44..9abc53d 100644
+--- a/crates/ui-egui/src/palette.rs
++++ b/crates/ui-egui/src/palette.rs
+@@ -474,5 +474,9 @@ fn home_bar(app: &VectorcraftApp) -> std::borrow::Cow<'_, MenuBar> {
+     if app.services.native_menu.is_some() {
+         // PLAN: assumed menus-w7 `pub(crate) fn options() -> craft::menu::LayoutOptions<'static>` in a `pub(crate) mod native` of `menus`
+-        std::borrow::Cow::Owned(craft::menu::mac_layout(&app.menus.bar, &crate::menus::native::options()).bar)
++        if cfg!(target_os = "linux") {
++            std::borrow::Cow::Borrowed(&app.menus.laid)
++        } else {
++            std::borrow::Cow::Owned(craft::menu::mac_layout(&app.menus.bar, &crate::menus::native::options()).bar)
++        }
+     } else {
+         std::borrow::Cow::Borrowed(&app.menus.laid)

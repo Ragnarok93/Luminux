@@ -1,0 +1,59 @@
+name: Cutefish GTK importer on X11
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/menu-x11.yml'
+      - 'ci/menu-x11.*'
+      - 'ci/artcraft-protocol/**'
+      - 'ci/artcraft-wayland/client.c'
+      - 'ci/cutefish-gtk3.*'
+      - 'ci/cutefish-menu*'
+      - 'ci/cutefish-artcraft.py'
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: cutefishos/cutefish-compositor
+          ref: 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: cutefishos/cutefish-toolkit
+          ref: 31f4cffa84c705301e5f71c98a203b3bf4607a87
+          path: toolkit
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: rilian-la-te/vala-panel-appmenu
+          ref: 34d3989de4ea9f24624d5f7634693f1d80da3ba1
+          path: vala
+          persist-credentials: false
+      - name: Test two native Wayland menu surfaces before the separate X11 run
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin
+          bash ci/artcraft-protocol/test.sh upstream toolkit
+      - name: Exercise L3afpad, the GTK module and the Cutefish importer
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          bash tools/fixtures.sh 9ecb
+          docker import app/build/fixtures/9ecb* luminux-debian
+          mkdir evidence
+          docker run --rm -v "$PWD:/checks:ro" -v "$PWD/evidence:/out" luminux-debian /bin/bash /checks/ci/menu-x11.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: GTK-X11-import
+          path: evidence/
+          if-no-files-found: warn

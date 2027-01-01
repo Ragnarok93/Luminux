@@ -181,6 +181,10 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
             reader.append("--cutefish-native")
             if name.startswith("debian-cutefish-native-chromium-"):
                 reader.append("--chromium")
+            if name.startswith("debian-cutefish-native-menus-"):
+                reader.append("--menus")
+            if name.startswith("debian-cutefish-native-artcraft-"):
+                reader.extend(["--artcraft", os.environ["EDITOR_NAME"]])
             if name.startswith("debian-cutefish-native-windows-"):
                 reader.append("--windows")
         elif cutefish:
@@ -211,6 +215,12 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                                  "proot/src/proot", "proot/src/loader/loader",
                                  "app/src/main/assets/cutefish-store.py"):
                         shutil.copy(path, files)
+                    if "--artcraft" in reader:
+                        shutil.copy("tools/check_artcraft_native.py", files)
+                    if "--menus" in reader:
+                        for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py",
+                                     "check_menu_qt.py", "check_menu_snapping.py", "check_menu_controls.py"):
+                            shutil.copy(Path("tools") / test, files)
                     shutil.copy("tools/check-defaults-live.py", Path(files) / "check_defaults_live.py")
                     Path(files).chmod(0o755)
                     pos = reader.index("/usr/bin/python3")
@@ -821,12 +831,29 @@ def check_profile(profile, environment):
     shared = environment == "cutefish-chromium-shared"
     browser = environment == "cutefish-chromium" or shared
     windows = environment == "cutefish-windows"
-    native = environment == "cutefish-native" or browser or windows
+    craft = environment == "cutefish-artcraft"
+    menus = environment == "cutefish-menus" or craft
+    native = environment == "cutefish-native" or browser or windows or menus
     wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
         assert profile == "debian"
         environment = environment.removesuffix("-wayland")
     name = "debian-cutefish-native-chromium" if browser else f"{profile}-{environment}"
+    if menus:
+        name = "debian-cutefish-native-menus"
+    if craft:
+        name = "debian-cutefish-native-artcraft"
+        editor = os.environ["EDITOR_NAME"]
+        import json
+        import hashlib
+        pins = json.loads(Path("ci/artcraft-pins.json").read_text())
+        version = pins[editor]["version"] + "-1"
+        build = Path("overlay/opt/luminux-artcraft") / editor / version / editor
+        with build.open("rb") as binary:
+            digest = hashlib.sha256()
+            for block in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(block)
+            private_pins = {(editor, version): digest.hexdigest()}
     if windows:
         name = "debian-cutefish-native-windows"
     if native:
@@ -899,7 +926,7 @@ CHECK_CODING
   test "$message" = "App Store: Install OpenAI Codex from AI first."
   echo "Verified the desktop and terminal Store launchers and sixteen AI entries"
 """)
-        if not native or browser or windows:
+        if not native or browser or windows or menus:
             provision = "include_reef=off\ninclude_windows=off\n" + provision
         else:
             original_start = "  start_cutefish_services\n  cutefish-terminal &"
@@ -1012,6 +1039,9 @@ TEST_REEF
     mv /tmp/windows-result.tmp /tmp/windows-result
   ) &
   cutefish-terminal &""")
+    if menus and not craft:
+        desktop = desktop.replace("  start_cutefish_services\n  cutefish-terminal &",
+            "  start_cutefish_services\n  WAYLAND_DEBUG=client cutefish-terminal 2>/tmp/menu-terminal.trace &")
     if native:
         desktop = "native_cutefish=on\ncutefish_direct=on\nrefresh=120\n" + desktop
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
@@ -1032,11 +1062,15 @@ TEST_REEF
         if native:
             if windows:
                 stage_windows_apps(directory)
-            elif not browser:
+            elif not browser and not menus:
                 stage_arm64_app(directory)
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
+            for client in ("menu_integration.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
+                source = Path("bridge" if client.endswith(".so") else "app/src/main/assets")
+                shutil.copyfile(source / client, directory / client)
+                (directory / client).chmod(0o500)
         if environment == "cutefish":
             for tool in ("cutefish-settings", "cutefish-filemanager", "cutefish-system-monitor"):
                 shutil.copyfile(Path("bridge") / tool, directory / tool)
@@ -1049,6 +1083,14 @@ TEST_REEF
             for module in ("artcraft_launch.py", "coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
+            if craft:
+                # Pin only this job's build in the disposable launcher. Do not
+                # relax the ownership or digest checks inside PRoot or chroot.
+                path = directory / "artcraft_launch.py"
+                temporary = path.read_text().replace("PRIVATE_PINS = {}", f"PRIVATE_PINS = {private_pins!r}")
+                path.unlink()
+                path.write_text(temporary)
+                path.chmod(0o500)
             for asset, launcher in (("defaults", "defaults"), ("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
@@ -1121,12 +1163,44 @@ done
             # The panel launch test must still work after an APK upgrade,
             # even when the copy left in an old guest can no longer start.
             monitor.write_text("#!/bin/sh\nexit 42\n")
-            included = native and not browser and not windows
+            included = native and not browser and not windows and not menus
             for member in ("usr/bin/wine", "var/lib/luminux-windows/managed",
                            "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
                 assert (guest / member).is_file() == included, member
             print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
-        if environment == "cutefish" and not browser and not windows:
+        if craft:
+            shutil.copyfile("app/src/main/assets/artcraft.py", Path(stage) / "artcraft.py")
+            install = Path("tools/apt.sh").read_text() + f"\nlive_store install-artcraft-{editor}"
+            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install],
+                           check=True, timeout=1450)
+            assert (guest / "usr/bin" / editor).is_file()
+            shutil.copytree("overlay/opt/luminux-artcraft", guest / "opt/luminux-artcraft")
+        elif menus:
+            # Exercise local .deb review, digest verification and the genuine
+            # APT worker using the signed ARM64 version of the Geany editor.
+            for asset in ("cutefish-store.py", "deb_installer.py"):
+                shutil.copyfile(Path("app/src/main/assets") / asset, Path(stage) / asset)
+            install = Path("tools/apt.sh").read_text() + r"""
+cd /tmp
+store_configure
+install_apt --no-install-recommends geany-common l3afpad tea qtwayland5 featherpad qt6-wayland gnome-text-editor \
+    libreoffice-writer libreoffice-calc libreoffice-gtk3 firefox-esr chromium libsecret-1-0 libxss1 libxtst6 libxkbfile1
+apt-get download geany
+python3 -I - <<'PY_DEB'
+import runpy
+from pathlib import Path
+api = runpy.run_path("/tmp/deb_installer.py")
+review, staged = api["prepare"](next(Path("/tmp").glob("geany_*_arm64.deb")))
+print("Local package reviewed", review)
+api["publish"](staged, review.digest).replace(api["INBOX"])
+PY_DEB
+digest=$(sha256sum /tmp/luminux-local.deb | cut -d' ' -f1)
+live_store "install-debfile-$digest"
+test -e /var/lib/luminux-debs/geany
+"""
+            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install],
+                           check=True, timeout=720)
+        if environment == "cutefish" and not browser and not windows and not menus:
             if not native:
                 assert not (guest / "usr/bin/reef").exists()
                 store = Path("tools/apt.sh").read_text() + '\nlive_store install-cutefish-reef'
@@ -1437,7 +1511,7 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         # copies even if the disposable guest still has an older launcher.
         for exe in ("luminux-browser", "luminux-chromium", "luminux-store"):
             (guest / "opt/luminux-cutefish/current/usr/bin" / exe).write_text("#!/bin/sh\nexit 42\n")
-    if native and not browser and not windows:
+    if native and not browser and not windows and not menus:
         # A stale Files executable in an existing install must not shadow
         # the APK's current one. Keep a real file behind the test favorite.
         for tool in ("cutefish-settings", "cutefish-filemanager"):
@@ -1486,8 +1560,15 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
             user = ["-i", f"{uid}:{uid}", "-b", stage + "/passwd:/etc/passwd"]
         command = [*desktop_proot, *user, "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot", expected, wayland)
-        if native and not browser and not windows:
+        menu_error = None
+        try:
+            check_desktop(command, panel, session, name + "-proot", expected, wayland)
+        except subprocess.CalledProcessError as error:
+            if not menus:
+                raise
+            print("PRoot interactions failed. Also testing chroot.", flush=True)
+            menu_error = error
+        if native and not browser and not windows and not menus:
             data = home / ".local/share"
             assert (data / "luminux-store/featherpad/app").is_file()
             assert (data / "applications/luminux-store-featherpad.desktop").is_file()
@@ -1515,7 +1596,7 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
     helper = Path(os.environ["RUNNER_TEMP"]) / "chroot-helper"
     try:
         subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
-        if native and not browser and not windows:
+        if native and not browser and not windows and not menus:
             # Remove just the fixture from the disposable chroot copy. Each
             # runtime must independently import the DMG through Files.
             shutil.rmtree(root / "home/luminux/Applications/CotEditor.app")
@@ -1537,6 +1618,8 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
         if wayland:
             save_frames(session, name + "-chroot")
+    if menus and menu_error:
+        raise menu_error
     if name == "debian-cutefish-native":
         check_native_apply(proot, shell, root, apt_stage)
     if browser:
@@ -1555,7 +1638,7 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
     if windows:
         for tree in (guest, root):
             assert (tree / "home/luminux/.local/share/luminux-windows/prefix/user.reg").is_file()
-    if native and not browser and not windows:
+    if native and not browser and not windows and not menus:
         assert (root / "home/luminux/.local/share/luminux-store/featherpad/app").is_file()
         assert not (home / ".local/share/luminux-store/featherpad").exists()
         check_repository(proot, shell)

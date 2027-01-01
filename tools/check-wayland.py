@@ -271,6 +271,33 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    if "--artcraft" in sys.argv:
+        from check_artcraft_native import check_artcraft
+        check_artcraft(tmp, runtime, point, click, frame, type_command, s, sys.argv[sys.argv.index("--artcraft")+1])
+        return
+
+    if "--menus" in sys.argv:
+        from check_menu_geany import check_geany, check_l3afpad
+        from check_menu_apps import check_apps
+        from check_menu_terminal import check_terminal
+        from check_menu_snapping import check_snapping
+        errors = []
+        for test in (check_terminal, check_geany, check_apps, check_l3afpad, check_snapping):
+            try:
+                # A click outside an editor's popup or dismissal of its last
+                # dialog can leave the desktop focused. Begin each independent
+                # application scenario from the original terminal shell.
+                if test != check_terminal:
+                    click(w//2, h//2)
+                    time.sleep(.3)
+                test(tmp, runtime, point, click, frame, type_command, s)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                errors.append((test.__name__, str(exc)))
+        assert not errors, errors
+        return
+
     def approve_package(path):
         # A click alone cannot dispatch a package operation. Accept the
         # focused, desktop-local dialog through its explicit Yes shortcut.

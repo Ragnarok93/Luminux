@@ -1,0 +1,69 @@
+diff --git a/apps/designcraft/src/main.rs b/apps/designcraft/src/main.rs
+index cc4f389..f70425a 100644
+--- a/apps/designcraft/src/main.rs
++++ b/apps/designcraft/src/main.rs
+@@ -43,4 +43,6 @@ struct App {
+     #[cfg(target_os = "macos")]
+     menu: Option<native_menu::NativeMenu>,
++    #[cfg(target_os = "linux")]
++    cutefish_menu: Option<cutefish_menu::Menu>,
+     /// The window's start: the adapter and backend chosen for it; see `gpu`.
+     startup: std::sync::Arc<gpu::Startup>,
+@@ -93,4 +95,6 @@ impl eframe::App for App {
+             }
+             self.frames = self.frames.saturating_add(1);
++            #[cfg(target_os = "linux")]
++            cutefish_menu::Menu::poll(&mut self.cutefish_menu, &mut self.app, ui.ctx());
+             if u64::from(self.frames) >= gpu::STARTUP_FRAMES
+                 && let Some(device) = self.log_errors_after_startup.take()
+@@ -787,5 +791,17 @@ fn main() -> std::process::ExitCode {
+                 // The first frame is due from now (`gpu::watch_first_frame`).
+                 created.ready();
++                #[cfg(target_os = "linux")]
++                let cutefish_menu = if std::env::var_os("DESIGNCRAFT_NO_NATIVE_MENU").is_none() {
++                    cutefish_menu::Menu::new(cc, &app)
++                } else {
++                    None
++                };
++                #[cfg(target_os = "linux")]
++                {
++                    app.cutefish_menu = cutefish_menu.is_some();
++                }
+                 Ok(Box::new(App {
++                    #[cfg(target_os = "linux")]
++                    cutefish_menu,
+                     app,
+                     #[cfg(target_os = "macos")]
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index fe88927..c0f5605 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -187,4 +187,6 @@ impl DesignApp {
+             pending_window_commands: vec![],
+             native_menu: false,
++            #[cfg(target_os = "linux")]
++            cutefish_menu: false,
+             native_shortcuts: Default::default(),
+             keymap: crate::keys::new_keymap(craft_keymap::Overrides::new()),
+diff --git a/crates/ui-egui/src/chrome/app_bar.rs b/crates/ui-egui/src/chrome/app_bar.rs
+index 05ad5f2..12c7a8f 100644
+--- a/crates/ui-egui/src/chrome/app_bar.rs
++++ b/crates/ui-egui/src/chrome/app_bar.rs
+@@ -412,4 +412,6 @@ mod framework {
+         let title = if title.1 { Title::unsaved(title.0) } else { Title::new(title.0) };
+         let native_menu = app.native_menu;
++        #[cfg(target_os = "linux")]
++        let native_menu = native_menu || app.cutefish_menu;
+         let no_doc = app.session.active().is_none();
+         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index df256f7..b55e284 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -335,4 +335,6 @@ pub struct DesignApp {
+     /// The host installed a native menu bar (macOS): don't draw menus in the window.
+     pub native_menu: bool,
++    #[cfg(target_os = "linux")]
++    pub cutefish_menu: bool,
+     /// The commands the native menu bar gives a key equivalent, with that shortcut: the egui
+     /// shortcut handler leaves that key to the bar and runs the command's other bindings itself.
