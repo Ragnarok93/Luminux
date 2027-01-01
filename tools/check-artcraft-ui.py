@@ -67,7 +67,7 @@ class ArtCraftStore(unittest.TestCase):
 
     def test_store_window(self):
         from PyQt6.QtGui import QIcon
-        from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+        from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
         apps = STORE["catalog"]()
 
@@ -126,6 +126,17 @@ class ArtCraftStore(unittest.TestCase):
                 actions()["Open PhotoCraft"].click()
                 finish()
                 self.assertEqual(launch.call_args.args[0], ["/usr/bin/gio", "launch", self.launcher("photocraft")])
+            self.assertIn("Starting PhotoCraft", window.status.original)
+
+            def repair(dialog):
+                button, = [item for item in dialog.findChildren(QPushButton)
+                           if item.text() == "Install GTK dialogs for all ArtCraft apps"]
+                button.click()
+
+            with patch.object(QDialog, "exec", repair), patch.object(window, "request") as request:
+                window.details(apps["photocraft"])
+                package, action = request.call_args.args
+                self.assertEqual((package.id, action), ("zenity", "install"))
             window.close()
             return 0
 

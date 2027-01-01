@@ -18,6 +18,7 @@ RELEASES = runpy.run_path(str(HERE.with_name("artcraft.py")))["RELEASES"]
 BIN = Path("/tmp/luminux-bin")
 ICD = Path("/tmp/guest-vk.json")
 STATUS = Path("/tmp/artcraft.status")
+RUNTIME = Path("/tmp/w")
 DRIVERS = ("xclipse", "adreno")
 
 
@@ -25,6 +26,8 @@ def sync(commands=BIN, programs=Path("/usr/bin"), entries=Path("/usr/share/appli
     """The publisher's desktop entries all use bare Exec names and %f, %F or %U.
     Publish aliases in the desktop's private PATH, never in the package or home.
     """
+    if not commands.is_dir():
+        return
     for key in RELEASES:
         link = commands / key
         installed = (os.access(programs / key, os.X_OK)
@@ -32,8 +35,10 @@ def sync(commands=BIN, programs=Path("/usr/bin"), entries=Path("/usr/share/appli
         if installed:
             with contextlib.suppress(FileExistsError):
                 link.symlink_to(HERE)
-        elif link.is_symlink() and link.readlink() == HERE:
-            link.unlink(missing_ok=True)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                if link.is_symlink() and link.readlink() == HERE:
+                    link.unlink()
 
 
 def graphics(key, retry=False):
@@ -47,7 +52,7 @@ def graphics(key, retry=False):
               "MESA_VK_WSI_DEBUG", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(k, None)
     if env.get("WAYLAND_DISPLAY") == "cutefish-0":
-        if key in ("photocraft", "vectorcraft", "pdfcraft", "texturecraft", "materialcraft"):
+        if not env.get("CRAFT_TITLEBAR"):
             env.setdefault(key.upper() + "_TITLEBAR", "system")
         env.update(GDK_BACKEND="wayland", GTK_USE_PORTAL="1", GSK_RENDERER="cairo")
     gpu = env.get("LUMINUX_ARTCRAFT_GPU")
@@ -116,7 +121,7 @@ def notify(key, message):
 def mapping(pid):
     # Native Cutefish sends one byte when this PID commits its first top-level
     # buffer. A process that merely survived for a few seconds is not proof.
-    path = Path(f"/tmp/w/ac-{pid}")
+    path = RUNTIME / f"ac-{pid}"
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
         try:
             listener.bind(str(path))
@@ -154,7 +159,7 @@ def monitor(proc, on_map):
                         events.unregister(proc.stderr)
             if done:
                 break
-    return mapped, classify(proc.returncode, tail)
+    return mapped, listener is not None, classify(proc.returncode, tail)
 
 
 def launch(key, args):
@@ -171,17 +176,17 @@ def launch(key, args):
             notify(key, "Could not start the installed program. Check the package in the App Store.")
             return 127
         with child:
-            mapped, reason = monitor(child, lambda: report(key, route, "mapped", *previous))
+            mapped, observed, reason = monitor(child, lambda: report(key, route, "mapped", *previous))
         code = child.returncode
         if not code:
             report(key, route, "exited")
             return 0
         # A failed request, a user close, a memory kill or an already visible
         # session must never reopen a document. One early graphics retry only.
-        if (route in DRIVERS and not mapped and time.monotonic() - start < 30
+        if (route in DRIVERS and not args and env.get("WAYLAND_DISPLAY") == "cutefish-0"
+                and observed and not mapped and time.monotonic() - start < 30
                 and (reason == "graphics" or (reason == "signal" and code in (-signal.SIGSEGV, -signal.SIGABRT)))
-                and code not in (-signal.SIGKILL, -signal.SIGTERM, -signal.SIGINT)
-                and not any(a.startswith("-") for a in args)):
+                and code not in (-signal.SIGKILL, -signal.SIGTERM, -signal.SIGINT)):
             previous = code, reason
             notify(key, "Startup failed. Retrying once with software graphics.")
             continue

@@ -3,12 +3,15 @@
 """Offline negative cases for the ARM64 ArtCraft worker."""
 import hashlib
 import io
+import os
+import signal
+import sys
 from pathlib import Path
 import runpy
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
 WORKER = ASSETS / "artcraft.py"
@@ -59,6 +62,114 @@ class Worker(unittest.TestCase):
         for fields in (["photocraft-cli"], ["photocraft", "amd64"], ["photocraft", "arm64", "1.0.0"]):
             with patch("subprocess.check_output", side_effect=fields), self.assertRaises(ValueError):
                 api["check_package"](Path("fixture.deb"), "photocraft", release)
+
+
+class Desktop(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.status = self.root / "artcraft.status"
+        self.adapter = runpy.run_path(str(ASSETS / "artcraft_launch.py"))
+        self.icd = self.root / "guest-vk.json"
+        self.icd.touch()
+        self.icd.with_suffix(".so").touch()
+        self.notify = Mock()
+        self.enterContext(patch.dict(self.adapter["launch"].__globals__, ICD=self.icd,
+                                    STATUS=self.status, RUNTIME=self.root, notify=self.notify))
+        self.enterContext(patch.dict(os.environ, {
+            "LUMINUX_ARTCRAFT_GPU": "xclipse", "LIBGL_ALWAYS_SOFTWARE": "1",
+            "LD_LIBRARY_PATH": "/opt/old", "MESA_VK_WSI_DEBUG": "sw",
+            "WAYLAND_DISPLAY": "cutefish-0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/test"
+        }, clear=True))
+
+    def test_upgrade_and_removal_leave_publisher_and_custom_commands_intact(self):
+        commands, programs, entries = (self.root / d for d in ("bin", "programs", "entries"))
+        for d in (commands, programs, entries):
+            d.mkdir()
+        for key in api["RELEASES"]:
+            program = programs / key
+            program.write_bytes(b"publisher")
+            program.chmod(0o700)
+            (entries / f"ai.storyteller.{key}.desktop").write_text("unchanged")
+        personal = commands / "filmcraft"
+        personal.write_text("custom")
+        for _ in range(2):
+            self.adapter["sync"](commands, programs, entries)
+        for key in api["RELEASES"]:
+            if key != "filmcraft":
+                self.assertTrue((commands / key).samefile(ASSETS / "artcraft_launch.py"))
+            self.assertEqual((programs / key).read_bytes(), b"publisher")
+            self.assertEqual((entries / f"ai.storyteller.{key}.desktop").read_text(), "unchanged")
+            (programs / key).unlink()
+        self.adapter["sync"](commands, programs, entries)
+        self.assertEqual(list(commands.iterdir()), [personal])
+        self.assertEqual(personal.read_text(), "custom")
+
+    def test_graphics_is_local_and_requires_a_verified_icd(self):
+        graphics = self.adapter["graphics"]
+        for key in api["RELEASES"]:
+            route, env = graphics(key)
+            self.assertEqual(route, "xclipse")
+            self.assertEqual(env["VK_DRIVER_FILES"], str(self.icd))
+            self.assertEqual(env["MESA_VK_WSI_DEBUG"], "sw,noshm")
+            self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/tmp/test")
+            self.assertEqual(env[key.upper() + "_TITLEBAR"], "system")
+            self.assertEqual(env["GTK_USE_PORTAL"], "1")
+            self.assertNotIn("LD_LIBRARY_PATH", env)
+            self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+            self.assertEqual(env.get("WGPU_BACKEND"), "vulkan" if key == "photocraft" else None)
+        self.assertEqual(os.environ["LIBGL_ALWAYS_SOFTWARE"], "1")
+        with patch.dict(os.environ, WGPU_BACKEND="gl", PHOTOCRAFT_TITLEBAR="app"):
+            route, env = graphics("photocraft")
+            self.assertEqual((route, env["WGPU_BACKEND"], env["PHOTOCRAFT_TITLEBAR"]), ("manual", "gl", "app"))
+        with patch.dict(os.environ, LUMINUX_ARTCRAFT_GPU="adreno"):
+            self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw")
+        self.icd.with_suffix(".so").unlink()
+        route, env = graphics("photocraft")
+        self.assertEqual((route, env["LIBGL_ALWAYS_SOFTWARE"]), ("software", "1"))
+        self.assertNotIn("WGPU_BACKEND", env)
+        self.assertNotEqual(env["VK_DRIVER_FILES"], str(self.icd))
+
+    def test_real_map_notice_and_bounded_error_stream(self):
+        script = """
+import os, socket, sys, time
+from pathlib import Path
+name = Path(sys.argv[1]) / f'ac-{os.getpid()}'
+for _ in range(100):
+    if name.exists(): break
+    time.sleep(0.01)
+with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+    sender.sendto(b'M', str(name))
+sys.stderr.buffer.write(b'x' * 120000 + b'VK_ERROR_INVALID_EXTERNAL_HANDLE /home/private')
+sys.exit(1)
+"""
+        on_map = Mock()
+        with subprocess.Popen([sys.executable, "-c", script, self.root], stderr=subprocess.PIPE) as child:
+            result = self.adapter["monitor"](child, on_map)
+        self.assertEqual(result, (True, True, "graphics"))
+        on_map.assert_called_once_with()
+        self.assertFalse((self.root / f"ac-{child.pid}").exists())
+
+    def test_retry_scope(self):
+        for code, reason, mapped, observed, files, expected in (
+                (1, "graphics", False, True, [], 2),
+                (-signal.SIGSEGV, "signal", False, True, [], 2),
+                (-signal.SIGKILL, "signal", False, True, [], 1),
+                (1, "memory", False, True, [], 1),
+                (1, "graphics", True, True, [], 1),
+                (1, "graphics", False, False, [], 1),
+                (1, "graphics", False, True, ["/home/private file;name"], 1),
+                (0, "none", False, True, [], 1)):
+            with self.subTest(code=code, reason=reason, mapped=mapped, files=files, observed=observed):
+                with patch("subprocess.Popen") as start, patch.dict(
+                        self.adapter["launch"].__globals__, monitor=lambda *_: (mapped, observed, reason)):
+                    start.return_value.returncode = code
+                    self.adapter["launch"]("photocraft", files)
+                    self.assertEqual(start.call_count, expected)
+                    self.assertEqual(start.call_args.args[0], ["/usr/bin/photocraft", *files])
+                    if expected == 2:
+                        self.assertEqual(start.call_args.kwargs["env"]["LIBGL_ALWAYS_SOFTWARE"], "1")
+                        self.assertEqual(self.status.read_text(), f"photocraft retry failed {code} {reason}\n")
+                    self.assertNotIn("private", self.status.read_text())
 
 
 if __name__ == "__main__":

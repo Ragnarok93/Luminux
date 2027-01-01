@@ -866,6 +866,11 @@ if os.path.isfile("/usr/bin/anicraft"):
     assert app.installed and app.can_open
     assert api["launch_args"](app) == ("/usr/bin/gio", ["launch", "/usr/share/applications/ai.storyteller.anicraft.desktop"])
     assert os.path.samefile("/tmp/luminux-bin/anicraft", "/tmp/artcraft_launch.py")
+    import subprocess
+    subprocess.run(["anicraft", "--version"], timeout=15, check=True)
+    with open("/tmp/artcraft.status") as recorded:
+        ident, route, state, code, reason = recorded.read().split()
+        assert (ident, state, code, reason) == ("anicraft", "exited", "0", "none")
     print("Verified installed AniCraft in the session Store", flush=True)
 apps = api["coding_catalog"]()
 # Both compatible server receipts have the same user-facing T3 name.

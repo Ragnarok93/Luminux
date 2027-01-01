@@ -821,7 +821,7 @@ artcraft_sync() (
         actual=$(sha256sum < "$1")
         [ "${actual%% *}" = "$hash" ] &&
             [ "$(dpkg-deb --show --showformat='${Package} ${Architecture} ${Version}' "$1")" = "$pkg arm64 $version" ] || exit 106
-        install_apt --no-install-recommends "$1"
+        install_apt --no-install-recommends "$1" libdbus-1-3 zenity
         rm -f "$1"
         [ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture} ${Version}' "$pkg:arm64")" = "installed arm64 $version" ] || exit 100
         apt-get -q check

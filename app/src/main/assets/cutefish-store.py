@@ -2512,6 +2512,14 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     choose.clicked.connect(self.browser_picker)
                     choose.clicked.connect(dialog.accept)
                     box.addWidget(choose)
+                elif app.artcraft and app.installed and "zenity" not in installed_packages() and allow_install:
+                    dialogs = QPushButton("Install GTK dialogs for all ArtCraft apps")
+                    dialogs.setEnabled(not self.working())
+                    dialogs.clicked.connect(lambda: self.request(
+                        App("zenity", "ArtCraft GTK dialogs", "", "", bundled=False,
+                            repo=True, architecture="arm64"), "install"))
+                    dialogs.clicked.connect(dialog.accept)
+                    box.addWidget(dialogs)
                 elif app.id in OFFICE:
                     box.addWidget(label("Wayland support requires libreoffice-gtk3.", "sub"))
                 elif app.id not in RUNTIMES and not app.artcraft:
