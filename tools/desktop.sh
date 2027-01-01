@@ -789,6 +789,29 @@ DRAIN
 }
 prepare_cutefish() {
   mkdir -p Desktop /tmp/luminux-bin "$XDG_DATA_HOME/icons" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/cutefish"
+  # Debian 13 sets GDK_BACKEND=x11 in audacity.desktop. The nested
+  # compositor has no X display. Keep the package's %F expansion and
+  # resolve its bare executable through this session's private PATH.
+  if [ "${native_cutefish:-off}" = on ]; then
+    cat > /tmp/luminux-bin/audacity <<'AUDACITY'
+#!/bin/sh
+if [ "${WAYLAND_DISPLAY:-}" = cutefish-0 ] && [ -z "${DISPLAY:-}" ] && [ -x /usr/bin/audacity ]; then
+  unset LD_LIBRARY_PATH
+  export GDK_BACKEND=wayland
+  # Android can omit SysV IPC or restrict its syscalls. Keep the
+  # reviewed single-instance protocol private to this session even if
+  # the host exposes its own /proc/sysvipc entries.
+  case "$(/usr/bin/dpkg-query -W -f='${Version}' audacity 2>/dev/null)" in
+    3.7.3+dfsg-*)
+      if [ -r /tmp/luminux-audacity-ipc.so ] && [ -z "${LD_PRELOAD:-}" ]; then
+        export LD_PRELOAD=/tmp/luminux-audacity-ipc.so
+      fi ;;
+  esac
+fi
+exec /usr/bin/audacity "$@"
+AUDACITY
+    chmod 700 /tmp/luminux-bin/audacity
+  fi
   # Share the desktop document policy with guest commands without replacing
   # Debian's xdg-utils. AI providers put their stricter opener ahead of this.
   if [ -x /tmp/luminux-defaults ]; then

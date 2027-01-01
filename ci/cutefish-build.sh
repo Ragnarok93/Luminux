@@ -19,6 +19,13 @@ cd /work
 # Check the live direct-frame control protocol before the full compositor build.
 c++ -std=c++17 -O2 -Wall -Werror /out/sources/cutefish-direct-test.cpp -o check-direct
 ./check-direct
+# Exercise Audacity's single-instance protocol without a host IPC namespace.
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 \
+    /out/sources/cutefish-audacity-ipc.c -ldl -o /out/guest/luminux-audacity-ipc.so
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror /out/sources/cutefish-audacity-ipc-test.c -o /work/audacity
+cp /out/guest/luminux-audacity-ipc.so /tmp/luminux-audacity-ipc.so
+runuser -u nobody -- /work/audacity
+rm /tmp/luminux-audacity-ipc.so
 curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 45 --max-filesize 1048576 "$url/cutefish.asc" -o /work/cutefish.asc
 test "$(gpg --batch --no-options --with-colons --show-keys cutefish.asc | awk -F: '$1=="pub" {p=1} $1=="fpr" && p {print $10;p=0}')" = "$pin"
 echo "deb [arch=arm64 signed-by=/work/cutefish.asc,$pin] $url trixie-nightly main" > /etc/apt/sources.list.d/cutefish.list
@@ -123,4 +130,4 @@ cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

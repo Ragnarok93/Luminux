@@ -1101,8 +1101,12 @@ TEST_REEF
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
-            for client in ("menu_integration.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
-                source = Path("bridge" if client.endswith(".so") else "app/src/main/assets")
+            clients = ["menu_integration.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"]
+            for tool in ("luminux-audacity-ipc.so", "luminux-client-gl"):
+                if (Path("bridge") / tool).is_file():
+                    clients.append(tool)
+            for client in clients:
+                source = Path("app/src/main/assets" if client.endswith(".py") else "bridge")
                 shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)
         if environment == "cutefish":

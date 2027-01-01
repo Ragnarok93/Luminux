@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the genuine Debian Audacity package on the two disposable ARM64 desktops."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from check_live_store import live_store_test
 # session. A Store "Open" transition, successful gio dispatch or splash screen
 # alone cannot demonstrate that the editor started.
 GUEST = r"""
-import json, os, shutil, subprocess, time
+import json, os, shutil, subprocess, time, wave
 from pathlib import Path
 
 assert os.geteuid() and not os.getenv("DISPLAY") and os.getenv("WAYLAND_DISPLAY") == "cutefish-0"
@@ -26,19 +27,24 @@ with (tmp / "store.log").open("wb") as log:
         if (tmp / "probe-audacity").exists() and not probed:
             probed = True
             print("Resolved Audacity", shutil.which("audacity"), flush=True)
-            # Reproduce the unadapted Debian X11 launch preference in a
-            # Wayland-only session. Never open an X server or set DISPLAY.
-            for f in Path("/usr/share/applications").glob("*udacity*.desktop"):
-                for line in f.read_text().splitlines():
-                    if line.startswith("Exec="):
-                        print(f.name, line, flush=True)
-            try:
-                rc = subprocess.run(["/usr/bin/audacity"], env=dict(os.environ, GDK_BACKEND="x11"),
-                                    timeout=10, stdin=subprocess.DEVNULL)
-                print("Original X11 exit", rc.returncode, flush=True)
-            except subprocess.TimeoutExpired:
-                print("X11 probe timed out", flush=True)
+            entry, = Path("/usr/share/applications").glob("*udacity*.desktop")
+            launch = next(line[5:] for line in entry.read_text().splitlines() if line.startswith("Exec="))
+            print(entry.name, launch, flush=True)
+            # Exercise the publisher launcher with the session PATH override
+            # removed. Preserve GTK startup and display settings. Skip if a
+            # later package has already removed its explicit X11 restriction.
+            if "GDK_BACKEND=x11" in launch:
+                subprocess.run(["gio", "launch", entry], timeout=10, check=True,
+                               env=dict(os.environ, PATH="/usr/bin:/bin"), stdin=subprocess.DEVNULL)
+                time.sleep(3)
             (tmp / "probe-done").touch()
+        if (tmp / "open-file").exists():
+            (tmp / "open-file").unlink()
+            path = tmp / "LuminuxSilence.wav"
+            with wave.open(str(path), "wb") as f:
+                f.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                f.writeframes(bytes(16000))
+            subprocess.run(["gio", "launch", entry, path], timeout=10, check=True)
         if (tmp / "diagnose-audacity").exists():
             # Preserve the original failure. Diagnose separately without
             # treating this direct launch as a passing Store test.
@@ -123,7 +129,8 @@ def check_audacity(tmp, runtime, point, click, frame, type_command, stream, appr
                 previous = windows
             if len(editors) == count and any(w["active"] for w in editors):
                 return {w["id"] for w in editors}
-            if any(w["active"] and w["title"].startswith("Welcome to Audacity") for w in windows):
+            if any(w["active"] and w["title"].startswith(("Welcome to Audacity", "What's New in Audacity"))
+                   for w in windows):
                 capture("welcome")
                 key(0xff1b)
             time.sleep(.55)
@@ -143,6 +150,8 @@ def check_audacity(tmp, runtime, point, click, frame, type_command, stream, appr
         button("03-open")
         (tmp / "probe-audacity").touch()
         await_file("probe-done", 20)
+        assert not projects()[1], "The package already opened without the adapter"
+        capture("original-launch")
         click(1055, 163)
         try:
             original = wait_editor(1, 55)
@@ -154,6 +163,16 @@ def check_audacity(tmp, runtime, point, click, frame, type_command, stream, appr
             await_file("diagnosis-done", 15)
             raise
         capture("04-project")
+        ipc = tmp / "w/audacity-ipc"
+        port, = struct.unpack("=i", (ipc / "port").read_bytes())
+        assert 1 <= port <= 65535
+        with (ipc / "server").open("rb") as server:
+            try:
+                fcntl.flock(server, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("No active Audacity IPC server lock")
         key(0xffe3, ord("n"))
         assert original < wait_editor(2, 20)
         capture("05-new")
@@ -161,6 +180,19 @@ def check_audacity(tmp, runtime, point, click, frame, type_command, stream, appr
         assert original == wait_editor(1, 20)
         capture("06-return")
         print("Verified Audacity Store install, Open, New and Close", runtime, flush=True)
+        # Exercise the second process with an actual file argument. The
+        # initial, empty editor must import it in the original window.
+        (tmp / "open-file").touch()
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            windows, _ = projects()
+            if any(w["id"] in original and "LuminuxSilence" in w["title"] for w in windows):
+                break
+            time.sleep(.4)
+        else:
+            raise AssertionError(("Second launch failed to deliver the WAV", windows))
+        capture("07-imported")
+        print("Verified second Audacity launch delivered audio to the first project", runtime, flush=True)
     except Exception:
         capture("failure")
         raise
