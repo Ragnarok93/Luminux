@@ -33,8 +33,7 @@ insert("procreader.cpp", "    Snapshot snapshot;", """    const uint64_t request
 change("procreader.cpp", '''    if (!stat.starts_with("cpu ") || memory.empty()) {
         snapshot.error = tr("System information is unavailable.");
         return snapshot;
-    }''', '''    if (!stat.starts_with("cpu ") || memory.empty())
-        snapshot.error = tr("Some system counters are unavailable.");''')
+    }''', "")
 insert("procreader.cpp", "    m_gpus.sample(&metrics, snapshot.processes, elapsed);", """    const auto host = luminux::hostSample(sent ? requested : 0);
     luminux::network(metrics, host, m_android);
     luminux::diskScope(metrics, snapshot.processes);
@@ -120,3 +119,43 @@ change(page, '''section.rows[1]->setValue(gpu->active ? tr("Active") : tr("Power
 change(page, "    const bool temperature = gpu && !gpu->hasBusy;",
        """    const bool temperature = gpu && !gpu->hasBusy && gpu->hasTemperature;
     m_chart->setVisible(!gpu || gpu->hasBusy || temperature);""")
+
+# Keep all five charts visible at the original 907 x 600 window size.
+# Leave the title and subtitle text sizes alone.
+change(window, "column->setSpacing(12);", "column->setSpacing(8);")
+change("views/summarycard.h", "return {0, 96};", "return {0, 90};")
+change("views/summarycard.cpp", "    m_graph->setValues(std::move(values));",
+       """    m_graph->setVisible(!values.empty());
+    m_graph->setValues(std::move(values));""")
+
+# Process-only /proc has neither /proc/stat nor /proc/meminfo. Preserve
+# individual RSS readings without implying zero installed RAM or CPUs.
+insert("metrics.h", "    bool networkReady = true;", "    bool cpuAvailable = false;")
+insert("procreader.cpp", "    Metrics& metrics = snapshot.metrics;",
+       '    metrics.cpuAvailable = stat.starts_with("cpu ");')
+change(window, "    set(m_root->cpu, Monitor::formatPercent(metrics.cpuPercent),",
+       '''    if (!metrics.cpuAvailable)
+        set(m_root->cpu, "—", tr("Unavailable"), {});
+    else
+        set(m_root->cpu, Monitor::formatPercent(metrics.cpuPercent),''')
+change(window, "    set(m_root->memory, Monitor::formatPercent(metrics.memory.percent),",
+       '''    if (!metrics.memory.total)
+        set(m_root->memory, "—", tr("Unavailable"), {});
+    else
+        set(m_root->memory, Monitor::formatPercent(metrics.memory.percent),''')
+change("views/processespage.cpp", "m_values[0]->setText(Monitor::formatPercent(process.cpu));",
+       'm_values[0]->setText(m_page->m_monitor.metrics().cpuAvailable ? Monitor::formatPercent(process.cpu) : "—");')
+change("views/processdetails.cpp",
+       "m_cpu->setValue(dash(process, process ? Monitor::formatPercent(process->cpu) : std::string()));",
+       'm_cpu->setValue(process && monitor.metrics().cpuAvailable ? Monitor::formatPercent(process->cpu) : "—");')
+for field, anchor in (("cpuAvailable", "Monitor::formatPercent(metrics.cpuPercent)"),
+                      ("memory.total", "Monitor::formatPercent(metrics.memory.percent)")):
+    change(page, f"        value = {anchor};", f'''        if (!metrics.{field}) {{
+            value = "—";
+            subtitle = tr("Unavailable");
+            break;
+        }}
+        value = {anchor};''')
+change(page, '        addHeading(tr("Logical processors"));',
+       '        if (!metrics.cores.empty()) addHeading(tr("Logical processors"));')
+insert(page, "    case 2: {", "        m_card->setVisible(metrics.memory.total > 0);")
