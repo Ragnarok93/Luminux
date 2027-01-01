@@ -1,32 +1,42 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run a real, locally built editor in the nested Cutefish display."""
+import hashlib
 import re
 import time
 from PIL import ImageChops
 
 
+def pixels(image, rect, color):
+    return sum(1 for p in image.crop(rect).convert("RGB").getdata()
+               if max(abs(a - b) for a, b in zip(p, color)) <= 2)
+
+
+def material_home(image):
+    # New graph button and the Home window's close control.
+    return (pixels(image, (182, 194, 337, 220), (0, 130, 150)) > 2700 and
+            pixels(image, (1115, 93, 1142, 119), (223, 223, 223)) > 50)
+
+
 def cpu_notice(image):
     """Recognize PhotoCraft's fallback sheet on the 1280×720 software fixture."""
-    def pixels(rect, color):
-        return sum(1 for p in image.crop(rect).convert("RGB").getdata()
-                   if max(abs(a - b) for a, b in zip(p, color)) <= 2)
-
     # Header, Retry GPU and Keep Using CPU. Never click on the basis of
     # a blue spot in the open document alone.
-    return (pixels((415, 240, 866, 273), (94, 94, 94)) > 10500 and
-            pixels((590, 410, 720, 440), (98, 98, 98)) > 1900 and
-            pixels((720, 405, 850, 445), (27, 119, 215)) > 2000)
+    return (pixels(image, (415, 240, 866, 273), (94, 94, 94)) > 10500 and
+            pixels(image, (590, 410, 720, 440), (98, 98, 98)) > 1900 and
+            pixels(image, (720, 405, 850, 445), (27, 119, 215)) > 2000)
 
 
-def toolbar_offset(original, integrated):
-    # The options bar and open-document tab must move up together.
-    original_strip = original.crop((15, 101, 810, 159))
+def toolbar_offset(original, integrated, texture=False):
+    # PhotoCraft's options bar + document tab, or TextureCraft's Assets
+    # strip and filters. Dynamic previews aren't part of this comparison.
+    left, top, right, bottom = (45, 103, 220, 204) if texture else (15, 101, 810, 159)
+    original_strip = original.crop((left, top, right, bottom))
     def changed(dy):
-        strip = integrated.crop((15, 101-dy, 810, 159-dy))
+        strip = integrated.crop((left, top-dy, right, bottom-dy))
         return sum(ImageChops.difference(original_strip, strip).convert("L").histogram()[12:])
 
     offset = min(range(41), key=changed)
-    assert changed(offset) < 1000 and changed(0) > 5000, "Toolbar or document tab missing or unchanged"
+    assert changed(offset) < (3200 if texture else 1000) and changed(0) > 5000, "Controls missing or unchanged"
     return offset
 
 
@@ -108,6 +118,12 @@ run enable integrated
         path = tmp / f"craft-{mode}.log"
         return path.read_bytes() if path.is_file() else b""
 
+    def reported():
+        prefix = hashlib.sha256(editor.encode()).hexdigest()
+        folder = tmp / "w/luminux-menus"
+        events = [path for path in folder.glob(prefix + "-*-*.event") if path.is_file()]
+        return max(events, key=lambda p: p.stat().st_mtime_ns).read_text() if events else ""
+
     def await_event(check, seconds, message):
         end = time.monotonic() + seconds
         while not check():
@@ -134,6 +150,12 @@ run enable integrated
 
     def editor_ready(mode, label):
         image = shot(label)
+        if editor == "materialcraft" and material_home(image):
+            image.save(tmp / f"wayland-{editor}-{label}-home.png")
+            click(1129, 105)
+            time.sleep(1.5)
+            image = shot(label)
+            assert not material_home(image), "MaterialCraft Home remained open"
         if editor != "photocraft" or not cpu_notice(image):
             return image
         image.save(tmp / f"wayland-{editor}-{label}-cpu-notice.png")
@@ -156,6 +178,7 @@ run enable integrated
         time.sleep(6)
         original = editor_ready("original", "01-original")
         assert b".set_main_menu(" not in trace("original")
+        assert not reported().startswith("craft-"), "Publisher attributed a private menu"
         start = time.monotonic()
         (tmp / "craft-original.close").touch()
         await_event(lambda: mapped("integrated"), 180, "Source editor did not map")
@@ -166,8 +189,13 @@ run enable integrated
             offset = toolbar_offset(original, integrated)
             print("PhotoCraft reclaimed menu height", runtime, offset, "px", flush=True)
             assert offset == 32, "The local menu row still occupies space"
+        if editor == "texturecraft":
+            offset = toolbar_offset(original, integrated, texture=True)
+            print("TextureCraft reclaimed menu height", runtime, offset, "px", flush=True)
+            assert 28 <= offset <= 36, "TextureCraft retained the local menu strip"
         wire = trace()
         assert b".set_main_menu(" in wire and b'.set_title("File")' in wire, "Missing native menu"
+        assert reported() == "craft-exported", "Missing per-window report after the server round trip"
         assert b'.set_title("Edit")' in wire and b'.set_title("Help")' in wire
         assert difference(original, integrated, (44, 1, 750, 32)) > 150, "Global menu unchanged"
         # Find the actual label at the current font size. Application name
@@ -211,6 +239,7 @@ run enable integrated
         titles = re.findall(rb'cutefish_menu_item_v1[@#]' + obj + rb'\.set_title\("([^"]*)"', trace()[:previous])
         assert titles and obj == expected and titles[-1] == title, "Wrong command object"
         print("Cutefish File command delivered", editor, titles[-1], flush=True)
+        await_event(lambda: reported() == "craft-activated", 8, "Editor did not accept the current command")
         if editor == "photocraft":
             assert titles[-1].startswith(b"New")
         time.sleep(3)

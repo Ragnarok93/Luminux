@@ -346,7 +346,16 @@ def describe(app, automatic, enabled, events, shared=()):
             status, reason = PARTIAL, "Multiple launchers use this process. Cannot attribute actions to this launcher."
         if observed:
             state = max(observed)[1]
-            if state == "qt-imported":
+            if route == "craft-menu":
+                # Child processes can export GTK or Qt dialogs. Only the
+                # editor itself can confirm its private Wayland menu.
+                if state == "craft-exported":
+                    status, reason = PARTIAL, "The matching editor sent a menu to Cutefish. Command delivery is unverified."
+                elif state == "craft-activated":
+                    status, reason = PARTIAL, "The editor received a menu selection. Its result is unverified."
+                elif state == "craft-failed":
+                    status, reason = FAILED, "The editor could not maintain its Wayland menu. Local controls are retained."
+            elif state == "qt-imported":
                 status, reason = PARTIAL, ("Qt associated this window with its DBusMenu. "
                                            "Command execution is unverified.")
             elif state in ("qt-timeout", "qt-withdrawn"):

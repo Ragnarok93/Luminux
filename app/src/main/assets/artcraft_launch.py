@@ -36,6 +36,7 @@ def editor(key, env):
     execute an application from a path supplied by a launcher or a document.
     """
     env.pop("LUMINUX_ARTCRAFT_MENU", None)
+    env.pop("LUMINUX_ARTCRAFT_KEY", None)
     publisher = "/usr/bin/" + key
     release = RELEASES[key]
     version = release.version + "-1"
@@ -81,6 +82,7 @@ def editor(key, env):
     except (OSError, ValueError, subprocess.SubprocessError):
         return publisher
     env["LUMINUX_ARTCRAFT_MENU"] = "1"
+    env["LUMINUX_ARTCRAFT_KEY"] = hashlib.sha256(key.encode()).hexdigest()
     return str(candidate)
 
 
@@ -239,6 +241,7 @@ def launch(key, args):
                 # exec failed before the editor could see any document.
                 if not env.pop("LUMINUX_ARTCRAFT_MENU", None):
                     raise
+                env.pop("LUMINUX_ARTCRAFT_KEY", None)
                 child = subprocess.Popen(["/usr/bin/" + key, *args], env=env, stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except OSError:

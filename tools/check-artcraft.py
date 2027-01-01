@@ -136,10 +136,12 @@ class Desktop(unittest.TestCase):
         package = self.enterContext(patch("subprocess.check_output", return_value="installed arm64 " + version))
         self.assertEqual(choose(key, env), str(candidate))
         self.assertEqual(env["LUMINUX_ARTCRAFT_MENU"], "1")
+        self.assertEqual(env["LUMINUX_ARTCRAFT_KEY"], hashlib.sha256(key.encode()).hexdigest())
         self.assertEqual(policy.call_args.args[0][-2:], ["allowed", "ai.storyteller.photocraft.desktop"])
         policy.return_value.returncode = 1
         self.assertEqual(choose(key, env), publisher)
         self.assertNotIn("LUMINUX_ARTCRAFT_MENU", env)
+        self.assertNotIn("LUMINUX_ARTCRAFT_KEY", env)
         policy.return_value.returncode = 0
         package.return_value = "installed arm64 99.0.0-1"
         self.assertEqual(choose(key, env), publisher)

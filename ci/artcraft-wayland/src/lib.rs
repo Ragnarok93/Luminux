@@ -83,7 +83,39 @@ impl Client {
 
 type Latest = Arc<Mutex<Option<(u64, Vec<Row>)>>>;
 
+// A session-local observation only. Never persist menu contents, command
+// names, document paths, parameters or compositor object addresses.
+struct Observation {
+    path: std::path::PathBuf,
+    previous: std::cell::Cell<Option<&'static str>>,
+}
+
+impl Observation {
+    fn new(key: &str, runtime: std::path::PathBuf) -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WINDOW: AtomicU64 = AtomicU64::new(1);
+        if !runtime.is_absolute() || key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let seq = WINDOW.fetch_add(1, Ordering::Relaxed);
+        let file = format!("{key}-{}-{seq}.event", std::process::id());
+        Some(Self { path: runtime.join("luminux-menus").join(file), previous: Default::default() })
+    }
+
+    fn report(&self, state: &'static str) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if self.previous.replace(Some(state)) == Some(state) {return;}
+        let tmp = self.path.with_extension("tmp");
+        let Ok(mut out) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+            else {return;};
+        if out.write_all(state.as_bytes()).is_err() || std::fs::rename(&tmp, &self.path).is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+}
+
 pub struct Bridge {
+    observation: Option<Observation>,
     latest: Latest,
     events: mpsc::Receiver<(u64, u32)>,
     wake: UnixStream,
@@ -94,7 +126,21 @@ impl Bridge {
     pub fn install<W>(window: Arc<W>, rows: Vec<Row>, repaint: impl Fn() + Send + 'static) -> Option<Self>
     where W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static {
         if std::env::var_os("LUMINUX_ARTCRAFT_MENU").as_deref() != Some(std::ffi::OsStr::new("1"))
-            || !validate(&rows) { return None; }
+            { return None; }
+        let observation = std::env::var("LUMINUX_ARTCRAFT_KEY").ok().and_then(|key|
+            Observation::new(&key, std::env::var_os("XDG_RUNTIME_DIR")?.into()));
+        let result = Self::start(window, rows, repaint);
+        if let Some(obs) = &observation {
+            obs.report(if result.is_some() { "craft-exported" } else { "craft-failed" });
+        }
+        let mut bridge = result?;
+        bridge.observation = observation;
+        Some(bridge)
+    }
+
+    fn start<W>(window: Arc<W>, rows: Vec<Row>, repaint: impl Fn() + Send + 'static) -> Option<Self>
+    where W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static {
+        if !validate(&rows) { return None; }
         let (tx, events) = mpsc::sync_channel(64);
         let (ack, wait) = mpsc::sync_channel(1);
         let (wake, mut rx) = UnixStream::pair().ok()?;
@@ -137,10 +183,16 @@ impl Bridge {
         }).ok()?;
         // Never hide the UI merely because a registry global was advertised.
         wait.recv_timeout(Duration::from_secs(2)).ok()?;
-        Some(Self {latest, events, wake, revision: 1})
+        Some(Self {observation: None, latest, events, wake, revision: 1})
     }
 
     pub fn sync(&mut self, rows: Vec<Row>) -> bool {
+        let sent = self.enqueue(rows);
+        if !sent && let Some(obs) = &self.observation {obs.report("craft-failed");}
+        sent
+    }
+
+    fn enqueue(&mut self, rows: Vec<Row>) -> bool {
         // A modal sheet can temporarily disable the entire tree.
         if !validate(&rows) { return false; }
         self.revision += 1;
@@ -154,7 +206,15 @@ impl Bridge {
     }
 
     pub fn drain(&self) -> Option<Vec<u32>> {
-        drain_events(&self.events, self.revision)
+        let result = drain_events(&self.events, self.revision);
+        if let Some(obs) = &self.observation {
+            match &result {
+                None => obs.report("craft-failed"),
+                Some(events) if events.iter().any(|&id| id != 0) => obs.report("craft-activated"),
+                _ => {}
+            }
+        }
+        result
     }
 }
 
@@ -174,6 +234,26 @@ fn drain_events(events: &mpsc::Receiver<(u64, u32)>, revision: u64) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observations_are_private_and_window_specific() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("craft-report-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("luminux-menus")).unwrap();
+        assert!(Observation::new("../invalid", root.clone()).is_none());
+        let key = "a".repeat(64);
+        let first = Observation::new(&key, root.clone()).unwrap();
+        let second = Observation::new(&key, root.clone()).unwrap();
+        assert_ne!(first.path, second.path);
+        first.report("craft-exported");
+        second.report("craft-failed");
+        first.report("craft-activated");
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"craft-activated");
+        assert_eq!(std::fs::read(&second.path).unwrap(), b"craft-failed");
+        assert_eq!(first.path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn discard_reused_indices_and_pending_commands_after_exit() {
         let (send, events) = mpsc::sync_channel(8);

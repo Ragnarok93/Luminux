@@ -242,3 +242,30 @@ open. New was disabled and the attempted click produced no activation.
 The relaunch through first buffer took 3.759 s in PRoot and 3.509 s in
 chroot, including previous process exit and a policy change. The runner
 had no Xclipse hardware. This initial run did not verify command execution.
+
+[The ARM64 desktop rerun](https://github.com/Ragnarok93/Luminux/actions/runs/53103656811)
+passed in PRoot and chroot. With integration off, the Qt editors used
+their own File popups. With integration on, the toolbars in TEA (Qt 5)
+and FeatherPad (Qt 6) moved up 20 and 19 px respectively. Both clients
+logged the actual DBusMenu Open click. The file dialogs appeared, closed
+and returned to editable documents. The tests also read back Writer and
+Calc documents after selecting the desktop File → Save command. Chromium
+in chroot opened a tab from the desktop File menu and returned to the
+test page. Both VSCodium profiles used local controls and saved edits.
+No renderer sandbox was disabled. In the PRoot inventory run with 29
+launchers the first sync took 252.02 ms. Warm sync and prepare medians
+were 71.35 and 64.88 ms including interpreter and PRoot startup.
+
+[The first complete editor build matrix](https://github.com/Ragnarok93/Luminux/actions/runs/53102499479)
+compiled all ten editors and tested them against their publisher versions
+in nested Cutefish. Eight editors received a selected command and changed
+the application window in both runtimes. These included New Document in
+DesignCraft and VectorCraft, Open Project in FilmCraft and EffectCraft,
+New Library in LightCraft, a new animation in AniCraft, a blank document
+in PdfCraft and New Project in TextureCraft. TextureCraft retained a
+mode label in the former menu strip. PhotoCraft and MaterialCraft showed
+disabled actions on startup. The initial matrix failed. Subsequent changes
+test the actual startup sheets and the amount of room regained in
+TextureCraft. Editor events in Settings record a server round trip and a
+current selection separately. Neither event alone proves a command had
+its intended effect.

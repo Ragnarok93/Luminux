@@ -100,6 +100,20 @@ class Policy(unittest.TestCase):
             with patch.dict(api, libraries=lambda _: ["libqt6widgets"]):
                 self.assertEqual("Qt 6", self.rows()[0]["toolkit"])
 
+    def test_editor_reports_do_not_claim_verified_execution(self):
+        self.entry.unlink()
+        self.entry = self.system / "ai.storyteller.photocraft.desktop"
+        self.create(self.entry, "photocraft")
+        self.assertEqual("craft-menu", self.rows()[0]["route"])
+        key = api["key"]("photocraft")
+        event = self.paths["RUNTIME"] / (key + "-123-1.event")
+        for state, expected in (("craft-exported", "PARTIAL"), ("craft-activated", "PARTIAL"),
+                                ("craft-failed", "FAILED"), ("activated", "UNSUPPORTED")):
+            event.write_text(state)
+            self.assertEqual(api[expected], self.rows()[0]["status"])
+        event.write_text("craft-activated")
+        self.assertEqual(api["UNSUPPORTED"], self.rows("disable", self.entry.name)[0]["status"])
+
     def test_browser_and_custom_toolkits(self):
         for command, name, status in (("chromium", "Chromium", api["PARTIAL"]),
                                       ("java -jar Studio.jar", "Java / Swing", api["UNSUPPORTED"]),

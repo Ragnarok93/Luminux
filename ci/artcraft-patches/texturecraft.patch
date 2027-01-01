@@ -121,3 +121,38 @@ index 558f6a6..bfc5fd5 100644
 +    app.bindings.sync(&app.ui.keymap, Platform::current());
      let states = states(app);
      let prefs = &app.ui.prefs;
+diff --git a/crates/ui-egui/src/titlebar.rs b/crates/ui-egui/src/titlebar.rs
+index 9e8beea..0af4e7e 100644
+--- a/crates/ui-egui/src/titlebar.rs
++++ b/crates/ui-egui/src/titlebar.rs
+@@ -133,4 +133,8 @@ pub fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
+     let frame = WindowHost::of(ui.ctx()).frame();
+     if matches!(frame, craft_window::policy::Frame::Native) {
++        #[cfg(target_os = "linux")]
++        if app.native_menu.is_some() {
++            return;
++        }
+         egui::Panel::top("menu_bar").exact_size(height(ui)).show_separator_line(false).frame(egui::Frame::NONE.fill(tk.chrome)).show(ui, |ui| {
+             let rect = ui.max_rect();
+diff --git a/crates/ui-egui/src/toolbar.rs b/crates/ui-egui/src/toolbar.rs
+index 098ad41..27191de 100644
+--- a/crates/ui-egui/src/toolbar.rs
++++ b/crates/ui-egui/src/toolbar.rs
+@@ -593,4 +593,17 @@ pub fn status_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
+         .show(ui, |ui| {
+             ui.horizontal_centered(|ui| {
++                // Keep the mode visible after reclaiming the system-frame menu strip.
++                #[cfg(target_os = "linux")]
++                if app.native_menu.is_some()
++                    && matches!(craft_ui::runtime::windows::WindowHost::of(ui.ctx()).frame(), craft_window::policy::Frame::Native)
++                {
++                    let mode = match app.ui.mode {
++                        Mode::Painting => tr("Painting"),
++                        Mode::Baking => tr("Baking"),
++                        Mode::Rendering => tr("Rendering"),
++                    };
++                    ui.label(RichText::new(mode).size(11.0).color(tk.text_dim));
++                    ui.separator();
++                }
+                 if app.session.project_open {
+                     let (label, reason) = app.gpu.as_ref().map_or((n_("Layers: CPU"), n_("The GPU renderer is unavailable.")), |gpu| gpu.compositor_status());
