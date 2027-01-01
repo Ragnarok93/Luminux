@@ -1,0 +1,201 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Session-only adapter for the unmodified ArtCraft desktop commands."""
+import contextlib
+import os
+from pathlib import Path
+import runpy
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve()
+RELEASES = runpy.run_path(str(HERE.with_name("artcraft.py")))["RELEASES"]
+BIN = Path("/tmp/luminux-bin")
+ICD = Path("/tmp/guest-vk.json")
+STATUS = Path("/tmp/artcraft.status")
+DRIVERS = ("xclipse", "adreno")
+
+
+def sync(commands=BIN, programs=Path("/usr/bin"), entries=Path("/usr/share/applications")):
+    """The publisher's desktop entries all use bare Exec names and %f, %F or %U.
+    Publish aliases in the desktop's private PATH, never in the package or home.
+    """
+    for key in RELEASES:
+        link = commands / key
+        installed = (os.access(programs / key, os.X_OK)
+                     and (entries / f"ai.storyteller.{key}.desktop").is_file())
+        if installed:
+            with contextlib.suppress(FileExistsError):
+                link.symlink_to(HERE)
+        elif link.is_symlink() and link.readlink() == HERE:
+            link.unlink(missing_ok=True)
+
+
+def graphics(key, retry=False):
+    env = os.environ.copy()
+    manual = any(env.get(k) for k in ("WGPU_BACKEND", "WGPU_ADAPTER_NAME", key.upper() + "_RENDERER",
+                                      key.upper() + "_GPU_BACKEND", "PHOTOCRAFT_CPU_CANVAS"))
+    # Use Debian libraries, the existing session bus and Cutefish Files portal.
+    # GTK helpers must still be able to show an error if the GPU failed.
+    for k in ("LD_LIBRARY_PATH", "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "GALLIUM_DRIVER",
+              "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2", "LIBGL_ALWAYS_SOFTWARE",
+              "MESA_VK_WSI_DEBUG", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
+        env.pop(k, None)
+    if env.get("WAYLAND_DISPLAY") == "cutefish-0":
+        if key in ("photocraft", "vectorcraft", "pdfcraft", "texturecraft", "materialcraft"):
+            env.setdefault(key.upper() + "_TITLEBAR", "system")
+        env.update(GDK_BACKEND="wayland", GTK_USE_PORTAL="1", GSK_RENDERER="cairo")
+    gpu = env.get("LUMINUX_ARTCRAFT_GPU")
+    if not retry and gpu in DRIVERS and ICD.is_file() and ICD.with_suffix(".so").is_file():
+        # Nested Cutefish presents wl_shm, even when the outer compositor
+        # imports DMA-BUF. On Xclipse don't import wl_shm as GPU host memory.
+        env.update(VK_DRIVER_FILES=str(ICD), VK_ICD_FILENAMES=str(ICD), NODEVICE_SELECT="1",
+                   MESA_VK_WSI_DEBUG="sw,noshm" if gpu == "xclipse" else "sw")
+        # PhotoCraft otherwise remembers the GL recovery backend after an
+        # interrupted Vulkan launch. Its explicit CPU preference still wins.
+        # Leave the other editors' own renderer selection and recovery intact.
+        if key == "photocraft" and not manual:
+            env["WGPU_BACKEND"] = "vulkan"
+        return "manual" if manual else gpu, env
+    # The full desktop already installs Mesa. Keep an unverified hardware ICD
+    # out of discovery even if there is no Lavapipe manifest.
+    lvp = next(Path("/usr/share/vulkan/icd.d").glob("lvp*.json"), None)
+    env.update(LIBGL_ALWAYS_SOFTWARE="1", VK_DRIVER_FILES=str(lvp or "/dev/null"),
+               VK_ICD_FILENAMES=str(lvp or "/dev/null"))
+    if retry:
+        if key == "pdfcraft":
+            env["PDFCRAFT_RENDERER"] = "gl"
+        elif key == "lightcraft":
+            env["LIGHTCRAFT_GPU_BACKEND"] = "glow"
+        elif key == "photocraft":
+            env["PHOTOCRAFT_CPU_CANVAS"] = "1"
+        return "retry", env
+    return "manual" if manual else "software", env
+
+
+def report(key, route, state, code=0, reason="none"):
+    # Do not record arguments, file paths, environment values or raw stderr.
+    with contextlib.suppress(OSError):
+        with tempfile.NamedTemporaryFile(dir=STATUS.parent, delete=False) as out:
+            out.write(f"{key} {route} {state} {code} {reason}\n".encode("ascii"))
+        os.replace(out.name, STATUS)
+
+
+def classify(code, tail):
+    if not code:
+        return "none"
+    text = tail.lower()
+    for kind, markers in (
+            ("library", (b"error while loading shared libraries", b"cannot open shared object file")),
+            ("memory", (b"out of memory", b"out_of_memory", b"memory allocation of", b"cannot allocate memory")),
+            ("wayland", (b"wayland connection", b"wayland protocol error", b"failed to connect to wayland")),
+            ("graphics", (b"wgpu error", b"wgpu_hal", b"wgpu_core", b"no suitable adapter", b"no compatible adapter",
+                          b"no available adapter", b"graphics driver", b"vk_error_", b"invalidexternalhandle", b"device lost",
+                          b"egl_bad", b"egl_not_initialized", b"surface format", b"swapchain", b"surface lost")),
+            ("panic", (b"panicked at",))):
+        if any(marker in text for marker in markers):
+            return kind
+    return "signal" if code < 0 else "other"
+
+
+def notify(key, message):
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["/usr/bin/gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                        "--object-path", "/org/freedesktop/Notifications", "--method",
+                        "org.freedesktop.Notifications.Notify", RELEASES[key].name, "0", "ai.storyteller." + key,
+                        RELEASES[key].name, message, "[]", "{}", "7000"], timeout=3,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@contextlib.contextmanager
+def mapping(pid):
+    # Native Cutefish sends one byte when this PID commits its first top-level
+    # buffer. A process that merely survived for a few seconds is not proof.
+    path = Path(f"/tmp/w/ac-{pid}")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
+        try:
+            listener.bind(str(path))
+        except OSError:
+            yield None
+            return
+        try:
+            yield listener
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def monitor(proc, on_map):
+    tail, mapped = b"", False
+    with selectors.DefaultSelector() as events, mapping(proc.pid) as listener:
+        if listener:
+            events.register(listener, selectors.EVENT_READ)
+        events.register(proc.stderr, selectors.EVENT_READ)
+        while True:
+            done = proc.poll() is not None
+            ready = events.select(0 if done else 0.5)
+            for event, _ in ready:
+                if event.fileobj is listener:
+                    if listener.recv(8) == b"M":
+                        events.unregister(listener)
+                        mapped = True
+                        on_map()
+                else:
+                    # A helper may inherit stderr. Never wait for that helper
+                    # after the editor exited, or keep unbounded diagnostic data.
+                    data = os.read(event.fd, 16384)
+                    if data:
+                        tail = (tail + data)[-32768:]
+                    else:
+                        events.unregister(proc.stderr)
+            if done:
+                break
+    return mapped, classify(proc.returncode, tail)
+
+
+def launch(key, args):
+    previous = (0, "none")
+    for retry in (False, True):
+        route, env = graphics(key, retry)
+        report(key, route, "starting", *previous)
+        start = time.monotonic()
+        try:
+            child = subprocess.Popen(["/usr/bin/" + key, *args], env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except OSError:
+            report(key, route, "failed", 127, "library")
+            notify(key, "Could not start the installed program. Check the package in the App Store.")
+            return 127
+        with child:
+            mapped, reason = monitor(child, lambda: report(key, route, "mapped", *previous))
+        code = child.returncode
+        if not code:
+            report(key, route, "exited")
+            return 0
+        # A failed request, a user close, a memory kill or an already visible
+        # session must never reopen a document. One early graphics retry only.
+        if (route in DRIVERS and not mapped and time.monotonic() - start < 30
+                and (reason == "graphics" or (reason == "signal" and code in (-signal.SIGSEGV, -signal.SIGABRT)))
+                and code not in (-signal.SIGKILL, -signal.SIGTERM, -signal.SIGINT)
+                and not any(a.startswith("-") for a in args)):
+            previous = code, reason
+            notify(key, "Startup failed. Retrying once with software graphics.")
+            continue
+        report(key, route, "failed", code, reason)
+        if code not in (-signal.SIGTERM, -signal.SIGINT):
+            notify(key, f"The app stopped (exit {code}). Check the Luminux desktop diagnostics.")
+        return code if code > 0 else 128 - code
+
+
+if __name__ == "__main__":
+    name = Path(sys.argv[0]).name
+    if name == HERE.name and sys.argv[1:] == ["--sync"]:
+        sync()
+    elif name in RELEASES:
+        sys.exit(launch(name, sys.argv[1:]))
+    else:
+        sys.exit(64)

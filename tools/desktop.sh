@@ -419,12 +419,13 @@ if [ "$reason" != accelerated ] && { [ "$vk_status" = xclipse ] || [ "$vk_status
 fi
 # This opt-in must survive both shell and Store process launches.
 # Only expose an acceleration candidate after the Linux presentation tests.
-unset LUMINUX_BROWSER_GPU LUMINUX_REEF_GPU LUMINUX_REEF_GL
+unset LUMINUX_BROWSER_GPU LUMINUX_REEF_GPU LUMINUX_REEF_GL LUMINUX_ARTCRAFT_GPU
 if [ "$environment" = cutefish ] && [ "$gpu" = auto ] &&
    [ "${VK_DRIVER_FILES:-}" = /tmp/guest-vk.json ]; then
   case "$vk_status" in
     adreno|xclipse)
       export LUMINUX_BROWSER_GPU="$vk_status" LUMINUX_REEF_GPU="$vk_status"
+      if [ "$vk_wsi" = wayland ] && hardware_vk; then export LUMINUX_ARTCRAFT_GPU="$vk_status"; fi
       if [ "$reason" = zink ]; then export LUMINUX_REEF_GL=zink; fi
       ;;
   esac
@@ -792,6 +793,10 @@ prepare_cutefish() {
   # Debian's xdg-utils. AI providers put their stricter opener ahead of this.
   if [ -x /tmp/luminux-defaults ]; then
     ln -sT /tmp/luminux-defaults /tmp/luminux-bin/xdg-open
+  fi
+  if [ -x /tmp/artcraft_launch.py ]; then
+    # Rebuild only session-local aliases, including apps from older APKs.
+    /usr/bin/python3 -I /tmp/artcraft_launch.py --sync || echo "Check ArtCraft launchers in the App Store."
   fi
   if [ -x /tmp/coding_tools.py ]; then
     # A new App Store may run over an older installation. Export a narrowly

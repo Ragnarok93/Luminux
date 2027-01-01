@@ -130,6 +130,11 @@ def verify(key, release):
         header = source.read(20)
     if header[:6] != b"\x7fELF\x02\x01" or header[18:] != b"\xb7\x00":
         raise ValueError("Invalid ArtCraft executable")
+    # Session aliases rely on the publisher using a bare command. Verify
+    # the field code, so an upstream change cannot silently bypass the patch.
+    field = {"anicraft": "%f", "pdfcraft": "%U"}.get(key, "%F")
+    if f"Exec={key} {field}" not in desktop.read_text().splitlines():
+        raise ValueError("Unexpected ArtCraft desktop command")
     print(f"Verified {release.name} {release.version} (ARM64).")
 
 

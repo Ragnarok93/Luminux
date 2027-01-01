@@ -54,6 +54,7 @@ BRAVE_ICON = Path(__file__).resolve().with_name("brave.svg")
 # builder and old preview bundles still work without the release table.
 ARTCRAFT_FILE = Path(__file__).resolve().with_name("artcraft.py")
 ARTCRAFT = runpy.run_path(str(ARTCRAFT_FILE))["RELEASES"] if ARTCRAFT_FILE.is_file() else {}
+ARTCRAFT_LAUNCHER = ARTCRAFT_FILE.with_name("artcraft_launch.py")
 ARTCRAFT_INSTALL = "install-artcraft-"
 ARTCRAFT_DOWNLOADS = {f"artcraft-{i}" for i in range(101)}
 
@@ -791,6 +792,13 @@ BUILTINS = (
 )
 
 
+def sync_artcraft():
+    # Package maintenance uses a different /tmp. Apply the adapter here as
+    # the desktop user on completion, during registry refresh and before Open.
+    if ARTCRAFT_LAUNCHER == Path("/tmp/artcraft_launch.py") and ARTCRAFT_LAUNCHER.is_file():
+        runpy.run_path(str(ARTCRAFT_LAUNCHER))["sync"]()
+
+
 def artcraft_catalog():
     trusted = os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
     apps = {}
@@ -982,6 +990,8 @@ def launch_args(app):
         desktop = launcher_for(app.id) if app.installed else None
         if not desktop:
             raise StoreError("No desktop launcher is available for this package.")
+        if app.artcraft:
+            sync_artcraft()
         if app.id in BROWSERS:
             args = [] if app.id == "chromium" else ["--browser=" + app.id]
             launcher = BIN / ("luminux-chromium" if app.id == "chromium" else "luminux-browser")
@@ -1221,6 +1231,7 @@ def sync_icons(cache=Path("/tmp/luminux-icons")):
         qt = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
         QIcon.setThemeName("Cutefish")
         runtime_icons = runtime_art()
+        sync_artcraft()
         apps = catalog()
         for app in installed_desktop_apps():
             apps.setdefault(app.id, app)
@@ -1639,6 +1650,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 installed_packages.cache_clear()
                 installed_desktop_apps.cache_clear()
                 try:
+                    sync_artcraft()
                     fresh = catalog()
                     apps.clear()
                     apps.update(fresh)
@@ -2422,7 +2434,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 }.get(app.id, f"Install {app.id} and its required dependencies from Debian?")
                 if app.artcraft:
                     note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
-                            "from ArtCraft on GitHub and install its Debian dependencies. "
+                            "from ArtCraft on GitHub and install its Debian dependencies and GTK dialogs. "
                             "Luminux checks the package’s SHA-256 before installation. Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
@@ -2450,6 +2462,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 self.redraw()
             result = {"install": "installed", "remove": "removed", "open": "launched"}
             message = f"{job.app.name} {result[job.action]}"
+            if job.action == "open" and job.app.artcraft:
+                message = f"Starting {job.app.name}…"
             if job.action == "open" and job.app.repo and job.app.id in BROWSERS:
                 message = f"Starting {job.app.name} on Wayland…"
             if job.app.repo and job.action == "install":

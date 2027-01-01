@@ -74,6 +74,8 @@ def smoke(screen, pid_atom, slug):
     # Cutefish folds case when matching StartupWMClass, wlrctl does not.
     wayland_id = "MaterialCraft" if slug == "materialcraft" else desktop.stem
     print(f"START {slug} {info} via {desktop.name}", flush=True)
+    status = Path("/tmp/artcraft.status")
+    status.unlink(missing_ok=True)
     started = time.monotonic()
     launcher = subprocess.Popen(["/usr/bin/gio", "launch", desktop], start_new_session=True)
     try:
@@ -91,6 +93,10 @@ def smoke(screen, pid_atom, slug):
             if window != previous:
                 previous, since = window, time.monotonic()
             if window and time.monotonic() - since >= 3:
+                # Xvfb and labwc do not send the native Cutefish map signal.
+                # This independently observed window must have used our adapter.
+                if not status.is_file() or status.read_text() != f"{slug} software starting 0 none\n":
+                    raise RuntimeError("the desktop command bypassed the session adapter")
                 if screen is None:
                     return f"mapped Wayland window {window} after {since - started:.1f}s"
                 _, pid, width, height = window

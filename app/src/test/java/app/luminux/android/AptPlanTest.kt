@@ -169,6 +169,7 @@ class AptPlanTest {
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",
                     "luminux-reef" to "cutefish-reef.py",
                     "artcraft.py" to "artcraft.py",
+                    "artcraft_launch.py" to "artcraft_launch.py",
                     "luminux-windows" to "cutefish-windows.py")) {
                     val staged=File(dir,name)
                     if(item.hasCutefishStore()) {

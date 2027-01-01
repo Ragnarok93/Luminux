@@ -734,7 +734,9 @@ artcraft_install() (
     store_refresh
     echo LUMINUX_STORE_INSTALL
     LUMINUX_APT_CACHE=0
-    install_apt --no-install-recommends "$work/app.deb"
+    # rfd uses our Files portal over libdbus and runs GTK Zenity for
+    # messages and as the fallback picker. The .deb omits these helpers.
+    install_apt --no-install-recommends "$work/app.deb" libdbus-1-3 zenity
     apt-get -q check
     python3 -I /tmp/artcraft.py verify "$1"
 )
