@@ -15,7 +15,7 @@ import time
 import zipfile
 
 CASES = ("settings", "tea-local", "tea", "featherpad-local", "featherpad",
-         "gnome", "writer", "calc", "firefox")
+         "gnome", "writer", "calc", "firefox-baseline", "firefox")
 SANDBOXED = {"chromium": "/usr/lib/chromium/chromium",
              "codium": "/usr/share/codium/codium", "codiumclassic": "/usr/share/codium/codium"}
 ROOT = Path("/tmp/menutest")
@@ -63,8 +63,13 @@ def client(name, env):
                         'document.body.style.background = \'#bbefc8\'">')
         env.update(XDG_CONFIG_HOME=str(ROOT / "chrome"), XDG_CACHE_HOME=str(ROOT / "chrome-cache"))
         return ["/tmp/luminux-browser", "--browser=chromium", page.as_uri()]
-    if name == "firefox":
-        profile = ROOT / "browser"
+    if name in ("firefox-baseline", "firefox"):
+        if name == "firefox-baseline":
+            # Test the same document with the GTK startup list cleared and
+            # the Cutefish adapter disabled, even if loaded via GTK settings.
+            env.pop("GTK3_MODULES", None)
+            env["LUMINUX_MENU_DISABLE"] = "1"
+        profile = ROOT / (name + "-profile")
         profile.mkdir()
         (profile / "user.js").write_text(
             'user_pref("browser.shell.checkDefaultBrowser", false);\n'
@@ -149,7 +154,7 @@ def guest():
                 (ROOT / (name + ".exit")).write_text("exec-" + str(exc.errno))
                 continue
             try:
-                deadline = time.monotonic() + (90 if name == "firefox" else 65)
+                deadline = time.monotonic() + (90 if name.startswith("firefox") else 65)
                 while not stop.exists() and not (ROOT / "abort").exists() and time.monotonic() < deadline:
                     if process.poll() is not None:
                         break
@@ -269,6 +274,8 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 return False
         return token in (folder / (name + ".txt")).read_bytes()
 
+    firefox_titles = {}
+
     def exercise(name):
         trace = folder / (name + ".trace")
         ended = folder / (name + ".exit")
@@ -307,17 +314,28 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             return
         if name == "settings":
             wait_for((folder / "cache/luminux/menus.json").exists, 15, "Settings did not read menu profiles")
-        if name == "firefox":
+        if name in ("firefox-baseline", "firefox"):
             # PRoot may map the browser chrome while the content process
             # cannot load a file URI. Exercise the browser's own controls
             # separately and report whether the page actually rendered.
             if runtime == "proot":
                 wait_for(lambda: b"Firefox" in wire() and b".set_title(" in wire(), 20,
                          "Firefox did not initialize a browser window")
-                time.sleep(3)
+                end = time.monotonic() + 12
+                while time.monotonic() < end and b"Cutefish Menu Probe" not in wire():
+                    time.sleep(.25)
             else:
                 wait_for(lambda: b"Cutefish Menu Probe" in wire(), 18, "Local Firefox document did not open")
-            print("Firefox local document title observed", runtime, b"Cutefish Menu Probe" in wire(), flush=True)
+            trace_data = wire()
+            firefox_titles[name] = b"Cutefish Menu Probe" in trace_data
+            print("Firefox local document title observed", runtime, name, firefox_titles[name], flush=True)
+            if not firefox_titles[name]:
+                # Do not publish URLs or raw process logs.
+                hints = [token.decode() for token in (b"Sandbox: ", b"clone() failure", b"SIGSYS",
+                         b"SIGSEGV", b"SIGABRT", b"exited on signal", b"Tab crash reporter",
+                         b"CanCreateUserNamespace", b"seccomp") if token in trace_data]
+                print(f"::warning::Firefox ESR {runtime} {name} did not render the local document. "
+                      f"Only browser controls are being exercised. Diagnostic markers {hints}", flush=True)
         if name in ("tea", "featherpad"):
             capture(name + "-initial")
             time.sleep(5)
@@ -349,7 +367,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 capture("settings-featherpad-" + ("enabled" if on else "disabled"))
             print("Verified Settings search, global and app switches, persisted and runtime policies", runtime, flush=True)
             return
-        if name == "firefox":
+        if name in ("firefox-baseline", "firefox"):
             # A second window must retain a usable application menu, even when the
             # browser can expose only local controls.
             initial = wire().count(b".get_toplevel(")
@@ -381,7 +399,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                     click(55, 79)
             else:
                 target = {"writer": (223, 16), "calc": (206, 16), "chromium": (268, 16),
-                          "codium": (156, 48), "firefox": (1255, 95)}
+                          "codium": (156, 48), "firefox": (1255, 95), "firefox-baseline": (1255, 95)}
                 click(*target[name])
             popup = capture(name + "-menu")
             changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
@@ -418,9 +436,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             result = capture("chromium-typed")
             assert sum(rgb[:3] == (187, 239, 200) for rgb in result.getdata()) > 6000, "Lost page input"
             return
-        if name == "firefox":
+        if name in ("firefox-baseline", "firefox"):
+            assert b".get_popup(" in wire(), "Missing Firefox application popup"
             keys(0xffe3, ord("w"))
-            capture("firefox-back")
+            capture(name + "-back")
+            if name == "firefox" and firefox_titles.get("firefox-baseline"):
+                assert firefox_titles[name], "The Firefox content process regressed with integration on"
             return
         # Save into the already-opened disposable document. Verify its bytes
         # rather than treating pixels, a keyboard event or a live PID as proof.

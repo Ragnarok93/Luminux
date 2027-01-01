@@ -25,7 +25,7 @@ AniCraft also locks craft-xfl and craft-xml to ac3014720fcd6be775fcb45f18463cc8e
 
 ## Build and guest test
 
-[The ARM64 workflow](../.github/workflows/artcraft-source.yml) checks the pinned source, patch application and locked workspace metadata for all ten editors on relevant pushes. Only PhotoCraft proceeds to a full diagnostic build and GUI probe by default. The dispatch input selects any single editor or `suite` for all ten, with a separate runner for each editor. On the feature branch a source change with `[artcraft-suite]` in the commit message also requests this full matrix. The job checks out the exact [Storytold](https://github.com/storytold) source and [Cutefish protocol](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/protocols/cutefish-main-menu-v1.xml), rejects a dirty checkout, verifies pins and checks patch applicability before changing the disposable copy. Cargo retains the publisher's locked third-party dependencies. Only the local path crate and the direct dependencies used by adapters are added.
+[The ARM64 workflow](../.github/workflows/artcraft-source.yml) checks the pinned source, patch application and locked workspace metadata for all ten editors on relevant pushes. Only PhotoCraft proceeds to a full diagnostic build and GUI probe by default. The dispatch input selects any single editor or `suite` for all ten, with a separate runner for each editor. On the feature branch a source change with `[artcraft-suite]` in the commit message also requests this full matrix. To run a smaller group on that branch, specify the pinned editor IDs in the commit message, for example `[artcraft:vectorcraft,pdfcraft]`. The job checks out the exact [Storytold](https://github.com/storytold) source and [Cutefish protocol](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/protocols/cutefish-main-menu-v1.xml), rejects a dirty checkout, verifies pins and checks patch applicability before changing the disposable copy. Cargo retains the publisher's locked third-party dependencies. Only the local path crate and the direct dependencies used by adapters are added.
 
 For a self-built test on an ARM64 build machine with the workflow dependencies, run the following from a clean Luminux checkout. Use fresh destinations for each build.
 
@@ -35,6 +35,12 @@ git clone --no-checkout https://github.com/storytold/"$name".git editor
 git -C editor checkout --detach "$(jq -r --arg name "$name" '.[$name].source' ci/artcraft-pins.json)"
 git clone --no-checkout https://github.com/cutefishos/cutefish-compositor.git compositor
 git -C compositor checkout --detach 1140e1204f21f9ba75d1221a5c87db1da2d8cf66
+if [ "$name" = vectorcraft ]; then
+    git clone --no-checkout https://github.com/storytold/craft-fonts.git craft-fonts
+    git -C craft-fonts checkout --detach "$(jq -r .vectorcraft.fonts ci/artcraft-pins.json)"
+    python3 ci/artcraft-source.py vectorcraft editor --fonts craft-fonts
+    export CRAFT_FONTS_DIR="$PWD/craft-fonts" CRAFT_FONTS_REQUIRED=1 VECTORCRAFT_PACKAGED=1
+fi
 python3 ci/artcraft-source.py "$name" editor --protocol compositor/protocols/cutefish-main-menu-v1.xml
 (cd editor && cargo +1.100.0 test --locked -p luminux-artcraft-wayland)
 (cd editor && cargo +1.100.0 build --locked -p "$name" --bin "$name")
@@ -46,6 +52,8 @@ LightCraft and EffectCraft use gemm-f16. Their ARM64 diagnostic jobs verify scal
 The overlay is for the disposable test guest. Its receipt pairs a locally built ELF with a package digest and protocol. It does not certify functional correctness or authenticate a downloaded build. The test harness stages the overlay alongside the real Store install and pins that local build in its temporary launcher. It uses the existing chroot and PRoot fixtures, the nested compositor, real pointer input, Wayland activation events and actual display frames. It captures a publisher launch with integration disabled, then a source editor with integration enabled. The PhotoCraft probe also targets File → Open Recent and File → New. Inspect the captures for the disappearance of the original menu strip, preservation of controls and the command result. Timing in the log includes the previous process exiting, policy change and startup. It is not a frame-rate measurement.
 
 ## Trust and rollback
+
+VectorCraft 0.27.0 and PdfCraft 0.23.2 find runtime assets relative to their executable. The approved overlay retains the package's fonts and OCR models through the upstream `VECTORCRAFT_FONTS_DIR` and `PDFCRAFT_MODELS` variables. Explicit user settings take priority. The build pins the [VectorCraft release font manifest](https://github.com/storytold/craft-fonts/blob/16bbfc3d451fad51971ca3f2a28c1e69e279b67c/fonts/manifest.txt), verifies its font digests and checks for license files. Retain OFL-1.1 notices for embedded fonts and the [upstream attribution](https://github.com/storytold/craft-fonts/blob/16bbfc3d451fad51971ca3f2a28c1e69e279b67c/ATTRIBUTION.md) with any redistribution. The test guest checks the packaged font folder fingerprint or both upstream OCR model hashes. These checks cover resource selection only.
 
 The launcher checks the session, application preference, installed dpkg architecture and exact Debian version. It rejects symlinks, group or world write access, oversized files, a mismatched receipt or a changed executable. A root-managed path can hold a trusted private build. In an Android-owned guest, the executable digest must also be pinned in the launcher distributed with Luminux. A user-writable receipt alone cannot enable it. An updated upstream version falls back to the publisher until it is separately reviewed. Disable the application in Settings and reopen it to use the publisher. Removing the separate build leaves the package and user data untouched.
 

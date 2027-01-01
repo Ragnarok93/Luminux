@@ -64,6 +64,7 @@
   },
   "vectorcraft": {
     "version": "0.27.0",
+    "fonts": "16bbfc3d451fad51971ca3f2a28c1e69e279b67c",
     "source": "afcec8a0331eda50a9f2fd5063b6bf8b846bb099",
     "framework": "98f178f25fc331ed06c91f17f8c5dab3624b22d8",
     "lock": "b0077ba29f4c0b4e3b6a05feae620f6fbfa15784b10c0989298c620a17519681",

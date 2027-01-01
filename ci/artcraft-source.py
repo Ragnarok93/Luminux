@@ -37,6 +37,23 @@ def check(name, source):
             or not (source / "LICENSE-MIT").is_file()):
         raise ValueError("The editor, framework, license or Store release changed")
     print(name, pin["version"], pin["source"], "craft-menu" if menu else "custom menu", flush=True)
+    if pin.get("fonts"):
+        expected = "craft-fonts-ref: " + pin["fonts"]
+        if expected not in (source / ".github/workflows/release.yml").read_text():
+            raise ValueError("The editor's packaged font revision changed")
+
+
+def check_fonts(name, folder):
+    if (git(folder, "rev-parse", "HEAD") != PINS[name].get("fonts")
+            or git(folder, "status", "--porcelain", "--untracked-files=normal")):
+        raise ValueError("Use the font revision paired with the pinned editor")
+    for row in (folder / "fonts/manifest.txt").read_text().splitlines():
+        if not row.strip() or row.startswith("#"):
+            continue
+        _, _, font, _, _, license_path, expected, _ = row.split(" | ")
+        if (not (folder / license_path).is_file()
+                or hashlib.sha256((folder / font).read_bytes()).hexdigest() != expected):
+            raise ValueError("Missing license or mismatched font in the pinned checkout")
 
 
 def ani_layout(ui):
@@ -132,8 +149,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", choices=sorted(PINS))
     parser.add_argument("checkout", type=Path)
+    parser.add_argument("--fonts", type=Path, help="Verify the optional packaged font input")
     parser.add_argument("--protocol", type=Path, help="Apply the patch against this protocol after validation")
     args = parser.parse_args()
+    if args.fonts:
+        check_fonts(args.name, args.fonts)
     if args.protocol:
         prepare(args.name, args.checkout, args.protocol)
     else:

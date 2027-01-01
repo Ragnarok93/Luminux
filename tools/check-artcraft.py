@@ -167,6 +167,37 @@ class Desktop(unittest.TestCase):
         receipt.write_text("{}")
         self.assertEqual(choose(key, env), publisher)
 
+    def test_private_editor_resources_follow_the_version_matched_publisher(self):
+        choose = self.adapter["editor"]
+        root = self.root / "opt/luminux-artcraft"
+        self.enterContext(patch.dict(choose.__globals__, BUILDS=root))
+        self.enterContext(patch("subprocess.run", return_value=Mock(returncode=0)))
+        status = self.enterContext(patch("subprocess.check_output"))
+        for key, variable, path in (("vectorcraft", "VECTORCRAFT_FONTS_DIR", "/usr/share/vectorcraft/fonts"),
+                                    ("pdfcraft", "PDFCRAFT_MODELS", "/usr/share/pdfcraft/models")):
+            item = api["RELEASES"][key]
+            version = item.version + "-1"
+            folder = root / key / version
+            folder.mkdir(parents=True)
+            binary = folder / key
+            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00")
+            binary.chmod(0o755)
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            receipt = {"schema": 1, "package": key, "version": version, "publisher": item.sha256,
+                       "editor": digest, "protocol": "cutefish-main-menu-v1"}
+            (folder / "verified.json").write_text(json.dumps(receipt))
+            with patch.dict(choose.__globals__["PRIVATE_PINS"], {(key, version): digest}):
+                status.return_value = "installed arm64 99.0.0-1"
+                env = {"WAYLAND_DISPLAY": "cutefish-0"}
+                self.assertEqual(choose(key, env), "/usr/bin/" + key)
+                self.assertNotIn(variable, env)
+                status.return_value = "installed arm64 " + version
+                self.assertEqual(choose(key, env), str(binary))
+                self.assertEqual(env[variable], path)
+                env[variable] = "/custom"
+                self.assertEqual(choose(key, env), str(binary))
+                self.assertEqual(env[variable], "/custom")
+
     def test_graphics_is_local_and_requires_a_verified_icd(self):
         graphics = self.adapter["graphics"]
         for key in api["RELEASES"]:

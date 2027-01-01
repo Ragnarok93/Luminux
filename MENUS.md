@@ -269,3 +269,12 @@ test the actual startup sheets and the amount of room regained in
 TextureCraft. Editor events in Settings record a server round trip and a
 current selection separately. Neither event alone proves a command had
 its intended effect.
+
+The Firefox ESR 153.9.0esr-1~deb13u1 toolbar and popup were visible in
+both runtimes. The local test document rendered in chroot. Inspection
+of the PRoot screenshot revealed a crashed tab, even though the
+application-menu check passed. The regression test now opens the same
+local document in two clean profiles with menu adaptation disabled and
+enabled. Chromium and Electron tests require the existing protected
+browser session. The test suite never relaxes browser isolation to
+obtain an interaction.

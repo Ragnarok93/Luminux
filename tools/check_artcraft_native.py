@@ -89,6 +89,22 @@ route, env = launcher["graphics"](key)
 path = launcher["editor"](key, env)
 print("Launch selection", path, route, flush=True)
 assert path.startswith("/usr/bin/" if mode == "original" else "/opt/luminux-artcraft/")
+if mode == "integrated" and key == "vectorcraft":
+    import mmap
+    fonts = Path(env["VECTORCRAFT_FONTS_DIR"])
+    marker = b"vectorcraft-font-folder-id:" + (fonts / "id.txt").read_bytes().strip() + b":vectorcraft-packaged"
+    with open(path, "rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        assert data.find(marker) >= 0, "Editor fingerprint does not match installed VectorCraft fonts"
+    print("Verified publisher font folder", flush=True)
+if mode == "integrated" and key == "pdfcraft":
+    import hashlib
+    models = Path(env["PDFCRAFT_MODELS"])
+    # PdfCraft 0.23.2 crates/ocr/src/ocrs.rs
+    for name, digest in (("text-detection.onnx", "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe"),
+                         ("text-recognition.onnx", "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5")):
+        with (models / name).open("rb") as file:
+            assert hashlib.file_digest(file, "sha256").hexdigest() == digest, "Unexpected OCR model"
+    print("Verified publisher OCR models", flush=True)
 home = "/tmp/craft-" + mode
 Path(home).mkdir()
 env.update(WAYLAND_DEBUG="client", HOME=home, XDG_CONFIG_HOME=home + "/.config",

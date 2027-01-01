@@ -38,18 +38,25 @@ jobs:
           # Before a new workflow reaches main, GitHub cannot dispatch it
           # manually. Require an explicit opt-in on this branch for the full suite.
           SELECTED: ${{ inputs.editor || (github.ref == 'refs/heads/feature/cutefish-global-menus' && contains(github.event.head_commit.message, '[artcraft-suite]') && 'suite') || 'photocraft' }}
+          # Recheck just the changed editors without rebuilding all ten.
+          CHANGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feature/cutefish-global-menus' && github.event.head_commit.message || '' }}
         run: |
           python3 - <<'PY_PLAN'
-          import json, os, runpy
+          import json, os, re, runpy
           from pathlib import Path
           pins = json.loads(Path("ci/artcraft-pins.json").read_text())
           releases = runpy.run_path("app/src/main/assets/artcraft.py")["RELEASES"]
           assert sorted(releases) == sorted(pins)
           selected = os.environ["SELECTED"]
           assert selected == "suite" or selected in pins
+          build = sorted(pins) if selected == "suite" else [selected]
+          subset = re.search(r"\[artcraft:([a-z,]+)\]", os.environ["CHANGE"])
+          if selected != "suite" and subset:
+              build = sorted(set(subset[1].split(",")))
+              assert build and set(build) <= pins.keys()
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print("all=" + json.dumps(sorted(pins)), file=out)
-              print("build=" + json.dumps(sorted(pins) if selected == "suite" else [selected]), file=out)
+              print("build=" + json.dumps(build), file=out)
           PY_PLAN
   patches:
     needs: plan
@@ -127,12 +134,28 @@ jobs:
         id: pin
         run: |
           echo "revision=$(jq -er --arg name "$EDITOR_NAME" '.[$name].source' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
+          echo "fonts=$(jq -r --arg name "$EDITOR_NAME" '.[$name].fonts // empty' ci/artcraft-pins.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: storytold/${{ env.EDITOR_NAME }}
           ref: ${{ steps.pin.outputs.revision }}
           path: editor
           persist-credentials: false
+      - name: Check out the editor's matching font manifest
+        if: steps.pin.outputs.fonts != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ steps.pin.outputs.fonts }}
+          path: craft-fonts
+          persist-credentials: false
+      - name: Verify the release font set for the private build
+        if: steps.pin.outputs.fonts != ''
+        run: |
+          python3 ci/artcraft-source.py "$EDITOR_NAME" editor --fonts craft-fonts
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+          echo "CRAFT_FONTS_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "VECTORCRAFT_PACKAGED=1" >> "$GITHUB_ENV"
       - name: Apply the reviewed source patch in the disposable checkout
         run: python3 ci/artcraft-source.py "$EDITOR_NAME" editor --protocol compositor/protocols/cutefish-main-menu-v1.xml
       - name: Install dependencies for the native ARM64 build

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Test a real package removal and reinstall after the GUI session exits.
+"""Test a package removal, reinstall and upgrade after the GUI session exits.
 
 This uses only the disposable Actions guest prepared by check-profile.py.
 No changes to the host package database, user's guest, or publisher files.
@@ -80,6 +80,48 @@ live_store "install-debfile-$digest"
     policy("automatic", "on")
     assert locate()[0]["enabled"] and launcher.read_bytes() == original
     print("Verified Geany", app["version"], "removal, local Debian reinstall, opt-out and restore")
+
+    # Use the configured Debian stable and security indices. Do not
+    # downgrade an installed client, add another suite, execute the old
+    # application or fetch a test .deb from an unverified mirror.
+    worker("""store_configure
+for pkg in evince eog mupdf atril file-roller engrampa xarchiver xpdf gimp inkscape okular thunderbird; do
+    if dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null | grep -qx installed; then continue; fi
+    current=$(apt-cache policy "$pkg" | awk '/Candidate:/ {print $2; exit}')
+    previous=$(apt-cache madison "$pkg" | awk -v version="$current" '$3 != version {print $3; exit}')
+    [ -n "$previous" ] && [ "$current" != '(none)' ] || continue
+    dpkg --compare-versions "$previous" lt "$current" || continue
+    apt-get --simulate --no-install-recommends --no-remove install "$pkg=$previous" > /dev/null 2>&1 || continue
+    apt-get --simulate --no-install-recommends --no-remove install "$pkg=$current" > /dev/null 2>&1 || continue
+    install_apt --no-install-recommends "$pkg=$previous"
+    if ! dpkg-query -L "$pkg" | grep -q '^/usr/share/applications/.*[.]desktop$'; then
+        install_apt --no-install-recommends --only-upgrade "$pkg=$current"
+        continue
+    fi
+    echo "$pkg $previous $current" > /tmp/upgrade-candidate
+    break
+done
+""")
+    candidate = private / "upgrade-candidate"
+    if not candidate.is_file():
+        print("::warning::No graphical app with two installable versions in the signed Debian indices")
+        return
+    pkg, previous, current = candidate.read_text().strip().split()
+    before = next(a for a in json.loads(policy("list"))["apps"]
+                  if a["package"] == pkg and a["version"] == previous)
+    policy("disable", before["id"])
+    saved = pref.read_bytes()
+    worker("""store_configure
+read -r package previous current < /tmp/upgrade-candidate
+install_apt --no-install-recommends --only-upgrade "$package=$current"
+""")
+    # Simulate opening a new session with only the existing user profile.
+    policy("prepare")
+    after = next(a for a in json.loads(policy("list"))["apps"] if a["id"] == before["id"])
+    assert after["version"] == current and not after["enabled"]
+    assert pref.read_bytes() == saved and (root / "var/cache/luminux-menus.changed").exists()
+    policy("enable", after["id"])
+    print("Verified ARM64 APT upgrade, version refresh and persistent opt-out", pkg, previous, current)
 
 
 if __name__ == "__main__":

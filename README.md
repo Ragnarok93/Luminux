@@ -508,7 +508,10 @@ per-app choices and switches automatic adaptation off. It leaves native
 Cutefish menus, package files, documents and app preferences alone.
 
 A GTK 3 app can move a standard menu bar into the desktop after Cutefish
-checks its menu tree and actions. Toolbars, document tabs and custom controls
+checks its menu tree and actions. Qt 5 and Qt 6 applications can use a
+window-specific DBusMenu. TEA, FeatherPad, Geany and LibreOffice Writer
+and Calc have passed desktop menu command tests in both Debian ARM64
+runtimes. Toolbars, document tabs and custom controls
 stay in the app. Menus drawn inside a canvas require app-specific support.
 The official ArtCraft packages keep their original menus. The previous
 shortcut-based File and Edit entries have been removed. Alternative editor

@@ -83,6 +83,12 @@ def editor(key, env):
         return publisher
     env["LUMINUX_ARTCRAFT_MENU"] = "1"
     env["LUMINUX_ARTCRAFT_KEY"] = hashlib.sha256(key.encode()).hexdigest()
+    # These two releases normally resolve their assets relative to /usr/bin.
+    # Point only the approved overlay at the publisher's installed resources.
+    if key == "vectorcraft":
+        env.setdefault("VECTORCRAFT_FONTS_DIR", "/usr/share/vectorcraft/fonts")
+    elif key == "pdfcraft":
+        env.setdefault("PDFCRAFT_MODELS", "/usr/share/pdfcraft/models")
     return str(candidate)
 
 
@@ -241,6 +247,9 @@ def launch(key, args):
                 # exec failed before the editor could see any document.
                 if not env.pop("LUMINUX_ARTCRAFT_MENU", None):
                     raise
+                # Restore the user's resource paths for the publisher retry.
+                _, env = graphics(key, retry)
+                env.pop("LUMINUX_ARTCRAFT_MENU", None)
                 env.pop("LUMINUX_ARTCRAFT_KEY", None)
                 child = subprocess.Popen(["/usr/bin/" + key, *args], env=env, stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
