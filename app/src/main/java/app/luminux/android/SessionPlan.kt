@@ -417,12 +417,13 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
             }
-            // Older Cutefish installations also need the current Files client,
-            // including the original preview which predates the App Store.
+            // Update clients on every session, even on installations that
+            // predate the App Store or still contain the nightly executables.
             if(cutefish) {
-                stageExecutable("guest/glibc/cutefish-filemanager","cutefish-filemanager")
-                check(File(tmp,"cutefish-filemanager").setReadOnly())
-                stageExecutable("guest/glibc/cutefish-settings","cutefish-settings")
+                for(client in listOf("cutefish-filemanager","cutefish-settings","cutefish-system-monitor")) {
+                    stageExecutable("guest/glibc/$client",client)
+                    check(File(tmp,client).setReadOnly())
+                }
             }
             if(cutefishStore) {
                 stageExecutable("cutefish-defaults.py","luminux-defaults")
@@ -519,6 +520,21 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         argv.addAll(listOf("-b","${shm.path}:/dev/shm"))
     }
     if(node!=null) argv.addAll(listOf("-b",node.path))
+    if(desktop && cutefish) {
+        // PRoot has no read-only remount. Offer only fixed, already
+        // read-only attributes accessible to this Android app.
+        for((path,name) in listOf(
+            "/sys/kernel/gpu/gpu_busy" to "gpu-busy",
+            "/sys/kernel/gpu/gpu_clock" to "gpu-khz",
+            "/sys/kernel/gpu/gpu_tmu" to "gpu-tmu",
+            "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage" to "kgsl-busy",
+            "/sys/class/kgsl/kgsl-3d0/gpuclk" to "kgsl-hz"
+        )) {
+            val file=File(path)
+            if(file.isFile && file.canRead() && !file.canWrite())
+                argv.addAll(listOf("-b","$path:/dev/luminux-$name"))
+        }
+    }
     for(path in listOf("/proc","/dev/null","/dev/zero","/dev/random","/dev/urandom","/dev/ptmx","/dev/pts")) {
         if(File(path).exists()) argv.addAll(listOf("-b",path))
     }
@@ -573,6 +589,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageAsset("cutefish-chromium.py")
                 stageAsset("guest/glibc/cutefish-settings")
                 stageAsset("guest/glibc/cutefish-filemanager")
+                stageAsset("guest/glibc/cutefish-system-monitor")
             }
             // Test on app storage, before calling any package scripts. Use
             // ordinary dpkg whenever the filesystem permits hard links.

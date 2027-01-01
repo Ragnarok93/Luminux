@@ -821,12 +821,12 @@ WEB_LAUNCHERS
   # Older installations still have the nightly client in the bundle.
   # Route shell commands through a private directory containing only
   # session launchers. Never put the entire temporary directory on PATH.
-  for client in cutefish-filemanager cutefish-settings; do
+  for client in cutefish-filemanager cutefish-settings cutefish-system-monitor; do
     if [ -x "/tmp/$client" ]; then ln -sT "/tmp/$client" "/tmp/luminux-bin/$client"; fi
   done
   if [ -x /tmp/luminux-store ]; then
     # The Store uses its script path to find the APK's coding tools and
-    # select the session browser, Files and Settings. Preserve that path.
+    # select the current session clients. Preserve that path.
     printf '%s\n' '#!/bin/sh' 'exec /tmp/luminux-store "$@"' > /tmp/luminux-bin/luminux-store
     chmod 700 /tmp/luminux-bin/luminux-store
     # Register the current APK's installer even on older Cutefish bundles.
@@ -913,10 +913,11 @@ WINDOWS
     client=/tmp/luminux-share/applications/${source##*/}
     if [ "${source##*/}" = cutefish-filemanager.desktop ] ||
        { [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; } ||
+       { [ "${source##*/}" = cutefish-system-monitor.desktop ] && [ -x /tmp/cutefish-system-monitor ]; } ||
        { [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; }; then
       # Keep URI field codes and translations. Replace only the exact
       # symlink older sessions created, leaving custom entries untouched.
-      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?(cutefish-filemanager|cutefish-settings|luminux-store)([[:space:]]|$)@\1=/tmp/\3\4@' "$source" > "$client"
+      sed -E 's@^(Exec|TryExec)=(/opt/luminux-cutefish/current/usr/bin/|/usr/bin/)?(cutefish-filemanager|cutefish-settings|cutefish-system-monitor|luminux-store)([[:space:]]|$)@\1=/tmp/\3\4@' "$source" > "$client"
       if [ -L "$entry" ] && [ "$(readlink "$entry")" = "$source" ]; then
         ln -sfT "$client" "$entry"
       fi
@@ -1384,13 +1385,12 @@ PANEL_BACKGROUND
     # copies, so neither the native symlinks nor other desktops change.
     for source in /opt/luminux-cutefish/current/launchers/*.desktop; do
       [ -f "$source" ] || continue
-      if [ "${source##*/}" = luminux-store.desktop ] && [ -x /tmp/luminux-store ]; then
-        sed '/^OnlyShowIn=/d' /tmp/luminux-share/applications/luminux-store.desktop > /tmp/luminux-share/applications/luminux-panel-luminux-store.desktop
-      elif [ "${source##*/}" = cutefish-filemanager.desktop ]; then
-        sed '/^OnlyShowIn=/d' /tmp/luminux-share/applications/cutefish-filemanager.desktop > /tmp/luminux-share/applications/luminux-panel-cutefish-filemanager.desktop
-      elif [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; then
+      if [ "${source##*/}" = cutefish-settings.desktop ] && [ -x /tmp/cutefish-settings ]; then
         sed -e '/^OnlyShowIn=/d' -e 's|^Exec=.*|Exec=/tmp/cutefish-settings -m appearance|' "$source" > /tmp/luminux-share/applications/luminux-panel-cutefish-settings.desktop
       else
+        # Reuse each rewritten session launcher for both desktop menus.
+        client=/tmp/luminux-share/applications/${source##*/}
+        if [ -f "$client" ]; then source=$client; fi
         sed '/^OnlyShowIn=/d' "$source" > "/tmp/luminux-share/applications/luminux-panel-${source##*/}"
       fi
     done

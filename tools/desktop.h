@@ -120,6 +120,33 @@ static void render_device(const char *name) {
     close(fd);
 }
 
+// Optional counters only, on the new root-owned /dev tmpfs before any
+// guest runs. Never expose a sysfs tree, permissions change or control.
+static void monitor_counter(const char *path, const char *name) {
+    int fd=open(path,O_PATH|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return;
+    struct stat st;
+    struct statfs fs;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && (st.st_uid==0 || st.st_uid==1000) &&
+        !fstatfs(fd,&fs) && fs.f_type==SYSFS_MAGIC) {
+        char source[64];
+        fd_path(fd,source);
+        int target=open(name,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0000);
+        if (target>=0) {
+            close(target);
+            if (!mount(source,name,NULL,MS_BIND,NULL)) {
+                if (!mount(NULL,name,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOEXEC|MS_NOSUID|MS_NODEV,NULL)) {
+                    close(fd);
+                    return;
+                }
+                if (umount2(name,MNT_DETACH)) fail("isolate monitor counter");
+            }
+            unlink(name);
+        }
+    }
+    close(fd);
+}
+
 static int same_directory(int a, int b) {
     struct stat x,y;
     return !fstat(a,&x) && !fstat(b,&y) && S_ISDIR(x.st_mode) &&
@@ -142,7 +169,7 @@ static int browser_root_mount(int root) {
     return mounted;
 }
 
-static void private_mounts(int root, int temp, const char *render, int shared, int browser, int hide_home) {
+static void private_mounts(int root, int temp, const char *render, int shared, int browser, int hide_home, int monitor) {
     char target[64], source[64];
     fd_path(temp, source);
     fd_path(directory(root,"tmp"),target);
@@ -201,6 +228,13 @@ static void private_mounts(int root, int temp, const char *render, int shared, i
     if (fstat(dev,&st) || st.st_uid != 0 || (st.st_mode & 0022) || fchdir(dev)) _exit(125);
     // Create nodes only on the new, root-owned tmpfs. Never bind the host /dev tree.
     if (render) render_device(render);
+    if (monitor) {
+        monitor_counter("/sys/kernel/gpu/gpu_busy","luminux-gpu-busy");
+        monitor_counter("/sys/kernel/gpu/gpu_clock","luminux-gpu-khz");
+        monitor_counter("/sys/kernel/gpu/gpu_tmu","luminux-gpu-tmu");
+        monitor_counter("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage","luminux-kgsl-busy");
+        monitor_counter("/sys/class/kgsl/kgsl-3d0/gpuclk","luminux-kgsl-hz");
+    }
     const char *nodes[] = {"null","zero","random","urandom"};
     for (size_t i=0; i<sizeof(nodes)/sizeof(*nodes); i++) {
         snprintf(source,sizeof(source),"/dev/%s",nodes[i]);

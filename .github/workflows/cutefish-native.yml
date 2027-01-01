@@ -38,6 +38,13 @@ jobs:
           ref: 66cca9387b6fb4054b6923ac68abddfddfd0552a
           path: filemanager
           persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          repository: cutefishos/system-monitor
+          ref: 30991b89ad2345632716cc5d8ff7b3cb9a1e3ad1
+          path: system-monitor
+          persist-credentials: false
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         if: steps.native.outputs.cache-hit != 'true'
         with:
@@ -54,6 +61,7 @@ jobs:
           git -C upstream archive --format=tar.gz HEAD > cf-out/sources/compositor.tar.gz
           git -C settings archive --format=tar.gz HEAD > cf-out/sources/settings.tar.gz
           git -C filemanager archive --format=tar.gz HEAD > cf-out/sources/filemanager.tar.gz
+          git -C system-monitor archive --format=tar.gz HEAD > cf-out/sources/system-monitor.tar.gz
           cp ci/cutefish-* .github/workflows/cutefish-native.yml tools/fixtures.sh cf-out/sources/
           docker run --rm -v "$PWD/cf-out:/out" -v "$PWD/cc:/cc" luminux-debian /bin/bash /out/sources/cutefish-build.sh
       - name: Verify the executables and bundled notices

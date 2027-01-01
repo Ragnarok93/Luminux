@@ -1409,6 +1409,15 @@ if cutefish:
             if (tmp/f"show-{app}").is_file(): break
             time.sleep(.12)
         assert (tmp/f"show-{app}").is_file(),("Bundled app failed to start",app)
+        if app=="system-monitor":
+            # The nightly executable can draw a window, too. Only the APK
+            # client asks Android for counters in this display directory.
+            request=tmp/"luminux-monitor.request"
+            for _ in range(40):
+                if request.is_file(): break
+                time.sleep(.1)
+            assert request.is_file() and not request.is_symlink() and request.stat().st_size==0,request
+            print("Verified System Monitor's session request",flush=True)
         for i in range(3):
             s.sendall(struct.pack(">BBHH",5,0,90+i,80))
             time.sleep(.12)

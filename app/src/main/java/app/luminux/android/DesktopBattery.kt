@@ -109,7 +109,7 @@ internal fun publishBattery(directory:File,record:String) {
 }
 
 internal fun publishDesktopStatus(directory:File,name:String,record:String) {
-    require(name=="luminux-battery" || name=="luminux-device")
+    require(name=="luminux-battery" || name=="luminux-device" || name=="luminux-monitor")
     val dir=directory.toPath()
     val dest=dir.resolve(name)
     // Write through an exclusively created descriptor. Replacing a symlink

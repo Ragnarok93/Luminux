@@ -57,6 +57,22 @@ ldconfig
   strip -o /out/guest/cutefish-filemanager build/cutefish-filemanager
   cp LICENSE /out/guest/FILEMANAGER-LICENSE
 )
+# Exercise the session counters against the same headers as the native client.
+(
+  mkdir system-monitor
+  cd system-monitor
+  tar -xzf /out/sources/system-monitor.tar.gz
+  cp /out/sources/cutefish-monitor.h src/luminux_monitor.h
+  cp /out/sources/cutefish-request.h src/luminux_request.h
+  python3 /out/sources/cutefish-monitor.py
+  c++ -std=c++20 -Wall -Wextra -Werror -Isrc /out/sources/cutefish-monitor-test.cpp src/fileutil.cpp src/diskreader.cpp src/networkreader.cpp -o /work/check-monitor
+  /work/check-monitor
+  cmake -S . -B build -G Ninja -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
+    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
+  cmake --build build -j4 --target cutefish-system-monitor -- -k 3
+  strip -o /out/guest/cutefish-system-monitor build/cutefish-system-monitor
+  cp LICENSE /out/guest/MONITOR-LICENSE
+)
 tar -xzf /out/sources/compositor.tar.gz
 cp /out/sources/cutefish-request.h src/shell/controlcenter/luminux_request.h
 cp /out/sources/cutefish-app-id.h src/shell/common/luminux_app_id.h
@@ -79,4 +95,5 @@ cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 cd /out/guest
-sha256sum cutefish-compositor cutefish-settings cutefish-filemanager SETTINGS-LICENSE FILEMANAGER-LICENSE LICENSE* > checksums
+sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
+  SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

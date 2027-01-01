@@ -132,7 +132,7 @@ if os.environ["DESKTOP"] == "cutefish":
         deb.unlink()
     names = [name.split("_")[0] for name in payloads]
     assert len(set(names)) == len(names) == 16
-    assert {"cutefish-settings", "cutefish-core", "cutefish-video-player"} <= set(names)
+    assert {"cutefish-settings", "cutefish-core", "cutefish-system-monitor", "cutefish-video-player"} <= set(names)
     extras = {}
     for deb in (work / "debian").glob("*.deb"):
         assert deb.is_file() and not deb.is_symlink()
