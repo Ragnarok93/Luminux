@@ -472,9 +472,10 @@ helpers handle supported fallback dialogs.
 
 The launcher uses the guest's verified graphics path. An early graphics failure
 before the window appears can trigger one software retry when launching without
-a document. If PhotoCraft was set to CPU, choose Automatic under **Edit →
-Preferences → Performance**, restart it and check **Help → System Info → Image
-compositor**. The launch route in Luminux session details describes the requested
+a document. If you chose **Keep Using CPU** in PhotoCraft, turn on **Use Graphics
+Processor** under **Edit → Preferences → Performance**. Restart PhotoCraft and
+check **Image compositor** in **Help → System Info**.
+The launch route in Luminux session details describes the requested
 backend. Only the editor can confirm which renderer it actually used. For
 startup failures, copy the test results before launching another editor.
 
