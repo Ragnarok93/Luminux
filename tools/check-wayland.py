@@ -307,6 +307,11 @@ def native_preview():
             s.sendall(struct.pack(">BBHI",4,pressed,0,ord("y")))
             time.sleep(.12)
 
+    if "--audacity" in sys.argv:
+        from check_audacity import check_audacity
+        check_audacity(tmp, runtime, point, click, frame, type_command, s, approve_package)
+        return
+
     if "--windows" in sys.argv:
         from check_live_store import live_store_test
 
