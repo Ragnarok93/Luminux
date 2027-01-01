@@ -489,17 +489,20 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
             g_type_class_unref(widget_class);
         }
         GdkScreen *screen = gdk_display_get_default_screen(display);
+        GtkSettings *settings = gtk_settings_get_for_screen(screen);
         const char *sheet = "/tmp/w/luminux-controls/gtk.css";
         if (g_file_test(sheet, G_FILE_TEST_IS_REGULAR)) {
             g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
             g_autoptr(GError) error = NULL;
-            if (gtk_css_provider_load_from_path(provider, sheet, &error))
+            g_autofree gchar *rules = NULL;
+            if (g_file_get_contents(sheet, &rules, NULL, &error) &&
+                gtk_css_provider_load_from_data(provider, rules, -1, &error)) {
                 gtk_style_context_add_provider_for_screen(screen, GTK_STYLE_PROVIDER(provider),
                                                            GTK_STYLE_PROVIDER_PRIORITY_USER - 1);
-            else
-                trace_stage("skipped incompatible title button theme");
+                trace_stage("installed Cutefish title button theme");
+            } else
+                trace_stage(error ? error->message : "skipped incompatible title button theme");
         }
-        GtkSettings *settings = gtk_settings_get_for_screen(screen);
         if (settings) {
             g_autofree char *layout = NULL;
             g_object_get(settings, "gtk-decoration-layout", &layout, NULL);

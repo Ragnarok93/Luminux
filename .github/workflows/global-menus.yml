@@ -13,7 +13,7 @@ on:
       - 'ci/cutefish-menu.patch'
       - 'ci/cutefish-corners*'
       - 'ci/cutefish-gtk3-controls*'
-      - 'ci/cutefish-controls.h'
+      - 'ci/cutefish-controls*'
       - 'ci/cutefish-decoration-*'
       - 'ci/cutefish-adapter.py'
       - 'app/src/main/assets/electron_controls.py'

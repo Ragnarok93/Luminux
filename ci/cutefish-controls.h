@@ -3,6 +3,7 @@
 
 #include "decoration/decoration_theme.h"
 #include "ui/window_controls.h"
+#include "cutefish-controls-css.h"
 
 #include <array>
 #include <cstdio>
@@ -38,36 +39,21 @@ inline void publishGtkControls(const Theme& theme)
         std::string dir = root + "/plates-XXXXXX";
         if (!mkdtemp(dir.data()))
             return;
-        std::string css;
-        for (const std::string action : {"close", "minimize", "maximize", "restore"}) {
-            const std::string prefix = action == "restore" ? "window.maximized " : "";
-            const std::string name = action == "restore" ? "maximize" : action;
-            const auto selectors = [&](const std::string& state, const std::string& child = "") {
-                return prefix + "windowcontrols > button." + name + state + child + ", " +
-                       prefix + "headerbar button.titlebutton." + name + state + child;
-            };
-            // Maintain the toolkit's own target size, including touch and
-            // large-text sizing. The 32px image includes the 5px shadow.
-            css += selectors("") + " { background-color: transparent; background-repeat: no-repeat;"
-                   " background-position: center; background-size: 32px 32px; border-color: transparent;"
-                   " box-shadow: none; min-width: 26px; min-height: 26px; }\n";
-            for (const std::string state : {"", ":backdrop", ":hover", ":active", ":disabled"}) {
-                ui::window_controls::State button;
-                button.artwork = action;
-                button.dark = dark;
-                button.colored = colored;
-                button.enabled = state != ":disabled";
-                button.active = state != ":backdrop";
-                button.hovered = state == ":hover" || state == ":active";
-                button.pressed = state == ":active";
-                const std::string file = dir + "/" + action + state.substr(state.empty() ? 0 : 1) + ".png";
-                const auto bitmap = ui::window_controls::render(button, 2.0);
-                if (bitmap.isNull() || !bitmap.savePng(file))
-                    return;
-                css += selectors(state) + " { background-image: url(\"file://" + file + "\"); }\n";
-            }
-            css += selectors("", " > image") + " { opacity: 0; }\n";
-        }
+        const auto css = controlStyles(dir, [=](const std::string& action, const std::string& state,
+                                               const std::string& file) {
+            ui::window_controls::State button;
+            button.artwork = action;
+            button.dark = dark;
+            button.colored = colored;
+            button.enabled = state != ":disabled";
+            button.active = state != ":backdrop";
+            button.hovered = state == ":hover" || state == ":active";
+            button.pressed = state == ":active";
+            const auto bitmap = ui::window_controls::render(button, 2.0);
+            return !bitmap.isNull() && bitmap.savePng(file);
+        });
+        if (css.empty())
+            return;
         sheet = dir + "/gtk.css";
         std::ofstream file(sheet);
         file << css;

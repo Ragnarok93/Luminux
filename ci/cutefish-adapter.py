@@ -1077,6 +1077,7 @@ set_source_files_properties(src/core/luminux_host.cpp PROPERTIES COMPILE_OPTIONS
 # GTK clients with their own embedded controls read the current sheet on open.
 controls = "src/decoration/theme_preferences.cpp"
 Path("src/decoration/luminux_controls.h").write_bytes(Path(__file__).with_name("cutefish-controls.h").read_bytes())
+Path("src/decoration/cutefish-controls-css.h").write_bytes(Path(__file__).with_name("cutefish-controls-css.h").read_bytes())
 change(controls, '#include "decoration/decoration_theme.h"',
        '#include "decoration/decoration_theme.h"\n#include "decoration/luminux_controls.h"')
 for setter in ("setColoredWindowControls(colored)", "setDarkMode(dark)"):
