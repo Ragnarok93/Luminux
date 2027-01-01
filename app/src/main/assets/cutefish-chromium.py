@@ -183,6 +183,7 @@ def _seed_frame(profile, lock):
 def native_frame(browser, env, temporary=None):
     """Opt idle Chromium profiles into xdg-decoration on native Cutefish only."""
     if (env.get("WAYLAND_DISPLAY") != "cutefish-0" or env.get("XDG_CURRENT_DESKTOP") != "Cutefish"
+            or env.get("XDG_SESSION_TYPE") != "wayland" or env.get("LUMINUX_CATALOG_INSTALL") != "1"
             or os.geteuid() == 0 or browser.family not in ("chromium", "brave")):
         return
     try:

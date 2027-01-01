@@ -418,6 +418,43 @@ static void global(void *data, struct wl_registry *reg, uint32_t id, const char 
 static void removed(void *data, struct wl_registry *reg, uint32_t id) {}
 static const struct wl_registry_listener listeners = { global, removed };
 
+// GTK 3.24 announces a server frame for windows without a title widget
+// even when GtkWindow:decorated is false. GDK's Wayland implementation of
+// set_decorations is empty. Keep intentionally frameless toplevels frameless
+// through GDK's own protocol object, including changes after showing them.
+static void sync_frameless(GtkWindow *window, GParamSpec *property, gpointer unused)
+{
+    GdkWindow *native = gtk_widget_get_window(GTK_WIDGET(window));
+    if (!native || !GDK_IS_WAYLAND_WINDOW(native) || gdk_window_is_destroyed(native) ||
+        gtk_window_get_titlebar(window))
+        return;
+    GdkDisplay *display = gdk_window_get_display(native);
+    if (!g_object_get_data(G_OBJECT(display), "luminux-cutefish-display") ||
+        !gdk_wayland_display_prefers_ssd(display))
+        return;
+    if (!gtk_window_get_decorated(window)) {
+        gdk_wayland_window_announce_csd(native);
+        g_object_set_data(G_OBJECT(native), "luminux-frameless", GINT_TO_POINTER(1));
+    } else if (g_object_steal_data(G_OBJECT(native), "luminux-frameless")) {
+        // Restore only a suppression made on this exact GdkWindow.
+        gdk_wayland_window_announce_ssd(native);
+    }
+}
+
+static gboolean realized(GSignalInvocationHint *hint, guint count, const GValue *args, gpointer unused)
+{
+    GtkWidget *widget = g_value_get_object(args);
+    if (!GTK_IS_WINDOW(widget) || gtk_window_get_window_type(GTK_WINDOW(widget)) != GTK_WINDOW_TOPLEVEL ||
+        !g_object_get_data(G_OBJECT(gtk_widget_get_display(widget)), "luminux-cutefish-display"))
+        return TRUE;
+    if (!g_object_get_data(G_OBJECT(widget), "luminux-watch-decoration")) {
+        g_signal_connect(widget, "notify::decorated", G_CALLBACK(sync_frameless), NULL);
+        g_object_set_data(G_OBJECT(widget), "luminux-watch-decoration", GINT_TO_POINTER(1));
+    }
+    sync_frameless(GTK_WINDOW(widget), NULL, NULL);
+    return TRUE;
+}
+
 G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
 {
     trace_stage("display init");
@@ -434,6 +471,11 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
     // independently of application menus. The layout is local to this
     // display. GTK still decides which actions each window supports.
     if (GDK_IS_WAYLAND_DISPLAY(display)) {
+        static gulong frame_hook;
+        g_object_set_data(G_OBJECT(display), "luminux-cutefish-display", GINT_TO_POINTER(1));
+        if (!frame_hook)
+            frame_hook = g_signal_add_emission_hook(g_signal_lookup("realize", GTK_TYPE_WIDGET),
+                                                    0, realized, NULL, NULL);
         GdkScreen *screen = gdk_display_get_default_screen(display);
         const char *sheet = "/tmp/w/luminux-controls/gtk.css";
         if (g_file_test(sheet, G_FILE_TEST_IS_REGULAR)) {

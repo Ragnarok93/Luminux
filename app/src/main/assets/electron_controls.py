@@ -142,7 +142,12 @@ def apply(user, enable=True):
                     tmp.replace(path)
                 else:
                     # Never replace a profile created concurrently at first launch.
-                    os.link(tmp, path)
+                    # Android can prohibit hard links for app UIDs. Ask the
+                    # guest kernel to publish without replacing a new file.
+                    import ctypes
+                    rename = getattr(ctypes.CDLL(None), "renameat2", None)
+                    if not rename or rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1):
+                        return False
             finally:
                 tmp.unlink(missing_ok=True)
         return True

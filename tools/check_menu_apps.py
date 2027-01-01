@@ -151,6 +151,54 @@ def wait_for(condition, seconds, message):
     raise AssertionError(message)
 
 
+def check_toplevels():
+    # Exercise GTK 3's own decoration requests in one process, including
+    # explicit frameless windows and a header that must keep its widgets.
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    windows = [Gtk.Window(title="Fixture " + str(i)) for i in range(3)]
+    for win in windows:
+        win.set_default_size(340, 165)
+        win.add(Gtk.Label(label=win.get_title()))
+    windows[1].set_decorated(False)
+    header = Gtk.HeaderBar(title="Fixture 2", show_close_button=True)
+    header.pack_start(Gtk.Button(label="Keep this action"))
+    windows[2].set_titlebar(header)
+    for win in windows:
+        win.show_all()
+
+    def check(expected):
+        last = {}
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
+                "--reply-timeout=3000", "--dest=org.cutefish.WindowDebug1", "/org/cutefish/WindowDebug1",
+                "org.cutefish.WindowDebug1.ListWindows"], timeout=5)
+            last = {w["title"]: (w["decorated"], len(w.get("captionButtons", [])))
+                    for w in json.loads(reply) if w["visible"] and w["title"].startswith("Fixture ")}
+            goal = {"Fixture " + str(i): (value, 3 if value else 0) for i, value in enumerate(expected)}
+            if last == goal:
+                return
+            time.sleep(.08)
+        raise AssertionError((last, goal))
+
+    try:
+        check([True, False, False])
+        windows[1].set_decorated(True)
+        windows[1].queue_draw()
+        check([True, True, False])
+        windows[1].set_decorated(False)
+        windows[1].queue_draw()
+        check([True, False, False])
+    finally:
+        for win in windows:
+            win.destroy()
+
+
 def guest():
     assert os.geteuid() and os.getenv("WAYLAND_DISPLAY") == "cutefish-0"
     assert (ROOT / "ci-only").is_file() and (Path("/tmp/w/cutefish-0")).is_socket()
@@ -186,8 +234,9 @@ def guest():
                         reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
                             "--reply-timeout=3000", "--dest=org.cutefish.WindowDebug1", "/org/cutefish/WindowDebug1",
                             "org.cutefish.WindowDebug1.ListWindows"], timeout=5)
-                        fields = ("id", "appId", "bounds", "state", "active", "visible", "minimizedGeometry")
-                        state = [{key: w[key] for key in fields} for w in json.loads(reply) if not w["popup"]]
+                        fields = ("id", "appId", "bounds", "state", "active", "visible", "minimizedGeometry",
+                                  "decorated", "captionButtons", "titleBar")
+                        state = [{key: w.get(key) for key in fields} for w in json.loads(reply) if not w["popup"]]
                         stage = ROOT / (name + ".writing")
                         stage.write_text(json.dumps(state))
                         stage.replace(ROOT / (name + ".windows"))
@@ -217,7 +266,11 @@ def guest():
                 if name == "settings":
                     subprocess.run([*helper, "sync"], timeout=35, check=True)
                 (ROOT / (name + ".exit")).write_text(str(process.returncode))
-    (ROOT / "complete").touch()
+    with (ROOT / "frame-status").open("wb") as out:
+        result = subprocess.run(["/usr/bin/python3", "-I", __file__, "--frames"],
+                                stdout=out, stderr=out, timeout=30,
+                                env={k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"})
+    (ROOT / "complete").write_text(str(result.returncode))
 
 
 def renderer_is_sandboxed(binary):
@@ -383,12 +436,14 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         image = capture(name)
         delta = ImageChops.difference(before, image).convert("L")
         assert sum(delta.histogram()[24:]) > 3500, "No visible application change"
-        if name in ("gnome", "writer", "calc", "firefox", "chromium", "codium", "codiumclassic"):
+        if name in ("tea", "featherpad", "gnome", "writer", "calc", "firefox", "chromium", "codium", "codiumclassic"):
             for line in wire().splitlines():
                 if b"decoration" in line and (b".request_mode(" in line or b".mode(" in line or b".set_mode(" in line):
                     print("Title mode", name, line[:135], flush=True)
-            from check_menu_controls import check_faces
-            check_faces(image, tmp, name, runtime)
+            from check_menu_controls import check_faces, active_window
+            window = active_window(folder, name)
+            print("Window decoration", name, runtime, window, flush=True)
+            controls = check_faces(image, tmp, name, runtime, window)
         protocols = [p.decode() for p in (b"set_dbus_properties", b"set_address", b"set_main_menu") if p in wire()]
         print("Mapped", name, runtime, "export requests", protocols, flush=True)
         if name == "settings":
@@ -413,6 +468,10 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             keys(0xffe3, ord("n"))
             wait_for(lambda: wire().count(b".get_toplevel(") > initial, 10, "Firefox New Window failed")
             image = capture(name + "-second")
+            if name == "firefox":
+                second = active_window(folder, name)
+                assert second["id"] != window["id"]
+                close_button = check_faces(image, tmp, name, runtime, second)[0]
         if name in ("writer", "calc"):
             keys(0xffe3, 0xff57)
             type_command("menutest" + name)
@@ -475,7 +534,13 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             assert sum(rgb[:3] == (187, 239, 200) for rgb in result.getdata()) > 6000, "Lost page input"
         if name in ("firefox-baseline", "firefox"):
             assert b".get_popup(" in wire(), "Missing Firefox application popup"
-            keys(0xffe3, ord("w"))
+            if name == "firefox":
+                click(*close_button)
+                wait_for(lambda: active_window(folder, name)["id"] == window["id"], 8,
+                         "Closing the secondary Firefox window did not return to the original")
+                print("Verified Close on second Firefox window", runtime, flush=True)
+            else:
+                keys(0xffe3, ord("w"))
             capture(name + "-back")
             if name == "firefox" and firefox_titles.get("firefox-baseline"):
                 assert firefox_titles[name], "The Firefox content process regressed with integration on"
@@ -501,6 +566,11 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         wait_for(lambda: edited(name), 10, "Save did not write the typed document marker")
         capture(name + "-saved")
         print("Verified document edit and save", name, runtime, flush=True)
+        if name == "gnome":
+            click(*controls[0])
+            wait_for(ended.exists, 10, "GTK 4 header Close did not close the document window")
+            assert ended.read_text() == "0", "Editor did not exit cleanly"
+            print("Verified GTK 4 header Close", runtime, flush=True)
         if name == "tea":
             # Let Qt release its single-instance key before the next run.
             keys(0xffe3, ord("q"))
@@ -527,11 +597,20 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 errors = folder / (name + ".errors")
                 if failures and failures[-1][0] == name and errors.is_file():
                     print("Guest diagnostics", runtime, name, errors.read_bytes(), flush=True)
-        wait_for((folder / "complete").exists, 8, "Guest did not finish")
+        wait_for((folder / "complete").exists, 40, "Guest did not finish")
+        if (folder / "complete").read_text() != "0":
+            print("Frame test error", runtime, (folder / "frame-status").read_bytes()[-1000:], flush=True)
+            failures.append(("GTK 3", "Incorrect per-window frame state"))
+        else:
+            print("Verified GTK 3 native, embedded and frameless windows and switching modes", runtime, flush=True)
     finally:
         (folder / "abort").touch()
     assert not failures, failures
 
 
 if __name__ == "__main__":
-    guest()
+    import sys
+    if sys.argv[1:] == ["--frames"]:
+        check_toplevels()
+    else:
+        guest()

@@ -55,12 +55,15 @@ class BrowserLogin(unittest.TestCase):
     def test_native_frame_defaults_are_scoped_and_preserve_existing_profiles(self):
         b = self.browser
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(XDG_CURRENT_DESKTOP="Cutefish", WAYLAND_DISPLAY="cutefish-0", XDG_CONFIG_HOME=tmp)
+            env = dict(XDG_CURRENT_DESKTOP="Cutefish", WAYLAND_DISPLAY="cutefish-0", XDG_CONFIG_HOME=tmp,
+                       XDG_SESSION_TYPE="wayland", LUMINUX_CATALOG_INSTALL="1")
             chrome = b.BROWSERS["chromium"]
             data = Path(tmp) / "chromium"
             prefs = data / "Default/Preferences"
             b.native_frame(chrome, dict(env, WAYLAND_DISPLAY="wayland-1"))
             b.native_frame(chrome, dict(env, XDG_CURRENT_DESKTOP="LXQt"))
+            b.native_frame(chrome, dict(env, XDG_SESSION_TYPE="x11"))
+            b.native_frame(chrome, dict(env, LUMINUX_CATALOG_INSTALL="0"))
             self.assertFalse(data.exists())
             b.native_frame(chrome, env)
             self.assertEqual(prefs.read_text(), '{"browser":{"custom_chrome_frame":false}}')
