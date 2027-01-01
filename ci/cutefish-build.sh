@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive CCACHE_DIR=/cc CCACHE_MAXSIZE=1G
 trap 'ccache -s || true; chmod -R a+rX /cc' EXIT
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essential cmake python3 ccache ninja-build pkg-config curl gpg ca-certificates \
- gettext libgtk-3-dev libpulse-dev libcrypt-dev libxcursor-dev libexpat1-dev \
+ gettext qtbase5-private-dev qt6-base-private-dev libgtk-3-dev libpulse-dev libcrypt-dev libxcursor-dev libexpat1-dev \
  libarchive-dev libbz2-dev libcurl4-openssl-dev libfuse3-dev liblzfse-dev liblzma-dev libmtp-dev libsmbclient-dev libssh-dev libzip-dev zlib1g-dev \
  libabsl20240722 libhwy1t64 liblcms2-2 libopenjp2-7 libharfbuzz-subset0 \
  libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
@@ -102,6 +102,7 @@ wayland-scanner client-header "$protocols/xdg-shell/xdg-shell.xml" src/core/lumi
 wayland-scanner client-header "$protocols/viewporter/viewporter.xml" src/core/luminux-viewporter.h
 python3 /out/sources/cutefish-adapter.py
 python3 /out/sources/cutefish-artcraft.py
+bash /out/sources/cutefish-qt.sh
 g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-menu-test.cpp -o /work/check-menu
 /work/check-menu
 python3 /out/sources/cutefish-desktop.py
@@ -113,6 +114,7 @@ ninja -C build -j4 -k 8 CMakeFiles/cutefish-compositor.dir/src/core/luminux_host
 cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
+cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  luminux-menu-gtk3.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

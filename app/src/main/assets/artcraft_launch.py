@@ -24,6 +24,9 @@ RUNTIME = Path("/tmp/w")
 DRIVERS = ("xclipse", "adreno")
 BUILDS = Path("/opt/luminux-artcraft")
 POLICY = HERE.with_name("menu_integration.py")
+# Signed APK pins for Android-owned guests. A receipt in writable /opt alone
+# cannot authorize an editor. Only reviewed builds belong in this table.
+PRIVATE_PINS = {}
 
 
 def editor(key, env):
@@ -42,9 +45,12 @@ def editor(key, env):
     if env.get("WAYLAND_DISPLAY") != "cutefish-0" or not receipt.is_file():
         return publisher
     try:
+        pin = PRIVATE_PINS.get((key, version))
         for entry in (BUILDS.parent, BUILDS, directory.parent, directory, candidate, receipt):
             info = entry.lstat()
-            if entry.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+            if entry.is_symlink() or info.st_mode & 0o022:
+                return publisher
+            if info.st_uid != 0 and (not pin or info.st_uid != os.getuid()):
                 return publisher
         if (not candidate.is_file() or not os.access(candidate, os.X_OK)
                 or receipt.stat().st_size > 2048 or not 20 <= candidate.stat().st_size <= 2**30):
@@ -65,6 +71,8 @@ def editor(key, env):
                 return publisher
             source.seek(0)
             digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if pin and pin != digest:
+            return publisher
         if manifest != {"schema": 1, "package": key, "version": version,
                         "publisher": release.sha256, "editor": digest, "protocol": "cutefish-main-menu-v1"}:
             return publisher

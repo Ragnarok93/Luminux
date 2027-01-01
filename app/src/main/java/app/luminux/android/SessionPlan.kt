@@ -416,9 +416,11 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
-                stageExecutable("guest/glibc/luminux-menu-gtk3.so","luminux-menu-gtk3.so")
+                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so")) {
+                    stageExecutable("guest/glibc/$module",module)
+                    check(File(tmp,module).setReadOnly())
+                }
                 stageExecutable("menu_integration.py","menu_integration.py")
-                check(File(tmp,"luminux-menu-gtk3.so").setReadOnly())
                 check(File(tmp,"menu_integration.py").setReadOnly())
             }
             // Update clients on every session, even on installations that

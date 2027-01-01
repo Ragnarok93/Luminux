@@ -97,9 +97,33 @@ def load(path):
         obj = json.loads(path.read_bytes())
         if isinstance(obj, dict) and obj.get("schema") == SCHEMA:
             return obj
-    except (FileNotFoundError, ValueError, UnicodeError):
+    except (OSError, ValueError, UnicodeError):
         pass
     return {}
+
+
+def cached_inventory():
+    # An interrupted update or a cache written by a different build must
+    # never override saved choices or put user strings into GKeyFile keys.
+    cache = load(CACHE)
+    if cache.get("profile") != PROFILE_VERSION:
+        return {}
+    apps = cache.get("inventory")
+    owners = cache.get("owners")
+    if not isinstance(apps, list) or not isinstance(owners, dict):
+        return {}
+    if not all(isinstance(o, list) and len(o) == 3 and all(isinstance(v, str) for v in o)
+               for o in owners.values()):
+        return {}
+    for app in apps:
+        if not isinstance(app, dict) or not all(isinstance(app.get(k), str) for k in (
+                "id", "name", "route", "reason", "toolkit", "version", "package", "executable")):
+            return {}
+        if (not ID.fullmatch(app["id"]) or not isinstance(app.get("aliases"), list)
+                or not isinstance(app.get("since"), int)
+                or not all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in app["aliases"])):
+            return {}
+    return cache
 
 
 def stamp(path):
@@ -183,7 +207,13 @@ def packages():
         if len(fields) == 4 and fields[1] == "installed":
             versions[fields[0]] = (fields[2], fields[3])
     owners = {}
-    for line in query("-S", "/usr/share/applications/*.desktop"):
+    try:
+        matches = query("-S", "/usr/share/applications/*.desktop")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        return owners
+    for line in matches:
         name, _, path = line.rpartition(": ")
         name = name.partition(":")[0]
         if name in versions:
@@ -266,13 +296,16 @@ def inventory(cache, force=False):
             cache["dpkg"] = None
     seen, apps = set(), []
     for root in directories():
-        for path in sorted(root.glob("*.desktop")):
-            if not ID.fullmatch(path.name) or path.name in seen:
+        # Desktop IDs use a dash for subdirectories (e.g. Wine prefixes).
+        # Stay in XDG application directories and never recurse into symlinks.
+        for path in sorted(root.rglob("*.desktop")):
+            ident = "-".join(path.relative_to(root).parts)
+            if not ID.fullmatch(ident) or ident in seen:
                 continue
-            seen.add(path.name)
+            seen.add(ident)
             try:
-                app = discover(path, path.name, cache["owners"].get(str(path)),
-                               previous.get(path.name, {}), force)
+                app = discover(path, ident, cache["owners"].get(str(path)),
+                               previous.get(ident, {}), force)
                 if app:
                     apps.append(app)
             except (configparser.Error, KeyError, ValueError, OSError, UnicodeError):
@@ -330,6 +363,10 @@ def describe(app, automatic, enabled, events, shared=()):
 
 def preferences():
     pref = load(CONFIG)
+    if CONFIG.exists() and (not pref or not isinstance(pref.get("disabled"), list) or
+                            type(pref.get("automatic")) is not bool):
+        # Never silently re-enable an application after a preferences error.
+        return dict(schema=SCHEMA, automatic=False, disabled=[])
     return dict(schema=SCHEMA, automatic=pref.get("automatic", True) is True,
                 disabled=[x for x in pref.get("disabled", []) if isinstance(x, str) and ID.fullmatch(x)])
 
@@ -345,7 +382,7 @@ def run(command, value=None):
     pref = preferences()
     if command == "allowed":
         return int(not pref["automatic"] or value in pref["disabled"])
-    cache = load(CACHE)
+    cache = cached_inventory()
     if command == "prepare":
         # The private directory is normally new on each session. Never
         # carry a prior compositor's runtime evidence through a restart.

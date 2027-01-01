@@ -82,7 +82,7 @@ index edf2b07..f6e064e 100644
      base::Subscription m_windowAdded;
      base::Subscription m_windowRemoved;
 diff --git a/src/shell/menubar/app_menu_registrar.cpp b/src/shell/menubar/app_menu_registrar.cpp
-index 48beb9b..2cba590 100644
+index 48beb9b..ec85c6d 100644
 --- a/src/shell/menubar/app_menu_registrar.cpp
 +++ b/src/shell/menubar/app_menu_registrar.cpp
 @@ -6,4 +6,5 @@
@@ -91,12 +91,33 @@ index 48beb9b..2cba590 100644
 +#include "cutefish-menu-policy.h"
 
  namespace cutefish::shell {
-@@ -73,25 +74,12 @@ bool AppMenuRegistrar::registerService()
+@@ -54,4 +55,21 @@ bool AppMenuRegistrar::registerService()
+             },
+             dbus::ArgumentNames{{"windowId"}, {}});
++    object->addMethod(
++            "GetOwnMenu", "u", "o",
++            [this](dbus::MethodCall &call) {
++                // Qt Wayland's winId() is local to the process. Resolve
++                // only the caller's own registration, even for identical
++                // window numbers from simultaneous Qt clients.
++                uint32_t windowId = 0;
++                call.read(windowId);
++                for (const auto &entry : m_registrations) {
++                    if (entry.service == call.message().sender() && entry.windowId == windowId) {
++                        call.reply(dbus::ObjectPath{entry.path});
++                        return;
++                    }
++                }
++                call.reply(dbus::ObjectPath{"/"});
++            },
++            dbus::ArgumentNames{{"windowId"}, {"menuObjectPath"}});
+     object->addMethod(
+             "GetMenuForWindow",
+@@ -73,25 +91,12 @@ bool AppMenuRegistrar::registerService()
  }
 
 -const AppMenuRegistrar::Registration *AppMenuRegistrar::newestFor(uint32_t pid) const
-+bool AppMenuRegistrar::lookup(uint32_t xid, uint32_t owner, std::string &service, std::string &path) const
- {
+-{
 -    if (pid == 0)
 -        return nullptr;
 -    for (auto it = m_registrations.rbegin(); it != m_registrations.rend(); ++it) {
@@ -113,7 +134,8 @@ index 48beb9b..2cba590 100644
 -}
 -
 -std::string AppMenuRegistrar::pathForPid(uint32_t pid) const
--{
++bool AppMenuRegistrar::lookup(uint32_t xid, uint32_t owner, std::string &service, std::string &path) const
+ {
 -    const Registration *registration = newestFor(pid);
 -    return registration ? registration->path : std::string();
 +    const auto *entry = luminux::menus::registration(m_registrations, xid, owner);
@@ -124,7 +146,7 @@ index 48beb9b..2cba590 100644
 +    return true;
  }
 
-@@ -104,4 +92,5 @@ void AppMenuRegistrar::registerWindow(const std::string &sender, uint32_t window
+@@ -104,4 +109,5 @@ void AppMenuRegistrar::registerWindow(const std::string &sender, uint32_t window
          if (m_registrations[i].windowId == windowId && m_registrations[i].service == sender) {
              m_registrations.erase(m_registrations.begin() + ptrdiff_t(i));
 +            windowUnregistered(windowId);
@@ -186,7 +208,7 @@ index 6bb57c1..1943488 100644
  }
 
 diff --git a/src/shell/menubar/application_menu.cpp b/src/shell/menubar/application_menu.cpp
-index f1d2c30..02206df 100644
+index f1d2c30..89518b7 100644
 --- a/src/shell/menubar/application_menu.cpp
 +++ b/src/shell/menubar/application_menu.cpp
 @@ -27,9 +27,4 @@ ApplicationMenu::ApplicationMenu(base::dbus::Connection *bus, TaskWindows &windo
@@ -309,21 +331,25 @@ index f1d2c30..02206df 100644
 +    }
      Import &import = m_imports[key];
      std::string service;
-@@ -129,5 +166,5 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
+@@ -129,5 +166,9 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
      } else {
          service = address.service;
 -        import.menu = std::make_unique<DBusMenu>(m_bus, address.service, address.path);
 +        import.menu = std::make_unique<DBusMenu>(m_bus, owner, address.path);
++        if (service.starts_with(':') && address.path.starts_with("/MenuBar/")) {
++            import.qtService = service;
++            import.qtPath = address.path;
++        }
      }
      compositor::MenuModel *menu = import.menu.get();
-@@ -135,5 +172,5 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
+@@ -135,5 +176,5 @@ ApplicationMenu::Import *ApplicationMenu::importFor(const Address &address)
      import.subscriptions.push_back(menu->activationRequested.connect([this, menu](int32_t id) {
          const compositor::MenuItem *item = menu->item(id);
 -        if (menu == m_menu && item && item->parent == 0)
 +        if (menu == m_menu && current() && item && item->parent == 0)
              activationRequested(id);
      }));
-@@ -151,6 +188,6 @@ void ApplicationMenu::prefetch(uint64_t window)
+@@ -151,6 +192,6 @@ void ApplicationMenu::prefetch(uint64_t window)
  {
      const TaskWindow *client = m_windows.window(window);
 -    if (client && client->isTaskListWindow())
@@ -332,7 +358,7 @@ index f1d2c30..02206df 100644
 +        importFor(addressOf(window));
  }
 
-@@ -164,6 +201,9 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+@@ -164,6 +205,27 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
      if (!parent)
          return;
 -    if (id == 0)
@@ -342,9 +368,27 @@ index f1d2c30..02206df 100644
 +        if (key == importKey(addressOf(m_windows.menuWindow())))
 +            scheduleUpdate(); // resolve focus and address again after the D-Bus reply
 +    }
++
++    if (!import.qtService.empty() && import.qtConfirmed != import.ready) {
++        // Let the Qt adapter fall back if this export never produces
++        // actionable menu content. A title or empty menu is insufficient.
++        bool content = false;
++        for (int32_t child : import.menu->root().children) {
++            const auto *top = import.menu->item(child);
++            if (top && top->visible && top->hasSubmenu && top->childrenLoaded && !top->children.empty()) {
++                content = true;
++                break;
++            }
++        }
++        if (!import.ready || content) {
++            const base::dbus::Proxy client(m_bus, import.qtService, "/org/luminux/QtMenu", "org.luminux.QtMenu1");
++            if (client.send(import.ready ? "Imported" : "Withdrawn", base::dbus::ObjectPath{import.qtPath}))
++                import.qtConfirmed = import.ready;
++        }
++    }
 
      // Prefetches every level below, one more as each arrives, without an
-@@ -175,7 +215,4 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
+@@ -175,7 +237,4 @@ void ApplicationMenu::onImported(const std::string &key, int32_t id)
              import.menu->prepare(child);
      }
 -
@@ -352,14 +396,14 @@ index f1d2c30..02206df 100644
 -        commitPending();
  }
 
-@@ -195,6 +232,4 @@ void ApplicationMenu::dropService(const std::string &service)
+@@ -195,6 +254,4 @@ void ApplicationMenu::dropService(const std::string &service)
              m_menu = nullptr;
          }
 -        if (it->first == m_pendingKey)
 -            m_pendingKey.clear();
          it->second.subscriptions.clear();
          gone.push_back(std::move(it->second));
-@@ -206,6 +241,8 @@ void ApplicationMenu::dropService(const std::string &service)
+@@ -206,6 +263,8 @@ void ApplicationMenu::dropService(const std::string &service)
      gone.clear();
 
 -    // Last: the watch is what called.
@@ -370,7 +414,7 @@ index f1d2c30..02206df 100644
 +        m_serviceWatches.erase(service);
  }
 
-@@ -221,10 +258,21 @@ void ApplicationMenu::pruneImports()
+@@ -221,10 +280,21 @@ void ApplicationMenu::pruneImports()
  {
      std::set<std::string> used;
 +    std::set<std::string> owners;
@@ -395,7 +439,7 @@ index f1d2c30..02206df 100644
 +        if (used.count(it->first) || it->second.menu.get() == m_menu) {
              ++it;
              continue;
-@@ -232,54 +280,44 @@ void ApplicationMenu::pruneImports()
+@@ -232,54 +302,44 @@ void ApplicationMenu::pruneImports()
          it = m_imports.erase(it);
      }
 +    std::erase_if(m_verified, [&](const auto &entry) { return !owners.count(entry.first); });
@@ -475,7 +519,7 @@ index f1d2c30..02206df 100644
 +    return it == m_imports.end() ? !m_menu : it->second.ready && it->second.menu.get() == m_menu;
  }
 
-@@ -288,5 +326,6 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
+@@ -288,5 +348,6 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
  {
      const bool shown = !title.empty();
 -    if (shown == m_shown && menu == m_menu) {
@@ -483,27 +527,27 @@ index f1d2c30..02206df 100644
 +    if (window == m_window && shown == m_shown && menu == m_menu) {
          if (title != m_title) {
              m_title = title;
-@@ -296,4 +335,5 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
+@@ -296,4 +357,5 @@ void ApplicationMenu::commit(const std::string &title, compositor::MenuModel *me
      }
      m_title = title;
 +    m_window = window;
      m_menu = menu;
      m_shown = shown;
-@@ -328,5 +368,5 @@ void ApplicationMenu::quitApplication()
+@@ -328,5 +390,5 @@ void ApplicationMenu::quitApplication()
      const uint64_t window = m_windows.activeWindow();
      const TaskWindow *client = m_windows.window(window);
 -    if (client && client->isTaskListWindow())
 +    if (current() && m_window == window && client && client->isTaskListWindow())
          m_windows.quitApplication(window);
  }
-@@ -336,5 +376,5 @@ void ApplicationMenu::hideApplication()
+@@ -336,5 +398,5 @@ void ApplicationMenu::hideApplication()
      const uint64_t window = m_windows.activeWindow();
      const TaskWindow *client = m_windows.window(window);
 -    if (!m_desktop && client && client->isTaskListWindow())
 +    if (current() && m_window == window && client && client->isTaskListWindow())
          m_windows.hideApplication(window);
  }
-@@ -344,4 +384,6 @@ void ApplicationMenu::hideOtherApplications()
+@@ -344,4 +406,6 @@ void ApplicationMenu::hideOtherApplications()
      const uint64_t window = m_windows.activeWindow();
      const TaskWindow *client = m_windows.window(window);
 +    if (!m_desktop && (!current() || m_window != window))
@@ -511,7 +555,7 @@ index f1d2c30..02206df 100644
      const bool keepActive = !m_desktop && client && client->isTaskListWindow();
      m_windows.hideOtherApplications(keepActive ? window : 0);
 diff --git a/src/shell/menubar/application_menu.h b/src/shell/menubar/application_menu.h
-index 26a4d45..2d349e3 100644
+index 26a4d45..98e49f6 100644
 --- a/src/shell/menubar/application_menu.h
 +++ b/src/shell/menubar/application_menu.h
 @@ -14,4 +14,5 @@
@@ -533,19 +577,27 @@ index 26a4d45..2d349e3 100644
 +    bool current() const;
      void setDesktop(bool desktop);
      void retranslate();
-@@ -64,4 +64,5 @@ private:
+@@ -57,4 +57,7 @@ private:
+         std::unique_ptr<compositor::MenuModel> menu;
+         bool ready = false;
++        std::string qtService;
++        std::string qtPath;
++        bool qtConfirmed = false;
+         std::vector<base::Subscription> subscriptions;
+     };
+@@ -64,4 +67,5 @@ private:
          std::string service;
          std::string path;
 +        uint32_t owner = 0;
      };
 
-@@ -78,5 +79,4 @@ private:
+@@ -78,5 +82,4 @@ private:
      void commit(const std::string &title, compositor::MenuModel *menu,
                  std::shared_ptr<compositor::MenuModel> held = nullptr);
 -    void commitPending();
      std::string applicationTitle() const;
 
-@@ -93,7 +93,8 @@ private:
+@@ -93,7 +96,8 @@ private:
      std::map<std::string, Import> m_imports;
      std::map<std::string, base::dbus::NameWatch> m_serviceWatches;
 -    std::string m_pendingKey;

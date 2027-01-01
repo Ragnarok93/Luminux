@@ -271,6 +271,11 @@ def native_preview():
         point(x,y,1)
         point(x,y)
 
+    if "--artcraft" in sys.argv:
+        from check_artcraft_native import check_artcraft
+        check_artcraft(tmp, runtime, point, click, frame, type_command, s, sys.argv[sys.argv.index("--artcraft")+1])
+        return
+
     if "--menus" in sys.argv:
         from check_menu_geany import check_geany
         from check_menu_apps import check_apps

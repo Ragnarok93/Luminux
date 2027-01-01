@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Qt registers real DBusMenu actions but on Wayland the registration ID is
+// a process-local QWindow counter. Ask Cutefish for *our own* export and
+// publish it on the associated wl_surface through KDE's appmenu protocol.
+#include <QCryptographicHash>
+#include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
+#include <QFileInfo>
+#include <QGenericPlugin>
+#include <QGuiApplication>
+#include <QMenuBar>
+#include <QPointer>
+#include <QSettings>
+#include <QTimer>
+#include <QWindow>
+#include <qpa/qplatformnativeinterface.h>
+#include <wayland-client.h>
+#include "appmenu.h"
+
+namespace {
+const QString registrar = QStringLiteral("com.canonical.AppMenu.Registrar");
+const QString control = QStringLiteral("/org/luminux/QtMenu");
+
+bool enabled()
+{
+    if (qEnvironmentVariableIsSet("LUMINUX_MENU_DISABLE"))
+        return false;
+    QSettings policy(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/luminux-menus/policy", QSettings::IniFormat);
+    if (!policy.value("menus/automatic", false).toBool())
+        return false;
+    const QFileInfo binary(QCoreApplication::applicationFilePath());
+    QString name = binary.fileName();
+    if (name == "app" && binary.absolutePath().contains("/luminux-store/"))
+        name = QFileInfo(binary.absolutePath()).fileName();
+    for (const auto &key : {name, QCoreApplication::applicationName()}) {
+        const QByteArray hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
+        if (policy.contains("disabled/" + QString::fromLatin1(hash)))
+            return false;
+    }
+    return true;
+}
+
+struct Binding : QObject {
+    QPointer<QMenuBar> bar;
+    QPointer<QWindow> window;
+    QString path, importer;
+    org_kde_kwin_appmenu *menu = nullptr;
+    bool confirmed = false;
+    ~Binding() override
+    {
+        if (menu)
+            org_kde_kwin_appmenu_release(menu);
+    }
+};
+
+class Bridge final : public QObject, protected QDBusContext {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.luminux.QtMenu1")
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusServiceWatcher watcher{registrar, bus, QDBusServiceWatcher::WatchForUnregistration, this};
+    wl_registry *registry = nullptr;
+    org_kde_kwin_appmenu_manager *manager = nullptr;
+    QHash<QObject *, Binding *> bindings;
+    QSet<QObject *> pending;
+
+    void restore(Binding *binding)
+    {
+        QPointer<QMenuBar> bar = binding->bar;
+        if (bar)
+            bindings.remove(bar);
+        delete binding;
+        // Qt hides its QMenuBar when the registrar exists, before it knows
+        // if the compositor can associate its counter with a real surface.
+        if (bar && bar->isNativeMenuBar())
+            bar->setNativeMenuBar(false);
+    }
+
+    void publish(Binding *b)
+    {
+        if (!manager || !b->window || !b->bar || b->menu || b->path.isEmpty() ||
+            b->bar->window()->windowHandle() != b->window || !b->window->isVisible())
+            return;
+        auto *surface = static_cast<wl_surface *>(
+                QGuiApplication::platformNativeInterface()->nativeResourceForWindow("surface", b->window));
+        if (!surface)
+            return;
+        b->menu = org_kde_kwin_appmenu_manager_create(manager, surface);
+        if (b->menu)
+            org_kde_kwin_appmenu_set_address(b->menu, bus.baseService().toLatin1(), b->path.toLatin1());
+    }
+
+    void observe(QMenuBar *bar)
+    {
+        if (pending.contains(bar))
+            return;
+        pending.insert(bar);
+        connect(bar, &QObject::destroyed, this, &Bridge::removed, Qt::UniqueConnection);
+        QTimer::singleShot(0, this, [this, bar] {
+            if (!pending.remove(bar))
+                return;
+            delete bindings.take(bar);
+            QWindow *window = bar->window()->windowHandle();
+            if (!bar->isNativeMenuBar() || !window || !window->isVisible())
+                return;
+            if (window->transientParent() || window->type() != Qt::Window) {
+                bar->setNativeMenuBar(false);
+                return;
+            }
+            auto *binding = new Binding;
+            bindings.insert(bar, binding);
+            binding->bar = bar;
+            binding->window = window;
+            auto msg = QDBusMessage::createMethodCall(registrar, "/com/canonical/AppMenu/Registrar",
+                                                       registrar, "GetOwnMenu");
+            msg << quint32(window->winId());
+            auto *reply = new QDBusPendingCallWatcher(bus.asyncCall(msg, 2000), binding);
+            connect(reply, &QDBusPendingCallWatcher::finished, binding, [this, binding, reply] {
+                QDBusPendingReply<QDBusObjectPath> result = *reply;
+                reply->deleteLater();
+                if (!result.isValid())
+                    return;
+                const auto path = result.value().path();
+                // Other platform themes may own a different native protocol.
+                if (!path.startsWith("/MenuBar/") || !bus.objectRegisteredAt(path))
+                    return;
+                binding->path = path;
+                binding->importer = result.reply().service();
+                publish(binding);
+            });
+            QTimer::singleShot(5000, binding, [this, binding] {
+                if (!binding->confirmed)
+                    restore(binding);
+            });
+        });
+    }
+
+    void removed(QObject *object)
+    {
+        pending.remove(object);
+        delete bindings.take(object);
+    }
+
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        const auto type = event->type();
+        if (type == QEvent::Show || type == QEvent::ShowToParent || type == QEvent::ParentChange) {
+            if (auto *bar = qobject_cast<QMenuBar *>(object)) {
+                observe(bar);
+            } else if (auto *top = qobject_cast<QWidget *>(object); top && top->isWindow() && type != QEvent::ParentChange) {
+                for (auto *child : top->findChildren<QMenuBar *>())
+                    if (child->window() == top && child->isNativeMenuBar())
+                        observe(child);
+            }
+        }
+        return false;
+    }
+
+    static void announced(void *data, wl_registry *reg, uint32_t id, const char *name, uint32_t version)
+    {
+        auto *self = static_cast<Bridge *>(data);
+        if (version < 2 || qstrcmp(name, org_kde_kwin_appmenu_manager_interface.name) || self->manager)
+            return;
+        self->manager = static_cast<org_kde_kwin_appmenu_manager *>(
+            wl_registry_bind(reg, id, &org_kde_kwin_appmenu_manager_interface, 2));
+        for (Binding *b : self->bindings)
+            self->publish(b);
+    }
+
+    Binding *matching(const QDBusObjectPath &path)
+    {
+        if (calledFromDBus())
+            for (Binding *b : bindings)
+                if (b->menu && b->path == path.path() && b->importer == message().service())
+                    return b;
+        return nullptr;
+    }
+
+public slots:
+    void Imported(const QDBusObjectPath &path)
+    {
+        if (auto *b = matching(path))
+            b->confirmed = true;
+    }
+    void Withdrawn(const QDBusObjectPath &path)
+    {
+        if (auto *b = matching(path))
+            QTimer::singleShot(0, b, [this, b] { restore(b); });
+    }
+
+public:
+    explicit Bridge(wl_display *display)
+    {
+        static const wl_registry_listener listener = {announced, [](void *, wl_registry *, uint32_t) {}};
+        registry = wl_display_get_registry(display);
+        wl_registry_add_listener(registry, &listener, this);
+        bus.registerObject(control, this, QDBusConnection::ExportAllSlots);
+        connect(&watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] {
+            for (auto *binding : bindings.values())
+                restore(binding);
+        });
+        qGuiApp->installEventFilter(this);
+    }
+    ~Bridge() override
+    {
+        bus.unregisterObject(control);
+        qDeleteAll(bindings);
+        if (manager)
+            org_kde_kwin_appmenu_manager_release(manager);
+        wl_registry_destroy(registry);
+    }
+};
+} // namespace
+
+class LuminuxPlugin final : public QGenericPlugin {
+    Q_OBJECT
+    Q_PLUGIN_METADATA(IID QGenericPluginFactoryInterface_iid FILE "luminux.json")
+public:
+    QObject *create(const QString &, const QString &) override
+    {
+        if (qgetenv("WAYLAND_DISPLAY") != "cutefish-0" || qgetenv("XDG_CURRENT_DESKTOP") != "Cutefish" ||
+            !QGuiApplication::platformName().startsWith("wayland"))
+            return new QObject;
+        // Qt's loader checks the major version. Private QPA use also
+        // requires the exact Qt build version used by the Debian headers.
+        if (!qstrcmp(qVersion(), QT_VERSION_STR) && enabled()) {
+            auto *native = QGuiApplication::platformNativeInterface();
+            if (auto *display = native ? native->nativeResourceForIntegration("display") : nullptr)
+                return new Bridge(static_cast<wl_display *>(display));
+        }
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
+        return new QObject;
+    }
+};
+
+#include "cutefish-qt.moc"

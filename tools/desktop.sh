@@ -1027,6 +1027,15 @@ if [ "${native_cutefish:-off}" = on ]; then
       /usr/bin/python3 -I /tmp/menu_integration.py sync &
     fi
   fi
+  # The two ABI-specific clients use Qt's plugin metadata check. The
+  # plugin directory is private to this session and contains no themes.
+  if [ -r /tmp/luminux-menu-qt5.so ] && [ -r /tmp/luminux-menu-qt6.so ] &&
+      mkdir -m 700 /tmp/luminux-qt && mkdir -m 700 /tmp/luminux-qt/generic &&
+      ln -s /tmp/luminux-menu-qt5.so /tmp/luminux-qt/generic/libluminux-menu-qt5.so &&
+      ln -s /tmp/luminux-menu-qt6.so /tmp/luminux-qt/generic/libluminux-menu-qt6.so; then
+    export QT_PLUGIN_PATH="/tmp/luminux-qt${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+    export QT_QPA_GENERIC_PLUGINS="luminux${QT_QPA_GENERIC_PLUGINS:+,$QT_QPA_GENERIC_PLUGINS}"
+  fi
   cf_mode=software
   cf_reason=disabled
   if [ "$gpu" = auto ]; then

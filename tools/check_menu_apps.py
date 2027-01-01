@@ -15,6 +15,7 @@ import time
 import zipfile
 
 CASES = ("settings", "tea", "featherpad", "gnome", "writer", "calc", "firefox")
+SANDBOXED = {"chromium": "/usr/lib/chromium/chromium", "codium": "/usr/share/codium/codium"}
 ROOT = Path("/tmp/menutest")
 
 
@@ -48,6 +49,18 @@ def client(name, env):
         return ["/tmp/cutefish-settings", "-m", "integration"]
     # Use the packaged clients' libraries, as in the Geany probe.
     env.pop("LD_LIBRARY_PATH", None)
+    if name in SANDBOXED:
+        assert env.get("LUMINUX_BROWSER_NS") == "ready" and env.get("LUMINUX_PIDS") == "private"
+        assert "ELECTRON_DISABLE_SANDBOX" not in env
+    if name == "chromium":
+        # Exercise the protected Luminux launcher. Never interact with a
+        # sandbox warning. Verify its status and renderer before sending keys.
+        page = ROOT / "local.html"
+        page.write_text('<title>Menu test</title><h1>Local keyboard test</h1>'
+                        '<input autofocus oninput="if (this.value === \'menutestchromium\') '
+                        'document.body.style.background = \'#bbefc8\'">')
+        env.update(XDG_CONFIG_HOME=str(ROOT / "chrome"), XDG_CACHE_HOME=str(ROOT / "chrome-cache"))
+        return ["/tmp/luminux-browser", "--browser=chromium", page.as_uri()]
     if name == "firefox":
         profile = ROOT / "browser"
         profile.mkdir()
@@ -72,6 +85,15 @@ def client(name, env):
                 "--nologo", "--norestore", "--nofirststartwizard", str(path)]
     path = ROOT / (name + ".txt")
     path.write_text("Menu test document.\n")
+    if name == "codium":
+        data = ROOT / "codium-data"
+        (data / "User").mkdir(parents=True)
+        (data / "User/settings.json").write_text(json.dumps({
+            "workbench.startupEditor": "none", "update.mode": "none", "telemetry.telemetryLevel": "off",
+            "extensions.autoCheckUpdates": False, "extensions.autoUpdate": False}))
+        return [SANDBOXED[name], "--ozone-platform=wayland", "--disable-gpu",
+                "--disable-extensions", "--skip-welcome", "--skip-release-notes", "--new-window",
+                "--user-data-dir=" + str(data), "--extensions-dir=" + str(ROOT / "extensions"), str(path)]
     return ["gnome-text-editor" if name == "gnome" else name, str(path)]
 
 
@@ -90,7 +112,8 @@ def guest():
     helper = ["/usr/bin/python3", "-I", "/tmp/menu_integration.py"]
     data = subprocess.check_output([*helper, "list"], timeout=40)
     (ROOT / "inventory").write_bytes(data)
-    for name in CASES:
+    private = os.getenv("LUMINUX_BROWSER_NS") == "ready" and os.getenv("LUMINUX_PIDS") == "private"
+    for name in CASES + (tuple(SANDBOXED) if private else ()):
         ready = ROOT / (name + ".start")
         stop = ROOT / (name + ".stop")
         wait_for(lambda: ready.exists() or (ROOT / "abort").exists(), 55, name)
@@ -139,6 +162,21 @@ def guest():
     (ROOT / "complete").touch()
 
 
+def renderer_is_sandboxed(binary):
+    """Use the same host-side evidence as the ARM64 browser workflow."""
+    pids = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "^" + binary + " .*--type=renderer"],
+                          capture_output=True, text=True).stdout.split()
+    for pid in pids:
+        try:
+            fields = dict(line.split(":", 1) for line in Path("/proc", pid, "status").read_text().splitlines())
+            if (len(fields["NSpid"].split()) >= 3 and fields["Seccomp"].strip() == "2"
+                    and fields["NoNewPrivs"].strip() == "1"):
+                return True
+        except (KeyError, ValueError, OSError):
+            pass
+    return False
+
+
 def check_apps(tmp, runtime, point, click, frame, type_command, s):
     """Run after Geany has returned keyboard focus to Cutefish Terminal."""
     from PIL import ImageChops
@@ -152,8 +190,9 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
     inventory = json.loads((folder / "inventory").read_bytes())
     assert inventory["automatic"], "Geany teardown must restore desktop policy"
     for app in inventory["apps"]:
-        if app["package"] in {"tea", "featherpad", "gnome-text-editor", "geany", "firefox-esr",
-                              "libreoffice-writer", "libreoffice-calc"} or app["id"] == "cutefish-settings.desktop":
+        if (app["package"] in {"tea", "featherpad", "gnome-text-editor", "geany", "firefox-esr",
+                               "libreoffice-writer", "libreoffice-calc", "chromium"}
+                or app["id"] in {"cutefish-settings.desktop", "com.visualstudio.CodeOSS.desktop"}):
             print("Menu inventory", runtime, app["id"], app["version"], app["toolkit"], app["status"], flush=True)
 
     def keys(*codes):
@@ -215,16 +254,33 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
 
         def mapped():
             lines = wire()
+            if name in SANDBOXED:
+                # The protected browser captures its own stderr. Check the
+                # actual renderer in the nested namespace for both clients.
+                return renderer_is_sandboxed(SANDBOXED[name])
             return b".get_toplevel(" in lines and b".attach(wl_buffer" in lines and b".commit(" in lines
 
         before = capture(name + "-previous")
         (folder / (name + ".start")).touch()
-        wait_for(mapped, 22, "No configured Wayland window and buffer")
+        if name in SANDBOXED:
+            wait_for(mapped, 26, "No sandboxed renderer with nested PIDs and seccomp")
+            if name == "chromium":
+                assert (tmp / "browser.status").read_text().split() == ["chromium", "normal", "software", "private"]
+            print("Verified renderer sandbox", runtime, name, flush=True)
+            time.sleep(4 if name == "codium" else 1)
+        else:
+            wait_for(mapped, 22, "No configured Wayland window and buffer")
         if name == "settings":
             wait_for((folder / "cache/luminux/menus.json").exists, 15, "Settings did not read menu profiles")
         if name == "firefox":
             wait_for(lambda: b"Cutefish Menu Probe" in wire(), 18, "Local Firefox document did not open")
-        time.sleep(.85)
+        if name in ("tea", "featherpad"):
+            time.sleep(6)
+            for line in wire().splitlines():
+                if any(key in line.lower() for key in (b"warning", b"set_address", b"qt.", b"appmenu")):
+                    print("Qt menu trace", name, line[:300], flush=True)
+        else:
+            time.sleep(.85)
         image = capture(name)
         delta = ImageChops.difference(before, image).convert("L")
         assert sum(delta.histogram()[24:]) > 3500, "No visible application change"
@@ -256,6 +312,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
         print("Menu shortcut", name, "pixels changed", changed, "popup requests", wire().count(b".get_popup("), flush=True)
         keys(0xff1b)
+        if name == "chromium":
+            assert changed > 3000, "No visible Chromium menu"
+            type_command("menutestchromium")
+            result = capture("chromium-typed")
+            assert sum(rgb[:3] == (187, 239, 200) for rgb in result.getdata()) > 6000, "Lost page input"
+            return
         if name == "firefox":
             keys(0xffe3, ord("w"))
             capture("firefox-back")
@@ -271,7 +333,12 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
 
     failures = []
     try:
-        for name in CASES:
+        private = (tmp / "ns-state").read_text().strip() == "ready"
+        if not private:
+            print("Skipping Chromium and VSCodium without browser namespace support", runtime, flush=True)
+            if runtime == "chroot":
+                failures.append(("chroot", "Private browser namespace required"))
+        for name in CASES + (tuple(SANDBOXED) if private else ()):
             try:
                 exercise(name)
             except AssertionError as error:

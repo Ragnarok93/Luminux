@@ -183,6 +183,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                 reader.append("--chromium")
             if name.startswith("debian-cutefish-native-menus-"):
                 reader.append("--menus")
+            if name.startswith("debian-cutefish-native-artcraft-"):
+                reader.extend(["--artcraft", os.environ["EDITOR_NAME"]])
             if name.startswith("debian-cutefish-native-windows-"):
                 reader.append("--windows")
         elif cutefish:
@@ -213,6 +215,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                                  "proot/src/proot", "proot/src/loader/loader",
                                  "app/src/main/assets/cutefish-store.py"):
                         shutil.copy(path, files)
+                    if "--artcraft" in reader:
+                        shutil.copy("tools/check_artcraft_native.py", files)
                     if "--menus" in reader:
                         for test in ("check_menu_geany.py", "check_menu_apps.py"):
                             shutil.copy(Path("tools") / test, files)
@@ -826,7 +830,8 @@ def check_profile(profile, environment):
     shared = environment == "cutefish-chromium-shared"
     browser = environment == "cutefish-chromium" or shared
     windows = environment == "cutefish-windows"
-    menus = environment == "cutefish-menus"
+    craft = environment == "cutefish-artcraft"
+    menus = environment == "cutefish-menus" or craft
     native = environment == "cutefish-native" or browser or windows or menus
     wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
@@ -835,6 +840,16 @@ def check_profile(profile, environment):
     name = "debian-cutefish-native-chromium" if browser else f"{profile}-{environment}"
     if menus:
         name = "debian-cutefish-native-menus"
+    if craft:
+        name = "debian-cutefish-native-artcraft"
+        editor = os.environ["EDITOR_NAME"]
+        import json
+        import hashlib
+        pins = json.loads(Path("ci/artcraft-pins.json").read_text())
+        version = pins[editor]["version"] + "-1"
+        build = Path("overlay/opt/luminux-artcraft") / editor / version / editor
+        with build.open("rb") as binary:
+            private_pins = {(editor, version): hashlib.file_digest(binary, "sha256").hexdigest()}
     if windows:
         name = "debian-cutefish-native-windows"
     if native:
@@ -1045,9 +1060,9 @@ TEST_REEF
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
-            shutil.copyfile("bridge/luminux-menu-gtk3.so", directory / "luminux-menu-gtk3.so")
-            shutil.copyfile("app/src/main/assets/menu_integration.py", directory / "menu_integration.py")
-            for client in ("menu_integration.py", "luminux-menu-gtk3.so"):
+            for client in ("menu_integration.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
+                source = Path("bridge" if client.endswith(".so") else "app/src/main/assets")
+                shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)
         if environment == "cutefish":
             for tool in ("cutefish-settings", "cutefish-filemanager", "cutefish-system-monitor"):
@@ -1061,6 +1076,14 @@ TEST_REEF
             for module in ("artcraft_launch.py", "coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
+            if craft:
+                # Pin only this job's build in the disposable launcher. Do not
+                # relax the ownership or digest checks inside PRoot or chroot.
+                path = directory / "artcraft_launch.py"
+                temporary = path.read_text().replace("PRIVATE_PINS = {}", f"PRIVATE_PINS = {private_pins!r}")
+                path.unlink()
+                path.write_text(temporary)
+                path.chmod(0o500)
             for asset, launcher in (("defaults", "defaults"), ("chromium", "browser"), ("store", "store"), ("reef", "reef"), ("windows", "windows")):
                 staged = directory / ("luminux-" + launcher)
                 shutil.copyfile(f"app/src/main/assets/cutefish-{asset}.py", staged)
@@ -1138,7 +1161,14 @@ done
                            "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
                 assert (guest / member).is_file() == included, member
             print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
-        if menus:
+        if craft:
+            shutil.copyfile("app/src/main/assets/artcraft.py", Path(stage) / "artcraft.py")
+            install = Path("tools/apt.sh").read_text() + f"\nlive_store install-artcraft-{editor}"
+            subprocess.run([*proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", install],
+                           check=True, timeout=1450)
+            assert (guest / "usr/bin" / editor).is_file()
+            shutil.copytree("overlay/opt/luminux-artcraft", guest / "opt/luminux-artcraft")
+        elif menus:
             # Exercise local .deb review, digest verification and the genuine
             # APT worker using the signed ARM64 version of the Geany editor.
             for asset in ("cutefish-store.py", "deb_installer.py"):

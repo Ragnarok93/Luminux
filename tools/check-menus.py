@@ -117,6 +117,18 @@ class Policy(unittest.TestCase):
         api["MODULE"].unlink()
         self.assertEqual(api["FAILED"], self.rows()[0]["status"])
 
+    def test_nested_launchers_and_cache_repair(self):
+        nested = self.user / "wine/Programs"
+        nested.mkdir(parents=True)
+        self.create(nested / "Sketch.desktop", 'wine "Sketch.exe"')
+        self.paths["CACHE"].write_text(json.dumps(dict(schema=1, profile=api["PROFILE_VERSION"],
+                                                       owners={}, inventory=[None])))
+        self.assertIn(("wine-Programs-Sketch.desktop", "Windows"),
+                      [(a["id"], a["toolkit"]) for a in self.rows()])
+        self.paths["CONFIG"].write_text("{")
+        self.assertEqual(1, self.run_helper("allowed", self.entry.name))
+        self.assertEqual("{", self.paths["CONFIG"].read_text())
+
     def test_elf(self):
         self.assertTrue(api["libraries"](Path(sys.executable)))
         for header in (b"", b"\x7fELF", b"\x7fELF\2\1" + b"\xff" * 80):
