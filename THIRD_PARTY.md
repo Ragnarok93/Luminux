@@ -290,6 +290,14 @@ archives all four pinned sources, toolkit and framework package hashes,
 adapters and build scripts under `Cutefish/` in the Android build's native
 sources artifact.
 
+The compositor generates Wayland bindings from the unmodified [KDE
+server-decoration protocol](https://github.com/KDE/plasma-wayland-protocols/blob/81f22d75443d225e50d797f3888e2a6a3c308331/src/protocols/server-decoration.xml)
+by Martin Gräßlin (2015, LGPL-2.1-or-later). The build verifies the SHA-256
+of [the local XML](ci/cutefish-decoration-kde.xml) and includes its notice
+and license in `LICENSE.kde-decoration`. Retain the XML, compositor source,
+adapter and build scripts in the matching native sources archive for
+rebuilding and relinking. No Plasma process or service is required.
+
 The [Audacity launcher adapter](ci/cutefish-audacity-ipc.c) and
 [Wayland EGL check](ci/cutefish-client-gl.c) are Luminux sources under
 GPL-3.0-or-later, included in the native source archive. Audacity is

@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Cutefish Wayland browser launcher and desktop web link routing."""
+import json
 import os
 import re
 from pathlib import Path
 import resource
+import stat
 import subprocess
 import sys
 import tempfile
@@ -105,9 +107,118 @@ def graphics_args(route, temporary):
     return protection + flags
 
 
+def _frame_default(raw):
+    """Insert Chromium's native frame preference without reserializing the profile."""
+    prefs = json.loads(raw)
+    if not isinstance(prefs, dict):
+        return None
+    browser = prefs.get("browser", {})
+    if not isinstance(browser, dict) or "custom_chrome_frame" in browser:
+        return None
+    if "browser" in prefs:
+        section = re.search(r'"browser"\s*:\s*\{', raw)
+        if not section:
+            return None
+        pos = section.end()
+        entry = '"custom_chrome_frame":false' + (',' if browser else '')
+    else:
+        pos = raw.index('{') + 1
+        entry = '"browser":{"custom_chrome_frame":false}' + (',' if prefs else '')
+    changed = raw[:pos] + entry + raw[pos:]
+    # Reject an ambiguous nested "browser" object. All other bytes, including
+    # Chromium's escaped values and large integers, stay exactly as written.
+    prefs.setdefault("browser", {})["custom_chrome_frame"] = False
+    return changed if json.loads(changed) == prefs else None
+
+
+def _seed_frame(profile, lock):
+    path = profile / "Preferences"
+    if os.path.lexists(lock) or profile.is_symlink() or profile.stat().st_uid != os.geteuid():
+        return
+    try:
+        original = path.lstat()
+    except FileNotFoundError:
+        original = None
+    if original:
+        if (not stat.S_ISREG(original.st_mode) or original.st_nlink != 1
+                or original.st_uid != os.geteuid() or not original.st_mode & stat.S_IWUSR
+                or original.st_size > 8 * 1024 * 1024):
+            return
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            if not os.path.samestat(original, os.fstat(source.fileno())):
+                return
+            raw = source.read(original.st_size + 1)
+        if len(raw) != original.st_size:
+            return
+        content = _frame_default(raw.decode("utf-8"))
+    else:
+        content = _frame_default("{}")
+    if content is None:
+        return
+    pending = tempfile.NamedTemporaryFile(dir=profile, delete=False)
+    try:
+        with pending:
+            pending.write(content.encode("utf-8"))
+            pending.flush()
+            os.fsync(pending.fileno())
+        # SingletonLock is normally a dangling symlink. Leave it to Chromium
+        # to recover from an unclean exit. Never overwrite a concurrent change.
+        if os.path.lexists(lock):
+            return
+        if original is None:
+            # RENAME_NOREPLACE works even when the Android app UID cannot
+            # create hard links. Never publish over a concurrent first run.
+            import ctypes
+            rename = getattr(ctypes.CDLL(None), "renameat2", None)
+            if not rename or rename(-100, os.fsencode(pending.name), -100, os.fsencode(path), 1):
+                return
+        else:
+            now = path.lstat()
+            if os.path.samestat(original, now) and original.st_ctime_ns == now.st_ctime_ns:
+                os.replace(pending.name, path)
+    finally:
+        Path(pending.name).unlink(missing_ok=True)
+
+
+def native_frame(browser, env, temporary=None):
+    """Opt idle Chromium profiles into xdg-decoration on native Cutefish only."""
+    if (env.get("WAYLAND_DISPLAY") != "cutefish-0" or env.get("XDG_CURRENT_DESKTOP") != "Cutefish"
+            or env.get("XDG_SESSION_TYPE") != "wayland" or env.get("LUMINUX_CATALOG_INSTALL") != "1"
+            or os.geteuid() == 0 or browser.family not in ("chromium", "brave")):
+        return
+    try:
+        root = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        if temporary is not None:
+            data = temporary
+        elif browser.family == "brave":
+            suffix = {"stable": "", "beta": "-Beta", "nightly": "-Nightly"}[browser.channel]
+            data = root / "BraveSoftware" / ("Brave-Browser" + suffix)
+        else:
+            data = root / "chromium"
+        lock = data / "SingletonLock"
+        if not data.is_absolute() or data.resolve() != data or os.path.lexists(lock):
+            return
+        data.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if data.stat().st_uid != os.geteuid():
+            return
+        default = data / "Default"
+        if not (data / "Local State").exists():
+            default.mkdir(mode=0o700, exist_ok=True)
+        for profile in data.iterdir():
+            if profile == default or re.fullmatch(r"Profile [0-9]+", profile.name):
+                try:
+                    _seed_frame(profile, lock)
+                except (OSError, ValueError, RecursionError):
+                    continue
+    except (OSError, RuntimeError, ValueError):
+        # A read-only home or unavailable profile must never block launch.
+        return
+
+
 def run(browser, args, env, route):
     once = "--no-sandbox" in args
     gpu = graphics_args(route, once)
+    native_frame(browser, env, Path(env["HOME"]) / "profile" if once else None)
     start = time.monotonic()
     try:
         with subprocess.Popen([str(browser.path), *WAYLAND, *gpu, *args], env=env,

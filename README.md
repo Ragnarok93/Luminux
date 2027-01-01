@@ -280,10 +280,17 @@ Use **7** and **9** for top left and top right, or **1** and **3** for
 bottom left and bottom right. Repeat the same shortcut to restore the
 window. Change these bindings under **Settings → Shortcuts**.
 
-On native Cutefish, a GTK 3 client that receives an incomplete window
-button layout gets Close, Minimize and Maximize on the left. Firefox
-and Chromium can draw the buttons in their own tab strips. Complete
-layouts keep their existing order. Restart the desktop after updating.
+**Window controls.** After upgrading, end the old desktop session and
+start native Cutefish again. Supported apps get Cutefish’s Close, Minimize
+and Maximize buttons automatically. This works for existing and newly
+installed apps, including local Debian packages. Reinstalling the app is
+unnecessary. The controls switch to Restore when maximized.
+
+Apps with tools built into the title bar can keep that row. For standard
+GTK headers, Luminux uses the same button artwork as Cutefish. Reopen
+these apps after changing the desktop’s appearance. Explicit app settings,
+custom GTK 4 stylesheets and apps that draw their own controls can keep a
+different design. See [window controls and exceptions](MENUS.md#window-controls).
 
 **Settings → Sound** controls desktop mute, output volume and balance.
 Android chooses the output device and sets the overall media volume.

@@ -420,8 +420,10 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable("guest/glibc/$module",module)
                     check(File(tmp,module).setReadOnly())
                 }
-                stageExecutable("menu_integration.py","menu_integration.py")
-                check(File(tmp,"menu_integration.py").setReadOnly())
+                for(asset in listOf("menu_integration.py","electron_controls.py")) {
+                    stageExecutable(asset,asset)
+                    check(File(tmp,asset).setReadOnly())
+                }
             }
             // Update clients on every session, even on installations that
             // predate the App Store or still contain the nightly executables.

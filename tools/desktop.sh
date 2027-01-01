@@ -254,6 +254,10 @@ start_server() {
   return 1
 }
 stop_server() {
+  # Remove only our temporary GTK link, even if the user changed themes.
+  if [ -n "${caption_css:-}" ] && [ "$(readlink "$caption_css" || :)" = /tmp/w/luminux-controls/current/gtk4.css ]; then
+    rm -f -- "$caption_css" || :
+  fi
   [ -n "${server:-}" ] || return 0
   kill "$server" 2>/dev/null || true
   wait "$server" 2>/dev/null || true
@@ -1078,6 +1082,30 @@ if [ "${native_cutefish:-off}" = on ]; then
   parent=$WAYLAND_DISPLAY
   unset DISPLAY XAUTHORITY
   export WAYLAND_DISPLAY=cutefish-0
+  # Ask Firefox (including separate web app profiles) to use system
+  # decorations. GTK negotiates the native frame on this Wayland socket.
+  export MOZ_GTK_TITLEBAR_DECORATION="${MOZ_GTK_TITLEBAR_DECORATION:-none}"
+  # A GTK header bar can contain tabs, search fields and document actions.
+  # Keep those client draws. Only the three caption faces use Cutefish art.
+  if mkdir -m 700 /tmp/w/luminux-controls; then
+    export LUMINUX_CAPTION_DIR=/tmp/w/luminux-controls
+    for version in 3.0 4.0; do
+      mkdir -m 700 "$LUMINUX_CAPTION_DIR/gtk-$version"
+      printf '[Settings]\ngtk-decoration-layout=close,minimize,maximize:\n' > "$LUMINUX_CAPTION_DIR/gtk-$version/settings.ini"
+    done
+    export XDG_CONFIG_DIRS="$LUMINUX_CAPTION_DIR:${XDG_CONFIG_DIRS:-/etc/xdg}"
+    # GDK/Wayland may read the WM schema before settings.ini. Override
+    # just that schema's default. Stored choices still take priority.
+    schemas=/usr/share/glib-2.0/schemas
+    defaults="$LUMINUX_CAPTION_DIR/schemas"
+    if [ -z "${GSETTINGS_SCHEMA_DIR:-}" ] && [ -r "$schemas/org.gnome.desktop.wm.preferences.gschema.xml" ] &&
+        mkdir -m 700 "$defaults" &&
+        cp "$schemas/org.gnome.desktop.enums.xml" "$schemas/org.gnome.desktop.wm.preferences.gschema.xml" "$defaults/" &&
+        printf "%s\n" '[org.gnome.desktop.wm.preferences]' "button-layout='close,minimize,maximize:'" > "$defaults/99_luminux.gschema.override" &&
+        glib-compile-schemas --strict "$defaults"; then
+      export GSETTINGS_SCHEMA_DIR="$defaults"
+    fi
+  fi
   # The shell and Files are already running by the time the inner display
   # can be tested. Read a small, atomic decision at exec time. Never source
   # a session report or reinterpret desktop entry arguments as shell code.
@@ -1215,6 +1243,15 @@ CLIENT_ENV
   # use the inner display probe through the same wrapper as the dock.
   unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
   export LIBGL_ALWAYS_SOFTWARE=1
+  # GTK 4 has no GTK_MODULES. Publish its per-session sheet only if a
+  # user stylesheet does not already exist. Never edit an existing theme.
+  if [ -s /tmp/w/luminux-controls/current/gtk4.css ] && mkdir -p "$XDG_CONFIG_HOME/gtk-4.0" &&
+      [ ! -L "$XDG_CONFIG_HOME/gtk-4.0" ]; then
+    caption_css="$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
+    if [ ! -e "$caption_css" ] && [ ! -L "$caption_css" ]; then
+      ln -sT /tmp/w/luminux-controls/current/gtk4.css "$caption_css" || :
+    fi
+  fi
   start_cutefish_services
   /tmp/luminux-client-env cutefish-terminal &
   : > /tmp/native-cutefish.ready
