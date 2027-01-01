@@ -300,10 +300,25 @@ index a75c5e1..fcb9661 100644
              m_manager->compositor() ? m_manager->compositor()->surfaceContainer() : nullptr;
      if (bounds.isEmpty() || !container)
 diff --git a/src/wm/toplevel_event_handler.cpp b/src/wm/toplevel_event_handler.cpp
-index d68595f..9d022a2 100644
+index d68595f..9033826 100644
 --- a/src/wm/toplevel_event_handler.cpp
 +++ b/src/wm/toplevel_event_handler.cpp
-@@ -268,19 +268,7 @@ void ToplevelEventHandler::settleDrag(WindowResizer *resizer, SnapType snapped,
+@@ -228,8 +228,13 @@ void ToplevelEventHandler::applyMotion(const base::PointF &location)
+             return;
+     }
+
+-    if (!m_resizer->isResize() && m_resizer->hasMovedOrResized())
++    if (!m_resizer->isResize() && m_resizer->hasMovedOrResized()) {
++        // A new drag supersedes any previous Move to Display request.
++        // Hit testing, preview and Smart Hide must follow the same output.
++        if (!hadMoved)
++            m_manager->clearWindowOutput(window);
+         m_snapController->update(location);
++    }
+ }
+
+ bool ToplevelEventHandler::onPointerButtonReleased()
+@@ -268,19 +273,7 @@ void ToplevelEventHandler::settleDrag(WindowResizer *resizer, SnapType snapped,
              state->setRestoreBounds(initialRestoreBounds.isEmpty() ? resizer->initialBounds()
                                                                     : initialRestoreBounds);
          }
@@ -690,7 +705,7 @@ index 654482b..61138d5 100644
 
  const char *toString(SnapType type);
 diff --git a/src/wm/window_state.cpp b/src/wm/window_state.cpp
-index 1e4903b..4851596 100644
+index 1e4903b..e0ba9ff 100644
 --- a/src/wm/window_state.cpp
 +++ b/src/wm/window_state.cpp
 @@ -57,6 +57,10 @@ int restoreLayer(WindowStateType type)
@@ -783,7 +798,20 @@ index 1e4903b..4851596 100644
          saveCurrentBoundsForRestore();
 
      m_type = next;
-@@ -325,9 +350,11 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
+@@ -302,7 +327,11 @@ void WindowState::updateRestoreHistory(WindowStateType previous)
+ void WindowState::updateBoundsFromState(WindowStateType previous)
+ {
+     WindowManager *manager = m_window->manager();
+-    const base::Rect workArea = manager->workAreaFor(m_window);
++    // Restore computes geometry before the window becomes visible. Use the
++    // same reservation as the size check, even for that first configure.
++    const base::Rect workArea = isSnapped() || isMaximized()
++            ? manager->snapWorkAreaFor(m_window, m_type)
++            : manager->workAreaFor(m_window);
+
+     switch (m_type) {
+     case WindowStateType::Normal: {
+@@ -325,9 +354,11 @@ void WindowState::updateBoundsFromState(WindowStateType previous)
      }
      case WindowStateType::PrimarySnapped:
      case WindowStateType::SecondarySnapped:
