@@ -277,16 +277,22 @@ as a substitute for the digest pinned in the signed APK.
 
 The APK includes adapted Debian ARM64 builds of the
 [Cutefish compositor](https://github.com/cutefishos/cutefish-compositor/tree/1140e1204f21f9ba75d1221a5c87db1da2d8cf66),
-[Cutefish Settings](https://github.com/cutefishos/settings/tree/af7816e4c4ed0f44afbb34aed36d8de6eacf1cf3)
-and [Cutefish Files](https://github.com/cutefishos/filemanager/tree/66cca9387b6fb4054b6923ac68abddfddfd0552a)
+[Cutefish Settings](https://github.com/cutefishos/settings/tree/af7816e4c4ed0f44afbb34aed36d8de6eacf1cf3),
+[Cutefish Files](https://github.com/cutefishos/filemanager/tree/66cca9387b6fb4054b6923ac68abddfddfd0552a)
+and [Cutefish System Monitor](https://github.com/cutefishos/system-monitor/tree/30991b89ad2345632716cc5d8ff7b3cb9a1e3ad1)
 (Copyright 2026 Reion Wong). The APK packages upstream notices under
 `assets/licenses/cutefish/`. See `LICENSE`, `LICENSE.chromium`,
 `LICENSE.sommelier` and `LICENSE.apsl` for the compositor,
-`SETTINGS-LICENSE` for Settings and `FILEMANAGER-LICENSE` for Files
-(both BSD-3-Clause). The [ARM64 workflow](.github/workflows/cutefish-native.yml)
-archives all three pinned sources, toolkit and framework package hashes,
+`SETTINGS-LICENSE` for Settings, `FILEMANAGER-LICENSE` for Files and
+`MONITOR-LICENSE` for System Monitor (all three BSD-3-Clause).
+The [ARM64 workflow](.github/workflows/cutefish-native.yml)
+archives all four pinned sources, toolkit and framework package hashes,
 adapters and build scripts under `Cutefish/` in the Android build's native
 sources artifact.
+
+The [System Monitor adapter](ci/cutefish-monitor.py) adds
+[network, disk and GPU readings](ci/cutefish-monitor.h) to the native
+Cutefish client. It uses the existing Cutefish toolkit and Debian ICU.
 
 The [Files adapter](ci/cutefish-files.py) customizes Favorites and dispatches
 documents to the [Luminux chooser](app/src/main/assets/cutefish-defaults.py)
@@ -328,7 +334,7 @@ and [file manager desktop option](https://github.com/cutefishos/filemanager/blob
 The [installer](tools/provision.sh) stages the toolkit, framework, icons,
 wallpapers, shell data, Files, Terminal, Calculator, Text Editor, Clock,
 Calendar, System Monitor, Preview and Video Player. It keeps the nightly
-Settings and Files resources and translations and installs both adapted
+Settings, Files and System Monitor resources and translations and installs the adapted
 clients from the APK. From `cutefish-core` it takes only the user
 preference service, its resources and notices. The shell adapter adds a
 store shortcut and routes confirmed

@@ -144,10 +144,10 @@ exit 101'
       # Cutefish resolves applications through fixed directories and some
       # launchers hardcode /usr/bin. Keep relocated entries in the bundle.
       mkdir "$bundle/launchers"
-      # Keep the nightly translations and artwork, with the APK's pinned
-      # Settings and Files clients for host integration and sidebar actions.
-      install -m 755 /tmp/cutefish-settings "$bundle/usr/bin/cutefish-settings"
-      install -m 755 /tmp/cutefish-filemanager "$bundle/usr/bin/cutefish-filemanager"
+      # Keep the nightly translations and artwork with the APK's pinned clients.
+      for client in cutefish-settings cutefish-filemanager cutefish-system-monitor; do
+        install -m 755 "/tmp/$client" "$bundle/usr/bin/$client"
+      done
       # Copy, move, undo and Trash are handled by a separate per-user
       # service. Verify it along with the visible client before switching
       # bundles. The original D-Bus activation file assumes /usr/libexec.

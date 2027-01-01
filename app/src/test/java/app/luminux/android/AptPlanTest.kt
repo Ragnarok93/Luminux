@@ -100,7 +100,7 @@ class AptPlanTest {
                         assertTrue("include_reef=on" in script.lines())
                         assertTrue("include_windows=on" in script.lines())
                     }
-                    for(name in listOf("cutefish-settings","cutefish-filemanager")) {
+                    for(name in listOf("cutefish-settings","cutefish-filemanager","cutefish-system-monitor")) {
                         val client=File(stage,name)
                         if(task==Task.SETUP) {
                             assertTrue(client.length()>0)
@@ -159,9 +159,10 @@ class AptPlanTest {
                     assertTrue("luminux:x:$uid:$uid:" in File(dir,"passwd").readText())
                     assertTrue("luminux:x:1000:1000:" in File(root,"etc/passwd").readText())
                 }
-                for(client in listOf("cutefish-filemanager","cutefish-settings")) {
+                for(client in listOf("cutefish-filemanager","cutefish-settings","cutefish-system-monitor")) {
                     val staged=File(dir,client)
                     assertTrue(staged.canExecute())
+                    assertFalse(OWNER_WRITE in Files.getPosixFilePermissions(staged.toPath()))
                     assertArrayEquals(context.assets.open("guest/glibc/$client").use { it.readBytes() },staged.readBytes())
                 }
                 assertFalse(File(dir,"cutefish-store.py").exists())
@@ -267,6 +268,7 @@ class AptPlanTest {
                     val action=if(env==DesktopEnvironment.CUTEFISH) "desktop-browser" else "desktop"
                     assertTrue(" $action " in command.args.last())
                     assertEquals(env==DesktopEnvironment.CUTEFISH,File(checkNotNull(command.screen),"cutefish-filemanager").canExecute())
+                    assertEquals(env==DesktopEnvironment.CUTEFISH,File(checkNotNull(command.screen),"cutefish-system-monitor").canExecute())
                 } finally { command.lease?.close() }
             }
         } finally { removeTree(short) }

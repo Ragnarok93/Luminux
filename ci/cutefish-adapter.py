@@ -204,6 +204,10 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         && ::access("/tmp/cutefish-filemanager", X_OK) == 0) {
         arguments.emplace_back("/tmp/cutefish-filemanager");
         arguments.insert(arguments.end(), command.begin() + 1, command.end());
+    } else if ((name == "cutefish-system-monitor" || exe == "/opt/luminux-cutefish/current/usr/bin/cutefish-system-monitor")
+        && ::access("/tmp/cutefish-system-monitor", X_OK) == 0) {
+        arguments.emplace_back("/tmp/cutefish-system-monitor");
+        arguments.insert(arguments.end(), command.begin() + 1, command.end());
     } else if ((name == "luminux-store" || exe == "/opt/luminux-cutefish/current/usr/bin/luminux-store")
         && ::access("/tmp/luminux-store", X_OK) == 0) {
         arguments.emplace_back("/tmp/luminux-store");

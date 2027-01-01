@@ -183,6 +183,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     internal val cutefishInbox=cmd.screen?.takeIf {
         task==Task.DESKTOP && cmd.environment==DesktopEnvironment.CUTEFISH && cmd.profile==DesktopProfile.DEBIAN
     }?.let { CutefishInbox(it,desktopServices,kvm!=null) }
+    private val monitor=cmd.screen?.takeIf { cutefishInbox!=null }?.let(::DesktopMonitor)
     internal val batteries=cmd.screen?.takeIf { cmd.nativeCutefish }?.let {
         DesktopBattery(app,it,item.folder.name)
     }
@@ -238,6 +239,10 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
                     return
                 }
                 if((event and FileObserver.CLOSE_WRITE)==0) return
+                if(path=="luminux-monitor.request") {
+                    monitor?.request()
+                    return
+                }
                 // Cutefish sends a close notification only. Never read guest
                 // text, coordinates, filenames or commands for keyboard input.
                 if(path=="cutefish-ime.request" && cmd.nativeCutefish) {
@@ -260,6 +265,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     private fun stopWatching() {
         networkWatch?.cancel()
         networkWatch=null
+        monitor?.close()
         batteries?.close()
         desktop?.textTap?.cancel()
         pauseRequests()

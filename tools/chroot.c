@@ -237,11 +237,11 @@ int main(int argc, char **argv) {
             while (waitpid(child,&status,0)<0) if (errno!=EINTR) fail("namespace wait");
             return result(status);
         }
-        private_mounts(fd,temp,render,shared,notify>=0,0);
+        private_mounts(fd,temp,render,shared,notify>=0,0,requested);
     } else if (apt) {
         // APT index and download operations have their own lease, private
         // scratch, read-only procfs and no access to Home or render nodes.
-        private_mounts(fd,temp,NULL,1,0,1);
+        private_mounts(fd,temp,NULL,1,0,1,0);
     } else if (kvm) {
         // The approved worker gets one capability, never a root process,
         // changed device permissions or a device node in the desktop.
@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
         struct stat device;
         if (accelerator<3 || fstat(accelerator,&device) || !S_ISCHR(device.st_mode) ||
             device.st_rdev!=((10u<<8)|232u) || ioctl(accelerator,_IO(0xAE,0),0)!=12) return 124;
-        private_mounts(fd,temp,render,1,0,1);
+        private_mounts(fd,temp,render,1,0,1,0);
     }
     int browser=notify>=0;
     if (port.name) {

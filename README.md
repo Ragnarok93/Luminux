@@ -262,6 +262,33 @@ In the native shell, the top-left Luminux menu opens **About**, **Settings**,
 Settings opens to **Appearance**. With the LXQt panel, search for
 **App Store** or **Settings** under **Applications**.
 
+#### System Monitor
+
+End the old Cutefish session and start a new one after updating Luminux.
+The native shell and compatibility panel use the System Monitor in the
+APK, including on existing Debian installations. No reinstall is needed.
+
+- **Network** shows the Android device's download and upload rates. If
+  Android restricts device counters, the chart identifies the Luminux UID
+  (all sessions under this app) or the readable network interfaces. The
+  totals use one source at a time. The first reading sets the baseline.
+- **Disk** uses whole-device I/O, excluding partitions, encryption layers
+  and RAM disks. When the kernel hides block counters, the chart identifies
+  I/O from visible processes instead. Storage reads can stay at zero for
+  cached files. The Processes tab keeps each app's own storage accounting.
+- **GPU** reports device-wide measurements. On Samsung Xclipse the kernel
+  can supply utilization, clock speed, temperature and allocated shared
+  memory. Adreno can supply KGSL utilization and clock speed. Android
+  permissions and the kernel determine which fields appear. A dash or
+  unavailable status means a measurement is missing. Use the graphics
+  diagnostics to verify the renderer of a Linux app.
+
+Android supplies traffic totals and the GPU model on demand. Cutefish
+receives only specific read-only GPU counters, never a host sysfs mount.
+PRoot uses existing app permissions. To check a phone, start a download,
+write a file and run **Show Vulkan cube** while watching the three pages.
+Compare idle and active readings separately in chroot and PRoot.
+
 #### Default apps and file types
 
 After updating Luminux, end the previous session and start Cutefish again.

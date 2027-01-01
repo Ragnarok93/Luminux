@@ -850,6 +850,11 @@ def check_profile(profile, environment):
   entry="$XDG_DATA_HOME/applications/luminux-store.desktop"
   store=$(sed -n 's/^Exec=//p' "$entry")
   test "$store" = /tmp/luminux-store
+  test "$(command -v cutefish-system-monitor)" = /tmp/luminux-bin/cutefish-system-monitor
+  grep -Fx 'Exec=/tmp/cutefish-system-monitor' "$XDG_DATA_HOME/applications/cutefish-system-monitor.desktop"
+  if [ "${native_cutefish:-off}" != on ]; then
+    grep -Fx 'Exec=/tmp/cutefish-system-monitor' /tmp/luminux-share/applications/luminux-panel-cutefish-system-monitor.desktop
+  fi
   LC_ALL=C gio mime application/vnd.debian.binary-package | head -1 | grep -F luminux-deb.desktop
   python3 - "$store" <<'CHECK_CODING'
 import os, runpy, sys
@@ -859,6 +864,8 @@ if os.path.isfile("/var/lib/luminux-debs/luminux-local-test"):
     local = api["catalog"]()["luminux-local-test"]
     assert local.installed and local.version == "1.0" and local.architecture == "all"
     print("Verified installed local .deb in the session Store", flush=True)
+monitor = next(app for app in api["BUILTINS"] if app.id == "system-monitor")
+assert api["launch_args"](monitor) == ("/tmp/cutefish-system-monitor", [])
 craft = api["artcraft_catalog"]()
 assert len(craft) == 10 and all(os.path.isfile(app.icon_path) for app in craft.values())
 if os.path.isfile("/usr/bin/anicraft"):
@@ -1025,7 +1032,7 @@ TEST_REEF
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
         if environment == "cutefish":
-            for tool in ("cutefish-settings", "cutefish-filemanager"):
+            for tool in ("cutefish-settings", "cutefish-filemanager", "cutefish-system-monitor"):
                 shutil.copyfile(Path("bridge") / tool, directory / tool)
                 (directory / tool).chmod(0o700)
             shutil.copytree("app/src/main/assets/coding-icons", directory / "coding-icons")
@@ -1097,12 +1104,17 @@ done
             shutil.copyfile("app/src/main/assets/cutefish-store.py", Path(stage) / "cutefish-store.py")
             for asset in ("brave.svg", "COPYING-WhiteSur.txt"):
                 shutil.copyfile(Path("app/src/main/assets") / asset, Path(stage) / asset)
-            for tool in ("cutefish-settings", "cutefish-filemanager"):
+            for tool in ("cutefish-settings", "cutefish-filemanager", "cutefish-system-monitor"):
                 shutil.copyfile(Path("bridge") / tool, Path(stage) / tool)
         subprocess.run([sys.executable, "-u", "tools/check-apt-links.py",
                         *proot, "-0", "-b", stage + ":/tmp", *shell, "-ec", provision],
                        check=True, timeout=1200)
         if environment == "cutefish":
+            monitor = guest / "opt/luminux-cutefish/current/usr/bin/cutefish-system-monitor"
+            assert monitor.read_bytes() == Path("bridge/cutefish-system-monitor").read_bytes()
+            # The panel launch test must still work after an APK upgrade,
+            # even when the copy left in an old guest can no longer start.
+            monitor.write_text("#!/bin/sh\nexit 42\n")
             included = native and not browser and not windows
             for member in ("usr/bin/wine", "var/lib/luminux-windows/managed",
                            "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
@@ -1410,9 +1422,10 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
     if environment == "cutefish" and not native:
         # Upgrade the managed link left by the previous APK. The native
         # shell fixture covers a fresh Home and chroot reuses each result.
-        entry = home / ".local/share/applications/luminux-store.desktop"
-        entry.parent.mkdir(parents=True, exist_ok=True)
-        entry.symlink_to("/opt/luminux-cutefish/current/launchers/luminux-store.desktop")
+        for launcher in ("luminux-store.desktop", "cutefish-system-monitor.desktop"):
+            entry = home / ".local/share/applications" / launcher
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.symlink_to("/opt/luminux-cutefish/current/launchers/" + launcher)
     if browser:
         # Model an APK upgrade. Store and browser tests must use the session
         # copies even if the disposable guest still has an older launcher.

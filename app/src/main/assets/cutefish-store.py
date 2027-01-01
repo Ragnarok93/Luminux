@@ -824,7 +824,7 @@ BUILTINS = (
     App("calendar", "Calendar", "Plan your week and manage events.", "office-calendar"),
     App("calculator", "Calculator", "Make quick calculations.", "accessories-calculator"),
     App("text-editor", "Text Editor", "Read and write plain text.", "accessories-text-editor"),
-    App("system-monitor", "System Monitor", "Inspect processes and memory usage.", "utilities-system-monitor"),
+    App("system-monitor", "System Monitor", "Inspect processes, CPU, memory, network, disk and GPU activity.", "utilities-system-monitor"),
     App("terminal", "Terminal", "Run shell commands.", "utilities-terminal"),
     App("preview", "Preview", "View images and PDF documents.", "cutefish-preview"),
     App("video-player", "Video Player", "Play local videos.", "multimedia-video-player"),
@@ -1052,8 +1052,10 @@ def launch_args(app):
         verify(app)
     if app.id == "settings" and __file__ == "/tmp/luminux-store" and os.access("/tmp/cutefish-settings", os.X_OK):
         return "/tmp/cutefish-settings", ["-m", "appearance"]
-    if app.id == "filemanager" and __file__ == "/tmp/luminux-store" and os.access("/tmp/cutefish-filemanager", os.X_OK):
-        return "/tmp/cutefish-filemanager", []
+    if app.id in ("filemanager", "system-monitor") and __file__ == "/tmp/luminux-store":
+        client = "/tmp/cutefish-" + app.id
+        if os.access(client, os.X_OK):
+            return client, []
     return str(app.binary), ["-m", "appearance"] if app.id == "settings" else []
 
 
