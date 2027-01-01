@@ -1093,7 +1093,7 @@ TEST_REEF
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
-            for client in ("menu_integration.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
+            for client in ("menu_integration.py", "electron_controls.py", "luminux-menu-gtk3.so", "luminux-menu-qt5.so", "luminux-menu-qt6.so"):
                 source = Path("bridge" if client.endswith(".so") else "app/src/main/assets")
                 shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)
@@ -1215,7 +1215,7 @@ done
             install = Path("tools/apt.sh").read_text() + r"""
 cd /tmp
 store_configure
-install_apt --no-install-recommends geany-common l3afpad tea qtwayland5 featherpad qt6-wayland gnome-text-editor \
+install_apt --no-install-recommends geany-common l3afpad python3-gi gir1.2-gtk-3.0 tea qtwayland5 featherpad qt6-wayland gnome-text-editor \
     libreoffice-writer libreoffice-calc libreoffice-gtk3 firefox-esr chromium libsecret-1-0 libxss1 libxtst6 libxkbfile1
 apt-get download geany
 python3 -I - <<'PY_DEB'

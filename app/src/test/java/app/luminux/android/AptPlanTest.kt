@@ -149,7 +149,7 @@ class AptPlanTest {
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
                 verifyDarwinTools(dir)
-                for(name in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","menu_integration.py")) {
+                for(name in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","menu_integration.py","electron_controls.py")) {
                     val staged=File(dir,name)
                     assertEquals(options.nativeCutefish,staged.isFile)
                     if(staged.isFile) {

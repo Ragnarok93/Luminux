@@ -1,0 +1,113 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -137,4 +137,5 @@
+ cutefish_wayland_protocol(appmenu ${CMAKE_CURRENT_SOURCE_DIR}/protocols/appmenu.xml)
+ cutefish_wayland_protocol(gtk-shell ${CMAKE_CURRENT_SOURCE_DIR}/protocols/gtk-shell.xml)
++cutefish_wayland_protocol(kde-decoration ${CMAKE_CURRENT_SOURCE_DIR}/protocols/kde-decoration.xml)
+ cutefish_wayland_protocol(ext-image-capture-source-v1
+     ${WAYLAND_PROTOCOLS_DATADIR}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml)
+@@ -169,4 +170,5 @@
+     ${appmenu_SOURCES}
+     ${gtk-shell_SOURCES}
++    ${kde-decoration_SOURCES}
+     ${primary-selection-unstable-v1_SOURCES}
+     ${presentation-time_SOURCES}
+@@ -689,4 +691,6 @@
+     src/wayland/protocols/gtk_shell.cpp
+     src/wayland/protocols/gtk_shell.h
++    src/wayland/protocols/kde_decoration.cpp
++    src/wayland/protocols/kde_decoration.h
+     src/wayland/protocols/main_menu.cpp
+     src/wayland/protocols/main_menu.h
+diff --git a/src/wayland/protocol_globals.cpp b/src/wayland/protocol_globals.cpp
+--- a/src/wayland/protocol_globals.cpp
++++ b/src/wayland/protocol_globals.cpp
+@@ -25,4 +25,5 @@
+ #include "wayland/protocols/foreign_toplevel_list.h"
+ #include "wayland/protocols/gtk_shell.h"
++#include "wayland/protocols/kde_decoration.h"
+ #include "wayland/protocols/image_capture.h"
+ #include "wayland/protocols/input_method.h"
+@@ -111,5 +112,5 @@
+         || !createBackgroundEffectGlobal(display)
+         || !createWindowHintsGlobal(display, m_deps.windowManager) || !createAppMenuGlobal(display)
+-        || !createGtkShellGlobal(display)
++        || !createGtkShellGlobal(display) || !createKdeDecorationGlobal(display)
+         || !createMainMenuGlobal(display, m_seat.get()) || !createFractionalScaleGlobal(display)
+         || !createXdgOutputManagerGlobal(display) || !createViewporterGlobal(display)
+diff --git a/src/compositor/surface.h b/src/compositor/surface.h
+--- a/src/compositor/surface.h
++++ b/src/compositor/surface.h
+@@ -316,4 +316,9 @@
+     void setHasRole(bool hasRole) { m_hasRole = hasRole; }
+
++    // The KDE decoration can predate the xdg role. An empty value means
++    // that no live KDE decoration is attached to this wl_surface.
++    std::optional<bool> kdeServerDecoration() const { return m_kdeServerDecoration; }
++    void setKdeServerDecoration(std::optional<bool> server) { m_kdeServerDecoration = server; }
++
+     void addSurfaceObserver(SurfaceObserver *observer);
+     void removeSurfaceObserver(SurfaceObserver *observer);
+@@ -442,4 +447,5 @@
+     bool m_hadSubSurfaceRole = false;
+     bool m_hasRole = false;
++    std::optional<bool> m_kdeServerDecoration;
+     bool m_hasFractionalScale = false;
+     bool m_hasViewport = false;
+diff --git a/src/wm/shell_surface.h b/src/wm/shell_surface.h
+--- a/src/wm/shell_surface.h
++++ b/src/wm/shell_surface.h
+@@ -121,5 +121,5 @@
+     size_t pendingConfigureCount() const { return m_pendingConfigs.size(); }
+
+-    // Without one the effective mode is ClientSide.
++    // This tracks xdg-decoration only. GTK may instead use the KDE protocol.
+     bool hasDecorationObject() const { return m_hasDecorationObject; }
+
+@@ -244,4 +244,5 @@
+         std::optional<ConfigureState> acknowledgedConfigure;
+         bool decorationRemoval = false;
++        bool kdeServerDecoration = false;
+         std::optional<base::Rect> popupBounds;
+     };
+@@ -328,4 +329,5 @@
+
+     bool m_hasDecorationObject = false;
++    bool m_kdeServerDecoration = false;
+     bool m_decorationRemovalPending = false;
+     std::optional<CommittedState> m_committed;
+diff --git a/src/wm/shell_surface.cpp b/src/wm/shell_surface.cpp
+--- a/src/wm/shell_surface.cpp
++++ b/src/wm/shell_surface.cpp
+@@ -167,4 +167,5 @@
+         m_surface->setHasRole(false);
+     m_hasDecorationObject = false;
++    m_kdeServerDecoration = false;
+     m_decorationRemovalPending = false;
+     m_committed.reset();
+@@ -320,6 +321,7 @@
+ ShellSurface::decorationModeFor(std::optional<DecorationMode> requested) const
+ {
++    // xdg-decoration takes precedence if a client binds both protocols.
+     if (!m_hasDecorationObject)
+-        return DecorationMode::ClientSide;
++        return m_kdeServerDecoration ? DecorationMode::ServerSide : DecorationMode::ClientSide;
+     return requested.value_or(kPreferredDecorationMode);
+ }
+@@ -482,5 +484,7 @@
+     applyCommittedState(committed);
+
+-    if (committed.decorationRemoval) {
++    const bool kdeChanged = committed.kdeServerDecoration != m_kdeServerDecoration;
++    m_kdeServerDecoration = committed.kdeServerDecoration;
++    if (committed.decorationRemoval || (kdeChanged && !m_hasDecorationObject)) {
+         if (m_window) {
+             m_window->setDecorated(decorationMode() == DecorationMode::ServerSide);
+@@ -772,4 +776,6 @@
+         .acknowledgedConfigure = m_acknowledgedConfigure,
+         .decorationRemoval = std::exchange(m_decorationRemovalPending, false),
++        // Apply create, mode changes and release with the corresponding buffer.
++        .kdeServerDecoration = m_role == Role::Toplevel && surface->kdeServerDecoration().value_or(false),
+         .popupBounds = std::exchange(m_pendingPopupBounds, std::nullopt),
+     };

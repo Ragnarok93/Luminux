@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import stat
@@ -471,6 +472,10 @@ def run(command, value=None):
     if command in ("enable", "disable", "automatic", "restore"):
         write(CONFIG, pref)
     session_policy(pref, apps)
+    controls = Path(__file__).with_name("electron_controls.py")
+    if command not in ("list", "rows") and controls.is_file() and os.getenv("LUMINUX_CATALOG_INSTALL") == "1":
+        with contextlib.suppress(OSError, ValueError):
+            runpy.run_path(str(controls))["sync"](apps, pref)
     worker = Path(__file__).with_name("artcraft_delivery.py")
     if (command in ("sync", "reapply", "enable", "automatic")
             and os.environ.get("LUMINUX_CATALOG_INSTALL") == "1" and worker.is_file()
