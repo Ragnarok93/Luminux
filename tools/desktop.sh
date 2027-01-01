@@ -254,7 +254,7 @@ start_server() {
 }
 stop_server() {
   # Remove only our temporary GTK link, even if the user changed themes.
-  if [ -n "${caption_css:-}" ] && [ "$(readlink "$caption_css" || :)" = /tmp/w/luminux-controls/gtk.css ]; then
+  if [ -n "${caption_css:-}" ] && [ "$(readlink "$caption_css" || :)" = /tmp/w/luminux-controls/current/gtk4.css ]; then
     rm -f -- "$caption_css" || :
   fi
   [ -n "${server:-}" ] || return 0
@@ -1152,11 +1152,11 @@ if [ "${native_cutefish:-off}" = on ]; then
   export LIBGL_ALWAYS_SOFTWARE=1
   # GTK 4 has no GTK_MODULES. Publish its per-session sheet only if a
   # user stylesheet does not already exist. Never edit an existing theme.
-  if [ -s /tmp/w/luminux-controls/gtk.css ] && mkdir -p "$XDG_CONFIG_HOME/gtk-4.0" &&
+  if [ -s /tmp/w/luminux-controls/current/gtk4.css ] && mkdir -p "$XDG_CONFIG_HOME/gtk-4.0" &&
       [ ! -L "$XDG_CONFIG_HOME/gtk-4.0" ]; then
     caption_css="$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     if [ ! -e "$caption_css" ] && [ ! -L "$caption_css" ]; then
-      ln -sT /tmp/w/luminux-controls/gtk.css "$caption_css" || :
+      ln -sT /tmp/w/luminux-controls/current/gtk4.css "$caption_css" || :
     fi
   fi
   start_cutefish_services

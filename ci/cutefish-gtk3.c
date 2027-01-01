@@ -490,7 +490,7 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
         }
         GdkScreen *screen = gdk_display_get_default_screen(display);
         GtkSettings *settings = gtk_settings_get_for_screen(screen);
-        const char *sheet = "/tmp/w/luminux-controls/gtk.css";
+        const char *sheet = "/tmp/w/luminux-controls/current/gtk3.css";
         if (g_file_test(sheet, G_FILE_TEST_IS_REGULAR)) {
             g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
             g_autoptr(GError) error = NULL;

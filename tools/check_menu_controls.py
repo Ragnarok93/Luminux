@@ -11,8 +11,8 @@ def faces(tmp):
     from PIL import Image
     # Compare the central 14x14 region. This excludes drop shadow,
     # wallpaper, window radius and extra padding in application toolbars.
-    sheet = tmp / "w/luminux-controls/gtk.css"
-    text = (tmp / sheet.readlink().relative_to("/tmp")).read_text()
+    sheet = tmp / "w/luminux-controls/current"
+    text = (tmp / sheet.readlink().relative_to("/tmp") / "gtk3.css").read_text()
     for name in ("close", "minimize", "maximize", "restore"):
         path = re.search(r'file://(/tmp/[a-zA-Z0-9/-]+/' + name + r'\.png)', text)
         assert path, name
@@ -65,8 +65,8 @@ def check_faces(image, tmp, name, runtime, window):
     left, top, width, _ = window["bounds"]
     px = gray.load()
     candidates = []
-    for y in range(top + 9, top + 50):
-        for x in range(left + 9, left + 80):
+    for y in range(top + 9, top + 60):
+        for x in range(left + 9, left + 85):
             if px[x, y] > 175 or px[x-6, y] < 216 or px[x+6, y] < 216:
                 continue
             close = distance("close", x, y)

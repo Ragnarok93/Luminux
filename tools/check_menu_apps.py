@@ -195,7 +195,7 @@ def check_toplevels():
         embedded = check([True, False, False])
         assert embedded["active"], "Expected the last GTK window to have focus"
         stage = ROOT / "header.writing"
-        stage.write_text(json.dumps({k: embedded[k] for k in ("bounds", "decorated", "captionButtons")}))
+        stage.write_text(json.dumps({k: embedded.get(k) for k in ("bounds", "decorated", "captionButtons")}))
         stage.replace(ROOT / "header.ready")
         end = time.monotonic() + 8
         while not (ROOT / "header.captured").exists():
@@ -619,6 +619,8 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 (folder / "header.captured").touch()
         wait_for((folder / "complete").exists, 12, "GTK 3 fixture did not exit")
         status = (folder / "frame-status").read_bytes()
+        if b"installed Cutefish title button theme" not in status:
+            failures.append(("GTK 3", "Missing Cutefish title button theme"))
         for line in status.splitlines():
             if any(marker in line for marker in (b"luminux-gtk3:", b"request_mode(", b"CRITICAL", b"WARNING")):
                 print("GTK 3 decoration", runtime, line[:160], flush=True)

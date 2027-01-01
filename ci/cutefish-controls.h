@@ -54,19 +54,22 @@ inline void publishGtkControls(const Theme& theme)
         });
         if (css.empty())
             return;
-        sheet = dir + "/gtk.css";
-        std::ofstream file(sheet);
-        file << css;
-        file.close();
-        if (!file) {
-            sheet.clear();
-            return;
+        // Desktop theme managers may append GTK 4 imports through the
+        // user stylesheet link. GTK 3 cannot parse those extra rules.
+        // Share the images, but keep its private provider independent.
+        for (const char* name : {"/gtk3.css", "/gtk4.css"}) {
+            std::ofstream file(dir + name);
+            file << css;
+            file.close();
+            if (!file)
+                return;
         }
+        sheet = dir;
     }
     const std::string stage = root + "/current.new";
     unlink(stage.c_str());
     if (symlink(sheet.c_str(), stage.c_str()) == 0 &&
-        std::rename(stage.c_str(), (root + "/gtk.css").c_str()) == 0)
+        std::rename(stage.c_str(), (root + "/current").c_str()) == 0)
         previous = variant;
 }
 } // namespace cutefish::decoration
