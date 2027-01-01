@@ -39,6 +39,30 @@ def check(name, source):
     print(name, pin["version"], pin["source"], "craft-menu" if menu else "custom menu", flush=True)
 
 
+def ani_layout(ui):
+    """Reuse AniCraft's guarded menu branches, including editor-only actions."""
+    source = (ui / "src/menus.rs").read_text()
+    functions = (source[source.index("fn item(app:"):source.index("fn labeled_item(")]
+                 + source[source.index("fn registry_items("):])
+    # Custom controls live in an editor sheet. Keep the command itself here.
+    changes = {
+        'ui.menu_button(tr!("Onion Skin Options"), |ui| crate::onion::menu(app, ui));':
+            'if ui_item(ui, tr!("Onion Skin Options"), "", None) {app.cutefish_onion = true;}',
+        "crate::plugins_ui::menu(app, ui, cmds, item)": "plugins(app, ui, cmds)",
+        "crate::plugin_export_ui::menu_items(app, ui)": "exporters(app, ui)",
+        "crate::recent::menu(app, ui)": "recent(app, ui)",
+        'ui_item(ui, &t.name, "", Some(t.active))':
+            'ui.choose(&format!("tab:{}", t.id), &t.name, "", Some(t.active), true)',
+    }
+    for pattern, replacement in changes.items():
+        if functions.count(pattern) != 1:
+            raise ValueError("Unexpected AniCraft menu layout")
+        functions = functions.replace(pattern, replacement)
+    functions = functions.replace("&mut egui::Ui", "&mut Layout").replace("ui.menu_button(", "ui.submenu(")
+    return "\n".join(line for line in functions.splitlines()
+                     if not line.lstrip().startswith(("ui.label(", "ui.set_min_width(")))
+
+
 def prepare(name, source, xml):
     check(name, source)
     if hashlib.sha256(xml.read_bytes()).hexdigest() != PROTOCOL:
@@ -51,8 +75,19 @@ def prepare(name, source, xml):
     client = source / "luminux-artcraft-wayland"
     shutil.copytree(HERE / "artcraft-wayland", client)
     shutil.copyfile(xml, client / xml.name)
-    ui = source / "crates/ui-egui"
-    adapter = (HERE / "artcraft-backend.rs").read_text()
+    desktop = name in {"designcraft", "effectcraft", "lightcraft"}
+    ui = source / ("apps/" + name if desktop else "crates/ui-egui")
+    entrypoint = "main.rs" if desktop else "lib.rs"
+    crate = name if desktop else name + "-ui-egui"
+    if name == "anicraft":
+        ui, entrypoint, crate = source, "main.rs", name
+    custom = HERE / "artcraft-custom" / (name + ".rs")
+    if custom.is_file():
+        adapter = (custom.parent / "common.rs").read_text() + "\n" + custom.read_text()
+    else:
+        adapter = (HERE / "artcraft-backend.rs").read_text()
+    if name == "anicraft":
+        adapter = adapter.replace("app: &App", "app: &mut App") + "\n" + ani_layout(ui) + "\n"
     if name in ("materialcraft", "texturecraft"):
         adapter = adapter.replace("use craft::menu::", "use craft_menu::")
     if name in ("materialcraft", "pdfcraft"):
@@ -61,11 +96,13 @@ def prepare(name, source, xml):
         adapter = adapter.replace("                out.push(Event::Opened);\n", "")
         adapter = adapter.replace("                Node::Heading(label) => {self.add(parent, label, 0, 0, false, None)?;}\n", "")
     (ui / "src/cutefish_menu.rs").write_text(adapter)
-    with (ui / "src/lib.rs").open("a") as f:
+    with (ui / "src" / entrypoint).open("a") as f:
         f.write('\n#[cfg(target_os = "linux")]\nmod cutefish_menu;\n')
     manifest = ui / "Cargo.toml"
     deps = 'luminux-artcraft-wayland = { path = "../../luminux-artcraft-wayland" }\n'
     extra = [' "luminux-artcraft-wayland",']
+    if name == "anicraft":
+        deps = deps.replace("../../", "")
     if name == "vectorcraft":
         deps += "eframe = { workspace = true }\n"
         extra.append(' "eframe",')
@@ -76,7 +113,7 @@ def prepare(name, source, xml):
     # and checksum, including the existing raw-window-handle 0.6.2.
     lock = source / "Cargo.lock"
     data = lock.read_text()
-    start = data.index('dependencies = [\n', data.index(f'name = "{name}-ui-egui"\n')) + len('dependencies = [\n')
+    start = data.index('dependencies = [\n', data.index(f'name = "{crate}"\n')) + len('dependencies = [\n')
     stop = data.index("]\n", start)
     updated = "\n".join(sorted(data[start:stop].splitlines() + extra)) + "\n"
     data = data[:start] + updated + data[stop:]

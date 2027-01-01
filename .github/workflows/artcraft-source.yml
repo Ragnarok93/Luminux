@@ -6,7 +6,9 @@ on:
       - '.github/workflows/artcraft-source.yml'
       - 'ci/artcraft-patches/**'
       - 'ci/artcraft-wayland/**'
+      - 'ci/artcraft-custom/**'
       - 'ci/artcraft-source.py'
+      - 'ci/artcraft-bundle.py'
       - 'ci/artcraft-backend.rs'
       - 'ci/artcraft-pins.json'
   workflow_dispatch:
@@ -15,7 +17,7 @@ on:
         description: Editor to build
         type: choice
         default: photocraft
-        options: [photocraft, vectorcraft, texturecraft, pdfcraft, materialcraft]
+        options: [photocraft, vectorcraft, texturecraft, pdfcraft, materialcraft, effectcraft, designcraft, lightcraft, filmcraft, anicraft]
 permissions:
   contents: read
 jobs:
@@ -69,3 +71,7 @@ jobs:
           cargo +1.100.0 build --locked --bin "$EDITOR_NAME" -p "$EDITOR_NAME"
           file "target/debug/$EDITOR_NAME" | grep 'ARM aarch64'
           sha256sum "target/debug/$EDITOR_NAME"
+      - name: Stage a private overlay for guest tests and exercise rollback policy
+        run: |
+          python3 ci/artcraft-bundle.py "$EDITOR_NAME" editor "editor/target/debug/$EDITOR_NAME" overlay
+          python3 tools/check-artcraft.py -k private_editor

@@ -80,12 +80,13 @@ tar -xzf /out/sources/compositor.tar.gz
   mkdir gtk3
   cd gtk3
   tar -xzf /out/sources/appmenu-gtk-module.tar.gz
+  python3 /out/sources/cutefish-gtk3.py lib
   wayland-scanner client-header ../protocols/gtk-shell.xml gtk-shell-client.h
   wayland-scanner private-code ../protocols/gtk-shell.xml gtk-shell-code.c
   gcc -O2 -Wall -Werror -Wno-deprecated-declarations -shared -fPIC \
     -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 -I. -Ilib \
     /out/sources/cutefish-gtk3.c lib/*.c gtk-shell-code.c \
-    $(pkg-config --cflags --libs gtk+-3.0 wayland-client) -o /out/guest/luminux-menu-gtk3.so
+    $(pkg-config --cflags --libs gtk+-3.0 wayland-client gmodule-2.0) -o /out/guest/luminux-menu-gtk3.so
   cp LICENSE /out/guest/APPMENU-LICENSE
   cp /usr/share/common-licenses/GPL-3 /out/guest/APPMENU-GPL-3
 )

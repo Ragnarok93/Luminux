@@ -558,7 +558,7 @@ index 26a4d45..2d349e3 100644
      base::Timer m_updateTimer;
      std::vector<base::Subscription> m_subscriptions;
 diff --git a/src/shell/menubar/gtk_menu.cpp b/src/shell/menubar/gtk_menu.cpp
-index 9616b3e..aea8c53 100644
+index 9616b3e..2edac7d 100644
 --- a/src/shell/menubar/gtk_menu.cpp
 +++ b/src/shell/menubar/gtk_menu.cpp
 @@ -113,6 +113,10 @@ GtkMenu::GtkMenu(dbus::Connection *bus, compositor::GtkMenuAddress address)
@@ -579,7 +579,19 @@ index 9616b3e..aea8c53 100644
 +    acknowledge(false);
      for (int exporter = 0; exporter < kExporterCount; ++exporter) {
          const std::set<uint32_t> &groups = m_subscribed[exporter];
-@@ -378,9 +383,13 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
+@@ -193,4 +198,5 @@ void GtkMenu::start(int exporter, std::vector<uint32_t> requested)
+                     std::vector<Entry> linked;
+                     if (reply.read(menus)) {
++                        m_loaded[exporter].insert(groups.begin(), groups.end());
+                         for (const auto &[group, menu, items] : menus) {
+                             if (std::find(groups.begin(), groups.end(), group) == groups.end())
+@@ -206,5 +212,4 @@ void GtkMenu::start(int exporter, std::vector<uint32_t> requested)
+                         }
+                     }
+-                    m_loaded[exporter].insert(groups.begin(), groups.end());
+                     subscribeLinks(exporter, linked);
+                     if (initial)
+@@ -378,9 +383,17 @@ void GtkMenu::flatten(int exporter, uint32_t group, uint32_t menu, const std::st
  {
      // Links may form a cycle.
 -    if (depth > kMaxDepth)
@@ -590,37 +602,52 @@ index 9616b3e..aea8c53 100644
      const auto it = m_menus.find({exporter, group, menu});
 -    if (it == m_menus.end())
 +    if (it == m_menus.end()) {
-+        m_complete = false;
++        // GMenuExporter omits empty models in a successful Start reply,
++        // including initially empty Recent and plugin submenus. Changed
++        // will fill those in later. A failed subscription is different.
++        if (!loaded(exporter, group))
++            m_complete = false;
          return;
 +    }
 
      const auto addSeparator = [&](const std::string &separatorKey) {
-@@ -444,4 +453,5 @@ void GtkMenu::rebuild()
+@@ -444,4 +457,5 @@ void GtkMenu::rebuild()
          return;
      m_built = true;
 +    m_complete = true;
 
      std::unordered_map<int32_t, compositor::MenuItem> items;
-@@ -482,4 +492,7 @@ void GtkMenu::rebuild()
-     std::erase_if(m_open, [this](int32_t id) { return !m_items.count(id); });
+@@ -466,4 +480,17 @@ void GtkMenu::rebuild()
+     flatten(kMenuBar, 0, 0, {}, "m", 0, 0, items, targets);
 
-+    if (m_address.menubarPath.starts_with("/org/luminux/Menu/"))
-+        acknowledge(completeTree());
++    if (m_address.menubarPath.starts_with("/org/luminux/Menu/")) {
++        const bool ready = completeTree(items, targets);
++        acknowledge(ready);
++        if (!ready) {
++            // Keep the application in control. Do not expose a second,
++            // incomplete tree while waiting for missing groups or actions.
++            items.clear();
++            targets.clear();
++            items[0].hasSubmenu = true;
++            items[0].childrenLoaded = true;
++        }
++    }
 +
-     for (int32_t id : changed) {
-         if (m_items.count(id))
-@@ -493,4 +506,40 @@ void GtkMenu::rebuild()
+     std::vector<int32_t> updated;
+     std::vector<int32_t> changed;
+@@ -493,4 +520,41 @@ void GtkMenu::rebuild()
  }
 
 +// The module is allowed to reclaim its widget space only for a usable
 +// tree. Disabled commands are normal; unresolved commands are not.
-+bool GtkMenu::completeTree() const
++bool GtkMenu::completeTree(const std::unordered_map<int32_t, compositor::MenuItem> &items,
++                           const std::unordered_map<int32_t, Target> &targets) const
 +{
-+    if (!m_complete || m_items.size() >= kMaxItems || root().children.empty())
++    if (!m_complete || items.size() >= kMaxItems || items.at(0).children.empty())
 +        return false;
 +    bool command = false;
-+    for (const auto &[id, target] : m_targets) {
-+        const auto &entry = m_items.at(id);
++    for (const auto &[id, target] : targets) {
++        const auto &entry = items.at(id);
 +        if (entry.hasSubmenu && !entry.childrenLoaded)
 +            return false;
 +        if (!target.submenuAction.empty() && !findAction(target.submenuAction))
@@ -650,7 +677,7 @@ index 9616b3e..aea8c53 100644
 +
  void GtkMenu::refresh(int32_t id)
  {
-@@ -534,4 +583,7 @@ void GtkMenu::closed(int32_t id)
+@@ -534,4 +598,7 @@ void GtkMenu::closed(int32_t id)
  void GtkMenu::activate(int32_t id)
  {
 +    const auto *entry = item(id);
@@ -659,7 +686,7 @@ index 9616b3e..aea8c53 100644
      const auto it = m_targets.find(id);
      if (it == m_targets.end() || it->second.action.empty())
 diff --git a/src/shell/menubar/gtk_menu.h b/src/shell/menubar/gtk_menu.h
-index 89139c1..a1b66a1 100644
+index 89139c1..1704bf6 100644
 --- a/src/shell/menubar/gtk_menu.h
 +++ b/src/shell/menubar/gtk_menu.h
 @@ -98,5 +98,5 @@ private:
@@ -669,12 +696,13 @@ index 89139c1..a1b66a1 100644
 +    // By prefix: "app", "win" and "unity".
      std::map<std::string, base::dbus::Proxy> m_actionProxies;
      std::vector<base::dbus::Match> m_matches;
-@@ -109,4 +109,8 @@ private:
+@@ -109,4 +109,9 @@ private:
      int m_loading = 0;
      bool m_built = false;
 +    bool m_complete = false;
 +    bool m_acknowledged = false;
-+    bool completeTree() const;
++    bool completeTree(const std::unordered_map<int32_t, compositor::MenuItem> &items,
++                      const std::unordered_map<int32_t, Target> &targets) const;
 +    void acknowledge(bool imported);
 
      std::unordered_map<int32_t, compositor::MenuItem> m_items;

@@ -1147,10 +1147,17 @@ done
 cd /tmp
 store_configure
 install_apt --no-install-recommends geany-common tea qtwayland5 featherpad qt6-wayland gnome-text-editor \
-    libreoffice-writer libreoffice-calc libreoffice-gtk3 firefox-esr
+    libreoffice-writer libreoffice-calc libreoffice-gtk3 firefox-esr chromium libsecret-1-0 libxss1 libxtst6 libxkbfile1
 apt-get download geany
-mv geany_*_arm64.deb luminux-local.deb
-digest=$(sha256sum <luminux-local.deb | cut -d' ' -f1)
+python3 -I - <<'PY_DEB'
+import runpy
+from pathlib import Path
+api = runpy.run_path("/tmp/deb_installer.py")
+review, staged = api["prepare"](next(Path("/tmp").glob("geany_*_arm64.deb")))
+print("Local package reviewed", review)
+api["publish"](staged, review.digest).replace(api["INBOX"])
+PY_DEB
+digest=$(sha256sum /tmp/luminux-local.deb | cut -d' ' -f1)
 live_store "install-debfile-$digest"
 test -e /var/lib/luminux-debs/geany
 """
@@ -1516,7 +1523,14 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
             user = ["-i", f"{uid}:{uid}", "-b", stage + "/passwd:/etc/passwd"]
         command = [*desktop_proot, *user, "-b", stage + ":/tmp", "-b", stage + "/shm:/dev/shm",
                    *shell, "/tmp/desktop.sh"]
-        check_desktop(command, panel, session, name + "-proot", expected, wayland)
+        menu_error = None
+        try:
+            check_desktop(command, panel, session, name + "-proot", expected, wayland)
+        except subprocess.CalledProcessError as error:
+            if not menus:
+                raise
+            print("PRoot interactions failed. Also testing chroot.", flush=True)
+            menu_error = error
         if native and not browser and not windows and not menus:
             data = home / ".local/share"
             assert (data / "luminux-store/featherpad/app").is_file()
@@ -1567,6 +1581,8 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
         if wayland:
             save_frames(session, name + "-chroot")
+    if menus and menu_error:
+        raise menu_error
     if name == "debian-cutefish-native":
         check_native_apply(proot, shell, root, apt_stage)
     if browser:

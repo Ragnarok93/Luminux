@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// GTK 3 module for the nested Cutefish desktop. The unmodified Vala Panel
-// parser owns action names, accelerators, radio groups and submenu signals.
+// GTK 3 module for the nested Cutefish desktop. The Vala Panel parser owns
+// action names, accelerators, radio groups and submenu signals.
 #include <gtk/gtk.h>
 #include <gdk/gdkwayland.h>
 #include <gdk/gdkx.h>
@@ -24,7 +24,7 @@ typedef struct {
     gboolean added_bus_name;
     char *path, *report;
     guint model_id, actions_id, control_id, timer;
-    gboolean hidden, no_show_all;
+    gboolean hidden, no_show_all, activated;
 } Export;
 
 static struct gtk_shell1 *shell;
@@ -35,11 +35,95 @@ static GDBusNodeInfo *info;
 static char *owner, *identity;
 static guint next_id;
 static GList *exports;
+static guint filter_id;
 
 static void report(Export *e, const char *result)
 {
     if (e->report)
         g_file_set_contents(e->report, result, -1, NULL);
+}
+
+// org.gtk.Actions does not expose a caller in its activation callback.
+// Restrict writes to our own paths to the current registrar connection.
+// GDBus runs this filter on its worker, so it owns an immutable name copy.
+static GDBusMessage *filter(GDBusConnection *bus, GDBusMessage *message,
+                            gboolean incoming, gpointer expected)
+{
+    if (incoming && g_dbus_message_get_message_type(message) == G_DBUS_MESSAGE_TYPE_METHOD_CALL &&
+        g_str_has_prefix(g_dbus_message_get_path(message), "/org/luminux/Menu/") &&
+        (!g_strcmp0(g_dbus_message_get_member(message), "Activate") ||
+         !g_strcmp0(g_dbus_message_get_member(message), "SetState")) &&
+        g_strcmp0(g_dbus_message_get_sender(message), expected)) {
+        if (!(g_dbus_message_get_flags(message) & G_DBUS_MESSAGE_FLAGS_NO_REPLY_EXPECTED)) {
+            g_autoptr(GDBusMessage) reply = g_dbus_message_new_method_error_literal(
+                message, "org.freedesktop.DBus.Error.AccessDenied", "Not the desktop menu importer");
+            g_dbus_connection_send_message(bus, reply, G_DBUS_SEND_MESSAGE_FLAGS_NONE, NULL, NULL);
+        }
+        g_object_unref(message);
+        return NULL;
+    }
+    return message;
+}
+
+typedef struct {
+    GtkMenuItem *item;
+    UnityGtkActionGroup *group;
+} Activation;
+
+static void free_activation(gpointer data)
+{
+    Activation *a = data;
+    g_object_unref(a->item);
+    g_object_unref(a->group);
+    g_free(a);
+}
+
+static gboolean activate_idle(gpointer data)
+{
+    Activation *a = data;
+    GtkWidget *widget = GTK_WIDGET(a->item);
+    if (gtk_menu_item_get_submenu(a->item)) return G_SOURCE_REMOVE;
+    // Resolve through GtkMenu attach widgets, including nested submenus.
+    // Reject items disabled, reparented or detached since DBus dispatch.
+    for (unsigned depth = 0; depth <= 16 && GTK_IS_MENU_ITEM(widget); ++depth) {
+        if (!gtk_widget_get_visible(widget) || !gtk_widget_is_sensitive(widget) ||
+            gtk_widget_in_destruction(widget)) break;
+        GtkWidget *parent = gtk_widget_get_parent(widget);
+        if (GTK_IS_MENU_BAR(parent)) {
+            Export *e = g_object_get_data(G_OBJECT(parent), KEY);
+            if (!owner || !e || !e->hidden || e->actions != a->group ||
+                gtk_widget_get_visible(parent) || gtk_widget_get_toplevel(parent) != e->window ||
+                !gtk_widget_get_mapped(e->window) || !gtk_widget_is_sensitive(e->window))
+                break;
+            GtkWidget *grab = gtk_grab_get_current();
+            if (grab && gtk_widget_get_toplevel(grab) != e->window) break;
+            g_object_ref(parent);
+            gtk_menu_item_activate(a->item);
+            // A command may have synchronously closed the document or
+            // entered a nested GTK event loop. Check the generation again.
+            e = g_object_get_data(G_OBJECT(parent), KEY);
+            if (e && e->hidden && e->actions == a->group && !e->activated) {
+                e->activated = TRUE;
+                report(e, "activated");
+            }
+            g_object_unref(parent);
+            break;
+        }
+        if (!GTK_IS_MENU(parent)) break;
+        widget = gtk_menu_get_attach_widget(GTK_MENU(parent));
+    }
+    return G_SOURCE_REMOVE;
+}
+
+// Called only from the pinned parser's menu dispatch (cutefish-gtk3.py).
+// Preserve its deferred GTK call so modal dialogs can run a nested loop.
+void luminux_queue_activate(GtkMenuItem *item, UnityGtkActionGroup *group)
+{
+    if (!group) return;
+    Activation *a = g_new(Activation, 1);
+    a->item = g_object_ref(item);
+    a->group = g_object_ref(group);
+    gdk_threads_add_idle_full(G_PRIORITY_DEFAULT_IDLE, activate_idle, a, free_activation);
 }
 
 static void restore(Export *e)
@@ -77,6 +161,7 @@ static void control(GDBusConnection *bus, const gchar *sender, const gchar *path
         if (!e->hidden && gtk_widget_get_visible(e->bar)) {
             e->no_show_all = gtk_widget_get_no_show_all(e->bar);
             e->hidden = TRUE;
+            e->activated = FALSE;
             gtk_widget_set_no_show_all(e->bar, TRUE);
             gtk_widget_hide(e->bar);
             report(e, "imported");
@@ -264,6 +349,7 @@ static void appeared(GDBusConnection *bus, const char *name, const char *sender,
     g_set_object(&connection, bus);
     g_free(owner);
     owner = g_strdup(sender);
+    filter_id = g_dbus_connection_add_filter(bus, filter, g_strdup(sender), g_free);
     discover();
 }
 
@@ -274,6 +360,10 @@ static void vanished(GDBusConnection *bus, const char *name, gpointer unused)
         Export *e = exports->data;
         report(e, "withdrawn");
         detach(e->bar, NULL);
+    }
+    if (filter_id) {
+        g_dbus_connection_remove_filter(connection, filter_id);
+        filter_id = 0;
     }
     g_clear_object(&connection);
 }
@@ -310,6 +400,14 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
         return;
     g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
     g_autofree char *base = g_path_get_basename(exe ? exe : (g_get_prgname() ?: "unknown"));
+    if (exe && !strcmp(base, "app")) {
+        g_autofree char *dir = g_path_get_dirname(exe);
+        g_autofree char *parent = g_path_get_dirname(dir);
+        if (g_str_has_suffix(parent, "/luminux-store")) {
+            g_free(base);
+            base = g_path_get_basename(dir);
+        }
+    }
     identity = g_compute_checksum_for_string(G_CHECKSUM_SHA256, base, -1);
     if (g_key_file_has_key(policy, "disabled", identity, NULL)) return;
     if (g_get_prgname()) {
@@ -330,3 +428,11 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
 }
 
 G_MODULE_EXPORT void gtk_module_init(gint *argc, gchar ***argv) {}
+
+// Emission hooks, registered types and the registrar watch outlive any
+// individual GTK settings object, even when the settings owner restarts.
+G_MODULE_EXPORT const char *g_module_check_init(GModule *module)
+{
+    g_module_make_resident(module);
+    return NULL;
+}

@@ -82,7 +82,7 @@ APT::Get::allow-change-held-packages "false";
 APT::Get::AllowUnauthenticated "false";
 // The session and the worker have different /tmp mounts. Notify only via
 // a guest-owned stamp. Never run user code or read the home as guest root.
-DPkg::Post-Invoke { "touch -h /var/cache/luminux-menus.changed || true"; };
+DPkg::Post-Invoke { "(set -C; : > /var/cache/luminux-menus.changed) 2>/dev/null || touch -ch /var/cache/luminux-menus.changed || true"; };
 ARCH
 }
 

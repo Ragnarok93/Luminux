@@ -11,7 +11,6 @@ from pathlib import Path
 import signal
 import struct
 import subprocess
-import sys
 import time
 import zipfile
 
@@ -47,13 +46,19 @@ def client(name, env):
         # without touching the desktop user's saved policy.
         env.update(XDG_CONFIG_HOME=str(ROOT / "config"), XDG_CACHE_HOME=str(ROOT / "cache"))
         return ["/tmp/cutefish-settings", "-m", "integration"]
+    # Use the packaged clients' libraries, as in the Geany probe.
+    env.pop("LD_LIBRARY_PATH", None)
     if name == "firefox":
         profile = ROOT / "browser"
         profile.mkdir()
+        (profile / "user.js").write_text(
+            'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+            'user_pref("browser.aboutwelcome.enabled", false);\n')
         (ROOT / "page.html").write_text("<title>Cutefish Menu Probe</title><h1>Local document</h1>")
         return ["firefox-esr", "--no-remote", "--profile", str(profile), "--offline",
                 (ROOT / "page.html").as_uri()]
     if name in ("writer", "calc"):
+        env["SAL_USE_VCLPLUGIN"] = "gtk3"
         profile = ROOT / ("office-" + name)
         (profile / "user").mkdir(parents=True)
         (profile / "user/registrymodifications.xcu").write_text(
@@ -110,12 +115,23 @@ def guest():
                 # This is the process group created above, never a user-wide
                 # pkill. The editor and its documents are disposable fixtures.
                 if process.poll() is None:
-                    process.terminate()
+                    # LibreOffice can still have a launcher and a separate
+                    # editor in this group when the document has been saved.
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     try:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=3)
+                # Keep a bounded diagnostic on the private guest volume.
+                # Do not upload raw Wayland traces with the captures.
+                with log.open("rb") as stream:
+                    lines = [line[:180] for line in stream.read(512 * 1024).splitlines()
+                             if any(key in line.lower() for key in (b"failed", b"error:", b"critical"))]
+                (ROOT / (name + ".errors")).write_bytes(b"\n".join(lines[:5]))
                 log.unlink(missing_ok=True)
                 if name == "settings":
                     subprocess.run([*helper, "sync"], timeout=35, check=True)
@@ -228,7 +244,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             initial = wire().count(b".get_toplevel(")
             keys(0xffe3, ord("n"))
             wait_for(lambda: wire().count(b".get_toplevel(") > initial, 10, "Firefox New Window failed")
-            capture(name + "-second")
+            image = capture(name + "-second")
         # F10 on GTK 4 opens the application menu. Elsewhere ask for File
         # through the app's normal mnemonic. Record the visual result without
         # confusing it with a command sent by the desktop.
@@ -265,6 +281,9 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             finally:
                 (folder / (name + ".stop")).touch()
                 wait_for((folder / (name + ".exit")).exists, 42, "Guest did not stop " + name)
+                errors = folder / (name + ".errors")
+                if failures and failures[-1][0] == name and errors.is_file():
+                    print("Guest diagnostics", runtime, name, errors.read_bytes(), flush=True)
         wait_for((folder / "complete").exists, 8, "Guest did not finish")
     finally:
         (folder / "abort").touch()

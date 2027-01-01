@@ -1,0 +1,57 @@
+diff --git a/apps/filmcraft/src/main.rs b/apps/filmcraft/src/main.rs
+index 0ada7b1..850ee72 100644
+--- a/apps/filmcraft/src/main.rs
++++ b/apps/filmcraft/src/main.rs
+@@ -682,4 +682,6 @@ fn app_creator(
+             app.ui.show_menu_bar = false;
+         }
++        #[cfg(target_os = "linux")]
++        app.install_cutefish(cc);
+         if let Some((rx, ready, disabled)) = control {
+             // A listener that never came up is reported where a user or agent will see it:
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index a50ce74..648d53d 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -123,4 +123,6 @@ impl FilmcraftApp {
+             transcript_cache: Default::default(),
+             command_inbox: None,
++            #[cfg(target_os = "linux")]
++            cutefish_menu: None,
+             v_down: false,
+             stale_clipboard_media: None,
+@@ -210,4 +212,12 @@ impl FilmcraftApp {
+     /// Install the theme once, then keep fonts ready; a saved language without its system face
+     /// falls back to English as before.
++    #[cfg(target_os = "linux")]
++    pub fn install_cutefish(&mut self, cc: &eframe::CreationContext<'_>) {
++        self.cutefish_menu = crate::cutefish_menu::Menu::new(cc, self);
++        if self.cutefish_menu.is_some() {
++            self.ui.show_menu_bar = false;
++        }
++    }
++
+     fn logic_theme(&mut self, ctx: &egui::Context) {
+         if !self.styled {
+@@ -335,4 +345,10 @@ impl FilmcraftApp {
+         self.logic_session_events();
+         self.logic_command_inbox(ctx);
++        #[cfg(target_os = "linux")]
++        {
++            let mut menu = self.cutefish_menu.take();
++            crate::cutefish_menu::Menu::poll(&mut menu, self, ctx);
++            self.cutefish_menu = menu;
++        }
+         self.advance_playback(ctx);
+         self.advance_source_playback(ctx);
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index e6424ba..5de2070 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -406,4 +406,6 @@ pub struct FilmcraftApp {
+     /// Commands from outside the UI (native menu bar), invoked on the UI thread.
+     pub command_inbox: Option<Receiver<String>>,
++    #[cfg(target_os = "linux")]
++    cutefish_menu: Option<cutefish_menu::Menu>,
+     /// A V key press (or a Ctrl+V paste) reached the app and its release hasn't yet.
+     v_down: bool,

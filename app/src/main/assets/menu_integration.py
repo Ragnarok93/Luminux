@@ -21,9 +21,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 SCHEMA = 1
-PROFILE_VERSION = 2
+PROFILE_VERSION = 3
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "luminux/menu-preferences.json"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "luminux/menus.json"
 RUNTIME = Path(os.getenv("XDG_RUNTIME_DIR", "/tmp/w")) / "luminux-menus"
@@ -203,9 +204,9 @@ def executable(line):
     return Path(found) if found else None, Path(name).name
 
 
-def discover(path, ident, owner, old, generation):
-    fingerprint = [stamp(path), generation, PROFILE_VERSION]
-    if old.get("fingerprint") == fingerprint:
+def discover(path, ident, owner, old, force=False):
+    fingerprint = [stamp(path), list(owner or ()), PROFILE_VERSION, str(path)]
+    if old.get("fingerprint") == fingerprint and not force:
         exe = old.get("executable")
         if not exe or stamp(Path(exe)) == old.get("binary"):
             return old
@@ -229,7 +230,7 @@ def discover(path, ident, owner, old, generation):
     args.extend(k + "=" + v for k, v in entry.items() if k.startswith(("x-flatpak", "x-appimage-")))
     if program:
         args.append(str(program))
-        if (program.parent / "resources/app.asar").is_file():
+        if any((program.parent / f"resources/{p}").is_file() for p in ("app.asar", "app/node_modules.asar")):
             args.append("app.asar")
     args.extend(word for word in shlex.split(entry.get("Exec", "")) if word.endswith((".jar", ".exe")))
     family, _, route, reason = next(rule for rule in PROFILES if any(re.search(rule[1], x, re.I) for x in args))
@@ -239,15 +240,22 @@ def discover(path, ident, owner, old, generation):
             aliases.append(program.resolve().name)
     if family == "LibreOffice":
         aliases.append("soffice.bin")
+    binary = stamp(program) if program else []
+    since = max([0] + [max(s[2:]) for s in (binary, fingerprint[0]) if s])
+    if old and (old.get("fingerprint") != fingerprint or old.get("binary") != binary):
+        since = max(since, time.time_ns())
+    elif old:
+        since = max(since, old.get("since", 0))
     return dict(id=ident, name=entry.get("Name", ident[:-8]), package=package, version=version,
                 toolkit=family, route=route, reason=reason, aliases=sorted({key(x) for x in aliases if x}),
-                executable=str(program or ""), binary=stamp(program) if program else [], fingerprint=fingerprint)
+                executable=str(program or ""), binary=binary, fingerprint=fingerprint, since=since)
 
 
 def inventory(cache, force=False):
     generation = stamp(DPKG) + stamp(Path("/var/cache/luminux-menus.changed"))
-    valid = cache.get("profile") == PROFILE_VERSION and cache.get("dpkg") == generation
-    previous = {app["id"]: app for app in cache.get("inventory", [])} if valid and not force else {}
+    matches = cache.get("profile") == PROFILE_VERSION
+    valid = matches and cache.get("dpkg") == generation and isinstance(cache.get("owners"), dict)
+    previous = {app["id"]: app for app in cache.get("inventory", [])} if matches else {}
     if not valid or force:
         try:
             cache["owners"] = packages()
@@ -264,7 +272,7 @@ def inventory(cache, force=False):
             seen.add(path.name)
             try:
                 app = discover(path, path.name, cache["owners"].get(str(path)),
-                               previous.get(path.name, {}), generation)
+                               previous.get(path.name, {}), force)
                 if app:
                     apps.append(app)
             except (configparser.Error, KeyError, ValueError, OSError, UnicodeError):
@@ -284,7 +292,7 @@ def observations():
     return events
 
 
-def describe(app, automatic, enabled, events):
+def describe(app, automatic, enabled, events, shared=()):
     route = app["route"]
     reason = app["reason"]
     status = NATIVE if route == "main-menu-v1" else UNSUPPORTED
@@ -297,8 +305,10 @@ def describe(app, automatic, enabled, events):
     elif route in ("gtk3", "vcl", "gmenu", "dbusmenu"):
         status = PARTIAL
     if automatic and enabled and route != "main-menu-v1":
-        stamp_ns = max([0] + [s[2] for s in [app["binary"], *app["fingerprint"][:2]] if s])
-        observed = [event for name in app["aliases"] for event in events.get(name, ()) if event[0] >= stamp_ns]
+        observed = [event for name in app["aliases"] if name not in shared
+                    for event in events.get(name, ()) if event[0] >= app["since"]]
+        if not observed and any(name in shared and events.get(name) for name in app["aliases"]):
+            status, reason = PARTIAL, "Multiple launchers use this process. Cannot attribute actions to this launcher."
         if observed:
             state = max(observed)[1]
             if state in ("timeout", "failed", "withdrawn"):
@@ -307,6 +317,9 @@ def describe(app, automatic, enabled, events):
                           "timeout": "Cutefish did not confirm every menu action.",
                           "withdrawn": "The exporter lost its connection or the menu became incomplete."}[state]
                 reason += " The local menu is retained."
+            elif state == "activated":
+                status, reason = FULL, ("Last verified GTK window exported its actions, hid its local menu "
+                                        "and dispatched a command from Cutefish.")
             elif state == "imported":
                 status, reason = PARTIAL, "Cutefish validated this window’s menu and actions. Command execution is unverified."
             elif state == "exporting":
@@ -334,6 +347,12 @@ def run(command, value=None):
         return int(not pref["automatic"] or value in pref["disabled"])
     cache = load(CACHE)
     if command == "prepare":
+        # The private directory is normally new on each session. Never
+        # carry a prior compositor's runtime evidence through a restart.
+        for path in RUNTIME.glob("*.event"):
+            if re.fullmatch(r"[0-9a-f]{64}-[0-9]+-[0-9]+\.event", path.name):
+                with contextlib.suppress(OSError):
+                    path.unlink()
         session_policy(pref, cache.get("inventory", []))
         return 0
     if command not in ("automatic", "enable", "disable", "restore", "sync", "list", "rows", "reapply"):
@@ -355,7 +374,11 @@ def run(command, value=None):
         write(CONFIG, pref)
     session_policy(pref, apps)
     events = observations()
-    rows = [describe(a, pref["automatic"], a["id"] not in pref["disabled"], events) for a in apps]
+    aliases, shared = set(), set()
+    for app in apps:
+        shared.update(aliases.intersection(app["aliases"]))
+        aliases.update(app["aliases"])
+    rows = [describe(a, pref["automatic"], a["id"] not in pref["disabled"], events, shared) for a in apps]
     result = dict(schema=SCHEMA, profile=PROFILE_VERSION, automatic=pref["automatic"], apps=rows)
     write(CACHE, dict(result, inventory=apps, owners=cache["owners"], dpkg=cache["dpkg"]))
     if command == "list":

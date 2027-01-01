@@ -1,0 +1,32 @@
+diff --git a/apps/effectcraft/src/main.rs b/apps/effectcraft/src/main.rs
+index ba260e0..d9d69ec 100644
+--- a/apps/effectcraft/src/main.rs
++++ b/apps/effectcraft/src/main.rs
+@@ -689,5 +689,13 @@ fn run_desktop(reporter: &crash_report::Shutdown, arguments: &[std::ffi::OsStrin
+             }
+             log::info!("app created; the window shows after its first frame");
++            #[cfg(target_os = "linux")]
++            let cutefish_menu = cutefish_menu::Menu::new(cc, &app);
++            #[cfg(target_os = "linux")]
++            if cutefish_menu.is_some() {
++                app.ui.show_menu_bar = false;
++            }
+             Ok(Box::new(Desktop {
++                #[cfg(target_os = "linux")]
++                cutefish_menu,
+                 #[cfg(target_os = "macos")]
+                 menu: native_menu::NativeBar::new(&cc.egui_ctx),
+@@ -792,4 +800,6 @@ struct Desktop {
+     #[cfg(target_os = "macos")]
+     menu: native_menu::NativeBar,
++    #[cfg(target_os = "linux")]
++    cutefish_menu: Option<cutefish_menu::Menu>,
+     #[cfg(target_os = "macos")]
+     menu_sync: effectcraft_ui_egui::native_menu::MenuSync,
+@@ -818,4 +828,6 @@ impl eframe::App for Desktop {
+         #[cfg(target_os = "macos")]
+         self.menu_sync.before(&mut self.app, |app| self.menu.update(app, ctx));
++        #[cfg(target_os = "linux")]
++        cutefish_menu::Menu::poll(&mut self.cutefish_menu, &mut self.app, ctx);
+         self.app.tick(ctx, frame);
+         self.app.finish_ime_logic(ctx);

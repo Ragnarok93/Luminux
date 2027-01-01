@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/menu-x11.yml'
       - 'ci/menu-x11.*'
-      - 'ci/cutefish-gtk3.c'
+      - 'ci/cutefish-gtk3.*'
       - 'ci/cutefish-menu*'
       - 'ci/cutefish-artcraft.py'
 permissions:

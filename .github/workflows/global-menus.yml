@@ -15,7 +15,7 @@ jobs:
     uses: ./.github/workflows/cutefish-native.yml
   desktop:
     needs: [wayland, native]
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     timeout-minutes: 35
     env:
       PROFILE: debian
@@ -38,6 +38,10 @@ jobs:
       - name: Check the nested shell
         working-directory: bridge
         run: sha256sum -c checksums && chmod 700 cutefish-compositor
+      - name: Check policy, migration, cache invalidation and Store details
+        run: |
+          python3 tools/check-menus.py
+          python3 ci/cutefish-settings-test.py
       - name: Build the fixed chroot helper and pinned Termux PRoot
         run: |
           set -euo pipefail
@@ -53,6 +57,7 @@ jobs:
           tar -xzf app/build/fixtures/9ecb* -C /tmp/guest
           rm -f /tmp/guest/etc/resolv.conf
           cp -L /etc/resolv.conf /tmp/guest/etc/resolv.conf
+          bash ci/menu-electron.sh /tmp/guest || echo "::warning::VSCodium unavailable. Retaining other application checks."
       - name: Exercise the application menus in PRoot and chroot
         run: python3 -u tools/check-profile.py "$PROFILE" "$DESKTOP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
