@@ -849,7 +849,10 @@ def check_profile(profile, environment):
         version = pins[editor]["version"] + "-1"
         build = Path("overlay/opt/luminux-artcraft") / editor / version / editor
         with build.open("rb") as binary:
-            private_pins = {(editor, version): hashlib.file_digest(binary, "sha256").hexdigest()}
+            digest = hashlib.sha256()
+            for block in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(block)
+            private_pins = {(editor, version): digest.hexdigest()}
     if windows:
         name = "debian-cutefish-native-windows"
     if native:
@@ -1058,7 +1061,7 @@ TEST_REEF
         if native:
             if windows:
                 stage_windows_apps(directory)
-            elif not browser:
+            elif not browser and not menus:
                 stage_arm64_app(directory)
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)

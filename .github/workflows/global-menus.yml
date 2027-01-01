@@ -5,6 +5,13 @@ on:
     paths:
       - '.github/workflows/global-menus.yml'
       - 'tools/check_menu_*.py'
+      - 'tools/check-profile.py'
+      - 'tools/check-wayland.py'
+      - 'app/src/main/assets/menu_integration.py'
+      - 'ci/cutefish-gtk3.*'
+      - 'ci/cutefish-qt.*'
+      - 'ci/cutefish-menu.patch'
+      - 'ci/menu-electron.sh'
       - 'tools/check-menus.py'
 permissions:
   contents: read
