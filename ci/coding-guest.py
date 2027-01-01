@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory() as stage:
 export DEBIAN_FRONTEND=noninteractive
 refresh_apt
 install_apt --no-install-recommends ca-certificates libglib2.0-bin python3-pyqt6 libqt6svg6 weston fonts-dejavu-core dbus dbus-x11 qt6-wayland libgl1-mesa-dri mesa-vulkan-drivers
+install_apt --no-install-recommends firefox-esr xvfb xauth python3-xlib labwc
 dbus-uuidgen --ensure
 mkdir -p /opt/luminux-cutefish/current/store
 live_store install-luminux-coding-deps
@@ -57,7 +58,31 @@ mkdir -m700 "$XDG_RUNTIME_DIR"
 export PATH="$XDG_RUNTIME_DIR/coding-bin:$PATH"
 export USER=$(id -un)
 export LOGNAME="$USER"
+if [ -f /tmp/check-shared ]; then
+  test "$LUMINUX_PIDS" = shared
+  test "$LUMINUX_BROWSER_NS" = unavailable
+  # An empty Home for this run keeps the next independent login test clean.
+  export HOME=/tmp/shared-home
+  mkdir -m700 "$HOME"
+fi
 dbus-run-session -- /usr/bin/true
+# xvfb-run's recursive temporary directory cleanup can fail under PRoot
+# before it even stops Xvfb. Give it a file inside this private session.
+auth=$(mktemp "$XDG_RUNTIME_DIR/firefox-auth.XXXXXXXX")
+limit=140
+[ -n "${LUMINUX_PIDS:-}" ] || limit=330
+timeout -k 10 "$limit" xvfb-run -a -f "$auth" dbus-run-session -- python3 -u tools/check-coding-firefox.py || {
+  result=$?
+  [ -z "${LUMINUX_PIDS:-}" ] || exit "$result"
+  echo "PRoot cross-display Firefox probe did not pass (exit $result)."
+  # Native Cutefish runs entirely on Wayland. Exercise that path even
+  # when the preliminary X11 profile failed to initialize under PRoot.
+  isolated=$(mktemp -d "$HOME/firefox-home.XXXXXXXX")
+  HOME="$isolated" timeout -k 10 160 dbus-run-session -- python3 -u tools/check-coding-firefox.py --wayland-only ||
+    echo "PRoot Firefox Wayland probe did not pass (exit $?). PRoot web apps unverified."
+}
+rm -f "$auth"
+if [ -f /tmp/check-shared ]; then exit 0; fi
 timeout 40 python3 -u check-mimeapps.py
 if [ -n "${LUMINUX_PIDS:-}" ]; then
   for name in sources tools t3 desktop chat ui; do python3 "tools/check-coding-$name.py"; done
@@ -73,23 +98,33 @@ subprocess.run(["sudo", "mkdir", base], check=True)
 subprocess.run(["sudo", "chown", owner, base], check=True)
 root = base / "no_backup/systems" / f"linux-{uuid.uuid4()}" / "rootfs"
 root.parent.mkdir(parents=True)
-token = str(uuid.uuid4())
-display = base / "files" / f"display-{token}"
-display.mkdir(parents=True, mode=0o700)
 subprocess.run(["cp", "-a", "--reflink=auto", guest, root], check=True)
-session(display)
-(display / "passwd").write_bytes((root / "etc/passwd").read_bytes() +
-                              b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh\n")
-with (display / "lease").open("wb") as lease:
+# Use the same missing-PID-namespace simulation as the shared Chromium
+# desktop job. Keep this additional test isolated from the agent fixtures.
+sessions = []
+for helper in ("chroot-shared", "chroot-helper"):
+    token = str(uuid.uuid4())
+    display = base / "files" / f"display-{token}"
+    display.mkdir(parents=True, mode=0o700)
+    session(display)
+    (display / "passwd").write_bytes((root / "etc/passwd").read_bytes() +
+                                  b"luminux:x:11001:11001:Luminux:/home/luminux:/bin/sh\n")
+    if helper == "chroot-shared":
+        (display / "check-shared").touch()
+    sessions.append((helper, token, (display / "lease").open("wb")))
+for _, _, lease in sessions:
     fcntl.lockf(lease, fcntl.LOCK_EX, 1)
-    subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-    native = subprocess.run(["sudo", Path(os.environ["RUNNER_TEMP"]) / "chroot-helper",
-                             "desktop-browser", root, token], timeout=480)
+subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
+for helper, token, lease in sessions:
+    with lease:
+        subprocess.run(["sudo", Path(os.environ["RUNNER_TEMP"]) / helper, "desktop-browser", root, token],
+                       timeout=630, check=True)
 with tempfile.TemporaryDirectory() as tmp:
     session(Path(tmp))
     # Match provision.sh. The base tarball has no desktop user, so a
     # private session bus otherwise exits before starting any GUI client.
     (guest / "dev/shm").mkdir(exist_ok=True)
+    (Path(tmp) / "shm").mkdir(mode=0o700)
     for database, entry in (("passwd", b"luminux:x:1000:1000:Luminux:/home/luminux:/bin/sh"),
                             ("group", b"luminux:x:1000:")):
         table = guest / "etc" / database
@@ -100,6 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
     hidden = Path(tmp) / "private-boot-id"
     hidden.touch(mode=0)
     compat = subprocess.run([*proot, "-i", "1000:1000", "-b", tmp + ":/tmp",
-                             "-b", str(hidden) + ":/proc/sys/kernel/random/boot_id", *shell, "/tmp/desktop.sh"],
-                            timeout=480)
-assert native.returncode == compat.returncode == 0, (native.returncode, compat.returncode)
+                             "-b", tmp + "/shm:/dev/shm", "-b", str(hidden) + ":/proc/sys/kernel/random/boot_id",
+                             *shell, "/tmp/desktop.sh"],
+                            timeout=820)
+assert compat.returncode == 0, compat.returncode

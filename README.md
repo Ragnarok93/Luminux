@@ -420,30 +420,35 @@ opens a Store without **AI**, use the standard launcher. If Luminux
 reports an outdated catalog at startup, run **Install Cutefish preview**
 again on the same installation to refresh it.
 
-The former **Coding** category is now part of **AI**. Installed tools,
-shortcuts and automatic update preferences carry over. **Desktop apps**,
-**Web apps**, **Coding workspaces** and **Terminal tools** share this page.
+After an APK update, end the current Cutefish session and reopen it to load
+the new launchers. **App Store → AI** brings web apps, coding workspaces and
+terminal tools together. Existing packages and update preferences carry over.
 
-Choose **Web** to open a provider without downloading a desktop client.
-Use **Settings → General → Default Apps** or **AI → Browser…** to choose a browser for HTTPS,
-HTTP and HTML. The setting persists in your Linux Home. Try **Firefox ESR**
-from **Internet** if Chromium or Brave cannot start on your phone. Restart
-any running AI tools after updating Luminux. In OpenCode, choose a provider,
-click **Open browser**, finish signing in and return to the desktop app.
+Choose **Open** to launch a web app in a dedicated Firefox ESR window.
+**Add shortcut** adds its own icon to the Cutefish launcher. If Firefox ESR
+is missing, choose **Install Firefox ESR** in AI. An existing Debian
+installation works directly. These apps require no compatibility image.
 
 #### Sign in from Cutefish
 
-Sign-ins and web apps use the Cutefish browser. Older preferences for opening
-the phone’s browser are ignored. If the kernel cannot isolate Chromium and
-**App compatibility** is installed, Luminux can open a sandboxed Chromium
-window in Cutefish. A working Linux default such as Firefox ESR keeps its
-own profile. Restart Cutefish after updating to load the new handlers.
+Each web app and T3 Code has a separate persistent Firefox ESR profile under
+`~/.local/share/luminux-webapps/`. Sign in once in each app. Firefox keeps
+cookies and site storage across launches and desktop restarts, subject to
+the provider’s expiration and sign-out rules. No credentials are copied
+from Android, another browser or a desktop client. Removing a shortcut or
+updating a package preserves the profile. Use the app’s sign-out control
+before removing a shortcut if you want to end that session.
 
-On systems with shared process IDs, opening Codex starts the Cutefish chat
-window and CLI together in the installed compatibility environment when it
-is idle. Browser sign-in then runs in the same environment. If another app
-already uses it, Codex runs locally and can use the running browser for
-sign-in. Commands in that local chat still depend on host sandbox support.
+**Settings → General → Default Apps** and **AI → Browser…** still control
+ordinary links and external sign-ins in Cutefish. If the kernel blocks a
+Chromium default, the launcher uses an installed Firefox ESR for these
+links. Phone browser preferences are ignored. In OpenCode, choose a
+provider, click **Open browser**, finish signing in and return to the app.
+
+Codex opens locally by default. Commands in that chat depend on host
+sandbox support. If isolation requires a different kernel, use **Open with
+compatibility** in the installed app’s details. Browser sign-in for that
+instance runs inside the optional guest.
 
 In Codex, select **Sign in** and choose a browser or a device code. For a
 device code, choose **Open device page** and enter the code shown in Codex.
@@ -488,9 +493,10 @@ the APK. Use **App Store → AI → App compatibility… → Install** or
 replaces the boot image and preserves Home and the workspace disk. An APK
 update alone cannot update the Linux kernel or tools inside an older image.
 
-Open the app from Cutefish as usual. When the Android kernel cannot
-provide browser namespaces, supported apps can use an isolated Linux
-kernel in the background. The first launch asks in Cutefish for permission
+For installed ARM64 desktop packages or Codex that cannot use the phone’s
+kernel namespaces, open the app’s details and choose **Open with compatibility**.
+Only this explicit choice starts the guest for these apps. The first launch
+asks in Cutefish for permission
 to share Home with that image. Only approve trusted software. **Apps can
 read and change all of Home**, including private keys, startup files and
 credentials. Avoid opening one database in both systems at the same time.
@@ -565,18 +571,13 @@ cannot establish who created it.
 
 ##### Opening apps and signing in
 
-The temporary guest supports Chromium, T3 Code's local web app, Codex,
-ChatGPT, Claude Desktop, Freebuff Desktop and Antigravity. It can load
-one managed application snapshot at a time alongside browser windows.
-Close those windows before opening a different snapshot. Closing the last
-app releases the temporary guest after a short delay. Files in Home persist.
-Cookies and guest files outside Home are temporary.
-
-T3 runs its local server in Cutefish. A dedicated virtio port carries
-browser and WebSocket traffic to the selected loopback server. No Android
-WebView or Android browser participates. The browser checks for a
-sandboxed renderer before loading a forwarded sign-in or pairing link.
-Sign-in returns have a short lifetime and must match the request.
+The temporary guest can run Chromium, Codex and installed desktop packages
+for ChatGPT, Claude, Freebuff and Antigravity. It can load one managed
+application snapshot at a time alongside browser windows. Close those windows
+before opening a different snapshot. Closing the last app releases the
+temporary guest after a short delay. Files in Home persist. Cookies and guest
+files outside Home are temporary. Sign-in returns have a short lifetime and
+must match the request. Web shortcuts and T3 stay entirely in Cutefish.
 For X11 fallback, the app occupies one Cutefish window without workspace
 controls. **Open Chromium** is available for a standalone browser.
 
@@ -620,17 +621,13 @@ its package manager.
 
 | Tool | How it opens |
 | --- | --- |
-| ChatGPT | The official [Linux ARM64 desktop app](https://learn.chatgpt.com/docs/linux/linux-app) from OpenAI. Codex has a separate installation. |
-| DeepSeek, Gemini, Grok and Perplexity | **Install** adds a desktop shortcut to the provider’s web app. Removing the shortcut leaves browser data untouched. There is no Linux package to update. |
-| T3 Code | Tries native Wayland in compatible chroot sessions. Otherwise it prefers the separately installed T3 Code Web server, then the bundled server. |
-| T3 Code Web | Standalone Linux ARM64 server with a graphical workspace inside Cutefish. Install this alongside T3 Code on phones where Electron cannot start. |
+| ChatGPT, Claude, Antigravity and Freebuff | **Open** uses Firefox ESR. App details also offer optional ARM64 desktop packages and separate package controls. |
+| DeepSeek, Gemini, Grok and Perplexity | Each opens in its own Firefox ESR window. Shortcuts have no Linux package to update. |
+| T3 Code | The standalone ARM64 server supplies the workspace. A previously installed desktop package can supply the bundled server when the standalone server is absent. Both use the same Firefox profile and icon. |
 | OpenAI Codex | The Cutefish chat window uses the installed Codex CLI. **Sign in** offers browser and device-code options. Choose a Git project and press Ctrl+Enter to send a message. Edit permission applies to one message. |
-| Antigravity | Google's desktop app. Install **Antigravity CLI** separately to supply `agy` to T3. |
-| Claude Desktop | Anthropic's desktop app. Install **Claude Code** separately to use its CLI or T3 provider. |
 | OpenCode Desktop | Graphical OpenCode client. The terminal package has its own installation and updates. |
-| Antigravity CLI, Claude Code and OpenCode | **Open** uses the installed companion app, then an installed T3 workspace. **Terminal** runs the selected agent directly. |
-| Freebuff Desktop | Choose **Install** for the Linux ARM64 app or **Web** to open [Freebuff’s browser workspace](https://freebuff.com/app) without downloading the app. If the desktop sandbox cannot start, choose **Open web app** in the recovery dialog. |
-| Freebuff | The separate CLI. **Terminal** always runs the command. When both editions are installed, **Open** launches Freebuff Desktop. Each edition has its own updates and can be removed independently. |
+| Antigravity CLI, Claude Code and OpenCode | **Open** uses an installed companion or T3 workspace when available. **Terminal** runs the selected agent directly. |
+| Freebuff CLI | Opens in Terminal. It has its own installation and updates. |
 
 The native Cutefish menu uses the white Luminux L and star with the original
 rounded highlight. The desktop clients and terminal tools have independent
@@ -649,18 +646,12 @@ API key or stores the provider’s password.
 Open an installed tool from the Store or its desktop shortcut. In a Cutefish
 terminal you can also enter a project directory and run `codex`, `claude`,
 `freebuff`, `opencode`, `agy` or `t3`. If both T3 packages are installed, the
-`t3` command uses the standalone server. The desktop launchers stay separate.
-Close one T3 session before starting another. When T3 uses the local server,
-its controls minimize to the dock after opening the workspace. Restore the
-controls and choose **Open T3 Code** to reconnect with a fresh pairing link.
-Choose **Stop** or close the controls to end the server. Keep pairing links
-private. T3’s loopback server stays in Cutefish even when a compatibility
-window displays the workspace.
-
-If the kernel lacks browser namespaces, supported desktop apps automatically
-use the installed compatibility image. Without the image, ChatGPT, Claude
-Desktop and Freebuff Desktop open their web alternatives. For Antigravity,
-use its CLI with T3. OpenCode Desktop stays native.
+`t3` command uses the standalone server. The T3 launcher starts a loopback server
+and passes Firefox a private local redirect page. The pairing token stays
+out of command arguments. Closing the last T3 Firefox window stops that
+server. Only a delayed startup or failure shows server controls. Keep
+pairing links private. If the older bundled server fails, open T3 Code’s details in AI and
+choose **Install standalone server**.
 
 **Compatibility.** Try native chroot first on a rooted phone. PRoot uses the
 same ARM64 executables. Linux namespace support depends on the Android kernel
@@ -1711,7 +1702,8 @@ with the NDK, runs Robolectric and lint, and checks the packaged executables.
 The [coding tools workflow](.github/workflows/coding.yml) runs lifecycle and
 offscreen Qt tests and installs upstream ARM64 packages in disposable Debian
 13 guests. It checks simulated Codex sign-in completion, cancellation,
-T3 loopback pairing, icon migration, the native Wayland
+T3 loopback pairing, actual Firefox ESR window identities and cookie persistence,
+icon migration, the optional native Wayland
 windows of T3 Code, Codex, ChatGPT, Claude Desktop, Freebuff Desktop, OpenCode Desktop and Antigravity, the
 restricted command probe and a disposable Codex workspace write in chroot.
 The PRoot run hides the host boot ID, tests both T3 servers and reports

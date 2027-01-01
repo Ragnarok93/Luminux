@@ -260,6 +260,7 @@ change(applications + ".h", "    void scheduleIconReload();", '''    void schedu
     std::map<std::string, std::string> m_storeIcons;
     std::map<std::string, DesktopEntryPtr> m_storeEntries;
     std::map<std::string, DesktopEntryPtr> m_storePrograms;
+    std::map<std::string, DesktopEntryPtr> m_webFallbacks;
     std::unique_ptr<base::Timer> m_storeSync;
     base::FileWatch m_packageWatch;
     base::Job m_storeRead;''')
@@ -267,8 +268,39 @@ change(applications + ".cpp", "#include <filesystem>",
        '''#include <filesystem>
 #include <cstdlib>
 #include <string_view>
+#include "shell/common/luminux_app_id.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "base/process.h"
 #include "shell/common/file_thread.h"''')
+# The toolkit ignores XDG_DATA_DIRS in this nested session. Read only the
+# short, fixed Store fallbacks at startup. They never enter applications()
+# (Launchpad), nor can a URL or arbitrary command become a relaunch target.
+change(applications + ".cpp", "    update();\n    if (base::EventLoop *loop", '''    for (const auto *key : luminux_apps::webKeys) {
+        const std::string id = std::string("luminux-coding-") + key;
+        const std::string path = "/tmp/luminux-web/applications/" + id + ".desktop";
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        char contents[1024];
+        struct stat st {};
+        const auto size = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0
+                && st.st_size <= 1024 ? ::read(fd, contents, sizeof contents) : -1;
+        ::close(fd);
+        if (size <= 0 || size != st.st_size)
+            continue;
+        auto entry = base::DesktopEntry::parse(id, path, std::string(contents, size), "C");
+        const std::string icon = id == "luminux-coding-freebuff-desktop" ? "freebuff" : key;
+        if (!entry || !entry->noDisplay || entry->exec != std::string("/tmp/coding_tools.py web ") + key
+            || entry->icon != "/tmp/coding-icons/" + icon + ".png")
+            continue;
+        auto copy = std::make_shared<base::DesktopEntry>(*entry);
+        copy->noDisplay = false; // A saved dock pin must remain launchable.
+        m_webFallbacks.emplace(id, copy);
+    }
+    update();
+    if (base::EventLoop *loop''')
 # The user registry can see a new launcher before dpkg marks its package
 # installed. Coalesce both notifications. Do not start a new renderer on
 # cache writes or keep Qt running between installations.
@@ -301,6 +333,7 @@ change(applications + ".cpp", '''            ui::reloadThemeIcons();
         loadStoreIcons();''')
 change(applications + ".cpp", '    watchTree(base::paths::dataHome() + "/icons", 3);',
        '''    addWatch("/tmp/luminux-icons");
+    addWatch("/tmp/luminux-web");
     watchTree(base::paths::dataHome() + "/icons", 3);''')
 change(applications + ".cpp", "void RegistryApplications::update()", '''void RegistryApplications::loadStoreIcons()
 {
@@ -320,6 +353,13 @@ change(applications + ".cpp", "void RegistryApplications::update()", '''void Reg
             std::error_code statusError;
             if (fs::is_regular_file(it->symlink_status(statusError)))
                 icons.emplace(name.substr(65, name.size() - 69), it->path().string());
+        }
+        // A per-session shortcut can appear before offscreen rendering
+        // finishes. Replace only its temporary icon, never a personal one.
+        for (const auto *key : luminux_apps::webKeys) {
+            const std::string tile = std::string("/tmp/luminux-web/") + key + ".png";
+            if (fs::is_regular_file(fs::symlink_status(tile, error)))
+                icons.emplace(std::string("web:luminux-coding-") + key, tile);
         }
         return icons;
     }, [this](std::map<std::string, std::string> icons) {
@@ -361,6 +401,14 @@ void RegistryApplications::update()''')
 change(applications + ".cpp", "    m_applications = m_registry.applications();", '''    m_applications = m_registry.applications();
     m_storeEntries.clear();
     m_storePrograms.clear();
+    for (const auto &[id, fallback] : m_webFallbacks) {
+        const auto icon = m_storeIcons.find("web:" + id);
+        if (icon == m_storeIcons.end() || m_registry.byId(id))
+            continue;
+        auto copy = std::make_shared<base::DesktopEntry>(*fallback);
+        copy->icon = icon->second;
+        m_storeEntries.emplace(id, copy);
+    }
     for (DesktopEntryPtr &entry : m_applications) {
         const auto icon = m_storeIcons.find(entry->id);
         if (icon == m_storeIcons.end() || entry->bundle || !storeLauncher(*entry))
@@ -382,7 +430,15 @@ change(applications + ".cpp", "    m_applications = m_registry.applications();",
         }
     }''')
 change(applications + ".cpp", "return id.empty() ? nullptr : m_registry.byId(id);",
-       "return id.empty() ? nullptr : withStoreIcon(m_registry.byId(id));")
+       """if (id.empty())
+        return nullptr;
+    auto entry = m_registry.byId(id);
+    if (!entry && id == luminux_apps::oldT3)
+        entry = m_registry.byId(luminux_apps::t3);
+    if (entry)
+        return withStoreIcon(entry);
+    const auto fallback = m_webFallbacks.find(id);
+    return fallback == m_webFallbacks.end() ? nullptr : withStoreIcon(fallback->second);""")
 change(applications + ".cpp", "return path.empty() ? nullptr : m_registry.byPath(path);",
        "return path.empty() ? nullptr : withStoreIcon(m_registry.byPath(path));")
 change(applications + ".cpp",
@@ -401,7 +457,9 @@ change(applications + ".cpp",
 process = "src/shell/common/process_info"
 tasks = "src/shell/common/task_manager"
 change(process + ".h", "    std::string name;", "    std::string name;\n    std::string codingEntry = {};")
-change(process + ".cpp", "#include <optional>", "#include <optional>\n#include <string_view>")
+for source in (process, tasks, "src/shell/dock/dock_model", "src/shell/launchpad/launchpad_model"):
+    header = f'#include "{source[4:]}.h"'
+    change(source + ".cpp", header, header + '\n#include "shell/common/luminux_app_id.h"')
 change(process + ".cpp", "ProcessCommand processCommand(int64_t pid)", r'''static std::string codingTerminalEntry(std::string_view command)
 {
     using namespace std::string_view_literals;
@@ -428,7 +486,10 @@ change(process + ".cpp", "ProcessCommand processCommand(int64_t pid)", r'''stati
 
 ProcessCommand processCommand(int64_t pid)''')
 change(process + ".cpp", "    return {program, fileName(program)};",
-       "    return {program, fileName(program), codingTerminalEntry(*cmdline)};")
+       """    auto id = luminux_apps::firefoxEntry(arguments);
+    if (id.empty())
+        id = codingTerminalEntry(*cmdline);
+    return {program, fileName(program), id};""")
 change(tasks + ".h", "        std::string programName;", "        std::string programName;\n        std::string codingEntry;")
 change(tasks + ".cpp", "    window.programName = command.name;",
        "    window.programName = command.name;\n    window.codingEntry = command.codingEntry;")
@@ -436,10 +497,45 @@ change(tasks + ".cpp", """    DesktopEntryPtr entry = window.appId.empty() && wi
             ? nullptr
             : m_applications.resolveWindow(window.appId, window.appId, window.program, window.programName);""",
        """    DesktopEntryPtr entry;
-    if (window.appId == "cutefish-terminal" && !window.codingEntry.empty())
-        entry = m_applications.byId(window.codingEntry);
+    const auto idHint = luminux_apps::windowEntry(window.appId, window.codingEntry);
+    if (!idHint.empty())
+        entry = m_applications.byId(idHint);
     if (!entry && (!window.appId.empty() || !window.program.empty()))
         entry = m_applications.resolveWindow(window.appId, window.appId, window.program, window.programName);""")
+
+# Resolve a fixed Firefox ID before the executable-based registry can
+# classify every web app as Firefox. TaskManager drives menu titles, Dock,
+# the minimized shelf and WindowManager's Alt+Tab application groups.
+change(tasks + ".cpp", "    if (window.taskList && !window.appId.empty())",
+       "    if (window.taskList && (!window.appId.empty() || window.claimedBy.starts_with(\"luminux-coding-\")))")
+change(tasks + ".cpp", "    return m_applications.resolveWindow(appId, windowClass, command.program, command.name);",
+       """    const auto idHint = luminux_apps::windowEntry(appId, command.codingEntry);
+    if (!idHint.empty()) {
+        if (const auto entry = m_applications.byId(idHint))
+            return entry;
+    }
+    return m_applications.resolveWindow(appId, windowClass, command.program, command.name);""")
+# Stock Alt+Tab consults the resolved entry only for bundles. Use the same
+# icon and name as Dock even when Firefox advertised a generic app ID.
+change(shell, "        if (!entry || !entry->bundle)\n            return std::nullopt;",
+       """        if (!entry || (!entry->bundle && !entry->id.starts_with("luminux-coding-")))
+            return std::nullopt;""")
+
+# Retain the first saved position (including folder children) when old T3
+# and T3 Web shortcuts coalesce. Leave a personal legacy launcher alone.
+pins = "src/shell/dock/dock_model.cpp"
+change(pins, "    for (const std::string &id : ids) {\n        const DesktopEntryPtr entry = m_applications.byId(id);",
+       """    bool renamed = false;
+    for (const std::string &savedId : ids) {
+        const DesktopEntryPtr entry = m_applications.byId(savedId);
+        const std::string &id = entry ? entry->id : savedId;
+        renamed |= id != savedId;""")
+change(pins, "    if (saved && size_t(added - 1) < saved->size())",
+       "    if (saved && (renamed || size_t(added - 1) < saved->size()))")
+change("src/shell/launchpad/launchpad_model.cpp", "    std::vector<LaunchpadItem> updated;",
+       """    if (const auto t3 = byId.find(luminux_apps::t3); t3 != byId.end())
+        byId.try_emplace(luminux_apps::oldT3, t3->second);
+    std::vector<LaunchpadItem> updated;""")
 
 # The stock settings shortcut skips the app launcher, leaking compositor
 # renderer overrides into Settings. Use the same guest launch path as the
