@@ -32,7 +32,7 @@ if sys.argv[1:2] == ["--fixture"]:
     raise AssertionError("The launcher must return its exit status")
 
 APPS = ("chatgpt", "claude-desktop", "t3")
-MODE = "chroot" if os.getenv("LUMINUX_PIDS") else "PRoot"
+MODE = os.getenv("LUMINUX_PIDS", "") + " chroot" if os.getenv("LUMINUX_PIDS") else "PRoot"
 COOKIES = {key: "provider=" + secrets.token_hex(12) for key in APPS}
 
 
@@ -148,7 +148,8 @@ def exercise(screen, server, trace=None):
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             scope.callback(stop, proc)
             children[key] = proc
-        deadline = time.monotonic() + 45
+        # Three browser process trees under PRoot share one syscall tracer.
+        deadline = time.monotonic() + (120 if MODE == "PRoot" else 45)
         while True:
             found = x11_windows(screen, server) if trace is None else wayland_windows(trace, server)
             assert not server.failed, (MODE, "unexpected cookie or pairing result", server.failed)

@@ -13,6 +13,8 @@ on:
       - 'ci/coding-*'
       - 'tools/coding-identity.c'
       - 'tools/desktop.h'
+      - 'tools/chroot.c'
+      - 'tools/test-pid-namespace.c'
       - 'tools/apt.sh'
       - '.github/workflows/coding.yml'
 permissions:
@@ -32,6 +34,7 @@ jobs:
           sudo apt-get install -y libtalloc-dev gawk clang lld
           bash ci/build-proot.sh proot
           gcc -O2 -Wall -Werror tools/chroot.c -o "$RUNNER_TEMP/chroot-helper"
+          gcc -O2 -Wall -Werror tools/chroot.c -DFORCE_PID_ERROR=EINVAL tools/test-pid-namespace.c -Wl,--wrap=unshare -o "$RUNNER_TEMP/chroot-shared"
           bash tools/fixtures.sh 9ecb
           bash ci/coding-helpers.sh
       - name: Check Firefox ESR app windows, Store, publisher archives and launchers in both Debian 13 runtimes
