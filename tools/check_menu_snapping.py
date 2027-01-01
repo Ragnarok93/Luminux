@@ -10,12 +10,15 @@ def check_snapping(tmp, runtime, point, _click, frame, type_command, stream):
     # operation here is a query. All moves and shortcuts come through the
     # normal Android display bridge, labwc and the inner Cutefish compositor.
     (tmp / "snaptest").write_text("""set -eu
-unset LD_LIBRARY_PATH
 trap 'touch /tmp/snapdone' EXIT
 while [ ! -f /tmp/snapstop ]; do
+    if [ -f /tmp/snapnew ]; then
+        rm /tmp/snapnew
+        cutefish-terminal </dev/null >/dev/null 2>&1 &
+    fi
     if [ -f /tmp/snapquery ]; then
         rm /tmp/snapquery
-        dbus-send --session --print-reply=literal --reply-timeout=3000 \\
+        env -u LD_LIBRARY_PATH dbus-send --session --print-reply=literal --reply-timeout=3000 \\
             --dest=org.cutefish.WindowDebug1 /org/cutefish/WindowDebug1 \\
             org.cutefish.WindowDebug1.ListWindows >/tmp/snap.tmp 2>/tmp/snap.error
         mv /tmp/snap.tmp /tmp/snap.json
@@ -24,7 +27,7 @@ while [ ! -f /tmp/snapstop ]; do
 done
 """)
 
-    def active():
+    def windows():
         reply = tmp / "snap.json"
         reply.unlink(missing_ok=True)
         (tmp / "snapquery").touch()
@@ -34,8 +37,10 @@ done
                 error = tmp / "snap.error"
                 raise AssertionError(("Missing window geometry", error.read_text()[:200] if error.exists() else ""))
             time.sleep(.05)
-        windows = json.loads(reply.read_text())
-        shown = [w for w in windows if w["active"] and w["visible"] and not w["popup"]]
+        return [w for w in json.loads(reply.read_text()) if w["visible"] and not w["popup"]]
+
+    def active():
+        shown = [w for w in windows() if w["active"]]
         assert len(shown) == 1 and "terminal" in shown[0]["appId"].lower(), (
             "Lost Terminal focus", [(w["appId"], w["state"]) for w in shown])
         return shown[0]
@@ -125,5 +130,31 @@ done
         chord("3")
         assert observe("restored")["bounds"] == original["bounds"]
         print("Verified Terminal half and quarter snaps, maximize, keyboard and drag, and restore", runtime, flush=True)
+
+        # Exercise all four slots concurrently. Keep the original shell
+        # available to answer read-only geometry queries throughout.
+        expected = {}
+        for i, number in enumerate("7913"):
+            if i:
+                (tmp / "snapnew").touch()
+                limit = time.monotonic() + 12
+                while not any(w["active"] and w["id"] not in expected and
+                              "terminal" in w["appId"].lower() for w in windows()):
+                    assert time.monotonic() < limit, "A new Terminal failed to take focus"
+                    time.sleep(.25)
+                time.sleep(.6)
+            ident = active()["id"]
+            chord(number)
+            expected[ident] = [half if i % 2 else 0, top + usable // 2 if i >= 2 else top,
+                               width - half if i % 2 else half, usable - usable // 2 if i >= 2 else usable // 2]
+            if i:
+                time.sleep(.6)
+                type_command(("cat /etc/os-release", "ls /usr/share/applications", "uname -m")[i - 1])
+            else:
+                time.sleep(.85)
+        capture("four-windows")
+        actual = {w["id"]: w["bounds"] for w in windows() if w["id"] in expected}
+        assert len(expected) == 4 and actual == expected, (actual, expected)
+        print("Verified four concurrent Terminal windows", runtime, actual, flush=True)
     finally:
         (tmp / "snapstop").touch()

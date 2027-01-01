@@ -54,6 +54,18 @@ def client(name, env):
     if name in SANDBOXED:
         assert env.get("LUMINUX_BROWSER_NS") == "ready" and env.get("LUMINUX_PIDS") == "private"
         assert "ELECTRON_DISABLE_SANDBOX" not in env
+    if name in ("chromium", "firefox"):
+        # Reproduce a guest which supplies only Close. Give GTK the
+        # same incomplete layout through both configuration paths.
+        # Keep the running desktop and baseline Firefox profile untouched.
+        config = ROOT / ("chrome" if name == "chromium" else "firefox-config")
+        ini = config / "gtk-3.0/settings.ini"
+        keyfile = config / "glib-2.0/settings/keyfile"
+        ini.parent.mkdir(parents=True)
+        keyfile.parent.mkdir(parents=True)
+        ini.write_text("[Settings]\ngtk-decoration-layout=menu:close\n")
+        keyfile.write_text("[org/gnome/desktop/wm/preferences]\nbutton-layout='appmenu:close'\n")
+        env.update(XDG_CONFIG_HOME=str(config), GSETTINGS_BACKEND="keyfile", LUMINUX_MENU_TRACE="1")
     if name == "chromium":
         # Exercise the protected Luminux launcher. Never interact with a
         # sandbox warning. Verify its status and renderer before sending keys.
@@ -458,6 +470,9 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                 return
         if name in ("firefox", "chromium"):
             from check_menu_controls import check_controls
+            if name == "firefox":
+                print("Firefox corrected incomplete GTK layout", runtime,
+                      b"luminux-gtk3: restored title buttons" in wire(), flush=True)
             check_controls(name, runtime, folder, click, capture, keys, wire)
             return
         # Save into the already-opened disposable document. Verify its bytes

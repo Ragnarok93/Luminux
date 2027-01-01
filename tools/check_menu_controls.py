@@ -71,11 +71,23 @@ def check_controls(name, runtime, folder, click, capture, keys, wire):
     assert first["state"] in ("normal", "maximized"), first
     second_state = "maximized" if first["state"] == "normal" else "normal"
     start = len(wire())
+    current = first
+    states = {first["state"]: first["bounds"]}
     for state in (second_state, first["state"]):
-        _, expand = buttons(image, first["bounds"] if state == second_state else current["bounds"])
+        _, expand = buttons(image, current["bounds"])
         click(*expand)
         current, image = inspect(state, state)
-    assert current["bounds"] == first["bounds"], "Browser did not recover its original bounds"
+        states[state] = current["bounds"]
+    # Cutefish deliberately insets a normal window that filled the entire
+    # work area before maximization (WindowState::updateBoundsFromState).
+    x, y, w, h = states["maximized"]
+    assert states["normal"][2] <= w and states["normal"][3] <= h
+    assert states["normal"] != states["maximized"], "Maximize did not resize the browser"
+    restored = current["bounds"]
+    if first["state"] == "normal" and first["bounds"] == states["maximized"]:
+        assert restored == [x + 10, y + 10, w - 20, h - 20], restored
+    else:
+        assert restored == first["bounds"], "Browser did not recover its original bounds"
 
     dash, _ = buttons(image, current["bounds"])
     click(*dash)
@@ -91,5 +103,5 @@ def check_controls(name, runtime, folder, click, capture, keys, wire):
     else:
         keys(0xffe9, 0xff09)
     back, _ = inspect("reopened", first["state"])
-    assert back["bounds"] == first["bounds"], "Unexpected bounds after returning from the dock"
+    assert back["bounds"] == restored, "Unexpected bounds after returning from the dock"
     print("Verified browser maximize, restore, minimize and return", name, runtime, client, flush=True)
