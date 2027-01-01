@@ -37,6 +37,12 @@ def buttons(image, bounds):
     pairs = [((x, y), (sx, sy)) for x, y, w, h in icons if h <= 3 and w >= 6
              for sx, sy, sw, sh in icons if 24 <= sx - x <= 45 and abs(sy - y) <= 7
              and abs(sw - sh) <= 3 and sh >= 5]
+    # Chromium draws Restore as two separate outlines offset by 3 px.
+    # Both belong to the same button. Reject any other ambiguity.
+    if len(pairs) == 2 and pairs[0][0] == pairs[1][0]:
+        a, b = (p[1] for p in pairs)
+        if max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 4:
+            pairs = pairs[:1]
     assert len(pairs) == 1, ("Expected visible minimize and maximize buttons", bounds, icons)
     return pairs[0]
 

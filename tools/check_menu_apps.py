@@ -413,6 +413,14 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
             # Firefox application menu, or use GTK 4's F10 menu access.
             if name == "gnome":
                 keys(0xffc7)
+            elif name == "codium":
+                # At this width Electron collapses File into the three-line
+                # menu when the restored title buttons occupy the left end.
+                # Match the three strokes, otherwise click the File label.
+                tracks = [x for x in range(136, 216)
+                          if all(min(image.getpixel((x, y))[:3]) > 90 for y in (44, 48, 52))
+                          and all(max(image.getpixel((x, y))[:3]) < 70 for y in (46, 50))]
+                click(tracks[len(tracks) // 2] if len(tracks) >= 10 else 156, 48)
             elif name == "codiumclassic":
                 # Probe Electron's native menu only in the additional
                 # disposable profile. Keep the default-profile control.
@@ -424,7 +432,7 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
                     click(55, 79)
             else:
                 target = {"writer": (223, 16), "calc": (206, 16), "chromium": (268, 16),
-                          "codium": (156, 48), "firefox": (1255, 95), "firefox-baseline": (1255, 95)}
+                          "firefox": (1255, 95), "firefox-baseline": (1255, 95)}
                 click(*target[name])
             popup = capture(name + "-menu")
             changed = sum(ImageChops.difference(image, popup).convert("L").histogram()[24:])
@@ -471,8 +479,8 @@ def check_apps(tmp, runtime, point, click, frame, type_command, s):
         if name in ("firefox", "chromium"):
             from check_menu_controls import check_controls
             if name == "firefox":
-                print("Firefox corrected incomplete GTK layout", runtime,
-                      b"luminux-gtk3: restored title buttons" in wire(), flush=True)
+                assert b"luminux-gtk3: restored title buttons" in wire(), "Firefox GTK button layout was not repaired"
+                print("Firefox corrected incomplete GTK layout", runtime, flush=True)
             check_controls(name, runtime, folder, click, capture, keys, wire)
             return
         # Save into the already-opened disposable document. Verify its bytes

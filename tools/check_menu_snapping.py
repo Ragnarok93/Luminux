@@ -6,12 +6,17 @@ import time
 
 
 def check_snapping(tmp, runtime, point, _click, frame, type_command, stream):
-    # Read geometry from the session bus inside the guest. The only D-Bus
-    # operation here is a query. All moves and shortcuts come through the
+    # Read geometry and adjust the disposable guest's dock via its public
+    # settings API. All moves and shortcuts come through the
     # normal Android display bridge, labwc and the inner Cutefish compositor.
     (tmp / "snaptest").write_text("""set -eu
 trap 'touch /tmp/snapdone' EXIT
 while [ ! -f /tmp/snapstop ]; do
+    if [ -f /tmp/small-dock ]; then
+        env -u LD_LIBRARY_PATH dbus-send --session --print-reply --reply-timeout=3000 \\
+            --dest=org.cutefish.Dock /Dock org.cutefish.Dock.setIconSize int32:40
+        rm /tmp/small-dock
+    fi
     if [ -f /tmp/snapnew ]; then
         rm /tmp/snapnew
         cutefish-terminal </dev/null >/dev/null 2>&1 &
@@ -25,6 +30,10 @@ while [ ! -f /tmp/snapstop ]; do
     fi
     sleep .1
 done
+# The next test clones this user's home. Restore the default first.
+env -u LD_LIBRARY_PATH dbus-send --session --print-reply --reply-timeout=3000 \\
+    --dest=org.cutefish.Dock /Dock org.cutefish.Dock.setIconSize int32:54
+sleep .6
 """)
 
     def windows():
@@ -93,14 +102,27 @@ done
         assert original["state"] == "normal", original["state"]
         image = capture("original")
         width, height = image.size
+        # Terminal asks for 400x300. With the default 54 px dock icons
+        # only 298 px are available in a quarter on this 720p output.
+        drag(original, 2, 2, "minimum")
+        limited = observe("minimum")
+        assert limited["state"] == "primary-snapped" and limited["bounds"] == [0, 32, 640, 596]
+        print("Verified Terminal minimum height fallback", runtime, flush=True)
+        marker = tmp / "small-dock"
+        marker.touch()
+        until = time.monotonic() + 6
+        while marker.exists():
+            assert time.monotonic() < until, "Dock size did not change"
+            time.sleep(.05)
+        time.sleep(.85)
         # The existing side targets give an independent work-area reference
         # that includes the configured menu and dock reservations.
-        drag(original, 2, height // 2)
+        drag(active(), 2, height // 2)
         left = observe("left")
         assert left["state"] == "primary-snapped"
         x, top, half, usable = left["bounds"]
         assert x == 0 and half == width // 2 and 0 < top < height // 4
-        assert height * .65 < usable <= height - top
+        assert 600 <= usable <= height - top
         drag(left, width - 3, height // 2)
         right = observe("right")
         assert right["state"] == "secondary-snapped"
@@ -158,3 +180,6 @@ done
         print("Verified four concurrent Terminal windows", runtime, actual, flush=True)
     finally:
         (tmp / "snapstop").touch()
+        until = time.monotonic() + 5
+        while not (tmp / "snapdone").exists() and time.monotonic() < until:
+            time.sleep(.1)

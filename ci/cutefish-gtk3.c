@@ -421,8 +421,12 @@ static const struct wl_registry_listener listeners = { global, removed };
 G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
 {
     trace_stage("display init");
-    if (g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0") ||
-        g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish"))
+    const gboolean direct = !g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "cutefish-0");
+    // Firefox starts its Wayland proxy before opening the GDK display.
+    // Use its saved compositor name for GTK decorations only. Do not
+    // change the connection or attach a menu to a proxy-owned surface.
+    if (g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Cutefish") ||
+        (!direct && g_strcmp0(g_getenv("WAYLAND_DISPLAY_COMPOSITOR"), "cutefish-0")))
         return;
     // Cutefish normally supplies these buttons via its login session's
     // GSettings keyfile. Our nested session keeps each user's backend.
@@ -441,7 +445,7 @@ G_MODULE_EXPORT void gtk_module_display_init(GdkDisplay *display)
             }
         }
     }
-    if (registry || x11 || (!GDK_IS_WAYLAND_DISPLAY(display) && !GDK_IS_X11_DISPLAY(display)) ||
+    if (!direct || registry || x11 || (!GDK_IS_WAYLAND_DISPLAY(display) && !GDK_IS_X11_DISPLAY(display)) ||
         g_getenv("LUMINUX_MENU_DISABLE") || g_type_from_name("UnityGtkActionGroup"))
         return;
     g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), POLICY, "policy", NULL);
