@@ -553,7 +553,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 check(bytes>0 && target.setReadOnly()) { "Could not prepare ${target.name}." }
             }
             if(storeOp!=null) stageAsset("cutefish-store.py")
-            if(storeOp?.startsWith(ARTCRAFT_INSTALL)==true) stageAsset("artcraft.py")
+            if(storeOp!=null && (!storeOp.startsWith("install-") || storeOp.startsWith(ARTCRAFT_INSTALL)))
+                stageAsset("artcraft.py")
             if(storeOp?.startsWith(DEB_FILE_INSTALL)==true) stageAsset("deb_installer.py")
             if(storeOp=="install-luminux-coding-deps") stageAsset("guest/bwrap")
             if(storeOp=="install-luminux-kvm") {

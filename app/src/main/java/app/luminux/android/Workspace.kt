@@ -233,7 +233,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     } else Text("${environment.label} runs in PRoot without Android root.")
                     if(cutefish && known && storeReady==true) {
                         SettingSwitch("Trust this Cutefish desktop",desktopServices) { desktopServices=it }
-                        Text("While visible, desktop apps can adjust media volume, brightness and sleep, and manage Linux packages through PRoot."+
+                        Text("While visible, any desktop app can adjust media volume, brightness and sleep, and install Linux packages, including local .deb files, through PRoot. Package scripts can change Linux files and repositories."+
                             if(mode==Mode.CHROOT) " Apps can also start KVM using existing root access. They can read and change all of Home, including credentials." else "",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }

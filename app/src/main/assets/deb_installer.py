@@ -126,19 +126,10 @@ def publish(staged, digest):
 def tracked():
     # Store only package IDs. The version, architecture and installed
     # state come from dpkg, including after an external update.
-    if not RECEIPTS.is_dir():
-        return {}
-    names = {f.name for f in RECEIPTS.iterdir() if NAME.fullmatch(f.name)}
-    if not names:
-        return {}
-    rows = subprocess.check_output(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status} "
-                                    "${Architecture} ${Version}\n"], text=True, timeout=15)
-    result = {}
-    for row in rows.splitlines():
-        parts = row.split()
-        if len(parts) == 4 and parts[0] in names and parts[1] == "installed" and parts[2] in ("arm64", "all"):
-            result[parts[0]] = (parts[2], parts[3])
-    return result
+    try:
+        return sorted(f.name for f in RECEIPTS.iterdir() if NAME.fullmatch(f.name))
+    except OSError:
+        return []
 
 
 def worker(action, digest, path):
@@ -152,6 +143,7 @@ def worker(action, digest, path):
         inspect(path, digest)
     elif action == "verify":
         review = inspect(path, digest, verify=True)
+        os.umask(0o022)
         RECEIPTS.mkdir(mode=0o755, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=RECEIPTS, delete=False) as marker:
             pass

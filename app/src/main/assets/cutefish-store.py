@@ -55,6 +55,7 @@ BRAVE_ICON = Path(__file__).resolve().with_name("brave.svg")
 ARTCRAFT_FILE = Path(__file__).resolve().with_name("artcraft.py")
 ARTCRAFT = runpy.run_path(str(ARTCRAFT_FILE))["RELEASES"] if ARTCRAFT_FILE.is_file() else {}
 ARTCRAFT_INSTALL = "install-artcraft-"
+ARTCRAFT_INFO = Path("/var/lib/luminux-artcraft/versions")
 ARTCRAFT_DOWNLOADS = {f"artcraft-{i}" for i in range(101)}
 DEB_FILE = Path(__file__).resolve().with_name("deb_installer.py")
 DEB = runpy.run_path(str(DEB_FILE)) if DEB_FILE.is_file() else None
@@ -364,11 +365,20 @@ def build_index(root, refresh=False):
 
 
 @functools.lru_cache(maxsize=1)
+def installed_versions():
+    rows = subprocess.check_output(["dpkg-query", "-W",
+        "-f=${Package} ${Architecture} ${db:Status-Status} ${Version}\n"], text=True, timeout=15)
+    versions = {}
+    for line in rows.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[1] in ("arm64", "all") and parts[2] == "installed":
+            versions[parts[0]] = (parts[1], parts[3])
+    return versions
+
+
+@functools.lru_cache(maxsize=1)
 def installed_packages():
-    # Invalidated whenever an in-session APT job finishes.
-    result = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Status}\n"],
-                            capture_output=True, text=True, timeout=15)
-    return {line.partition(" ")[0] for line in result.stdout.splitlines() if line.endswith(" arm64 installed")}
+    return {key for key, (arch, _) in installed_versions().items() if arch == "arm64"}
 
 
 def desktop_launcher(path):
@@ -681,6 +691,12 @@ def update_plan():
             package, old, new = line.split()
             if package in allowed and not any(p[0] == package for p in items):
                 items.append((package, "" if old == "-" else old, new))
+    if ARTCRAFT_INFO.is_file():
+        for line in read_file(ARTCRAFT_INFO, 4096, allow_empty=True).decode("ascii").splitlines():
+            key, old, new = line.split()
+            if (key in ARTCRAFT and installed_versions().get(key) == ("arm64", old)
+                    and not any(p[0] == key for p in items)):
+                items.append((key, old, new))
     return sorted(items), shared
 
 
@@ -822,9 +838,12 @@ def artcraft_catalog():
         if not trusted and key not in installed_packages():
             continue
         icon = ARTCRAFT_FILE.parent / "artcraft-icons" / (key + ".png")
+        installed = installed_versions().get(key) if key in installed_packages() else None
         apps[key] = App(key, release.name, release.summary, str(icon), "ArtCraft",
-                        bundled=False, repo=True, architecture="arm64", version=release.version,
-                        size=release.size, details=release.summary + " This independent, early release from ArtCraft "
+                        bundled=False, repo=True, architecture="arm64",
+                        version=installed[1] if installed else release.version,
+                        size=0 if installed else release.size,
+                        details=release.summary + " This independent, early release from ArtCraft "
                         "runs directly on Linux ARM64. Features and file compatibility may vary.")
     return apps
 
@@ -908,13 +927,17 @@ def catalog():
     apps.update(artcraft_catalog())
     apps.update(coding_catalog())
     if DEB:
-        for key, (arch, version) in DEB["tracked"]().items():
-            current = apps.get(key)
-            if current and (not current.repo or key in RUNTIMES):
+        for key in DEB["tracked"]():
+            if key not in installed_versions() or key in RUNTIMES:
                 continue
+            arch, version = installed_versions()[key]
+            current = apps.get(key)
+            # Keep an unrelated bundled or offline launcher of the same name.
+            ident = "deb:" + key if current and not current.repo else key
+            current = apps.get(ident)
             app = current or App(key, key, "Installed from a local Debian package.", key,
                                  "Local packages", bundled=False, repo=True)
-            apps[key] = replace(app, architecture=arch, version=version, size=0, local_deb=True,
+            apps[ident] = replace(app, architecture=arch, version=version, size=0, local_deb=True,
                                 details="APT can update this package if an enabled repository offers a newer "
                                 "version. Otherwise, open a newer .deb file to update it.")
     return apps
@@ -1695,6 +1718,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 self.revision += 1
                 self.plan, self.scan_failed = None, False
                 installed_packages.cache_clear()
+                installed_versions.cache_clear()
                 installed_desktop_apps.cache_clear()
                 try:
                     fresh = catalog()
@@ -2107,6 +2131,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             heading = label(title, "groupHeading")
             heading.setWordWrap(True)
             rows.addWidget(heading)
+            if ARTCRAFT_INFO.with_name("unavailable").is_file():
+                notice = label("Couldn’t check ArtCraft. Check for updates again when online.", "sub")
+                notice.setWordWrap(True)
+                rows.addWidget(notice)
             if not self.working() and items:
                 # Keep large system updates scrollable without constructing
                 # hundreds of individual app cards and icon pixmaps.
@@ -2550,7 +2578,9 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 if app.artcraft:
                     note = (f"Download {app.name} {app.version} for ARM64 ({app.size / 1048576:.1f} MiB) "
                             "from ArtCraft on GitHub and install its Debian dependencies. "
-                            "Luminux checks the package’s SHA-256 before installation. Allow 2 GiB free.")
+                            "Luminux checks the package’s SHA-256 before installation. Updates use the "
+                            "publisher’s signed APT repository. The package may register it in Debian. "
+                            "Allow 2 GiB free.")
                 if not self.approve_package(f"Install {app.name}?", note):
                     return
                 if self.state:

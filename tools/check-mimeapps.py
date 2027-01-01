@@ -185,6 +185,33 @@ with tempfile.TemporaryDirectory() as tmp:
         api["start"].assert_not_called()
         assert config.read_bytes() == previous
 
+        # Upgraded installations can have per-desktop overrides or a legacy
+        # data-home association. NoDisplay hides a launcher, not a saved choice.
+        legacy = apps / "mimeapps.list"
+        override = config.with_name("cutefish-mimeapps.list")
+        viewer = apps / "package-viewer.desktop"
+        viewer.write_text("[Desktop Entry]\nType=Application\nName=View package\nNoDisplay=true\n"
+                          f"Exec=/bin/true %f\nMimeType={kind};\n")
+        (apps / "another.desktop").write_text("[Desktop Entry]\nType=Application\nName=Another\n"
+                                              f"Exec=/bin/true %f\nMimeType={kind};\n")
+        (apps / "mimeinfo.cache").write_text(f"[MIME Cache]\n{kind}=another.desktop;{viewer.name};\n")
+        assert viewer.name not in d["installed"]()
+        legacy.write_text(f"[Default Applications]\n{kind}={viewer.name};\n")
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP="Cutefish:labwc"), \
+             patch.dict(api, launch=Mock(return_value=True)):
+            assert gio_default() == viewer.name
+            assert d["dispatch"]([str(package)]) == 0
+            assert api["launch"].call_args.args[0] == viewer.name
+            primary, others = d["choices"]("text/plain", d["installed"]())
+            assert viewer.name not in primary | others
+            override.write_text(f"[Default Applications]\n{kind}=another.desktop;\n")
+            assert gio_default() == "another.desktop"
+            assert d["dispatch"]([package.as_uri()]) == 0
+            assert api["launch"].call_args.args[0] == "another.desktop"
+        override.unlink()
+        legacy.unlink()
+        assert config.read_bytes() == previous
+
         # Retain a different user-selected handler for plain opens. Open
         # With can choose the Store for one file without changing that choice.
         assert d["save"](kind, "another.desktop")

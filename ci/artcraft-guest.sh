@@ -62,6 +62,10 @@ deb_test installed next.DEB
 deb_worker first.deb 108
 deb_test installed next.DEB
 
+if [ "${1:-}" = updates ]; then
+    exec bash ci/artcraft-updates.sh
+fi
+
 # Use the complete package worker on one app. Reuse that signed Debian
 # refresh for the rest so we don't fetch the same index ten times.
 live_store install-artcraft-anicraft

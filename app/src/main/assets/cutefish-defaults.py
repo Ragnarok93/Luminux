@@ -78,15 +78,30 @@ def names(kind):
     return (mime.name() or kind, *mime.aliases())
 
 
-def preferences():
+def preferences(path=None):
     # GIO also returns recommendations for unassigned types. Only the user's
     # explicit choices in the same list as System Settings should skip the UI.
     ini = configparser.RawConfigParser(delimiters=("=",), strict=False)
     try:
-        ini.read(CONFIG, encoding="utf-8")
+        ini.read(path or CONFIG, encoding="utf-8")
         return dict(ini["Default Applications"])
     except (KeyError, configparser.Error, UnicodeError):
         return {}
+
+
+def deb_handlers(saved):
+    # Respect explicit user defaults in XDG order, including older Homes.
+    # A recommendation from gio mime alone is not evidence of a user choice.
+    desktops = [name.lower() + "-mimeapps.list" for name in os.getenv("XDG_CURRENT_DESKTOP", "").split(":")
+                if re.fullmatch(r"[A-Za-z0-9_.+-]+", name)]
+    for folder in (CONFIG.parent, DATA / "applications"):
+        for name in (*desktops, "mimeapps.list"):
+            path = folder / name
+            if path != CONFIG and not path.is_file():
+                continue
+            defaults = saved if path == CONFIG else preferences(path)
+            for kind in DEB_TYPES:
+                yield from filter(None, defaults.get(kind, "").split(";"))
 
 
 def reset(types):
@@ -125,7 +140,10 @@ def save(kind, app_id):
     kind = canonical(kind)
     result = subprocess.run(["/usr/bin/gio", "mime", kind, app_id], timeout=8,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return result.returncode == 0 and preferences().get(kind, "").split(";")[0] == app_id
+    saved = preferences()
+    if result.returncode or saved.get(kind, "").split(";")[0] != app_id:
+        return False
+    return kind not in DEB_TYPES or chosen(kind, installed(), saved) == app_id
 
 
 @dataclass(frozen=True)
@@ -137,7 +155,7 @@ class App:
     accepts_files: bool
 
 
-def entry(path):
+def entry(path, deb_defaults=()):
     desktop = configparser.RawConfigParser(delimiters=("=",), strict=False)
     if not path.is_file() or path.stat().st_size > 1024 * 1024:
         return
@@ -146,8 +164,10 @@ def entry(path):
     group = desktop["Desktop Entry"]
     if group.get("Type") != "Application" or any(group.getboolean(k, False) for k in ("Hidden", "Terminal")):
         return
-    # Only our own session handler is hidden from menus but offered by Open With.
-    if group.getboolean("NoDisplay", False) and path != DEB_ENTRY:
+    # A saved handler may hide its launcher. Keep it scoped to packages and
+    # apply the same executable and recursion checks as for visible handlers.
+    hidden_deb = group.getboolean("NoDisplay", False) and path != DEB_ENTRY
+    if hidden_deb and path.name not in deb_defaults:
         return
     if group.get("TryExec") and not shutil.which(group["TryExec"]):
         return
@@ -163,11 +183,16 @@ def entry(path):
     files = any(code in args for code in ("%u", "%U", "%f", "%F"))
     if not group.get("Name") or not (types or files):
         return
+    if hidden_deb:
+        if not files and types.isdisjoint(DEB_TYPES):
+            return
+        types, files = frozenset(DEB_TYPES), False
     return App(path, group["Name"], group.get("Icon", ""), types, files)
 
 
 def installed():
     dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    deb_defaults = set(deb_handlers(preferences()))
     found, seen = {}, set()
     for root in (DATA, *map(Path, dirs)):
         if not root.is_absolute():
@@ -178,7 +203,7 @@ def installed():
                 continue
             seen.add(key)
             try:
-                app = entry(path)
+                app = entry(path, deb_defaults)
                 if app:
                     found[key] = app
             except (OSError, KeyError, ValueError, configparser.Error):
@@ -214,15 +239,16 @@ def choices(kind, apps):
 def chosen(kind, apps, saved):
     if kind == "application/octet-stream":
         return ""
-    for name in (DEB_TYPES if kind in DEB_TYPES else names(kind)):
+    if kind in DEB_TYPES:
+        for key in deb_handlers(saved):
+            if key in apps:
+                return key
+        if DEB_ENTRY.name in apps and apps[DEB_ENTRY.name].path == DEB_ENTRY:
+            return DEB_ENTRY.name
+        return ""
+    for name in names(kind):
         if name in saved:
-            for key in saved[name].split(";"):
-                if key in apps:
-                    return key
-            if kind not in DEB_TYPES:
-                return ""
-    if kind in DEB_TYPES and DEB_ENTRY.name in apps and apps[DEB_ENTRY.name].path == DEB_ENTRY:
-        return DEB_ENTRY.name
+            return next((key for key in saved[name].split(";") if key in apps), "")
     return ""
 
 
@@ -301,9 +327,9 @@ def pick(kind, apps, current, filename=None):
     box.addLayout(row)
     button(row, "Cancel", win.reject)
     row.addStretch()
+    use_store = kind in DEB_TYPES and DEB_ENTRY.name in primary and primary[DEB_ENTRY.name].path == DEB_ENTRY
     if editing:
-        reset_title = "Use App Store" if kind in DEB_TYPES and DEB_ENTRY.name in primary else "Ask first"
-        button(row, reset_title, lambda: win.done(3)).setEnabled(bool(current))
+        button(row, "Use App Store" if use_store else "Ask first", lambda: win.done(3)).setEnabled(bool(current))
     else:
         once = button(row, "Open once", lambda: win.done(1), True)
     always = button(row, "Set default" if editing else "Always open", lambda: win.done(2), editing)
@@ -344,7 +370,7 @@ def pick(kind, apps, current, filename=None):
     listing.setFocus()
     result = win.exec()
     if result == 3:
-        return "", True
+        return (DEB_ENTRY.name if use_store else ""), True
     if result not in (1, 2) or not listing.currentItem():
         return "", False
     return listing.currentItem().data(ROLE), result == 2

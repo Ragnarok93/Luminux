@@ -97,7 +97,8 @@ Chromium package.
    a failed shell launch, turn off the native shell switch and start again.
 4. With the current Store on a catalog Debian installation, review **Trust
    this Cutefish desktop** before starting. **Trust and start** lets apps
-   in this desktop request package changes, downloads, media volume and
+   in this desktop request package changes including local `.deb` installs,
+   downloads, media volume and
    window adjustments. Native chroot also allows KVM workers with access
    to your Linux Home, including credentials. Only grant this to software
    you trust. Any app running as your desktop user can make these requests.
@@ -448,8 +449,13 @@ without setting up KVM, Wine or a web browser.
 Luminux verifies each GitHub download against the version, size and SHA-256
 in the APK. APT installs the publisher's package and Debian dependencies.
 Choose **Open** or use the app's own launcher. APT can remove the package
-by its lowercase name. These releases have no automatic ArtCraft update
-feed. If verification fails, check for a newer Luminux build and retry.
+by its lowercase name. **Check for updates** and **Update all** use
+[ArtCraft's signed ARM64 APT repository](https://getartcraft.com/linux)
+for installed apps. The Store checks this source separately and limits
+it to the ten suite members. If a package or user has already registered
+the source, ordinary APT handles it and any disabled entry stays disabled.
+Local imports rely on configured repositories or a newer file. If the
+initial download fails verification, check for a newer Luminux build and retry.
 These independent apps are still in development. Test a copy of your files
 before relying on format compatibility. GPU performance and Wayland startup
 on Android require device testing.
