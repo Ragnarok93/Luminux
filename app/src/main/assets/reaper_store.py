@@ -40,7 +40,7 @@ ENTRY = f"""[Desktop Entry]
 Type=Application
 Name=REAPER
 Comment=Record, edit and mix audio and MIDI
-Exec=/usr/bin/python3 -I /tmp/reaper_store.py open %F
+Exec=/usr/bin/python3 -I /tmp/reaper_store.py open -- %F
 Icon={ICON if str(ICON).isprintable() and chr(92) not in str(ICON) else "audio-x-generic"}
 Terminal=false
 StartupWMClass=REAPER
@@ -284,6 +284,18 @@ def activate(dest):
         raise
 
 
+def open_args(args):
+    # The desktop's %F may contain filenames beginning with '-'. Keep the
+    # explicit command-line handoff for a running REAPER instance separate.
+    files = list(args)
+    flags = []
+    if files and files[0] == "--":
+        files.pop(0)
+    elif files and files[0] == "-nonewinst":
+        flags.append(files.pop(0))
+    return flags + [os.path.abspath(path) if path.startswith("-") else path for path in files]
+
+
 def manage(action, args=()):
     if os.geteuid() == 0:
         raise Error("Manage REAPER from your desktop account.")
@@ -303,7 +315,7 @@ def manage(action, args=()):
             if not old:
                 raise Error("Install REAPER from the App Store first.")
             binary = str((CURRENT / "REAPER/reaper").resolve(strict=True))
-            command = [binary, *args]
+            command = [binary, *open_args(args)]
             if RUNTIME.is_file():
                 command.insert(0, str(RUNTIME))
             os.set_inheritable(lock.fileno(), True)

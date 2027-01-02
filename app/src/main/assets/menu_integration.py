@@ -262,7 +262,7 @@ def discover(path, ident, owner, old, force=False):
     # The Store launcher hands off to the publisher binary. Never derive the
     # policy alias from Python, which is shared by unrelated applications.
     reaper = (ident == "reaper.desktop" and entry.get("X-Luminux-Reaper") == "true"
-              and entry.get("Exec") == "/usr/bin/python3 -I /tmp/reaper_store.py open %F")
+              and entry.get("Exec") == "/usr/bin/python3 -I /tmp/reaper_store.py open -- %F")
     if reaper:
         current = path.parent.parent / "luminux-store/reaper/current"
         program, name = current / "REAPER/reaper", "reaper"
@@ -371,15 +371,33 @@ def describe(app, automatic, enabled, events, shared=()):
                             status = FAILED
                         elif "publisher menus" not in message:
                             status = PARTIAL
-    # A GTK file chooser in SWELL cannot attest to a REAPER command.
-    if automatic and enabled and route != "main-menu-v1" and app["toolkit"] != "REAPER / SWELL":
+    if automatic and enabled and route != "main-menu-v1":
+        reaper = app["toolkit"] == "REAPER / SWELL"
+        # A GTK file chooser in SWELL cannot attest to a REAPER command.
         observed = [event for name in app["aliases"] if name not in shared
-                    for event in events.get(name, ()) if event[0] >= app["since"]]
+                    for event in events.get(name, ()) if event[0] >= app["since"]
+                    and (not reaper or event[1].startswith("reaper-"))]
         if not observed and any(name in shared and events.get(name) for name in app["aliases"]):
             status, reason = PARTIAL, "Multiple launchers use this process. Cannot attribute actions to this launcher."
         if observed:
             state = max(observed)[1]
-            if route == "craft-menu":
+            if reaper:
+                if state == "reaper-hidden":
+                    reason = "Cutefish imported the REAPER main menu and the local bar is hidden."
+                elif state == "reaper-activated":
+                    reason = "A global menu selection was sent to REAPER. The result is unverified."
+                elif state in ("reaper-unsupported-host", "reaper-unsupported-frame",
+                               "reaper-unsupported-menu", "reaper-restored"):
+                    status = FAILED
+                    reason = {
+                        "reaper-unsupported-host": "REAPER does not expose the required SWELL APIs.",
+                        "reaper-unsupported-frame": "This REAPER window layout cannot hide its local menu safely.",
+                        "reaper-unsupported-menu": "REAPER changed the menu during export or supplied unsupported items.",
+                        "reaper-restored": "Cutefish lost the REAPER menu. The local bar was restored.",
+                    }[state]
+                else:
+                    reason = "Waiting for Cutefish to confirm the REAPER main menu."
+            elif route == "craft-menu":
                 # Child processes can export GTK or Qt dialogs. Only the
                 # editor itself can confirm its private Wayland menu.
                 if state == "craft-exported":

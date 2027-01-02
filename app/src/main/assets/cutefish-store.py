@@ -2909,7 +2909,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 current = apps[REAPER]
                 message = ("REAPER is up to date." if current.version == current.reaper_latest
                            else f"REAPER {current.reaper_latest} is available.")
-            if job.action == "open" and job.app.artcraft:
+            if job.action == "open" and (job.app.artcraft or job.app.id == REAPER):
                 message = f"Starting {job.app.name}…"
             if job.action == "open" and job.app.repo and job.app.id in BROWSERS:
                 message = f"Starting {job.app.name} on Wayland…"

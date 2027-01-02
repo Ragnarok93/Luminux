@@ -50,8 +50,9 @@ def launch(argv):
     # REAPER defaults to JACK, which the guest does not run.
     try:
         with (profile / "reaper.ini").open("x") as ini:
-            ini.write("[reaper]\\nlinux_audio_mode=3\\nlinux_audio_nch_in=0\\n"
-                      "linux_audio_nch_out=2\\nlinux_audio_srate=48000\\nlinux_audio_bsize=512\\n")
+            ini.write("[reaper]\nlinux_audio_mode=3\nlinux_audio_nch_in=0\n"
+                      "linux_audio_nch_out=2\nlinux_audio_srate=48000\nlinux_audio_bsize=512\n"
+                      "linux_audio_bufs=4\nlinux_audio_bits=32\nlinux_audio_srateor=1\n")
     except FileExistsError:
         pass
     os.environ.pop("LUMINUX_REAPER_MENU", None)

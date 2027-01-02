@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -99,7 +100,13 @@ constexpr char interfaces[] = R"XML(<node>
 </node>)XML";
 
 bool trace, available;
+std::string eventFile;
 void report(const char *state) {
+    if (!eventFile.empty()) {
+        // The Settings receipt contains no menu labels, filenames or action IDs.
+        auto value = std::string("reaper-") + state;
+        g_file_set_contents(eventFile.c_str(), value.c_str(), value.size(), nullptr);
+    }
     if (trace) {
         g_file_set_contents("/tmp/reaper-menu.status", state, -1, nullptr);
         std::fprintf(stderr, "luminux-reaper %s\n", state);
@@ -518,6 +525,7 @@ int SWELL_dllMain(void *, unsigned reason, void *lookup) {
 extern "C" __attribute__((visibility("default")))
 int ReaperPluginEntry(void *, Host *host) {
     if (!host) {
+        eventFile.clear(); // retain the last observation across clean exits
         if (watch)
             g_bus_unwatch_name(std::exchange(watch, 0u));
         detach(nullptr, nullptr, nullptr);
@@ -528,6 +536,11 @@ int ReaperPluginEntry(void *, Host *host) {
     if (g_strcmp0(g_getenv("LUMINUX_REAPER_MENU"), "1"))
         return 0;
     trace = !g_strcmp0(g_getenv("LUMINUX_MENU_TRACE"), "1");
+    if (auto *runtime = g_getenv("XDG_RUNTIME_DIR"); runtime && g_path_is_absolute(runtime)) {
+        auto *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "reaper", -1);
+        eventFile = std::string(runtime) + "/luminux-menus/" + key + "-" + std::to_string(getpid()) + "-0.event";
+        g_free(key);
+    }
     if (!available || host->version != 0x20e || !host->main) {
         report("unsupported-host");
         return 0;

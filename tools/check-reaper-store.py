@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline failure-path tests. Real Cockos installations run in the desktop matrix."""
+import configparser
 import fcntl
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import tarfile
@@ -138,6 +140,9 @@ class Reaper(unittest.TestCase):
         self.assertEqual(store.menu_desktop_id(app), "reaper.desktop")
         self.assertEqual(store.shell_launcher(app), m.DESKTOP)
         self.assertEqual(store.launch_args(app)[1][-1], "open")
+        self.assertEqual(m.open_args(["--", "-nonewinst", "-bad.rpp"]),
+                         [os.path.abspath("-nonewinst"), os.path.abspath("-bad.rpp")])
+        self.assertEqual(m.open_args(["-nonewinst", "/project.rpp"]), ["-nonewinst", "/project.rpp"])
         m.RUNTIME = self.home / "luminux-reaper-runtime"
         m.RUNTIME.touch()
         with mock.patch("os.execv", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
@@ -155,6 +160,14 @@ class Reaper(unittest.TestCase):
         self.assertEqual(profile["aliases"], [menus.key("reaper")])
         events = {menus.key("reaper"): [(profile["since"] + 1, "activated")]}
         self.assertEqual(menus.describe(profile, True, True, events)["status"], menus.PARTIAL)
+        for event, expected, message in (("reaper-hidden", menus.PARTIAL, "hidden"),
+                                         ("reaper-activated", menus.PARTIAL, "unverified"),
+                                         ("reaper-restored", menus.FAILED, "restored"),
+                                         ("reaper-unsupported-host", menus.FAILED, "SWELL")):
+            events[menus.key("reaper")] = [(profile["since"] + 2, event), (profile["since"] + 3, "activated")]
+            result = menus.describe(profile, True, True, events)
+            self.assertEqual(result["status"], expected)
+            self.assertIn(message, result["reason"])
         self.assertEqual(menus.run("allowed", "reaper.desktop"), 0)
         menus.write(menus.CONFIG, dict(schema=1, automatic=True, disabled=["reaper.desktop"]))
         self.assertEqual(menus.run("allowed", "reaper.desktop"), 1)
@@ -176,6 +189,39 @@ class Reaper(unittest.TestCase):
         link.write_bytes(b"personal")
         m.manage("remove")
         self.assertEqual(link.read_bytes(), b"personal")
+
+    def test_first_run_preserves_settings_and_respects_menu_opt_out(self):
+        runtime = load("reaper_runtime")
+        auth = self.home / "Xauthority"
+        auth.touch(mode=0o600)
+        (self.home / "reaper-x11.json").write_text(json.dumps(dict(DISPLAY=":25", XAUTHORITY=str(auth))))
+        prefs = self.home / ".config/REAPER/reaper.ini"
+        argv = ["/publisher/reaper", "/path/to/project.rpp"]
+        with mock.patch.dict(os.environ, WAYLAND_DISPLAY="cutefish-0", XDG_RUNTIME_DIR=str(self.home),
+                             DISPLAY=":1", LUMINUX_REAPER_MENU="1"), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)) as policy, \
+                mock.patch.object(runtime, "extension") as extension, \
+                mock.patch("os.execv", side_effect=SystemExit) as execute:
+            with self.assertRaises(SystemExit):
+                runtime.launch(argv)
+            execute.assert_called_once_with(argv[0], argv)
+            self.assertEqual(policy.call_args.args[0][-2:], ["allowed", "reaper.desktop"])
+            extension.assert_not_called()
+            self.assertNotIn("LUMINUX_REAPER_MENU", os.environ)
+            self.assertEqual(os.environ["DISPLAY"], ":25")
+            # Verify that defaults are an actual, multi-line INI file.
+            ini = configparser.ConfigParser()
+            ini.read(prefs)
+            self.assertEqual(ini["reaper"]["linux_audio_mode"], "3")
+            self.assertEqual(ini["reaper"]["linux_audio_srate"], "48000")
+            personal = "[reaper]\ncustom=mine\n"
+            prefs.write_text(personal)
+            policy.return_value.returncode = 0
+            with self.assertRaises(SystemExit):
+                runtime.launch(argv)
+            extension.assert_called_once()
+            self.assertEqual(os.environ["LUMINUX_REAPER_MENU"], "1")
+            self.assertEqual(prefs.read_text(), personal)
 
     def test_update_failure_keeps_installed_release(self):
         m = self.manager
