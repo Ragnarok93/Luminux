@@ -168,6 +168,21 @@ class Reaper(unittest.TestCase):
         self.assertFalse(m.THEME.exists())
         self.assertEqual(self.requests, [m.THEME_URL])
 
+    def test_concurrent_theme_save_wins(self):
+        m = self.manager
+        fetch = m.fetch
+
+        def save_during_download(url, output, maximum):
+            if url == m.THEME_URL:
+                m.THEME.write_bytes(b"my changes")
+            return fetch(url, output, maximum)
+
+        with mock.patch.object(m, "fetch", save_during_download):
+            m.manage("install")
+        self.assertEqual(m.THEME.read_bytes(), b"my changes")
+        self.assertIsNone(m.first_theme())
+        self.assertEqual(m.status()["installed_version"], "7.87")
+
     def test_existing_theme_files_stay_untouched(self):
         m = self.manager
         m.THEME.parent.mkdir(parents=True)

@@ -309,6 +309,15 @@ uses the icon inside the user's own download. Cockos terms apply to
 evaluation and use. The checksum verifies agreement with that HTTPS
 page and does not provide an independent publisher signature.
 
+The Store fetches the standalone Linux Look directly from
+[mtunix/ReaPertino v1.0.7](https://github.com/mtunix/reapertino/releases/tag/v1.0.7).
+The file `reapack-look-Dark13-linux.ReaperThemeZip` has SHA-256
+`2d7e1b2ca1216dd72b73996f6bbe802f88480a9d08f6a085a001489543e7c010`.
+The [source and notices](https://github.com/mtunix/reapertino/blob/67cf90090a715aa6a309514ad0255878bdf6428e/NOTICE.md)
+cover the GPLv3 artwork and code and the SIL Open Font License fonts used
+to render the artwork. Luminux distributes no theme assets in the APK and
+does not run ReaPertino's installer or install its scripts, keymaps or menus.
+
 The [Luminux extension](ci/cutefish-reaper.cpp) uses the Linux extension
 ABI from REAPER SDK revision `61cc0d4ada1e4d8438186ed8ba5e5f9d72b148b9`
 and the SWELL API from WDL revision `7e63ee35806a28d44cf02e7236a5c20ab34a5b2e`.

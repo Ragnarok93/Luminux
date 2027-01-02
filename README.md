@@ -512,6 +512,16 @@ from [Cockos](https://www.reaper.fm/download.php?hashes=1) and compares it
 with the publisher’s SHA-256. REAPER is proprietary. Cockos offers a
 60-day evaluation and sells licenses separately.
 
+New profiles open with **ReaPertino Look Dark 13**. The Store downloads the
+standalone Linux theme (about 5 MB) from [ReaPertino on GitHub](https://github.com/mtunix/reapertino/releases/tag/v1.0.7)
+and verifies its SHA-256. It leaves menus, key bindings and audio settings
+alone. Change the look at any time under **Options → Themes**.
+
+If you already use REAPER, your current theme stays selected. With **Automatic
+updates** on, the next desktop session adds **ReaPertinoDark13** to
+**Options → Themes**. Select it once there. Future REAPER updates preserve
+your choice.
+
 On **Updates**, choose **Check** to look for a release or **Update** to
 install one. **Automatic updates** is on by default. At desktop startup
 Luminux checks installed copies at most once per day after a successful check.

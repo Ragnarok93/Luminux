@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Per-user REAPER and ReaPertino installs. No vendor installer or root helper."""
 import contextlib
+import ctypes
+import errno
 import fcntl
 import hashlib
 import html
@@ -271,8 +273,13 @@ def install_theme():
         with staged.open("xb") as out:
             if fetch(THEME_URL, out, MAX_THEME) != THEME_SHA:
                 raise Error("ReaPertino failed SHA-256 verification. Please retry installation.")
-        if not os.path.lexists(THEME):
-            staged.rename(THEME)
+        # Publish atomically without replacing a concurrent edit. Android
+        # app UIDs may be unable to create hard links, including in PRoot.
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        if rename(-100, os.fsencode(staged), -100, os.fsencode(THEME), 1):  # RENAME_NOREPLACE
+            code = ctypes.get_errno()
+            if code != errno.EEXIST:
+                raise OSError(code, os.strerror(code), str(THEME))
 
 
 def first_theme():
@@ -281,8 +288,9 @@ def first_theme():
     if os.path.lexists(PROFILE / "reaper.ini"):
         return None
     try:
-        if not THEME.is_symlink() and THEME.is_file() and THEME.stat().st_size <= MAX_THEME:
-            if hashlib.sha256(THEME.read_bytes()).hexdigest() == THEME_SHA:
+        with os.fdopen(os.open(THEME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if (stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+                    and hashlib.sha256(stream.read(MAX_THEME + 1)).hexdigest() == THEME_SHA):
                 return THEME
     except OSError:
         pass
@@ -384,7 +392,7 @@ def manage(action, args=()):
             # Offer the Look to installations from before theme support,
             # even if their Cockos release was checked earlier today.
             if (os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
-                    and not os.path.lexists(THEME) and not (ROOT / "theme-offered").exists()):
+                    and not (ROOT / "theme-offered").exists()):
                 try:
                     install_theme()
                     atomic(ROOT / "theme-offered", b"")
