@@ -111,10 +111,32 @@ enum class RenderNode(val token:String) {
 internal fun chooseNode(enabled:Boolean, accessible:(RenderNode)->Boolean):RenderNode? =
     if(enabled) listOf(RenderNode.FIRST,RenderNode.SECOND).firstOrNull(accessible) else null
 
-internal fun guestDevice(enabled:Boolean,family:Family?,accessible:(RenderNode)->Boolean):RenderNode? {
+// Lazily loaded only for an opted-in guest. The same version query as RADV
+// distinguishes an openable display-only DRM device from the GPU render node.
+internal object RenderProbe {
+    init { System.loadLibrary("luminux-wayland") }
+    private external fun amd(minor:Int):Int
+    fun check(node:RenderNode):Boolean? = when(amd(node.token.toInt())) {
+        1 -> true
+        0 -> false
+        else -> null
+    }
+}
+
+internal fun guestDevice(enabled:Boolean,family:Family?,amdgpu:(RenderNode)->Boolean?={ null },
+                         accessible:(RenderNode)->Boolean):RenderNode? {
     if(!enabled) return null
     if(family!=Family.XCLIPSE && accessible(RenderNode.KGSL)) return RenderNode.KGSL
-    return chooseNode(true,accessible)
+    var unconfirmed:RenderNode?=null
+    for(node in listOf(RenderNode.FIRST,RenderNode.SECOND)) {
+        if(!accessible(node)) continue
+        when(amdgpu(node)) {
+            true -> return node
+            false -> if(family!=Family.XCLIPSE && unconfirmed==null) unconfirmed=node
+            null -> if(unconfirmed==null) unconfirmed=node
+        }
+    }
+    return unconfirmed
 }
 
 internal fun guestIcd(node:RenderNode?,family:Family?):String = when {
@@ -290,13 +312,18 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     // Only a confirmed desktop launch may request a GPU node, never setup or a shell.
     val gpu=desktop && options?.gpu==true
     val family=if(gpu) hardwareFamily(rendererName()) else null
-    val node=guestDevice(gpu,family,::openable)
-    val icd=guestIcd(node,family)
+    var guestFamily=family
+    val node=guestDevice(gpu,family,{ candidate ->
+        runCatching { RenderProbe.check(candidate) }.getOrNull().also {
+            if(it==true) guestFamily=Family.XCLIPSE
+        }
+    },::openable)
+    val icd=guestIcd(node,guestFamily)
     val gpuPath=when {
         !gpu -> "Software selected"
-        node==null -> "No accessible GPU device"
+        node==null -> "No accessible compatible GPU device"
         node==RenderNode.KGSL -> "Adreno · KGSL"
-        else -> (family?.title ?: "Unknown GPU")+" · renderD"+node.token
+        else -> (guestFamily?.title ?: "Unknown GPU")+" · renderD"+node.token
     }
     val storage=homeSelection(context,item)
     val liveHome=storage.live || storage.legacy
@@ -444,7 +471,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
-                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","reaper_luminux.so","luminux-client-gl")) {
+                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","reaper_luminux.so","libEGL_luminux.so.0","libgallium-luminux.so","luminux-client-vk","luminux-client-gl")) {
                     stageExecutable("guest/glibc/$module",module)
                     check(File(tmp,module).setReadOnly())
                 }

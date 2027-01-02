@@ -258,7 +258,7 @@ class Reef(unittest.TestCase):
     def test_driver_policy(self):
         with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/opt/private", "LIBGL_ALWAYS_SOFTWARE": "1",
                                       "LUMINUX_REEF_GL": "zink", "LUMINUX_REEF_GPU": "adreno"}, clear=True):
-            self.assertEqual(reef.graphics()[0], "software")
+            self.assertEqual(reef.graphics(), ("adreno", None))
             reef.ICD.touch()
             reef.ICD.with_suffix(".so").touch()
             for vendor in ["adreno", "xclipse"]:
@@ -281,6 +281,15 @@ class Reef(unittest.TestCase):
                             MESA_VK_WSI_DEBUG="noshm"):
                 self.assertEqual(reef.graphics()[1]["MESA_VK_WSI_DEBUG"], "sw,noshm")
             del os.environ["LUMINUX_REEF_GL"]
+            with patch.dict(os.environ, WAYLAND_DISPLAY="cutefish-0", LUMINUX_CLIENT_GL="unverified",
+                            __EGL_VENDOR_LIBRARY_FILENAMES="/tmp/luminux-egl.json", MESA_VK_WSI_DEBUG="noshm"):
+                route, env = reef.graphics()
+                self.assertEqual(route, "xclipse")
+                self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
+                self.assertEqual(env["MESA_VK_WSI_DEBUG"], "noshm")
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+                self.assertNotIn("__EGL_VENDOR_LIBRARY_FILENAMES", reef.graphics(force_cpu=True)[1])
             self.assertEqual(reef.graphics()[0], "software")
             self.assertEqual(reef.graphics()[1]["LIBGL_ALWAYS_SOFTWARE"], "1")
             del os.environ["LUMINUX_REEF_GPU"]

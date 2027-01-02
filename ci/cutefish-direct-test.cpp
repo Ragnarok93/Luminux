@@ -48,14 +48,38 @@ int main() {
     assert(!frames.forceRedraw() && frames.slot()==-1);
     command('1');
     assert(frames.slot()==1 && !frames.forceRedraw());
+    // The parent can consume an odd number of frames at another size.
+    // A probe which crossed the pause cannot grant a slot after handoff.
+    frames.update(true);
+    assert(frames.active() && frames.resumeParent());
+    assert(recv(peer,&tag,1,0)<0 && errno==EAGAIN);
+    frames.parentCommitted();
+    assert(recv(peer,&tag,1,0)==1 && tag=='S' && !frames.active());
+    command('P');
+    assert(!frames.active() && frames.slot()<0);
+    command('a');
+    assert(frames.active() && frames.forceRedraw() && frames.slot()==0);
+    assert(frames.submit(0,0,1280,720,60));
+    assert(recv(peer,record,sizeof(record),0)==sizeof(record) && record[0]==0);
+    // A second resize can arrive while the resume grant is in flight.
+    frames.update(true);
+    frames.parentCommitted();
+    assert(recv(peer,&tag,1,0)==1 && tag=='S');
+    assert(send(peer,"a",1,MSG_NOSIGNAL)==1);
+    frames.update(true);
+    assert(frames.resumeParent() && frames.slot()<0);
+    frames.parentCommitted();
+    assert(recv(peer,&tag,1,0)==1 && tag=='S');
+    command('b');
+    assert(frames.active() && frames.forceRedraw() && frames.slot()==1);
     assert(shutdown(peer,SHUT_WR)==0);
     frames.update(false);
     assert(frames.resumeParent() && frames.active());
     assert(recv(peer,&tag,1,0)<0 && errno==EAGAIN);
-    frames.closePeer(); // Parent frame committed.
+    frames.parentCommitted();
     assert(recv(peer,&tag,1,0)==0 && !frames.active());
     close(fd);
     close(peer);
     assert(unlink(addr.sun_path)==0);
-    puts("Verified direct redraw, crossed probe and ordered parent handoff");
+    puts("Verified direct redraw, crossed probe, resize recovery and ordered parent handoff");
 }

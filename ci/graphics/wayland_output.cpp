@@ -1,6 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <android/hardware_buffer_jni.h>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "wayland_pixels.h"
+
+// Stable DRM_IOCTL_VERSION UAPI layout. The Android NDK has no libdrm
+// dependency. Query only the two render minors the session can bind.
+extern "C" JNIEXPORT jint JNICALL
+Java_app_luminux_android_RenderProbe_amd(JNIEnv*, jobject, jint minorNumber) {
+    const char* path=minorNumber==128 ? "/dev/dri/renderD128" :
+                     minorNumber==129 ? "/dev/dri/renderD129" : nullptr;
+    if(!path) return -1;
+    int fd=open(path,O_RDWR|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0) return -1;
+    struct Version {
+        int majorVersion,minorVersion,patch;
+        size_t nameLen;
+        char* name;
+        size_t dateLen;
+        char* date;
+        size_t descriptionLen;
+        char* description;
+    } version{};
+    char name[32]{};
+    version.nameLen=sizeof(name);
+    version.name=name;
+    struct stat st{};
+    int result=-1;
+    if(fstat(fd,&st)==0 && S_ISCHR(st.st_mode) &&
+       ioctl(fd,_IOWR('d',0,Version),&version)==0 && version.nameLen>0)
+        result=version.nameLen==6 && memcmp(name,"amdgpu",6)==0;
+    close(fd);
+    return result;
+}
 
 // No guest file descriptor or Android graphics handle crosses this boundary.
 // The Java caller holds both objects until unlock completes.

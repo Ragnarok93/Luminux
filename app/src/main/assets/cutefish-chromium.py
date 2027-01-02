@@ -33,9 +33,9 @@ BROWSERS = {
 }
 WAYLAND = ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"]
-# Keep Wayland window compositing on SHM. ANGLE can still serve WebGL
-# through the verified guest Vulkan ICD without a Vulkan window surface.
-ANGLE = ["--use-gl=angle", "--use-angle=vulkan", "--disable-gpu-compositing"]
+# Permit GPU compositing as well as WebGL. Chromium still controls capability
+# checks and blocklists. Do not replace a failed hardware ANGLE context with SwiftShader.
+ANGLE = ["--use-gl=angle", "--use-angle=vulkan", "--disable-software-rasterizer"]
 SANDBOX = (b"no usable sandbox", b"suid sandbox", b"setuid sandbox",
            b"failed to move to new namespace", b"namespace sandbox", b"credentials::movetonewusernamespace",
            b"failed to unshare credentials", b"failed to create a user namespace")
@@ -68,9 +68,12 @@ def report(browser, state, route):
 
 def environment(browser, accelerated):
     env = os.environ.copy()
+    wsi = env.pop("MESA_VK_WSI_DEBUG", None)
+    vendor = env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
     for key in ("LD_LIBRARY_PATH", "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "VK_DRIVER_FILES",
                 "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "LUMINUX_REQUIRE_ZINK", "NODEVICE_SELECT",
-                "LIBGL_KOPPER_DRI2", "LIBGL_ALWAYS_SOFTWARE", "MESA_VK_WSI_DEBUG", "EGL_PLATFORM",
+                "LIBGL_KOPPER_DRI2", "LIBGL_ALWAYS_SOFTWARE", "D3D_ALWAYS_SOFTWARE", "EGL_PLATFORM",
+                "__EGL_VENDOR_LIBRARY_DIRS",
                 "CHROME_DEVEL_SANDBOX", "CHROME_VERSION_EXTRA", "CHROME_USER_DATA_DIR", "CHROME_CONFIG_HOME"):
         env.pop(key, None)
     if browser.channel:
@@ -78,6 +81,13 @@ def environment(browser, accelerated):
     if accelerated:
         env.update(NODEVICE_SELECT="1",
                    VK_DRIVER_FILES="/tmp/guest-vk.json", VK_ICD_FILENAMES="/tmp/guest-vk.json")
+        if env.get("WAYLAND_DISPLAY") == "cutefish-0":
+            if vendor == "/tmp/luminux-egl.json":
+                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = vendor
+            if env.get("LUMINUX_BROWSER_GPU") == "xclipse":
+                env["MESA_VK_WSI_DEBUG"] = wsi if wsi in ("noshm", "noshm,linear") else "sw,noshm"
+            else:
+                env["MESA_VK_WSI_DEBUG"] = "sw"
     return env
 
 
@@ -98,7 +108,7 @@ def graphics_args(route, temporary):
     if temporary:
         return flags
     # Chromium can skip GPU seccomp if driver startup already created worker
-    # threads. On supported builds require a protected process or a fallback.
+    # threads. Require a protected GPU process on supported builds.
     # Only start the sandbox early in software mode. A real Vulkan device
     # must first be opened against the guest's session-local ICD.
     protection = ["--gpu-sandbox-failures-fatal"]
@@ -218,6 +228,8 @@ def native_frame(browser, env, temporary=None):
 def run(browser, args, env, route):
     once = "--no-sandbox" in args
     gpu = graphics_args(route, once)
+    if route == "vulkan" and env.get("MESA_SHADER_CACHE_DISABLE") == "true":
+        gpu = [*gpu, "--disable-gpu-shader-disk-cache"]
     native_frame(browser, env, Path(env["HOME"]) / "profile" if once else None)
     start = time.monotonic()
     try:
@@ -447,14 +459,16 @@ def protected_launch(browser, args):
     route = "vulkan" if gpu_candidate() else "software"
     if os.geteuid() == 0 or not arm64(browser.path):
         return f"A non-root desktop and the ARM64 {browser.label} package are required.", "error", route
+    if route != "vulkan" and os.getenv("LUMINUX_BROWSER_GPU") in ("adreno", "xclipse"):
+        return "The session GPU driver is missing. Restart the desktop.", "gpu", "vulkan"
     report(browser, "normal", route)
     reason, failure = run(browser, args, environment(browser, route == "vulkan"), route)
     if failure == "gpu" and route == "vulkan":
-        # Only a GPU startup failure may automatically retry. Keep all
-        # browser protections, including the GPU process sandbox.
-        route = "retry"
-        report(browser, "normal", route)
-        reason, failure = run(browser, args, environment(browser, False), route)
+        # Discard stale shader data for this child only. The second attempt
+        # has the same protected GPU process, hardware ICD and presentation mode.
+        clean = environment(browser, True)
+        clean["MESA_SHADER_CACHE_DISABLE"] = "true"
+        reason, failure = run(browser, args, clean, route)
     return reason, failure, route
 
 
@@ -636,7 +650,14 @@ def launch_link(name, target):
         command = ["/usr/bin/" + OTHER_BROWSERS[key][1], target]
     else:
         command = ["/usr/bin/gio", "launch", str(APPLICATIONS / (name + ".desktop")), target]
-    env = environment(BROWSERS["chromium"], False)
+    accelerated = gpu_candidate()
+    if not accelerated and os.getenv("LUMINUX_BROWSER_GPU") in ("adreno", "xclipse"):
+        return "The session GPU driver is missing. Restart the desktop."
+    env = environment(BROWSERS["chromium"], accelerated)
+    # Browser selection and login redirects also open regular Firefox windows.
+    if (accelerated and env.get("WAYLAND_DISPLAY") == "cutefish-0"
+            and env.get("LUMINUX_CLIENT_GL") in ("zink", "unverified")):
+        env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
     if env.get("WAYLAND_DISPLAY"):
         env["MOZ_ENABLE_WAYLAND"] = "1"
     try:

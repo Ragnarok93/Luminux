@@ -1034,10 +1034,10 @@ Root access alone does not supply the missing isolation.
 
 **Graphics.** Enable **Try GPU acceleration** and choose a compatible Linux
 driver. When the guest verifies hardware Vulkan on Xclipse or Adreno,
-the launcher requests ANGLE Vulkan for WebGL. This is independent of the
-Cutefish Zink switch. Browser windows use shared memory. If the driver is
-unavailable or the GPU process fails at startup, the normal launcher can
-use software rendering while keeping sandbox checks enabled. On supported
+the launcher requests ANGLE Vulkan without disabling GPU composition.
+A GPU startup failure on this route leaves a diagnostic and does not
+trigger a GPU-disabled browser retry. Check rasterization, compositing,
+video and WebGL separately in the browser. On supported
 browser versions, the launcher asks Chromium to reject GPU processes that
 cannot enable seccomp after driver initialization. If that happens, check
 **Last browser launch** and the browser’s own GPU diagnostics.
@@ -1075,34 +1075,33 @@ temporary profile. The next launch tries the sandbox again.
    composition. Luminux checks hardware Vulkan, the shell's own EGL renderer
    and first frame. **Session
    details** shows the result separately from outer labwc and Xwayland.
-   **App graphics check** tests a Vulkan presentation on the inner Wayland
-   display. With Zink enabled, Cutefish checks the colors and alpha of two
-   successive frames received from a hidden 760×450 EGL client. The shell
-   checks opaque and transparent window textures and partial updates before
-   the desktop appears. If frames fail, Luminux retries with cached shaders
-   disabled and stricter Zink synchronization. On Xclipse it can also try
-   RADV's built-in Wayland presentation and linear GPU images. Each new
-   path must pass both the Vulkan and received-frame checks. Files, Terminal,
-   Calculator and other launchers share the selected client settings.
-   If the app frame check still fails, the desktop stays on the original GPU
-   settings. **App frames unverified** in Session details means windows may
-   still be blank. Hardware Vulkan, the compositor's first frame and rejection
-   of a detected software renderer remain independent startup checks.
-   These checks run only at startup and do not capture user windows.
-   Without a supported GPU the software desktop remains available.
-   Shared memory transports pixels between processes even with GPU rendering.
-   If you still see blank windows, save your work, end the session and
-   turn off **Use Zink for Cutefish and OpenGL** for a comparison. Leave
-   **Try GPU acceleration** on to keep the independent Vulkan checks.
+   **App graphics check** reports client presentation separately. On the
+   inner Wayland display, GPU clients get a private pair of Debian Mesa
+   25.0.7 EGL and Gallium libraries through GLVND. Explicit Zink keeps
+   Kopper's Vulkan swapchain on a shared-memory-only display, including
+   when no DRM node is advertised. An initialization failure cannot switch
+   this route to drisw. Distribution libraries stay in place.
+   The compositor checks committed colors and alpha for successive hidden
+   EGL and Vulkan frames. These tests do not capture user windows.
+   Luminux can retry on the GPU with the shader cache disabled, synchronized
+   Zink and alternate Xclipse presentation modes. Launchers retain the
+   passing Vulkan settings even if GL remains unverified. If the app
+   frame check is inconclusive the hardware desktop stays up and Session
+   details warns that apps may be blank. A missing hardware device or a
+   detected software renderer fails the GPU startup check. Software
+   rendering requires an explicit choice on this path.
+   ARM64 CI exercises both runtimes with an isolated CPU Vulkan driver.
+   It verifies presentation and rejects that driver as hardware. Physical
+   GPU support and frame pacing need separate measurements on the device.
    The shell follows the session refresh target, including display changes.
    The target alone cannot tell you how many frames reached the screen.
 2. **Direct Cutefish frames** is on by default for the native shell.
    Cutefish writes changed regions into the two shared buffers supplied
    by Android. labwc still routes input and manages the parent window.
-   Its Pixman status describes that parent. If the connection fails or
-   you change resolution or scale while running, the session returns to
-   labwc capture until restart. Changing just the refresh rate keeps the
-   direct connection. If startup or input produces no direct frame for two
+   Its Pixman status describes that parent. Changing resolution or scale
+   pauses direct output until the original geometry is restored and a full
+   parent capture completes. Losing the connection uses labwc capture.
+   Changing just the refresh rate keeps the direct connection. If startup or input produces no direct frame for two
    seconds, the bridge asks for a redraw. After three more seconds it asks
    the shell to resume labwc capture without closing apps. An idle desktop
    can stay still indefinitely. If the shell holds the buffer for another
@@ -1119,7 +1118,8 @@ temporary profile. The next launch tries the sandbox again.
    (about 16 MiB total at 1080p). It checks the oldest GPU fence on each
    desktop tick, including the first idle tick. It only maps and converts
    the pixels once the fence signals and Android releases the matching
-   slot. A failed allocation, copy, fence or mapping triggers a full
+   slot. A late fence remains queued for the next tick. A failed
+   allocation, copy, fence or mapping triggers a full
    refresh and synchronous readback for the rest of the session.
 
    **Draw** measures time issuing scene work. **Enqueue** is the cost of

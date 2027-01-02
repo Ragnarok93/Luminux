@@ -86,10 +86,15 @@ int main(int argc, char **argv)
     EGLSurface target = eglCreateWindowSurface(display, config, (EGLNativeWindowType)window, NULL);
     if (context == EGL_NO_CONTEXT || target == EGL_NO_SURFACE ||
         !eglMakeCurrent(display, target, target, context) || !eglSwapInterval(display, 0)) return 6;
+    typedef const char *(*DriverName)(EGLDisplay);
+    DriverName driver = (DriverName)
+        eglGetProcAddress("eglGetDisplayDriverName");
+    const char *name = driver ? driver(display) : NULL;
+    fprintf(stderr, "Cutefish EGL window driver: %.40s\n", name ? name : "unknown");
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     if (!renderer) return 7;
     fprintf(stderr, "Cutefish client GL renderer: %.150s\n", renderer);
-    int hardware = strcasestr(renderer, "zink") != NULL;
+    int hardware = (!name || !strcmp(name,"zink")) && strcasestr(renderer, "zink") != NULL;
     const char *software[] = { "llvmpipe", "lavapipe", "swiftshader", "softpipe", "swrast", "software", NULL };
     for (int i = 0; software[i]; ++i)
         if (strcasestr(renderer, software[i])) hardware = 0;

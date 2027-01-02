@@ -74,6 +74,8 @@ def graphics(force_cpu=False):
     # The APK stages this helper even if the user opted out of installing
     # Reef. Its graphics policy requires successful session GPU probes.
     route, env = runpy.run_path(REEF)["graphics"](force_cpu)
+    if env is None:
+        return route, None
     for name in ("WINEARCH", "WINESERVER", "WINELOADER", "WINEDLLPATH", "WINEPATH"):
         env.pop(name, None)
     # Wine Mono comes from a pinned, architecture-matched local runtime.
@@ -379,6 +381,8 @@ def chooser(selected=None, self_test=False):
 
     def update_rendering():
         value = "Software rendering" if not gpu or cpu.isChecked() else f"Zink over {gpu} requested"
+        if gpu and not cpu.isChecked() and os.getenv("LUMINUX_CLIENT_GL") == "unverified":
+            value += " · App frames unverified"
         rendering.setText(value + mono_text)
 
     cpu.toggled.connect(update_rendering)
@@ -524,6 +528,10 @@ def launch(choice, cpu, prefer_x11=False, document=None):
     from PyQt6.QtWidgets import QMessageBox, QProgressDialog
     path, arch, info = choice
     route, env = graphics(cpu)
+    if env is None:
+        report("failed", route, arch)
+        QMessageBox.warning(None, "Windows applications", "The session GPU driver is missing. Restart the desktop.")
+        return 1
     env["LUMINUX_WINDOWS_X11"] = "1" if prefer_x11 else "0"
     report("launching", route, arch)
 

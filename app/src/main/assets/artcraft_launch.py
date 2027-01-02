@@ -191,6 +191,7 @@ def backend_guard(key, gpu):
 def graphics(key, retry=False, args=()):
     env = os.environ.copy()
     wsi = env.pop("MESA_VK_WSI_DEBUG", None)
+    vendor = env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
     manual = (any(arg.startswith("-") for arg in args)
               or any(env.get(k) for k in ("WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"))
               or any(env.get(key.upper() + suffix) for suffix in (
@@ -200,14 +201,16 @@ def graphics(key, retry=False, args=()):
     # GTK helpers must still be able to show an error if the GPU failed.
     for k in ("LD_LIBRARY_PATH", "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "GALLIUM_DRIVER",
               "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2", "LIBGL_ALWAYS_SOFTWARE",
+              "D3D_ALWAYS_SOFTWARE", "__EGL_VENDOR_LIBRARY_DIRS",
               "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(k, None)
     native = env.get("WAYLAND_DISPLAY") == "cutefish-0"
+    use_zink = native and env.get("LUMINUX_CLIENT_GL") in ("zink", "unverified")
     if native:
         if not env.get("CRAFT_TITLEBAR"):
             env.setdefault(key.upper() + "_TITLEBAR", "system")
         env.update(GDK_BACKEND="wayland", GTK_USE_PORTAL="1")
-        if env.get("LUMINUX_CLIENT_GL") != "zink":
+        if not use_zink:
             env.setdefault("GSK_RENDERER", "cairo")
     gpu = env.get("LUMINUX_ARTCRAFT_GPU")
     if native and not retry and gpu in DRIVERS and key in ("filmcraft", "effectcraft"):
@@ -231,10 +234,12 @@ def graphics(key, retry=False, args=()):
         # These editors remember an interrupted startup across sessions, even
         # after a driver change. Request the verified Vulkan route on ordinary
         # launches. Keep PhotoCraft's established behavior for document opens.
-        # Keep the independently verified EGL route for editor components
-        # and explicit OpenGL backends. Never inherit the shell's GL state.
-        if native and env.get("LUMINUX_CLIENT_GL") == "zink":
+        # Keep the requested client route, including the unverified state.
+        # A failed window probe must not silently choose a CPU renderer.
+        if use_zink:
             env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
+            if vendor == "/tmp/luminux-egl.json":
+                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = vendor
             # Keep the selected Xclipse presentation path on editor retries.
             if gpu == "xclipse" and wsi in ("noshm", "noshm,linear"):
                 env["MESA_VK_WSI_DEBUG"] = wsi
@@ -254,7 +259,7 @@ def graphics(key, retry=False, args=()):
         if native and prefer and not manual and not backend_guard(key, gpu).exists():
             env["WGPU_BACKEND"] = "vulkan"
         return "manual" if manual else gpu, env
-    if retry or (gpu in DRIVERS and native and env.get("LUMINUX_CLIENT_GL") == "zink"):
+    if retry or (gpu in DRIVERS and use_zink):
         # A session file disappeared after preflight. Don't start an
         # editor with a different device or let it persist that choice.
         return "gpu-retry" if retry else gpu, None

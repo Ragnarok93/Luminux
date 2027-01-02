@@ -1,0 +1,42 @@
+name: Private Wayland EGL
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    paths: ['ci/wayland-egl*', '.github/workflows/wayland-egl.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: vendor
+        with:
+          path: egl-out
+          key: luminux-egl-${{ hashFiles('ci/wayland-egl*', 'tools/fixtures.sh', '.github/workflows/wayland-egl.yml') }}
+      - name: Build the Zink-only Wayland vendor against the Debian ARM64 guest
+        if: steps.vendor.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p egl-out/{guest,sources}
+          bash tools/fixtures.sh 9ecb
+          docker import app/build/fixtures/9ecb* luminux-debian
+          cp ci/wayland-egl* .github/workflows/wayland-egl.yml egl-out/sources/
+          docker run --rm -v "$PWD/egl-out:/out" luminux-debian /bin/bash /out/sources/wayland-egl.sh
+      - working-directory: egl-out/guest
+        run: sha256sum -c egl.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Wayland-EGL
+          path: egl-out/guest/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Wayland-EGL-sources
+          path: egl-out/sources/
+          if-no-files-found: error

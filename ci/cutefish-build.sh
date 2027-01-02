@@ -8,7 +8,8 @@ apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essen
  gettext qtbase5-private-dev qt6-base-private-dev libgtk-3-dev libpulse-dev libcrypt-dev libxcursor-dev libexpat1-dev \
  libarchive-dev libbz2-dev libcurl4-openssl-dev libfuse3-dev liblzfse-dev liblzma-dev libmtp-dev libsmbclient-dev libssh-dev libzip-dev zlib1g-dev \
  libabsl20240722 libhwy1t64 liblcms2-2 libopenjp2-7 libharfbuzz-subset0 \
- libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
+ libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libvulkan-dev libegl-dev libgles-dev \
+ libegl-mesa0 libgl1-mesa-dri \
  libxkbcommon-dev libinput-dev libudev-dev libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
  libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
 url=https://download.cutefish.org/debian
@@ -25,6 +26,8 @@ wayland-scanner client-header /out/sources/cutefish-frame-check.xml luminux-fram
 wayland-scanner private-code /out/sources/cutefish-frame-check.xml luminux-frame-check.c
 gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 -I. luminux-frame-check.c /out/sources/cutefish-client-gl.c \
     $(pkg-config --cflags --libs egl glesv2 wayland-client wayland-egl) -o /out/guest/luminux-client-gl
+gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 -I. luminux-frame-check.c /out/sources/cutefish-client-vk.c \
+    $(pkg-config --cflags --libs vulkan wayland-client) -o /out/guest/luminux-client-vk
 # Exercise Audacity's single-instance protocol without a host IPC namespace.
 gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 \
     /out/sources/cutefish-audacity-ipc.c -ldl -o /out/guest/luminux-audacity-ipc.so
@@ -136,10 +139,24 @@ g++ -std=c++20 -Wall -Wextra -Werror /out/sources/cutefish-menu-test.cpp -o /wor
 python3 /out/sources/cutefish-desktop.py
 python3 /out/sources/cutefish-lock.py
 python3 /out/sources/cutefish-render.py
+# Exercise the exact patched renderer. Only the test executable can inject
+# a lost context. Neither it nor its linker options enter the guest bundle.
+cat >> CMakeLists.txt <<'UPLOAD_TEST'
+
+add_executable(luminux-check-upload EXCLUDE_FROM_ALL /out/sources/cutefish-upload-test.cpp)
+target_link_libraries(luminux-check-upload PRIVATE cutefish-render)
+target_link_options(luminux-check-upload PRIVATE -Wl,--wrap=glGetError)
+target_compile_options(luminux-check-upload PRIVATE -UNDEBUG)
+UPLOAD_TEST
 cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/luminux-cutefish/current/usr \
  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG'
 ninja -C build -j4 -k 8 CMakeFiles/cutefish-compositor.dir/src/core/luminux_host.cpp.o CMakeFiles/cutefish-compositor.dir/src/core/compositor_shell.cpp.o
-cmake --build build -j4 --target cutefish-compositor -- -k 8
+cmake --build build -j4 --target luminux-check-upload cutefish-compositor -- -k 8
+timeout 20 build/luminux-check-upload
+result=0
+timeout 20 build/luminux-check-upload lost || result=$?
+test "$result" = 92
+echo "Verified Cutefish texture upload recovery and context loss exit 92"
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
 g++ -std=c++17 -O2 -Wall -Werror -fvisibility=hidden -shared -fPIC \
@@ -150,4 +167,4 @@ cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cat /out/sources/cutefish-decoration-license.txt /usr/share/common-licenses/LGPL-2.1 > /out/guest/LICENSE.kde-decoration
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so reaper_luminux.so luminux-client-gl APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so reaper_luminux.so luminux-client-gl luminux-client-vk APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

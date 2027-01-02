@@ -52,6 +52,43 @@ class BrowserLogin(unittest.TestCase):
                     "redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=example_state&"
                     "code_challenge=" + "A"*43 + "&code_challenge_method=S256&originator=opencode")
 
+    def test_hardware_browser_keeps_sandbox_and_guest_driver_across_retry_and_links(self):
+        b = self.browser
+        browser = b.BROWSERS["chromium"]
+        with patch.dict(os.environ, WAYLAND_DISPLAY="cutefish-0", LUMINUX_BROWSER_GPU="xclipse",
+                        LUMINUX_CLIENT_GL="zink", MESA_VK_WSI_DEBUG="noshm", MESA_SHADER_CACHE_DISABLE="false",
+                        __EGL_VENDOR_LIBRARY_FILENAMES="/tmp/luminux-egl.json", VK_DRIVER_FILES="/untrusted"), \
+                patch.object(b, "arm64", return_value=True), patch.object(b, "native_frame"), \
+                patch.object(b, "report"), patch.object(Path, "is_file", return_value=True) as exists, \
+                patch.object(b.subprocess, "Popen") as popen:
+            process = popen.return_value.__enter__.return_value
+            process.stderr.read1.side_effect = [b"GPU process launch failed", b"", b""]
+            process.wait.side_effect = [1, 0]
+            self.assertEqual(b.protected_launch(browser, ["about:blank"]), ("", "ok", "vulkan"))
+            self.assertEqual(popen.call_count, 2)
+            for retry, call in enumerate(popen.call_args_list):
+                flags, env = call.args[0], call.kwargs["env"]
+                self.assertEqual(flags[-1], "about:blank")
+                self.assertIn("--gpu-sandbox-failures-fatal", flags)
+                self.assertIn("--use-angle=vulkan", flags)
+                self.assertIn("--disable-software-rasterizer", flags)
+                self.assertFalse({"--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"} & set(flags))
+                self.assertEqual("--disable-gpu-shader-disk-cache" in flags, bool(retry))
+                self.assertEqual(env["VK_DRIVER_FILES"], "/tmp/guest-vk.json")
+                self.assertEqual(env["MESA_VK_WSI_DEBUG"], "noshm")
+                self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
+            with patch.object(b.subprocess, "run") as launch:
+                launch.return_value.returncode = 0
+                self.assertEqual(b.launch_link("firefox-esr", self.url), "")
+                firefox = launch.call_args.kwargs["env"]
+                self.assertEqual(firefox["GALLIUM_DRIVER"], "zink")
+                self.assertEqual(firefox["VK_DRIVER_FILES"], "/tmp/guest-vk.json")
+                self.assertEqual(firefox["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
+            popen.reset_mock()
+            exists.return_value = False
+            self.assertEqual(b.protected_launch(browser, [])[1:], ("gpu", "vulkan"))
+            popen.assert_not_called()
+
     def test_native_frame_defaults_are_scoped_and_preserve_existing_profiles(self):
         b = self.browser
         with tempfile.TemporaryDirectory() as tmp:

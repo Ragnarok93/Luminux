@@ -25,7 +25,7 @@ class DirectFrames {
     unsigned char *mapped=nullptr;
     using Clock = std::chrono::steady_clock;
     Clock::time_point checkMode{};
-    bool returning=false, redraw=false;
+    bool returning=false, paused=false, retiring=false, redraw=false, wakeParent=false;
 
     bool receiveStorage() {
         char tag;
@@ -68,7 +68,7 @@ public:
         if (listener>=0 && (bind(listener,reinterpret_cast<sockaddr *>(&addr),sizeof(addr)) || listen(listener,1)))
             closePeer();
     }
-    bool active() const { return mapped!=nullptr; }
+    bool active() const { return mapped && !paused; }
     unsigned nextSlot() const { return expected; }
     int slot() const { return granted; }
     unsigned char *data() const { return mapped+slotBytes*granted; }
@@ -81,7 +81,22 @@ public:
         if (mapped) munmap(mapped,capacity);
         listener=peer=granted=-1;
         mapped=nullptr;
-        returning=redraw=false;
+        returning=paused=retiring=redraw=wakeParent=false;
+    }
+
+    // Called only after the complete parent frame has been committed. An
+    // ordered pause relinquishes all credits but keeps the authenticated
+    // peer, so restoring the original mode needs no new fd or listener.
+    void parentCommitted() {
+        if (!returning) return;
+        granted=-1;
+        if (retiring || send(peer,"S",1,MSG_NOSIGNAL)!=1) {
+            closePeer();
+            return;
+        }
+        returning=false;
+        paused=true;
+        wakeParent=true;
     }
 
     // Called on the compositor clock. Never block the event loop on a
@@ -95,14 +110,22 @@ public:
             listener=-1;
         }
         if (peer<0 || returning) return;
-        if (!active() && !receiveStorage()) { closePeer(); return; }
-        if (!active()) return;
+        if (!mapped && !receiveStorage()) { closePeer(); return; }
+        if (!mapped) return;
         auto now=Clock::now();
-        if (differentSize || now>=checkMode) {
+        if (paused && wakeParent && !differentSize && now>=checkMode) {
+            checkMode=now+std::chrono::milliseconds(250);
+            if (access("/tmp/cutefish.scaled",F_OK)<0 && errno==ENOENT) {
+                // Wake a copy-with-damage still waiting on an idle desktop.
+                redraw=true;
+                wakeParent=false;
+            }
+        }
+        if (!paused && (differentSize || now>=checkMode)) {
             checkMode=now+std::chrono::milliseconds(250);
             if (differentSize || access("/tmp/cutefish.scaled",F_OK)==0) {
                 // The host must submit a complete resized parent before
-                // closing our socket and rearming the broker's capture.
+                // rearming the broker's capture.
                 returning=true;
                 return;
             }
@@ -112,7 +135,26 @@ public:
         if (n<0 && (errno==EAGAIN || errno==EINTR)) return;
         // The bridge half-closes on a stalled redraw. As on resize, first
         // commit a full parent surface and only then return the mapping.
-        if (n==0) { returning=true; return; }
+        if (n==0) {
+            if (paused) { closePeer(); return; }
+            returning=retiring=true;
+            return;
+        }
+        if (paused && n==1) {
+            // Discard grants or probes which crossed our pause. Only the
+            // broker knows the new parity after the parent used both slots.
+            if (code=='P' || code=='0' || code=='1') return;
+            if (code!='a' && code!='b') { closePeer(); return; }
+            paused=false;
+            if (differentSize || access("/tmp/cutefish.scaled",F_OK)==0) {
+                returning=true;
+                return;
+            }
+            expected=unsigned(code-'a');
+            granted=int(expected);
+            redraw=true;
+            return;
+        }
         if (n==1 && code=='P') {
             // A completed frame can cross the probe in transit. A later
             // grant always follows the probe on this ordered socket.

@@ -34,6 +34,16 @@ internal class FrameLease<F:AutoCloseable>(private val available:()->Unit) {
         references=1
         return if(fences.isEmpty()) emptyList() else fences.toList().also { fences.clear() }
     }
+    // Check readiness before taking ownership. A single delayed output must
+    // leave all fences intact and the slot eligible for a later retry.
+    @Synchronized fun tryAcquire(ready:(F)->Boolean):Boolean {
+        check(!retired && references==0)
+        if(!fences.all(ready)) return false
+        references=1
+        fences.forEach { it.close() }
+        fences.clear()
+        return true
+    }
     @Synchronized fun retain() {
         check(!retired && references>0)
         references++

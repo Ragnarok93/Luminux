@@ -54,22 +54,27 @@ def report(state, route="none"):
 def graphics(force_cpu=False):
     env = os.environ.copy()
     wsi = env.pop("MESA_VK_WSI_DEBUG", None)
+    vendor = env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
     # Use Reef's matching distribution toolkit, never the private shell's ABI.
     for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM",
                 "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "LIBGL_KOPPER_DRI2",
                 "LIBGL_ALWAYS_SOFTWARE", "NODEVICE_SELECT", "VK_DRIVER_FILES",
-                "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
+                "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "__EGL_VENDOR_LIBRARY_DIRS", "D3D_ALWAYS_SOFTWARE"):
         env.pop(key, None)
     gpu = env.get("LUMINUX_REEF_GPU")
-    # Reef translates Metal to OpenGL. A Vulkan device alone cannot
-    # accelerate it if the desktop's Zink probe did not succeed.
-    if (not force_cpu and gpu in ("adreno", "xclipse") and env.get("LUMINUX_REEF_GL") == "zink"
-            and ICD.is_file() and ICD.with_suffix(".so").is_file()):
+    native_gpu = (env.get("WAYLAND_DISPLAY") == "cutefish-0"
+                  and env.get("LUMINUX_CLIENT_GL") in ("zink", "unverified"))
+    # Keep the GPU request on an inconclusive probe. The launch status says
+    # requested and leaves the session verification result untouched.
+    if not force_cpu and gpu in ("adreno", "xclipse") and (native_gpu or env.get("LUMINUX_REEF_GL") == "zink"):
+        if not ICD.is_file() or not ICD.with_suffix(".so").is_file():
+            return gpu, None
         env.update(VK_DRIVER_FILES=str(ICD), VK_ICD_FILENAMES=str(ICD), NODEVICE_SELECT="1",
                    MESA_VK_WSI_DEBUG="sw,noshm" if gpu == "xclipse" else "sw")
         env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
-        if (gpu == "xclipse" and env.get("WAYLAND_DISPLAY") == "cutefish-0"
-                and env.get("LUMINUX_CLIENT_GL") == "zink" and wsi in ("noshm", "noshm,linear")):
+        if native_gpu and vendor == "/tmp/luminux-egl.json":
+            env["__EGL_VENDOR_LIBRARY_FILENAMES"] = vendor
+        if gpu == "xclipse" and native_gpu and wsi in ("noshm", "noshm,linear"):
             env["MESA_VK_WSI_DEBUG"] = wsi
         return gpu, env
     env["LIBGL_ALWAYS_SOFTWARE"] = "1"
@@ -321,6 +326,8 @@ def chooser(self_test=False, archive=None):
     route, _ = graphics()
     label = {"adreno": "Adreno", "xclipse": "Xclipse"}.get(route)
     gpu_label = QLabel(f"Graphics · Zink over {label} Vulkan requested")
+    if label and os.getenv("LUMINUX_CLIENT_GL") == "unverified":
+        gpu_label.setText(gpu_label.text() + " · App frames unverified")
     box.addWidget(gpu_label)
     software = QCheckBox("Use software rendering for this launch" if label else "Software rendering · Hardware Zink unavailable")
     software.setChecked(route == "software")
@@ -635,6 +642,10 @@ def launch(path, documents, force_cpu):
         return 1
     while True:
         route, env = graphics(force_cpu)
+        if env is None:
+            report("failed", route)
+            QMessageBox.warning(None, "Reef", "The session GPU driver is missing. Restart the desktop.")
+            return 1
         report("launching", route)
         problems = []
         result = run_reef(args, env, problems)

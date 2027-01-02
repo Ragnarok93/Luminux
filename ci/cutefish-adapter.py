@@ -175,6 +175,12 @@ change(shell, '    m_headless =\n', '''    const auto size = backend::HeadlessBa
 # The inner socket and the compositor have separate renderer checks. Wait
 # for the session's atomic client decision and use the same launcher as
 # Terminal. Never pass compositor overrides straight to an application.
+# Notification buttons launch outside ApplicationLauncher. Give file and
+# folder handlers the same per-session graphics decision as a dock launch.
+for target in ("folderOf(path)", "path"):
+    change("src/shell/screenshot/capture_notifier.cpp",
+           'base::Process::startDetached("xdg-open", {' + target + '});',
+           'base::Process::startDetached("/tmp/luminux-client-env", {"xdg-open", ' + target + '});')
 launcher = "src/shell/common/app_launcher.cpp"
 change("src/shell/common/app_launcher.h", "    using Done = std::function<void(bool started)>;",
        """    static constexpr const char *clientLauncher = "/tmp/luminux-client-env";
