@@ -183,6 +183,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                 reader.append("--chromium")
             if name.startswith("debian-cutefish-native-audacity-"):
                 reader.append("--audacity")
+            if name.startswith("debian-cutefish-native-reaper-"):
+                reader.append("--reaper")
             if name.startswith("debian-cutefish-native-menus-"):
                 reader.append("--menus")
             if name.startswith("debian-cutefish-native-artcraft-"):
@@ -235,6 +237,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                             shutil.copy("row.json", files)
                     if "--audacity" in reader:
                         shutil.copy("tools/check_audacity.py", files)
+                    if "--reaper" in reader:
+                        shutil.copy("tools/check_reaper.py", files)
                     if "--menus" in reader:
                         for test in ("check_menu_geany.py", "check_menu_apps.py", "check_menu_terminal.py",
                                      "check_menu_qt.py", "check_menu_snapping.py", "check_menu_controls.py"):
@@ -855,8 +859,9 @@ def check_profile(profile, environment):
     craft_store = environment == "cutefish-artcraft-store"
     craft = environment == "cutefish-artcraft" or craft_store
     audacity = environment == "cutefish-audacity"
-    independent_install = craft_store or audacity
-    menus = environment == "cutefish-menus" or craft or audacity
+    reaper = environment == "cutefish-reaper"
+    independent_install = craft_store or audacity or reaper
+    menus = environment == "cutefish-menus" or craft or audacity or reaper
     native = environment == "cutefish-native" or browser or windows or menus
     wayland = environment in ("lxqt-wayland", "cutefish") or native
     if wayland:
@@ -867,6 +872,8 @@ def check_profile(profile, environment):
         name = "debian-cutefish-native-menus"
     if audacity:
         name = "debian-cutefish-native-audacity"
+    if reaper:
+        name = "debian-cutefish-native-reaper"
     if craft:
         name = "debian-cutefish-native-artcraft" + ("-store" if craft_store else "")
         editor = os.environ["EDITOR_NAME"]
@@ -1073,7 +1080,9 @@ TEST_REEF
         command = 'exec /tmp/cutefish-compositor --no-drm'
         assert desktop.count(command) == 1
         desktop = desktop.replace(command, 'export WAYLAND_DEBUG=server\n      exec 2>/tmp/artcraft-wire\n      ' + command)
-    if menus and not craft and not audacity:
+    if reaper:
+        desktop = "export LUMINUX_MENU_TRACE=1\n" + desktop
+    if menus and not craft and not audacity and not reaper:
         desktop = desktop.replace("  start_cutefish_services\n  /tmp/luminux-client-env cutefish-terminal &",
             "  start_cutefish_services\n  WAYLAND_DEBUG=client /tmp/luminux-client-env cutefish-terminal 2>/tmp/menu-terminal.trace &")
     if native:
@@ -1119,7 +1128,7 @@ TEST_REEF
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
             for client in ("menu_integration.py", "electron_controls.py", "luminux-menu-gtk3.so",
-                           "luminux-menu-qt5.so", "luminux-menu-qt6.so", "luminux-audacity-ipc.so", "luminux-client-gl"):
+                           "luminux-menu-qt5.so", "luminux-menu-qt6.so", "luminux-audacity-ipc.so", "reaper_luminux.so", "luminux-client-gl"):
                 source = Path("app/src/main/assets" if client.endswith(".py") else "bridge")
                 shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)
@@ -1132,7 +1141,9 @@ TEST_REEF
             shutil.copyfile("app/src/main/assets/artcraft.py", directory / "artcraft.py")
             shutil.copyfile("app/src/main/assets/deb_installer.py", directory / "deb_installer.py")
             shutil.copyfile("app/src/main/assets/brave.svg", directory / "brave.svg")
-            for module in ("artcraft_launch.py", "coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
+            shutil.copyfile("app/src/main/assets/reaper_runtime.py", directory / "luminux-reaper-runtime")
+            (directory / "luminux-reaper-runtime").chmod(0o500)
+            for module in ("reaper_store.py", "artcraft_launch.py", "coding_tools.py", "coding_sources.py", "coding_t3.py", "coding_firefox.py", "coding_desktop.py", "coding_chat.py"):
                 shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
                 (directory / module).chmod(0o500)
             if craft_store:
@@ -1223,7 +1234,9 @@ done
                            "usr/share/wine/mono/wine-mono-11.3.0/support/winemono-support.msi"):
                 assert (guest / member).is_file() == included, member
             print("Verified Cutefish setup with Windows Apps", "enabled" if included else "disabled", flush=True)
-        if audacity:
+        if reaper:
+            assert not (guest / "home/luminux/.local/share/luminux-store/reaper/current").exists()
+        elif audacity:
             assert not (guest / "usr/bin/audacity").exists()
         elif craft_store:
             # Install only through the running Store in each runtime.

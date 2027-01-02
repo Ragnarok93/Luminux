@@ -503,6 +503,38 @@ desktop runtimes share Android's kernel. A package may need systemd as
 PID 1, a kernel module, unprivileged user namespaces or a working device
 driver. Check the app's error before choosing a different runtime.
 
+#### REAPER for Linux ARM64
+
+After updating Luminux, end the desktop session and reopen your trusted
+Debian 13 Cutefish desktop. In **App Store**, search for **REAPER**, select
+**Install**, then **Open**. The Store downloads the official ARM64 archive
+from [Cockos](https://www.reaper.fm/download.php?hashes=1) and compares it
+with the publisher’s SHA-256. REAPER is proprietary. Cockos offers a
+60-day evaluation and sells licenses separately.
+
+On **Updates**, choose **Check** to look for a release or **Update** to
+install one. **Automatic updates** is on by default. At desktop startup
+Luminux checks installed copies at most once per day after a successful check.
+It stages each release privately and switches the active version only when
+REAPER is closed. If an update fails, keep using the installed copy and
+retry after closing the app. Removing REAPER leaves your projects, license,
+preferences and third-party extensions in place.
+
+New profiles use PulseAudio with two outputs at 48 kHz. If you configured
+REAPER previously, select **PulseAudio** in **Preferences → Audio → Device**
+to play through Luminux. Desktop audio supports playback only. For a USB-C
+headset, DAC or dock, open **Session details → More device options →
+Desktop audio output** while playing a project.
+Select the connected audio device or leave **Android default** selected.
+The route message shows whether playback advances on USB audio, HDMI or
+another output. Check left and right on the physical device and again after
+reconnecting. Android may override the selected device.
+
+The [menu extension](ci/cutefish-reaper.cpp) loads through REAPER’s
+UserPlugins mechanism. If you disable menu integration in Settings,
+restart REAPER to use the original menu bar. For details see
+[application menus](MENUS.md) and [licensing](THIRD_PARTY.md).
+
 #### ArtCraft creative apps
 
 After updating the APK, end the current desktop session and reopen Cutefish.
@@ -1047,8 +1079,10 @@ temporary profile. The next launch tries the sandbox again.
    **Coalesced** counts redraws combined while the queue was busy. **Deferred**
    counts redraws held for an Android slot. The counts may overlap. Android
    pixel copy measures a separate transfer. Nested apps use software rendering.
-   Nested Xwayland, the cube and gears demos, a display manager and system
-   power controls are unavailable in this mode.
+   Cutefish can start an authenticated nested XWayland server on demand for
+   REAPER. Other applications keep the native Wayland environment. The cube
+   and gears demos, a display manager and system power controls are unavailable
+   in this mode.
 
 ### Use an installed system
 

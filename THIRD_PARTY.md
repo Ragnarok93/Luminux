@@ -298,6 +298,26 @@ and license in `LICENSE.kde-decoration`. Retain the XML, compositor source,
 adapter and build scripts in the matching native sources archive for
 rebuilding and relinking. No Plasma process or service is required.
 
+[REAPER](https://www.reaper.fm/) is proprietary software from Cockos.
+The Store obtains the Linux aarch64 archive directly from the
+[publisher's download page](https://www.reaper.fm/download.php?hashes=1).
+The baseline archive `reaper786_linux_aarch64.tar.xz` has SHA-256
+`5b33b51db5dac1f74172b449eb765b9778df4dbdcb164d930a947d8cb3476656`.
+The APK and source artifacts contain no Cockos installer, REAPER binary,
+SWELL library, license key or publisher artwork. The installed launcher
+uses the icon inside the user's own download. Cockos terms apply to
+evaluation and use. The checksum verifies agreement with that HTTPS
+page and does not provide an independent publisher signature.
+
+The [Luminux extension](ci/cutefish-reaper.cpp) uses the Linux extension
+ABI from REAPER SDK revision `61cc0d4ada1e4d8438186ed8ba5e5f9d72b148b9`
+and the SWELL API from WDL revision `7e63ee35806a28d44cf02e7236a5c20ab34a5b2e`.
+The [zlib license and attribution](ci/cutefish-reaper-notices.txt) ship
+in `assets/licenses/cutefish/LICENSE.reaper-menu`. Source and the build
+script are in the Cutefish sources archive. The extension dynamically
+uses Debian's GDK 3 and GIO libraries. Debian supplies XWayland and
+PulseAudio in the guest.
+
 The [Audacity launcher adapter](ci/cutefish-audacity-ipc.c) and
 [Wayland EGL check](ci/cutefish-client-gl.c) are Luminux sources under
 GPL-3.0-or-later, included in the native source archive. Audacity is

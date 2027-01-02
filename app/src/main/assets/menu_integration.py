@@ -25,7 +25,7 @@ import tempfile
 import time
 
 SCHEMA = 1
-PROFILE_VERSION = 5
+PROFILE_VERSION = 6
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "luminux/menu-preferences.json"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "luminux/menus.json"
 RUNTIME = Path(os.getenv("XDG_RUNTIME_DIR", "/tmp/w")) / "luminux-menus"
@@ -259,6 +259,18 @@ def discover(path, ident, owner, old, force=False):
         name = local[1]
     package, version, depends = owner or ("", "", "")
     version = version or entry.get("X-AppImage-Version", "")
+    # The Store launcher hands off to the publisher binary. Never derive the
+    # policy alias from Python, which is shared by unrelated applications.
+    reaper = (ident == "reaper.desktop" and entry.get("X-Luminux-Reaper") == "true"
+              and entry.get("Exec") == "/usr/bin/python3 -I /tmp/reaper_store.py open -- %F")
+    if reaper:
+        current = path.parent.parent / "luminux-store/reaper/current"
+        program, name = current / "REAPER/reaper", "reaper"
+        with contextlib.suppress(OSError):
+            generation = re.fullmatch(r"release-([1-9][0-9]?\.[0-9]{1,3})-[0-9a-f]{64}-[0-9a-f]{12}",
+                                      os.readlink(current))
+            if generation:
+                package, version = "Cockos", generation[1]
     args = [name, ident, package, *libraries(program), *re.split(r"[ ,]+", depends)]
     args.extend(k + "=" + v for k, v in entry.items() if k.startswith(("x-flatpak", "x-appimage-")))
     if program:
@@ -267,6 +279,10 @@ def discover(path, ident, owner, old, force=False):
             args.append("app.asar")
     args.extend(word for word in shlex.split(entry.get("Exec", "")) if word.endswith((".jar", ".exe")))
     family, _, route, reason = next(rule for rule in PROFILES if any(re.search(rule[1], x, re.I) for x in args))
+    if reaper:
+        family, route = "REAPER / SWELL", "dbusmenu"
+        reason = ("The REAPER extension can export the main menu. Local controls stay available "
+                  "until Cutefish confirms the window. Command execution is unverified.")
     aliases = [name]
     if program and not local:
         with contextlib.suppress(OSError, RuntimeError):
@@ -356,13 +372,32 @@ def describe(app, automatic, enabled, events, shared=()):
                         elif "publisher menus" not in message:
                             status = PARTIAL
     if automatic and enabled and route != "main-menu-v1":
+        reaper = app["toolkit"] == "REAPER / SWELL"
+        # A GTK file chooser in SWELL cannot attest to a REAPER command.
         observed = [event for name in app["aliases"] if name not in shared
-                    for event in events.get(name, ()) if event[0] >= app["since"]]
+                    for event in events.get(name, ()) if event[0] >= app["since"]
+                    and (not reaper or event[1].startswith("reaper-"))]
         if not observed and any(name in shared and events.get(name) for name in app["aliases"]):
             status, reason = PARTIAL, "Multiple launchers use this process. Cannot attribute actions to this launcher."
         if observed:
             state = max(observed)[1]
-            if route == "craft-menu":
+            if reaper:
+                if state == "reaper-hidden":
+                    reason = "Cutefish imported the REAPER main menu and the local bar is hidden."
+                elif state == "reaper-activated":
+                    reason = "A global menu selection was sent to REAPER. The result is unverified."
+                elif state in ("reaper-unsupported-host", "reaper-unsupported-frame",
+                               "reaper-unsupported-menu", "reaper-restored"):
+                    status = FAILED
+                    reason = {
+                        "reaper-unsupported-host": "REAPER does not expose the required SWELL APIs.",
+                        "reaper-unsupported-frame": "This REAPER window layout cannot hide its local menu safely.",
+                        "reaper-unsupported-menu": "REAPER changed the menu during export or supplied unsupported items.",
+                        "reaper-restored": "Cutefish lost the REAPER menu. The local bar was restored.",
+                    }[state]
+                else:
+                    reason = "Waiting for Cutefish to confirm the REAPER main menu."
+            elif route == "craft-menu":
                 # Child processes can export GTK or Qt dialogs. Only the
                 # editor itself can confirm its private Wayland menu.
                 if state == "craft-exported":

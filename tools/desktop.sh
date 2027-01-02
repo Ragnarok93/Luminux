@@ -196,6 +196,11 @@ mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 umask 077
 mkdir -p /tmp/.X11-unix
+# Cutefish validates the sticky bit before binding its private, lazy
+# XWayland sockets. Only change our own newly staged session directory.
+if [ "${native_cutefish:-off}" = on ] && [ ! -L /tmp/.X11-unix ] && [ -O /tmp/.X11-unix ]; then
+  chmod +t /tmp/.X11-unix
+fi
 # Each launch owns a new private /tmp. Publish a single FamilyLocal record
 # before starting any clients. xauth's shared-file lock needs hard links
 # that Android can deny even in a writable app directory.
@@ -862,6 +867,9 @@ WEB_LAUNCHERS
     # select the current session clients. Preserve that path.
     printf '%s\n' '#!/bin/sh' 'exec /tmp/luminux-store "$@"' > /tmp/luminux-bin/luminux-store
     chmod 700 /tmp/luminux-bin/luminux-store
+    if [ "${LUMINUX_CATALOG_INSTALL:-}" = 1 ] && [ -r /tmp/reaper_store.py ]; then
+      /usr/bin/python3 -I /tmp/reaper_store.py schedule >/tmp/reaper-update.log 2>&1 &
+    fi
     # Register the current APK's installer even on older Cutefish bundles.
     # GIO checks the user's MIME defaults before these session-only files.
     if [ -x /tmp/luminux-defaults ] && /usr/bin/python3 -I /tmp/luminux-defaults --register-deb; then
@@ -1190,7 +1198,10 @@ CLIENT_ENV
         unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2 LUMINUX_REQUIRE_ZINK
         export LIBGL_ALWAYS_SOFTWARE=1
       fi
-      exec /tmp/cutefish-compositor --no-drm --no-xwayland --socket "$WAYLAND_DISPLAY"
+      # No desktop-wide DISPLAY. The native compositor launches its private
+      # authenticated XWayland only when an X11-only client connects.
+      exec /tmp/cutefish-compositor --no-drm --socket "$WAYLAND_DISPLAY" \
+        --xwayland-shm --xwayland-ready-file "$XDG_RUNTIME_DIR/reaper-x11.json"
     ) &
     nested=$!
     for tick in $(seq 1 120); do

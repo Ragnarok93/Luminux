@@ -70,7 +70,7 @@ private fun DesktopOutputs(media:DesktopMedia?) {
     FilterChip(selected==null,{ media.preferredOutput=null },{Text("Android default")})
     for((index,device) in outputs.withIndex()) {
         FilterChip(selected?.id==device.id,{media.preferredOutput=device},{
-            Text("${index+1}. "+device.productName.toString().take(50))
+            Text("${index+1}. ${outputLabel(device.type)} · "+device.productName.toString().take(50))
         })
     }
     if(selected!=null && outputs.none { it.id==selected.id }) Text("The selected output is disconnected.")

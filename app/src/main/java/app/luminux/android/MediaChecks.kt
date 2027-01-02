@@ -86,3 +86,26 @@ internal fun outputLabel(type:Int?):String=when(type) {
     AudioDeviceInfo.TYPE_BLE_HEADSET,AudioDeviceInfo.TYPE_BLE_SPEAKER,AudioDeviceInfo.TYPE_BLE_BROADCAST -> "Bluetooth"
     else -> "Other or unknown output"
 }
+
+// A preference can be accepted and still be overridden by Android policy.
+// Confirm the same route across two playback-head readings on this track.
+internal class PlaybackRoute {
+    private var previousDevice:Int?=null
+    private var previousHead=0
+
+    fun observe(requested:Int?,accepted:Boolean,actual:Int?,type:Int?,head:Int):String {
+        val advancing=actual!=null && actual==previousDevice && head-previousHead>0
+        previousHead=head
+        previousDevice=actual
+        val output=when {
+            actual==null -> "Waiting for Android output"
+            advancing -> "Playback advancing · "+outputLabel(type)
+            else -> "Android route · "+outputLabel(type)
+        }
+        return when {
+            requested!=null && !accepted -> "$output · Preference declined"
+            requested!=null && actual!=null && requested!=actual -> "$output · Android selected a different output"
+            else -> output
+        }
+    }
+}

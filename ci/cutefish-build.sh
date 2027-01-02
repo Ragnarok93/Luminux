@@ -138,8 +138,12 @@ ninja -C build -j4 -k 8 CMakeFiles/cutefish-compositor.dir/src/core/luminux_host
 cmake --build build -j4 --target cutefish-compositor -- -k 8
 strip -o /out/guest/cutefish-compositor build/cutefish-compositor
 cp LICENSE LICENSE.chromium LICENSE.sommelier LICENSE.apsl /out/guest/
+g++ -std=c++17 -O2 -Wall -Werror -fvisibility=hidden -shared -fPIC \
+  -Wl,-z,defs,-z,relro,-z,now,-z,nodelete,-z,max-page-size=16384 /out/sources/cutefish-reaper.cpp \
+  $(pkg-config --cflags --libs gdk-x11-3.0 gio-2.0) -o /out/guest/reaper_luminux.so
+cp /out/sources/cutefish-reaper-notices.txt /out/guest/LICENSE.reaper-menu
 cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cat /out/sources/cutefish-decoration-license.txt /usr/share/common-licenses/LGPL-2.1 > /out/guest/LICENSE.kde-decoration
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so luminux-client-gl APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so reaper_luminux.so luminux-client-gl APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

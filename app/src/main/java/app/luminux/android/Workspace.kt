@@ -658,6 +658,7 @@ private fun MediaStatus(console:Console,media:DesktopMedia,link:DesktopLink?,sho
             HorizontalDivider()
             Text("Desktop audio",style=MaterialTheme.typography.titleMedium)
             Text(media.audioState)
+            media.routeMessage?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
             if(media.audioEnabled) {
                 SettingSwitch("Mute audio",media.muted){media.muted=it}
                 media.soundStatus?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }

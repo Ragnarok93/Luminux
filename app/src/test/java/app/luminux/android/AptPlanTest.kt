@@ -149,7 +149,7 @@ class AptPlanTest {
                 assertEquals(120,command.refresh)
                 val dir=checkNotNull(command.screen)
                 verifyDarwinTools(dir)
-                for(name in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","luminux-client-gl","menu_integration.py","electron_controls.py")) {
+                for(name in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","reaper_luminux.so","luminux-client-gl","menu_integration.py","electron_controls.py")) {
                     val staged=File(dir,name)
                     assertEquals(options.nativeCutefish,staged.isFile)
                     if(staged.isFile) {
@@ -179,6 +179,7 @@ class AptPlanTest {
                 for((name,asset) in listOf("luminux-browser" to "cutefish-chromium.py","luminux-store" to "cutefish-store.py",
                     "luminux-reef" to "cutefish-reef.py",
                     "artcraft.py" to "artcraft.py",
+                    "reaper_store.py" to "reaper_store.py","luminux-reaper-runtime" to "reaper_runtime.py",
                     "artcraft_launch.py" to "artcraft_launch.py",
                     "artcraft_delivery.py" to "artcraft_delivery.py",
                     "deb_installer.py" to "deb_installer.py",

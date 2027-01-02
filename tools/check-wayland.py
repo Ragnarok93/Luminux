@@ -312,6 +312,11 @@ def native_preview():
         check_audacity(tmp, runtime, point, click, frame, type_command, s, approve_package)
         return
 
+    if "--reaper" in sys.argv:
+        from check_reaper import check_reaper
+        check_reaper(tmp, runtime, point, click, frame, type_command, s)
+        return
+
     if "--windows" in sys.argv:
         from check_live_store import live_store_test
 
