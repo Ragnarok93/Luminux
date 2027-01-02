@@ -512,15 +512,23 @@ from [Cockos](https://www.reaper.fm/download.php?hashes=1) and compares it
 with the publisher’s SHA-256. REAPER is proprietary. Cockos offers a
 60-day evaluation and sells licenses separately.
 
-New profiles open with **ReaPertino Look Dark 13**. The Store downloads the
-standalone Linux theme (about 5 MB) from [ReaPertino on GitHub](https://github.com/mtunix/reapertino/releases/tag/v1.0.7)
-and verifies its SHA-256. It leaves menus, key bindings and audio settings
-alone. Change the look at any time under **Options → Themes**.
+New profiles open with the **ReaPertino Dark 13 workspace**. The Store
+downloads the [full Linux release](https://github.com/mtunix/reapertino/releases/tag/v1.0.7)
+(32 MiB) and verifies its pinned SHA-256 before running the Python installer
+as your desktop user. It adds the top transport, inspector, track icons,
+toolbars, context menus, Linux window colors and Lua panels. Keyboard and
+mouse bindings and the audio device stay yours. The inspector can be
+toggled with its button in the top bar. Maximize REAPER for the most room.
+The colored tracks, regions and meters in example screenshots belong to
+the open project. Your first project starts empty.
 
-If you already use REAPER, your current theme stays selected. With **Automatic
-updates** on, the next desktop session adds **ReaPertinoDark13** to
-**Options → Themes**. Select it once there. Future REAPER updates preserve
-your choice.
+If you already have a REAPER profile, close REAPER and open its installed
+details in **App Store**. Choose **Apply ReaPertino Dark 13** and confirm.
+To undo the workspace changes, close REAPER and choose **Restore previous
+layout** in the same place. Both actions download the verified installer.
+Keep the `ReaPertino-Backups` folder in your REAPER profile for undo.
+Changing only the color theme leaves the panels and toolbars installed.
+REAPER updates and reinstalls preserve existing profiles.
 
 On **Updates**, choose **Check** to look for a release or **Update** to
 install one. **Automatic updates** is on by default. At desktop startup

@@ -899,7 +899,8 @@ def check_profile(profile, environment):
         panel = {"cutefish": "lxqt-panel", "lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
-    desktop = prefix + "geometry=1280x720\naudio=on\n" + Path("tools/desktop.sh").read_text()
+    geometry = "1920x1080" if reaper else "1280x720"
+    desktop = prefix + f"geometry={geometry}\naudio=on\n" + Path("tools/desktop.sh").read_text()
     if wayland:
         desktop = "wayland=on\n" + desktop
     if environment == "cutefish":

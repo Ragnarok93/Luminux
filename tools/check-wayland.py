@@ -19,7 +19,11 @@ assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
 s=socket.socket(socket.AF_UNIX)
 s.settimeout(25 if native else 8)
 s.connect(str(tmp/"screen"))
-w,h=1280,720
+# A live output resize scales the nested desktop rather than giving the
+# editor more space. Start REAPER at the native full-HD mode in check-profile.
+modes=[(1280,720),(1600,900),(1920,1080)]
+initial_mode=2 if native and "--reaper" in sys.argv else 0
+w,h=modes[initial_mode]
 fd=os.memfd_create("luminux",os.MFD_ALLOW_SEALING)
 slot_bytes=1920*1080*4
 capacity=2*slot_bytes
@@ -35,7 +39,6 @@ slots=[None]*3
 pending=[[full]*rows for _ in slots]
 order=[0,1,2,1,0,2]
 frames=partial=copied=0
-modes=[(1280,720),(1600,900),(1920,1080)]
 def packet_bytes(n):
     packet=bytearray()
     while len(packet)<n:
@@ -73,17 +76,17 @@ def check_retained():
         start=slot*slot_bytes
         assert pixels[start:start+len(data)]==data,("Overwrote an unreleased image",slot)
 
-def cutefish_frame(mode=0,first=False):
+def cutefish_frame(mode=initial_mode,first=False):
     if len(retained)==2:
         check_retained()
         release,_=retained.pop(0)
         s.sendall(bytes([10+release]))
     slot=1-retained[0][0] if retained else 0
-    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==0 else 3)
+    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==initial_mode else 3)
     check_retained()
     if not retained: assert rearm==0
     retained.append((slot,data))
-    if mode==0: assert tag==64,tag
+    if mode==initial_mode: assert tag==64,tag
     if first: assert min(masks)==(1<<(modes[mode][0]//32))-1,masks
     image=Image.frombytes("RGB",modes[mode],data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
     return image,masks
@@ -118,7 +121,7 @@ def paired_frame(expected,full_frame):
 
 def frame():
     global frames,partial,copied
-    image,masks=(cutefish_frame if native else paired_frame)(0,not frames)
+    image,masks=(cutefish_frame if native else paired_frame)(initial_mode,not frames)
     # Different release times on two screens make reuse order unpredictable.
     for history in pending:
         for y,bits in enumerate(masks): history[y]|=bits

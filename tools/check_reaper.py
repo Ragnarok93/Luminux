@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the REAPER Store install, theme, menus and stereo output in Cutefish."""
 from collections import Counter
+import colorsys
 import io
 import json
 import math
@@ -25,12 +26,8 @@ tmp = Path("/tmp")
 data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 cli = ["/usr/bin/python3", "-I", "/tmp/reaper_store.py"]
 assert not json.loads(subprocess.check_output([*cli, "status"], timeout=10)).get("installed_version")
-# A real project template should appear in a submenu created on demand.
 profile = Path(os.environ["XDG_CONFIG_HOME"]) / "REAPER"
-assert not (profile / "reaper.ini").exists(), "Expected a fresh REAPER profile"
-templates = profile / "ProjectTemplates"
-templates.mkdir(parents=True, exist_ok=True)
-(templates / "Stereo fixture.RPP").write_bytes((tmp / "LuminuxStereo.rpp").read_bytes())
+assert not profile.exists(), "Expected a fresh REAPER installation"
 with (tmp / "store.log").open("wb") as log:
     store = subprocess.Popen(["/tmp/luminux-store", "--search", "reaper"],
                              env=dict(os.environ, LUMINUX_MENU_TRACE="1"), stdout=log, stderr=log)
@@ -40,27 +37,39 @@ with (tmp / "store.log").open("wb") as log:
             reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
                 "--reply-timeout=3000", "--dest=org.cutefish.WindowDebug1", "/org/cutefish/WindowDebug1",
                 "org.cutefish.WindowDebug1.ListWindows"], timeout=5)
-            shown = [{k: w.get(k) for k in ("id", "appId", "title", "active", "contentBounds")}
+            shown = [{k: w.get(k) for k in ("id", "appId", "title", "active", "state",
+                                              "contentBounds", "captionButtons")}
                      for w in json.loads(reply) if w["visible"]]
             (tmp / "reaper.writing").write_text(json.dumps(shown))
             (tmp / "reaper.writing").replace(tmp / "reaper.windows")
         if (tmp / "query-theme").exists():
             (tmp / "query-theme").unlink()
             theme = profile / "ColorThemes/ReaPertinoDark13.ReaperThemeZip"
-            selected = [line.partition("=")[2] for line in (profile / "reaper.ini").read_text(
-                errors="replace").splitlines() if line.lower().startswith("lastthemefn5=")]
+            lines = (profile / "reaper.ini").read_text(errors="replace").splitlines()
+            selected = [line.partition("=")[2] for line in lines if line.lower().startswith("lastthemefn5=")]
             print("REAPER theme selection", [Path(s).name for s in selected], flush=True)
             assert selected == [str(theme)] and theme.is_file(), "Missing first-run ReaPertino selection"
+            assert "transport_dock_pos=3" in lines, "Transport is not docked at the top"
+            for part in ("Scripts/__startup.lua", "libSwell-user.colortheme", "reaper-menu.ini",
+                         "Data/track_icons/ReaPertino/kick.png"):
+                assert (profile / part).stat().st_size, part
             (tmp / "reaper.theme").touch()
         if not (tmp / "reaper.installed").exists() and (data / "luminux-store/reaper/checked").is_file():
             status = json.loads(subprocess.check_output([*cli, "status"], timeout=10))
             if status.get("installed_version"):
                 print("REAPER install", status, flush=True)
+                # Add the menu fixture only after the Store has created the
+                # complete first-run profile in an empty configuration directory.
+                templates = profile / "ProjectTemplates"
+                templates.mkdir(exist_ok=True)
+                (templates / "Stereo fixture.RPP").write_bytes((tmp / "LuminuxStereo.rpp").read_bytes())
                 (tmp / "installed.writing").write_text(json.dumps(status))
                 (tmp / "installed.writing").replace(tmp / "reaper.installed")
-        if (tmp / "load-project").exists():
-            (tmp / "load-project").unlink()
-            subprocess.Popen([*cli, "open", "-nonewinst", "/tmp/LuminuxStereo.rpp"])
+        for project in ("LuminuxStereo", "LuminuxSoundcheck"):
+            request = tmp / ("load-" + project)
+            if request.exists():
+                request.unlink()
+                subprocess.Popen([*cli, "open", "-nonewinst", str(tmp / (project + ".rpp"))])
         time.sleep(.12)
 """
 
@@ -88,6 +97,52 @@ def create_project(tmp):
   >
 >
 """)
+
+
+def create_soundcheck(tmp):
+    # Exercise the parts of ReaPertino that require an actual session:
+    # icons inferred from channel names, selected regions and mixer strips.
+    # Only non-musical test tones are used. No media or plug-ins downloaded.
+    tracks = (
+        ("Kick", 0xe99520, "01101"), ("Snare", 0xe3ae25, "01101"),
+        ("Hi-Hat", 0xd9bf27, "11101"), ("Shaker", 0xbcc92d, "00111"),
+        ("Sub Bass", 0x83c432, "01101"), ("Piano", 0x35be55, "11110"),
+        ("Pad", 0x20b89f, "10111"), ("Synth", 0x23a8ca, "01101"),
+        ("Strings", 0x437fe8, "10111"), ("Guitar", 0x9561e3, "01101"),
+        ("Lead Vocal", 0xd44993, "11111"), ("Choir", 0xef586c, "00101"),
+        ("Room Mic", 0xcf774b, "11111"), ("Delay", 0x688cbe, "01111"),
+        ("Reference", 0x888d96, "10010"),
+    )
+    sections = ((0, 16, "Intro"), (16, 16, "Verse"), (32, 16, "Chorus"),
+                (48, 8, "Break"), (56, 16, "Finale"))
+    lines = ['<REAPER_PROJECT 0.1 "7.0/linux-arm64" 0', '  SAMPLERATE 48000 1 0',
+             '  TEMPO 120 4 4', '  CURSOR 36', '  ZOOM 17.5 0 0']
+    for index, (start, _, section) in enumerate(sections, 1):
+        lines.append(f'  MARKER {index} {start} "{section}" 0 0 1 R')
+    for index, (name, rgb, enabled) in enumerate(tracks):
+        # Different amplitude envelopes give the peak cache visible detail.
+        # Each input is attenuated by at least 26 dB before the mix bus.
+        file = f"probe-{index}.wav"
+        with wave.open(str(tmp / file), "wb") as wav:
+            wav.setparams((1, 2, 48000, 0, "NONE", "NONE"))
+            period = 12 + index * 3
+            tone = [math.sin(math.tau * (11 + index) * i / 2400) for i in range(2400)]
+            for tick in range(320):
+                gain = 27000 * (1 - tick % period / period) ** (1 + index % 3)
+                wav.writeframesraw(struct.pack("<2400h", *(int(gain * value) for value in tone)))
+        # RPP stores custom colors as 0x1BBGGRR on disk.
+        color = 0x1000000 | int.from_bytes(rgb.to_bytes(3, "big"), "little")
+        selected = name == "Guitar"
+        lines.extend(['  <TRACK', f'    NAME "{name}"', f'    PEAKCOL {color}',
+                      f'    VOLPAN {0.05 - index % 5 * 0.006:.3f} {(index % 3 - 1) * .3} -1 -1 1',
+                      '    TRACKHEIGHT 40 0 0', f'    SEL {int(selected)}'])
+        for flag, (start, length, section) in zip(enabled, sections):
+            if flag == "1":
+                lines.extend(['    <ITEM', f'      POSITION {start}', f'      LENGTH {length}',
+                              f'      SEL {int(selected and start == 32)}', f'      NAME "{name} · {section}"',
+                              '      <SOURCE WAVE', f'        FILE "{file}"', '      >', '    >'])
+        lines.append('  >')
+    (tmp / "LuminuxSoundcheck.rpp").write_text("\n".join([*lines, ">", ""]))
 
 
 def measure(pcm, playing):
@@ -153,12 +208,43 @@ def check_dark13(image, bounds):
     assert matching > grid.width * grid.height // 2, "REAPER did not render the Dark 13 timeline"
 
 
+def check_soundcheck(image, bounds):
+    """Check what the running editor drew, independently of the installed files."""
+    assert image.size == (1920, 1080)
+    x, y, width, height = bounds
+    editor = image.crop((x, y, x + width, y + height)).convert("RGB")
+
+    def hues(box, minimum):
+        # Allow anti-aliasing and different brightness on each surface.
+        counts = Counter()
+        for rgb, pixels in Counter(editor.crop(box).getdata()).items():
+            if max(rgb) - min(rgb) >= 50:
+                hue = colorsys.rgb_to_hsv(*rgb)[0]
+                counts[round(hue * 12) % 12] += pixels
+        return sorted(key for key, count in counts.items() if count >= minimum)
+
+    # Inspector occupies the first 235 px. The icon column sits 45 px
+    # inside the track list, clear of the vertical track-color stripe.
+    icons = hues((255, 152, 310, height - 310), 30)
+    clips = hues((width * 2 // 5, 152, width - 30, height - 310), 2000)
+    mixer = hues((250, height - 90, width - 125, height), 350)
+    print("ReaPertino rendered hues (icons, clips, mixer)", icons, clips, mixer, flush=True)
+    assert len(icons) >= 5, "Missing inspector or colored track icons"
+    assert len(clips) >= 5, "Missing colored arrangement"
+    assert len(mixer) >= 7, "Missing colored mixer strips"
+    # Dark 13's green Play control must light up in the upper transport.
+    controls = editor.crop((width // 4, 0, width // 2, 65))
+    assert sum(g > r + 65 and g > b + 45 for r, g, b in controls.getdata()) > 150, (
+        "Missing active Play button at the top of the workspace")
+
+
 def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
     (tmp / "luminux-store.status").write_text("1 none idle off\n")
     (tmp / "reaper-check.py").write_text(GUEST)
     (tmp / "reaper-check").write_text(
         "python3 -u /tmp/reaper-check.py >/tmp/reaper.log 2>&1\ntouch /tmp/reaper.done\n")
     create_project(tmp)
+    create_soundcheck(tmp)
 
     def wait_for(predicate, seconds, message):
         end = time.monotonic() + seconds
@@ -178,9 +264,15 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
         return image
 
     def button(name):
-        image = capture(name, 1055, 163)
-        chip = image.crop((1024, 149, 1093, 178)).convert("RGB")
-        return sum(b > r + 110 and b > g + 60 for r, g, b in chip.getdata()) > 700
+        window = active()
+        if window.get("title") != "App Store":
+            return
+        left, top, width, _ = window["contentBounds"]
+        x, y = left + width - 77, top + 93
+        image = capture(name, x, y)
+        chip = image.crop((x - 31, y - 14, x + 38, y + 15)).convert("RGB")
+        if sum(b > r + 110 and b > g + 60 for r, g, b in chip.getdata()) > 700:
+            return x, y
 
     def key(symbol):
         for pressed in (1, 0):
@@ -234,16 +326,21 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
 
     try:
         type_command("sh /tmp/reaper-check")
-        wait_for(lambda: button("01-install"), 45, "Missing Store install button")
-        click(1055, 163)
+        click(*wait_for(lambda: button("01-install"), 45, "Missing Store install button"))
         wait_for((tmp / "reaper.installed").is_file, 180, "No REAPER installation")
         receipt = json.loads((tmp / "reaper.installed").read_bytes())
         assert receipt["installed_version"] == receipt["latest_version"] and receipt["auto_update"], receipt
-        wait_for(lambda: button("02-open"), 30, "Missing Store Open button")
-        click(1055, 163)
+        click(*wait_for(lambda: button("02-open"), 30, "Missing Store Open button"))
         time.sleep(8)
         original = wait_for(editor, 55, "No active REAPER editor")
         print("REAPER main window", original, status(), flush=True)
+        window = active()
+        assert window["id"] == original
+        if window["state"] != "maximized":
+            _, _, expand = window["captionButtons"]
+            x, y, width, height = expand
+            click(x + width // 2, y + height // 2)
+            wait_for(lambda: active().get("state") == "maximized", 10, "REAPER did not maximize")
         deadline = time.monotonic() + 12
         while status() != "hidden" and time.monotonic() < deadline:
             time.sleep(.3)
@@ -301,7 +398,7 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
             wait_for(lambda: active().get("id") == original, 12, "Editor did not regain focus")
         else:
             print("Global menu unavailable", status(), flush=True)
-        (tmp / "load-project").touch()
+        (tmp / "load-LuminuxStereo").touch()
         wait_for(lambda: "LuminuxStereo" in active().get("title", ""), 30, "Project not opened")
         assert active()["id"] == original, "A second REAPER window was launched"
         capture("07-stereo")
@@ -317,6 +414,17 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
         capture("09-stopped")
         assert hidden, "REAPER in-window menu was not replaced"
         print("Verified REAPER Store install, Open, File action, stereo playback and stop", runtime, flush=True)
+
+        (tmp / "load-LuminuxSoundcheck").touch()
+        wait_for(lambda: "LuminuxSoundcheck" in active().get("title", ""), 30, "Soundcheck not opened")
+        capture("10-multitrack", 930, 48)
+        window = active()
+        assert window["id"] == original and window["state"] == "maximized", window
+        key(ord(" "))
+        playing = capture("11-multitrack-playing", 930, 48)
+        key(ord(" "))
+        check_soundcheck(playing, window["contentBounds"])
+        print("Verified ReaPertino workspace in a 15-track project", runtime, flush=True)
     except Exception:
         capture("failure")
         raise

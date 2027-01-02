@@ -309,14 +309,20 @@ uses the icon inside the user's own download. Cockos terms apply to
 evaluation and use. The checksum verifies agreement with that HTTPS
 page and does not provide an independent publisher signature.
 
-The Store fetches the standalone Linux Look directly from
+The Store downloads the full release from
 [mtunix/ReaPertino v1.0.7](https://github.com/mtunix/reapertino/releases/tag/v1.0.7).
-The file `reapack-look-Dark13-linux.ReaperThemeZip` has SHA-256
-`2d7e1b2ca1216dd72b73996f6bbe802f88480a9d08f6a085a001489543e7c010`.
+The file `reapertino-v1.0.7.zip` has SHA-256
+`a5cddf58881712ce6f3a34528432c9fce1e76f4e3da3d39441142abdff1318cf`.
 The [source and notices](https://github.com/mtunix/reapertino/blob/67cf90090a715aa6a309514ad0255878bdf6428e/NOTICE.md)
-cover the GPLv3 artwork and code and the SIL Open Font License fonts used
-to render the artwork. Luminux distributes no theme assets in the APK and
-does not run ReaPertino's installer or install its scripts, keymaps or menus.
+cover GPLv3 artwork and code, third-party data, and the SIL Open Font License
+fonts used to render the artwork. The APK contains no ReaPertino assets.
+After checking the archive, Luminux runs the release's portable Python setup
+as the guest user with `--variant dark13 --panels --startup --menus --no-keys
+--no-mouse --no-prefs`. A wrapper supplies the final theme path to the
+installer while a new profile is being staged. The shipped Lua startup helper
+drives the inspector and automatic track icons. The optional SWS extension
+for additional actions is not installed. Recheck the installer interface,
+startup code and rollback tests before changing the pin.
 
 The [Luminux extension](ci/cutefish-reaper.cpp) uses the Linux extension
 ABI from REAPER SDK revision `61cc0d4ada1e4d8438186ed8ba5e5f9d72b148b9`
