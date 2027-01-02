@@ -1161,6 +1161,9 @@ TEST_REEF
       export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1" NODEVICE_SELECT=1 MESA_VK_WSI_DEBUG=sw,noshm
       enable_zink
       sync_zink
+      # Mesa filters out CPU devices unless explicitly requested, as in
+      # read-frame.py. This scope is confined to the CI negative control.
+      export LIBGL_ALWAYS_SOFTWARE=1
       result=$(timeout -k 1 15 /tmp/luminux-client-gl 2>/tmp/egl.trace) || { cat /tmp/egl.trace; exit 1; }
       grep -Ei '^Cutefish client GL renderer: .*zink.*(llvmpipe|lavapipe)' /tmp/egl.trace
       test "$result" = unverified
