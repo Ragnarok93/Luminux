@@ -20,14 +20,21 @@ pulseaudio --start --exit-idle-time=-1
 pactl list short sinks
 python3 -I app/src/main/assets/reaper_store.py install || true
 python3 -I app/src/main/assets/reaper_store.py status
-xvfb-run -a -s '-screen 0 1440x900x24' bash -c '
-reaper_linux_aarch64/REAPER/reaper -newinst -nosplash >out 2>err &
-pid=$!
-sleep 10
-cat out err | tail -24
-grep -E "libgdk-|libgtk-|libjack|libpulse" /proc/$pid/maps | cut -c74- | sort -u
-xdotool search --onlyvisible --name "." getwindowname %@
-scrot start.png
-find "$HOME" -iname "*.ini" -exec grep -Ei "alsa|jack|audio|midi|sample|driver|pulse" {} \; |head -48
-kill "$pid"
-'
+for i in 2 1 3; do
+  conf="$HOME/.config/REAPER"
+  mkdir -p "$conf"
+  printf '[REAPER]\nlinux_audio_mode=%s\nlinux_audio_nch_in=0\nlinux_audio_nch_out=2\nlinux_audio_srate=48000\nlinux_audio_bsize=512\n' "$i" > "$conf/reaper.ini"
+  export mode=$i
+  xvfb-run -a -s '-screen 0 1440x900x24' bash -c '
+  echo "Trying audio $mode"
+  reaper_linux_aarch64/REAPER/reaper -newinst -nosplash >out 2>err &
+  pid=$!
+  sleep 7
+  cat out err | tail -10
+  grep -E "libgdk-|libgtk-|libjack|libpulse" /proc/$pid/maps | cut -c74- | sort -u
+  xdotool search --onlyvisible --name "." getwindowname %@
+  pactl list short sink-inputs
+  scrot "mode$mode.png"
+  kill "$pid"
+  '
+done
