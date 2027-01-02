@@ -2,11 +2,11 @@ name: REAPER on native Cutefish
 on:
   workflow_dispatch:
   push:
-    branches: [feature/reaper-cutefish]
     paths:
       - '.github/workflows/reaper.yml'
       - 'app/src/main/assets/*reaper*'
       - 'app/src/main/assets/cutefish-store.py'
+      - 'app/src/main/assets/menu_integration.py'
       - 'tools/check_reaper.py'
       - 'tools/check-reaper-store.py'
       - 'tools/check-wayland.py'
@@ -23,9 +23,13 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -I tools/check-reaper-store.py
+  # Keep the publisher download and licensed GUI evaluation opt-in.
+  # Ordinary Store changes run the offline update and recovery tests above.
   wayland:
+    if: github.event_name == 'workflow_dispatch' || (github.ref != 'refs/heads/main' && contains(github.event.head_commit.message, '[reaper-live]'))
     uses: ./.github/workflows/debian-wayland.yml
   native:
+    if: github.event_name == 'workflow_dispatch' || (github.ref != 'refs/heads/main' && contains(github.event.head_commit.message, '[reaper-live]'))
     uses: ./.github/workflows/cutefish-native.yml
   desktop:
     needs: [wayland, native]

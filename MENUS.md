@@ -117,7 +117,9 @@ binary and is refreshed when you open the app after a Luminux update.
 
 The [REAPER workflow](.github/workflows/reaper.yml) uses the actual Store
 and the Cockos evaluation build on ARM64. Launch it manually with a valid
-evaluation or license. It exercises the File menu and Project Settings,
+evaluation or license, or include `[reaper-live]` in a relevant feature
+branch commit to opt in. Ordinary changes run the offline Store tests.
+The live job exercises File, a nested template and Project Settings,
 then opens a temporary project. A playback check looks for distinct
 640 Hz left and 1030 Hz right signals in the 48 kHz stereo PCM stream
 and silence after stopping. This check ends at the guest audio socket.
