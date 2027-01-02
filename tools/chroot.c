@@ -222,8 +222,6 @@ int main(int argc, char **argv) {
     if (fstat(fd, &st) || st.st_uid % 100000 < 10000 || st.st_gid != st.st_uid) return 125;
     int shared = 0, notify = -1, bound = 0;
     if (desktop) {
-        int phone=share ? android_storage(st.st_uid) : -1;
-        if (share && phone<0) perror("Android emulated storage unavailable to the chroot helper");
         if (requested) {
             notify=try_browser_root(path,argv[3],&fd,&temp,&st,&port);
             if (notify<0) fputs("Browser namespaces unavailable. Keeping standard chroot.\n",stderr);
@@ -238,7 +236,6 @@ int main(int argc, char **argv) {
         if (child<0) fail("namespace fork");
         if (child) {
             if (notify>=0) close(notify);
-            if (phone>=0) close(phone);
             home_close(&port);
             drop(&st);
             int status;
@@ -246,10 +243,16 @@ int main(int argc, char **argv) {
             return result(status);
         }
         private_mounts(fd,temp,render,shared,notify>=0,0,requested);
-        if (phone>=0) {
-            bound=android_bind(fd,phone,st.st_uid);
-            close(phone);
-            if (!bound) fputs("Could not attach Android files at the private desktop mount point.\n",stderr);
+        if (share) {
+            // try_browser_root can enter a second private mount namespace.
+            // A bind source pinned in the original namespace is invalid there.
+            int phone=android_storage(st.st_uid);
+            if (phone<0) perror("Android emulated storage unavailable to the chroot helper");
+            else {
+                bound=android_bind(fd,phone,st.st_uid);
+                close(phone);
+                if (!bound) fputs("Could not attach Android files at the private desktop mount point.\n",stderr);
+            }
         }
     } else if (apt) {
         // APT index and download operations have their own lease, private

@@ -205,9 +205,12 @@ static int android_bind(int root, int phone, uid_t uid) {
             fd_path(attached,to);
             unsigned long flags=MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC;
             if (!mount(NULL,to,NULL,flags,NULL)) ready=1;
-            else if (umount2(to,MNT_DETACH)) fail("detach Android mount");
+            else {
+                perror("restrict Android mount");
+                if (umount2(to,MNT_DETACH)) fail("detach Android mount");
+            }
             close(attached);
-        }
+        } else perror("bind Android storage");
     }
     closedir(dir);
     target=-1;
