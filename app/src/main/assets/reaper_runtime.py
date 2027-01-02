@@ -55,6 +55,9 @@ def launch(argv):
                       "linux_audio_bufs=4\nlinux_audio_bits=32\nlinux_audio_srateor=1\n")
     except FileExistsError:
         pass
+    # Avoid the default 200 ms PulseAudio queue in front of the desktop
+    # monitor and AudioTrack. Keep explicit user latency overrides.
+    os.environ.setdefault("PULSE_LATENCY_MSEC", "60")
     os.environ.pop("LUMINUX_REAPER_MENU", None)
     if os.environ.get("WAYLAND_DISPLAY") == "cutefish-0":
         os.environ.update(display(Path(os.environ["XDG_RUNTIME_DIR"])))

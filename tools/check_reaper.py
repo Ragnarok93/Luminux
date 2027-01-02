@@ -16,7 +16,7 @@ from PIL import ImageChops
 # come solely from Store clicks. Hand a project to the running DAW using
 # REAPER's supported -nonewinst option, through the same Store launcher.
 GUEST = r"""
-import ctypes, json, os, subprocess, time
+import json, os, subprocess, time
 from pathlib import Path
 
 assert os.geteuid() and os.getenv("WAYLAND_DISPLAY") == "cutefish-0"
@@ -24,28 +24,14 @@ tmp = Path("/tmp")
 data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 cli = ["/usr/bin/python3", "-I", "/tmp/reaper_store.py"]
 assert not json.loads(subprocess.check_output([*cli, "status"], timeout=10)).get("installed_version")
+# A real project template should appear in a submenu created on demand.
+templates = Path(os.environ["XDG_CONFIG_HOME"]) / "REAPER/ProjectTemplates"
+templates.mkdir(parents=True, exist_ok=True)
+(templates / "Stereo fixture.RPP").write_bytes((tmp / "LuminuxStereo.rpp").read_bytes())
 with (tmp / "store.log").open("wb") as log:
     store = subprocess.Popen(["/tmp/luminux-store", "--search", "reaper"],
                              env=dict(os.environ, LUMINUX_MENU_TRACE="1"), stdout=log, stderr=log)
     while store.poll() is None:
-        if (tmp / "probe-pointer").exists():
-            (tmp / "probe-pointer").unlink()
-            cfg = json.loads((tmp / "w/reaper-x11.json").read_text())
-            os.environ.update(cfg)
-            lib = ctypes.CDLL("libX11.so.6")
-            lib.XOpenDisplay.restype = ctypes.c_void_p
-            display = ctypes.c_void_p(lib.XOpenDisplay(None))
-            if display:
-                lib.XDefaultRootWindow.restype = ctypes.c_ulong
-                root = ctypes.c_ulong(lib.XDefaultRootWindow(display))
-                for _ in range(2):
-                    values = [ctypes.c_ulong() for _ in range(7)]
-                    lib.XQueryPointer(display, root, *(ctypes.byref(x) for x in values))
-                    print("XWayland pointer", root.value, [v.value for v in values], flush=True)
-                    root = values[1]
-                    if not root.value:
-                        break
-                lib.XCloseDisplay(display)
         if (tmp / "query-reaper").exists():
             (tmp / "query-reaper").unlink()
             reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
@@ -203,27 +189,21 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
         about = next((w for w in previous if w["title"].startswith("About REAPER v")), None)
         if about:
             button_position = evaluation_button(capture("03-first-run"), about)
-            if button_position and about["active"]:
+            if button_position:
+                # The non-modal About window can paint above the main
+                # window without owning keyboard focus. Click its actual
+                # button after pointer entry and motion on the X surface.
                 attempts += 1
-                print("Still Evaluating button", button_position, attempts, flush=True)
-                if attempts == 1:
-                    x, y = button_position
-                    point(x - 8, y)
-                    point(x, y)
-                    (tmp / "probe-pointer").touch()
-                    time.sleep(.55)
-                    point(x, y, 1)
-                    time.sleep(.35)
-                    point(x, y)
-                    time.sleep(.55)
-                elif attempts == 2:
-                    # The evaluation dialog also supports Escape once
-                    # the countdown has finished and the button is enabled.
-                    key(0xff1b)
-                elif attempts == 3:
-                    click(*button_position)
-                else:
-                    raise AssertionError("Still Evaluating button did not respond")
+                assert attempts <= 4, "Still Evaluating button did not respond"
+                x, y = button_position
+                print("Still Evaluating button", x, y, attempts, flush=True)
+                point(x - 8, y)
+                point(x, y)
+                time.sleep(.55)
+                point(x, y, 1)
+                time.sleep(.35)
+                point(x, y)
+                time.sleep(.55)
         elif ("REAPER" in window.get("title", "") and window["contentBounds"][2] >= 620
               and window["contentBounds"][3] >= 360):
             return window["id"]
@@ -265,13 +245,23 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
             # Cutefish uses 26 px rows and 12 px separators. Only click a
             # known, non-destructive action that opens a verifiable dialog.
             y = 51
+            templates_y = None
             for label in rows.read_text().splitlines():
+                if label.lower().startswith("project templates"):
+                    templates_y = y
                 if label.lower().startswith("project settings"):
                     break
                 y += 26 if label else 12
             else:
                 raise AssertionError(("Missing Project settings", rows.read_text()))
-            assert y < 700
+            assert y < 700 and templates_y
+            point(x + 70, templates_y)
+            time.sleep(.7)
+            nested = capture("05-templates", x + 72, templates_y)
+            delta = ImageChops.difference(popup, nested).crop((x + 370, 55, x + 780, 660))
+            assert sum(delta.convert("L").histogram()[20:]) > 750, "No project templates submenu"
+            point(x + 40, y)
+            time.sleep(.45)
             click(x + 40, y)
             wait_for(lambda: "project settings" in active().get("title", "").lower(), 15,
                      "File action did not open Project Settings")
