@@ -1,10 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wayland_pixels.h"
+#include "present_slot.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <vector>
 int main() {
+    // Only the reacquired image may recycle its fence. A fresh fence or a
+    // transfer completion alone gives no permission to retire an old chain.
+    {
+        std::vector<int> events;
+        auto wait=[&](int f){events.push_back(f);return true;};
+        auto reset=[&](int f){events.push_back(-f);return true;};
+        auto destroy=[&](int f){events.push_back(10+f);};
+        PresentSlot<int> image{1,false},slow{2,true},legacy{0,true};
+        assert(image.reuse(wait,reset));
+        assert(legacy.reuse(wait,reset));
+        legacy.retire(wait,destroy);
+        assert(events.empty());
+        image.pending=true;
+        assert(!slow.reuse([](int){return false;},reset));
+        assert(slow.pending && events.empty());
+        assert(image.reuse(wait,reset));
+        assert(!image.pending && slow.pending);
+        image.retire(wait,destroy);
+        slow.retire(wait,destroy);
+        assert((events==std::vector<int>{1,-1,11,2,12}));
+        puts("Verified per-image presentation fence reuse and retirement after a delayed wait");
+    }
     for (int w : {1, 15, 16, 17, 103, 1280, 1600, 1920}) {
         const int h = w < 32 ? 7 : w*9/16;
         const int stride = w + 13;

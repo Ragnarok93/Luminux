@@ -64,7 +64,7 @@ struct Readback {
     Clock::time_point submitted{};
     long long drawUs{}, observedUs{};
     unsigned slot{};
-    bool ready{};
+    bool ready{}, late{};
 };
 
 struct Tap {
@@ -94,6 +94,8 @@ struct Host {
     unsigned first=0, count=0;
     bool retired=false;
     enum { Sync, Pbo, Fallback } mode=Sync;
+    Clock::time_point retryPbo=Clock::time_point::max();
+    unsigned retrySeconds=1;
     unsigned long long submitted=0, enqueueUs=0, fenceUs=0, coalesced=0;
     Clock::time_point drawStart{};
     unsigned long long samples=0, drawUs=0, readUs=0, deferred=0;
@@ -340,6 +342,14 @@ bool connectHost(cutefish::input::InputManager *input,int width,int height) {
     return wl_display_roundtrip(host.display)>=0;
 }
 
+// Output totals remain cumulative. Time samples have different meanings
+// for a mapped PBO, synchronous readback and the parent viewport.
+static void resetTimings() {
+    host.submitted=host.enqueueUs=host.fenceUs=host.coalesced=0;
+    host.samples=host.drawUs=host.readUs=host.deferred=0;
+    host.lastRate=0;
+}
+
 void pollHost(cutefish::wayland::InputMethodManager *ime) {
     while (wl_display_prepare_read(host.display)<0)
         if (wl_display_dispatch_pending(host.display)<0) fail("dispatch");
@@ -354,6 +364,7 @@ void pollHost(cutefish::wayland::InputMethodManager *ime) {
     checkTextTap(ime);
     const bool active=host.direct.active();
     host.direct.update(host.availableWidth!=host.width || host.availableHeight!=host.height);
+    if (active!=host.direct.active()) resetTimings();
     if (active!=host.direct.active() || host.direct.resumeParent() || host.direct.forceRedraw()) {
         host.refresh=host.reconfigure=true;
     }
@@ -419,7 +430,7 @@ static void report(int rate) {
     std::snprintf(sample,sizeof(sample),"%d\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%llu\n%d\n%llu\n%llu\n%llu\n%llu\n",
                   rate,host.frames,host.partial,host.pixelsRead,host.frames*host.width*host.height,
                   host.samples,host.drawUs,host.readUs,host.deferred,
-                  host.direct.active() || host.submitted || host.samples ? int(host.mode) : 0,
+                  host.direct.active() && !host.direct.resumeParent() ? int(host.mode) : 0,
                   host.submitted,host.enqueueUs,host.fenceUs,host.coalesced);
     publish("/tmp/cutefish.stats",sample);
 }
@@ -444,19 +455,30 @@ static void convertPixels(unsigned char *data, Box rect, const unsigned char *pi
     }
 }
 
-static void clearSceneErrors() {
+static GLenum readError() {
+    const GLenum error=glGetError();
+    if (error==0x0507 /* GL_CONTEXT_LOST */) {
+        std::fputs("Cutefish lost the compositor GL context\n",stderr);
+        std::_Exit(92);
+    }
+    return error;
+}
+
+static void checkSceneErrors() {
     for (int i=0;i<16;++i) {
-        if (glGetError()==GL_NO_ERROR) break;
+        const auto error=readError();
+        if (error==GL_NO_ERROR) break;
+        std::fprintf(stderr,"Cutefish scene GL error 0x%x\n",error);
         if (i==15) fail("scene GL error");
     }
 }
 
 static void readPixels(Image &image, Box rect) {
-    clearSceneErrors();
+    checkSceneErrors();
     glPixelStorei(GL_PACK_ALIGNMENT,4);
     glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,
                  GL_RGBA,GL_UNSIGNED_BYTE,host.pixels.data());
-    if (glGetError()!=GL_NO_ERROR) fail("pixel readback");
+    if (readError()!=GL_NO_ERROR) fail("pixel readback");
     convertPixels(image.data,rect,host.pixels.data());
 }
 
@@ -488,13 +510,17 @@ static void fallback(const char *where) {
     // A failed map or unmap may have partially filled an unsubmitted
     // slot. Resend a complete frame under the same credit before reuse.
     invalidate();
+    resetTimings();
     host.mode=Host::Fallback;
+    host.retryPbo=Clock::now()+std::chrono::seconds(host.retrySeconds);
+    host.retrySeconds=std::min(60u,host.retrySeconds*2);
 }
 
 static bool sendDirect(Box delta, Box repair, long long draw, long long read) {
     if (!host.direct.submit(delta.x,delta.y,delta.w,delta.h,std::min<long long>(read,INT32_MAX))) {
         host.direct.closePeer();
         releaseReadback();
+        resetTimings();
         invalidate();
         return false;
     }
@@ -511,6 +537,12 @@ static bool sendDirect(Box delta, Box repair, long long draw, long long read) {
 // clock provides the poll cadence. Never wait for a GPU fence here.
 void serviceReadback(int rate) {
     host.retired=false;
+    if (host.mode==Host::Fallback && host.direct.active() && !host.direct.resumeParent()
+        && Clock::now()>=host.retryPbo) {
+        host.mode=Host::Pbo;
+        resetTimings();
+        invalidate();
+    }
     if (host.mode!=Host::Pbo) return;
     if (!host.direct.active() || host.direct.resumeParent()) {
         if (host.queue[0].buffer) {
@@ -520,11 +552,19 @@ void serviceReadback(int rate) {
         return;
     }
     if (!host.count) return;
-    clearSceneErrors();
+    checkSceneErrors();
     auto &job=host.queue[host.first];
     if (!job.ready) {
         const auto result=glClientWaitSync(job.fence,0,0);
-        if (result==GL_TIMEOUT_EXPIRED && micros(job.submitted)<1000000) return;
+        // Backpressure is not a failed readback. Keep both fence and
+        // credit and poll again, even if the scene has gone completely idle.
+        if (result==GL_TIMEOUT_EXPIRED) {
+            if (!job.late && micros(job.submitted)>=1000000) {
+                job.late=true;
+                std::fputs("Cutefish GPU readback pending for one second\n",stderr);
+            }
+            return;
+        }
         if (result!=GL_ALREADY_SIGNALED && result!=GL_CONDITION_SATISFIED) {
             fallback("fence");
             return;
@@ -550,11 +590,12 @@ void serviceReadback(int rate) {
     convertPixels(host.direct.data(),job.repair,src);
     const auto valid=glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
-    if (!valid || glGetError()!=GL_NO_ERROR) {
+    if (!valid || readError()!=GL_NO_ERROR) {
         fallback("unmap");
         return;
     }
     if (!sendDirect(job.delta,job.repair,job.drawUs,micros(start))) return;
+    host.retrySeconds=1;
     host.fenceUs+=job.observedUs;
     --host.count;
     host.first^=1;
@@ -564,25 +605,25 @@ void serviceReadback(int rate) {
 
 static bool stageReadback() {
     const auto start=Clock::now();
-    clearSceneErrors();
+    checkSceneErrors();
     auto &job=host.queue[(host.first+host.count)&1];
     const bool allocate=!job.buffer;
     if (allocate) glGenBuffers(1,&job.buffer);
     if (!job.buffer) return false;
     glBindBuffer(GL_PIXEL_PACK_BUFFER,job.buffer);
     if (allocate) glBufferData(GL_PIXEL_PACK_BUFFER,host.width*host.height*4,nullptr,GL_STREAM_READ);
-    if (glGetError()!=GL_NO_ERROR) return false;
+    if (readError()!=GL_NO_ERROR) return false;
     job.slot=host.direct.nextSlot() ^ host.count;
     auto &image=host.slots[job.slot];
     const Box rect=image.repair;
     glPixelStorei(GL_PACK_ALIGNMENT,4);
     glReadPixels(rect.x,host.height-rect.y-rect.h,rect.w,rect.h,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
     glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
-    if (glGetError()!=GL_NO_ERROR) return false;
+    if (readError()!=GL_NO_ERROR) return false;
     job.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
     if (!job.fence) return false;
     // The retained target's endFrame flushes the command stream.
-    job.ready=false;
+    job.ready=job.late=false;
     job.submitted=Clock::now();
     job.drawUs=std::chrono::duration_cast<std::chrono::microseconds>(start-host.drawStart).count();
     job.repair=rect;
@@ -667,7 +708,10 @@ void present(int width,int height,int x,int y,int w,int h,int rate) {
         ++host.frames;
         host.pixelsRead+=repair.w*repair.h;
         if (repair.w*repair.h<width*height) ++host.partial;
-        if (host.direct.resumeParent()) host.direct.closePeer();
+        if (host.direct.resumeParent()) {
+            host.direct.parentCommitted();
+            resetTimings();
+        }
         if (host.frames==1) host.direct.offer();
         if (host.frames==1 && !publish("/tmp/cutefish.frame",(host.renderer+"\n").c_str()))
             fail("first frame marker");

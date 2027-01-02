@@ -96,6 +96,16 @@ class Windows(unittest.TestCase):
                 self.assertEqual(windows.graphics(True)[0], "software")
                 os.environ["LUMINUX_REEF_GL"] = "software"
                 self.assertEqual(windows.graphics()[0], "software")
+                del os.environ["LUMINUX_REEF_GL"]
+                os.environ.update(WAYLAND_DISPLAY="cutefish-0", LUMINUX_CLIENT_GL="unverified",
+                                  __EGL_VENDOR_LIBRARY_FILENAMES="/tmp/luminux-egl.json")
+                route, env = windows.graphics()
+                self.assertEqual(route, gpu)
+                self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+                with patch.object(Path, "is_file", return_value=False):
+                    self.assertEqual(windows.graphics(), (gpu, None))
 
     def test_launch_argument_and_status(self):
         with patch.object(windows, "initialize"), patch.object(windows.subprocess, "Popen") as create:

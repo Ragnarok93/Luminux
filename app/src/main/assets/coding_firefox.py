@@ -76,12 +76,14 @@ def launch(key, target):
     env = os.environ.copy()
     for name in list(env):
         if name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "BROWSER", "MOZ_NO_REMOTE", "MOZ_APP_LAUNCHER",
-                    "MOZ_PROFILE", "MOZ_LEGACY_PROFILES", "MOZ_ALLOW_DOWNGRADE", "MOZ_HEADLESS",
-                    "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES",
-                    "VK_ADD_DRIVER_FILES", "LUMINUX_REQUIRE_ZINK", "LIBGL_KOPPER_DRI2", "EGL_PLATFORM",
-                    "MESA_VK_WSI_DEBUG", "NODEVICE_SELECT") or (
+                    "MOZ_PROFILE", "MOZ_LEGACY_PROFILES", "MOZ_ALLOW_DOWNGRADE", "MOZ_HEADLESS") or (
                 name.startswith("MOZ_DISABLE_") and "SANDBOX" in name):
             env.pop(name)
+    from coding_t3 import DesktopUnavailable, client_graphics
+    try:
+        client_graphics(os.environ, env)
+    except DesktopUnavailable as exc:
+        return _error(key, str(exc))
     if env.get("WAYLAND_DISPLAY"):
         env["MOZ_ENABLE_WAYLAND"] = "1"
     # Scope remote activation to this app. --no-remote is obsolete in ESR 140

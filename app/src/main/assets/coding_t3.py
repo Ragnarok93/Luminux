@@ -145,12 +145,45 @@ class DesktopUnavailable(RuntimeError):
     """A sanitized early startup failure, safe to show in the server window."""
 
 
+def client_graphics(source, env, *, angle=False):
+    """Rebuild the desktop GPU route after removing inherited loader overrides."""
+    for name in ("GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2",
+                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "NODEVICE_SELECT",
+                 "__EGL_VENDOR_LIBRARY_FILENAMES", "__EGL_VENDOR_LIBRARY_DIRS", "EGL_PLATFORM",
+                 "LUMINUX_REQUIRE_ZINK", "MESA_VK_WSI_DEBUG", "ZINK_DEBUG"):
+        env.pop(name, None)
+    gpu = source.get("LUMINUX_BROWSER_GPU")
+    if gpu not in ("xclipse", "adreno"):
+        return False
+    icd = Path("/tmp/guest-vk.json")
+    if not icd.is_file() or not icd.with_suffix(".so").is_file():
+        raise DesktopUnavailable("The session GPU driver is missing. Restart the desktop.")
+    env.update(VK_DRIVER_FILES=str(icd), VK_ICD_FILENAMES=str(icd), NODEVICE_SELECT="1")
+    env.pop("LIBGL_ALWAYS_SOFTWARE", None)
+    env.pop("D3D_ALWAYS_SOFTWARE", None)
+    if source.get("WAYLAND_DISPLAY") == "cutefish-0":
+        mode = source.get("MESA_VK_WSI_DEBUG")
+        env["MESA_VK_WSI_DEBUG"] = "sw"
+        if gpu == "xclipse":
+            env["MESA_VK_WSI_DEBUG"] = mode if mode in ("noshm", "noshm,linear") else "sw,noshm"
+        if source.get("__EGL_VENDOR_LIBRARY_FILENAMES") == "/tmp/luminux-egl.json":
+            env["__EGL_VENDOR_LIBRARY_FILENAMES"] = "/tmp/luminux-egl.json"
+        # ANGLE owns its own GL implementation. Firefox and OpenCode need the
+        # same Mesa window driver as the native Cutefish clients.
+        if not angle and source.get("LUMINUX_CLIENT_GL") in ("zink", "unverified"):
+            env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
+            if source.get("ZINK_DEBUG") == "flushsync,noreorder":
+                env["ZINK_DEBUG"] = "flushsync,noreorder"
+    return True
+
+
 def _clean_env(env, *, identity):
     result = env.copy()
     for key in ("LD_LIBRARY_PATH", "ELECTRON_RUN_AS_NODE", "ELECTRON_DISABLE_SANDBOX", "ELECTRON_NO_ASAR",
                 "CHROME_DEVEL_SANDBOX", "NODE_OPTIONS", "NODE_PATH", "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE",
                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "LIBGL_ALWAYS_SOFTWARE",
-                "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "LIBGL_KOPPER_DRI2", "MESA_VK_WSI_DEBUG", "NODEVICE_SELECT"):
+                "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "LIBGL_KOPPER_DRI2", "MESA_VK_WSI_DEBUG", "NODEVICE_SELECT",
+                "__EGL_VENDOR_LIBRARY_FILENAMES", "__EGL_VENDOR_LIBRARY_DIRS"):
         result.pop(key, None)
     if not identity or result.get("LD_PRELOAD") != "/tmp/coding-runtime/coding-identity.so":
         result.pop("LD_PRELOAD", None)
@@ -163,18 +196,14 @@ def _desktop(executable, env):
               "freebuff": "freebuff-desktop", "claude-desktop": "claude-desktop"}.get(Path(executable).name, "t3")
     flags = ["--class=luminux-coding-" + app_id, "--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
              "--disable-dev-shm-usage", "--gpu-sandbox-failures-fatal"]
-    # A verified guest Vulkan device can accelerate ANGLE. Keep Wayland
-    # presentation on shared memory as in the Luminux web browser.
-    accelerated = (env.get("LUMINUX_BROWSER_GPU") in ("xclipse", "adreno")
-                   and Path("/tmp/guest-vk.json").is_file() and Path("/tmp/guest-vk.so").is_file())
-    for gpu in ([True, False] if accelerated else [False]):
-        run_env = _clean_env(env, identity=Path(executable).name == "t3code")
-        if gpu:
-            run_env.update(NODEVICE_SELECT="1", VK_DRIVER_FILES="/tmp/guest-vk.json",
-                           VK_ICD_FILENAMES="/tmp/guest-vk.json")
-            graphics = ["--use-gl=angle", "--use-angle=vulkan", "--disable-gpu-compositing"]
-        else:
-            graphics = ["--disable-gpu", "--gpu-sandbox-start-early"]
+    run_env = _clean_env(env, identity=Path(executable).name == "t3code")
+    gpu = client_graphics(env, run_env, angle=True)
+    graphics = (["--use-gl=angle", "--use-angle=vulkan", "--disable-software-rasterizer"] if gpu
+                else ["--disable-gpu", "--gpu-sandbox-start-early"])
+    for attempt in range(2):
+        if attempt:
+            run_env = dict(run_env, MESA_SHADER_CACHE_DISABLE="true")
+            graphics.append("--disable-gpu-shader-disk-cache")
         started = time.monotonic()
         with subprocess.Popen([str(executable), *flags, *graphics], env=run_env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -197,10 +226,10 @@ def _desktop(executable, env):
                         proc.kill()
         if time.monotonic() - started > 45:
             raise RuntimeError("The app closed unexpectedly. Reopen it from the App Store.")
-        # Retry only a failed accelerated launch. Sandbox restrictions
-        # must never select a less protected Electron process.
+        # Retry only a classified GPU startup failure. Keep the same
+        # hardware driver and sandbox even when the shader cache is cold.
         log = tail.lower()
-        if any(key in log for key in SANDBOX_ERRORS) or not gpu or not any(key in log for key in GPU_ERRORS):
+        if attempt or not gpu or any(key in log for key in SANDBOX_ERRORS) or not any(key in log for key in GPU_ERRORS):
             raise DesktopUnavailable(_failure(tail, code))
 
 

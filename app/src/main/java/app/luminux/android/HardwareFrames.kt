@@ -13,7 +13,7 @@ import androidx.annotation.RequiresApi
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 
 // A single receiver writes all frames. Surface callbacks only attach or
 // remove consumers. Android's release callbacks can arrive on Binder threads.
@@ -62,17 +62,28 @@ internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Bo
 
     private external fun write(target:HardwareBuffer,source:ByteBuffer,width:Int,height:Int,tag:Int,dirty:LongArray?):Boolean
 
-    private fun checkout():Slot {
-        val slot=idle.poll() ?: if(slots.size<3) Slot(slots.size).also { slots.add(it) }
-            else checkNotNull(idle.poll(100,TimeUnit.MILLISECONDS))
-        val fences=slot.lease.acquire()
-        try {
-            // Both the phone and monitor must have finished using the slot.
-            for(fence in fences) check(fence.await(Duration.ofMillis(100)))
-        } finally {
-            fences.forEach { it.close() }
+    private suspend fun checkout():Slot {
+        // The reader owns the complete source until its next frame request.
+        // Keep that request pending under pressure, so the compositor can
+        // coalesce damage and an idle desktop still gets its final update.
+        val start=System.nanoTime()
+        while(true) {
+            repeat(idle.size) {
+                val slot=idle.remove()
+                if(slot.lease.tryAcquire { it.await(Duration.ZERO) }) return slot
+                check(idle.offer(slot))
+            }
+            if(slots.size<3) {
+                val slot=Slot(slots.size)
+                slots.add(slot)
+                check(slot.lease.tryAcquire { false })
+                return slot
+            }
+            // Match the display service delivery timeout. A delayed release
+            // never licenses overwriting a buffer still used by either output.
+            check(System.nanoTime()-start<5_000_000_000L)
+            delay(2)
         }
-        return slot
     }
 
     private fun SurfaceControl.Transaction.queue(layer:SurfaceControl,slot:Slot) {
@@ -82,7 +93,7 @@ internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Bo
 
     // Only called by the desktop reader, including when no screen is attached.
     // Do not hold the surface lock while waiting on Android or copying pixels.
-    fun publish(source:ByteBuffer,tag:Int,damage:FrameDamage):Boolean {
+    suspend fun publish(source:ByteBuffer,tag:Int,damage:FrameDamage):Boolean {
         if(failure!=null) return false
         var stage="Buffer allocation or release"
         return try {
@@ -114,6 +125,8 @@ internal class HardwareFrames(private val size:DesktopSize,private val vulkan:Bo
                 generation++
             }
             true
+        } catch(cancelled:kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch(_:Exception) {
             if(failure==null) failure=stage
             false

@@ -1136,6 +1136,21 @@ TEST_REEF
     cf_reason=failed
   fi
 """ + attempt)
+        if name == "debian-cutefish-native":
+            # Exercise real clients with the private GLVND pair in BOTH
+            # runtimes. Keep the session explicitly CPU and its ICD restricted
+            # to Lavapipe. D3D_ALWAYS_SOFTWARE permits that device in Zink
+            # without preselecting EGL's software frontend.
+            end = 'exec "$@"\nCLIENT_ENV'
+            assert desktop.count(end) == 1
+            desktop = desktop.replace(end, r"""
+if [ "$driver $gl" = "software disabled" ]; then
+    unset LIBGL_ALWAYS_SOFTWARE
+    export __EGL_VENDOR_LIBRARY_FILENAMES=/tmp/luminux-egl.json
+    export D3D_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink
+    export NODEVICE_SELECT=1 MESA_VK_WSI_DEBUG=sw,noshm LIBGL_KOPPER_DRI2=true
+fi
+""" + end)
         if audacity or name == "debian-cutefish-native":
             # Check a real client on the inner display, independently of
             # the compositor renderer. Software must never qualify as Zink.
@@ -1171,6 +1186,39 @@ TEST_REEF
       grep -Ei '^Cutefish client GL renderer: .*zink.*(llvmpipe|lavapipe)' /tmp/egl.trace
       test "$result" = unverified
       echo "Verified synchronized Zink presentation over Lavapipe and rejected it as hardware"
+      if [ -s /tmp/libEGL_luminux.so.0 ]; then
+        for phase in first second; do
+          if [ "$phase" = first ]; then frame=1; else frame=2; fi
+          rc=0
+          timeout -k 1 15 /tmp/luminux-client-vk "--blank-$phase" 2>/tmp/vk.trace || rc=$?
+          cat /tmp/vk.trace
+          test "$rc" = 10
+          grep -Fx "Cutefish rejected Vulkan frame $frame after present (status 4)" /tmp/vk.trace
+        done
+        result=$(timeout -k 1 15 /tmp/luminux-client-vk)
+        test "$result" = unverified
+        echo "Verified native Vulkan patterns, rejected empty swaps and CPU hardware claims"
+        unset LIBGL_ALWAYS_SOFTWARE __EGL_VENDOR_LIBRARY_FILENAMES
+        export D3D_ALWAYS_SOFTWARE=1
+        rc=0
+        timeout -k 1 15 /tmp/luminux-client-gl 2>/tmp/stock.trace || rc=$?
+        echo "Debian EGL control (exit $rc)"
+        cat /tmp/stock.trace
+        # A distro update that corrects this can also pass. Timeouts,
+        # broken libraries and unrelated failures are never a valid control.
+        if [ "$rc" = 10 ]; then
+          grep -F 'after swap (clear frame)' /tmp/stock.trace
+        else
+          test "$rc" = 0
+        fi
+        unset ZINK_DEBUG MESA_SHADER_CACHE_DISABLE
+        result=$(timeout -k 1 15 /tmp/luminux-client-env /tmp/luminux-client-gl 2>/tmp/egl.trace) || { cat /tmp/egl.trace; exit 1; }
+        cat /tmp/egl.trace
+        grep -Fx 'Cutefish EGL window driver: zink' /tmp/egl.trace
+        grep -Ei '^Cutefish client GL renderer: .*zink.*(llvmpipe|lavapipe)' /tmp/egl.trace
+        test "$result" = unverified
+        echo "Private EGL Kopper verified on shared-memory Wayland, CPU control only"
+      fi
     )
     rm /tmp/egl.trace
     echo "Verified blank first and second frame rejection, two good EGL frames and software detection"
@@ -1187,11 +1235,15 @@ TEST_REEF
                 stage_windows_apps(directory)
             elif not browser and not menus:
                 stage_arm64_app(directory)
+            if name == "debian-cutefish-native":
+                for library in ("libEGL_luminux.so.0", "libgallium-luminux.so"):
+                    shutil.copyfile(Path("bridge") / library, directory / library)
+                    (directory / library).chmod(0o500)
             compositor = directory / "cutefish-compositor"
             shutil.copyfile("bridge/cutefish-compositor", compositor)
             compositor.chmod(0o700)
             for client in ("menu_integration.py", "electron_controls.py", "luminux-menu-gtk3.so",
-                           "luminux-menu-qt5.so", "luminux-menu-qt6.so", "luminux-audacity-ipc.so", "reaper_luminux.so", "luminux-client-gl"):
+                           "luminux-menu-qt5.so", "luminux-menu-qt6.so", "luminux-audacity-ipc.so", "reaper_luminux.so", "luminux-client-vk","luminux-client-gl"):
                 source = Path("app/src/main/assets" if client.endswith(".py") else "bridge")
                 shutil.copyfile(source / client, directory / client)
                 (directory / client).chmod(0o500)
@@ -1510,7 +1562,8 @@ for key in api["BROWSERS"]:
     fam, args, route, env = calls[-1]
     assert fam == api["BROWSERS"][key].family and args == [] and route == "vulkan"
     assert env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json" and "GALLIUM_DRIVER" not in env
-    assert "--use-angle=vulkan" in api["ANGLE"] and "--disable-gpu-compositing" in api["ANGLE"]
+    assert "--use-angle=vulkan" in api["ANGLE"] and "--disable-software-rasterizer" in api["ANGLE"]
+    assert "--disable-gpu-compositing" not in api["ANGLE"]
     assert "LIBGL_ALWAYS_SOFTWARE" not in env and "CHROME_DEVEL_SANDBOX" not in env
 sys.argv = [launcher, "--browser=/tmp/untrusted"]
 assert browser["main"]() == 64
@@ -1520,8 +1573,9 @@ def gpu_failure(*args):
     capture(*args)
     return ("GPU failed", "gpu") if len(calls)==1 else ("", "ok")
 api["run"] = gpu_failure
-assert browser["main"]() == 0 and [c[2] for c in calls]==["vulkan","retry"]
-assert "VK_DRIVER_FILES" not in calls[1][-1]
+assert browser["main"]() == 0 and [c[2] for c in calls]==["vulkan","vulkan"]
+assert calls[1][-1]["VK_DRIVER_FILES"] == "/tmp/guest-vk.json"
+assert calls[1][-1]["MESA_SHADER_CACHE_DISABLE"] == "true"
 # The session-only Store module supplies the allowlist. Exercise app routing
 # with a local fixture, no external site or account is needed.
 from types import SimpleNamespace
@@ -1691,7 +1745,13 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
         if environment == "xfce":
             (session / "guest-vk.json").write_text("{}")
             (session / "guest-vk.so").write_bytes(b"invalid")
-        (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
+        if native:
+            # No render node on GitHub hosted runners. As in chroot,
+            # explicitly select the isolated control rather than simulating
+            # a hardware session that was allowed to fall back silently.
+            expected = "software-disabled"
+        gpu = "off" if native else "auto"
+        (session / "desktop.sh").write_text(f"gpu={gpu}\nvk_choice={choice}\n" + desktop)
         user = ["-i", "1000:1000"]
         if name == "debian-cutefish-native":
             user.extend(["-b", f"{PHONE}:/mnt/Android!"])

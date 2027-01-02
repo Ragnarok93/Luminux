@@ -656,6 +656,9 @@ def environment(key):
                     "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "MESA_LOADER_DRIVER_OVERRIDE",
                     "GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE", "EGL_PLATFORM"):
             env.pop(var, None)
+    if key == "opencode-desktop":
+        from coding_t3 import client_graphics
+        client_graphics(os.environ, env)
     if key in T3 and not os.access("/proc/sys/kernel/random/boot_id", os.R_OK):
         identity = Path("/tmp/coding-runtime/coding-identity.so")
         if identity.is_file():

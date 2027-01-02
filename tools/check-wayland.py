@@ -76,17 +76,18 @@ def check_retained():
         start=slot*slot_bytes
         assert pixels[start:start+len(data)]==data,("Overwrote an unreleased image",slot)
 
-def cutefish_frame(mode=initial_mode,first=False):
+def cutefish_frame(mode=initial_mode,first=False,path=None):
     if len(retained)==2:
         check_retained()
         release,_=retained.pop(0)
         s.sendall(bytes([10+release]))
     slot=1-retained[0][0] if retained else 0
-    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==initial_mode else 3)
+    if path is None: path=5 if mode==initial_mode else 3
+    data,rearm,masks,tag=stream_packet(slot,mode,path)
     check_retained()
     if not retained: assert rearm==0
     retained.append((slot,data))
-    if mode==initial_mode: assert tag==64,tag
+    if path==5: assert tag==64,tag
     if first: assert min(masks)==(1<<(modes[mode][0]//32))-1,masks
     image=Image.frombytes("RGB",modes[mode],data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
     return image,masks
@@ -645,7 +646,7 @@ open("/tmp/login-returned", "w").close()
 
     # Verify that a live output change reaches the inner timer and wl_output.
     status=(tmp/"cutefish.status").read_text().splitlines()
-    assert status[0]=="software" and status[1]==("unverified" if runtime=="proot" else "failed"),status
+    assert status[0]=="software" and status[1]=="failed",status
     assert "llvmpipe" in status[2].lower() and status[3]=="120",status
     for rate in (90,60,120):
         request=tmp/f"test-refresh-{rate}-{rate}"
@@ -1438,9 +1439,23 @@ printf '\033[2J\033[H'
     right,_=cutefish_frame(1)
     assert ImageChops.difference(left,right).crop((50,90,170,220)).getbbox(),"No pointer after resize"
     assert alive(),"Calculator exited during display recovery"
+    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
+    # At the original size, one complete parent frame establishes the
+    # current dimensions before the next credit can be given to Cutefish.
+    change_output("mode-720",53)
+    time.sleep(1)
+    check_retained()
+    point(180,150)
+    cutefish_frame(0,True,path=3)
+    point(240,150)
+    restored,_=cutefish_frame(0,True,path=5)
+    assert launched(restored) and alive(),"Cutefish failed to resume direct output"
+    restored.save(tmp/"wayland-cutefish-restored.png")
+    point(1020,150)
+    cutefish_frame(0,path=5)
     check_retained()
     s.sendall(bytes(10+slot for slot,_ in retained))
-    print("Verified direct Cutefish to 900p parent capture with held frames and live input",runtime,flush=True)
+    print("Verified 720p direct Cutefish recovery with held credits",runtime,flush=True)
 
 if native:
     native_preview()

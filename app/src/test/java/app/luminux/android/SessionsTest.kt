@@ -114,7 +114,7 @@ class SessionsTest {
         assertTrue(report.detail.contains("Sandbox requested"))
         assertTrue(report.detail.contains("chrome://sandbox"))
         assertTrue(report.detail.contains("ANGLE Vulkan requested for WebGL"))
-        assertTrue(report.detail.contains("Shared memory compositing"))
+        assertTrue(report.detail.contains("GPU compositing"))
         assertTrue(report.detail.contains("chrome://gpu"))
         assertFalse(report.detail.contains("verified",ignoreCase=true))
         val retry=checkNotNull(BrowserReport.parse("brave temporary retry shared\n"))
@@ -161,13 +161,16 @@ class SessionsTest {
 
     @Test fun cutefishClientsDistinguishVulkanFromWindowedGL() {
         for((gpu,label) in mapOf("xclipse" to "Xclipse","adreno" to "Adreno")) {
-            assertEquals("$label Vulkan passed · Zink frames passed",cutefishClientSummary("$gpu zink\n"))
-            assertEquals("$label Vulkan passed · Zink frames passed after synchronized GPU retry",
-                cutefishClientSummary("$gpu zink-sync\n"))
+            assertEquals("$label Vulkan frames unverified · Zink frames passed",cutefishClientSummary("$gpu zink\n"))
+            assertEquals("$label Vulkan frames passed · Zink frames passed after synchronized GPU retry",
+                cutefishClientSummary("$gpu zink-sync\n","hardware\n"))
             val unverified=cutefishClientSummary("$gpu zink-unverified\n")
             assertTrue("App frames unverified" in unverified)
             assertFalse("Zink frames passed" in unverified)
             assertFalse("Software" in unverified)
+            assertTrue("cache disabled" in cutefishClientSummary("$gpu zink-cold-unverified\n"))
+            assertTrue("App frames unverified" in cutefishClientSummary("xclipse zink-wsi-unverified\n"))
+            assertEquals("Unverified",cutefishClientSummary("adreno zink-wsi-unverified\n"))
             assertTrue(cutefishClientSummary("$gpu zink-off\n").endsWith("Zink disabled"))
             for(old in listOf("gl-blank","gl-failed")) assertEquals("Unverified",cutefishClientSummary("$gpu $old\n"))
         }

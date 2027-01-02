@@ -20,6 +20,93 @@ def before(file, *insertions):
     path.write_text(source)
 
 
+def replace(file, old, new):
+    path = Path(file)
+    source = path.read_text()
+    if source.count(old) != 1:
+        raise SystemExit(f"Unexpected Cutefish source in {path} at {old!r}")
+    path.write_text(source.replace(old, new))
+
+
+# Check at the uploader, before a later GL pass can consume an allocation
+# error. Keep each update in one GL command so a late invalid rectangle
+# cannot leave a mixture of two frames on screen.
+texture = "src/render/gl_texture.cpp"
+before(texture,
+       ("#include <cstdio>", "#include <cstdlib>\n"),
+       ("GlTexture *s_firstTexture = nullptr;", """bool uploadOk(const char *stage)
+{
+    for (int n = 0; n < 16; ++n) {
+        const GLenum error = glGetError();
+        if (error == GL_NO_ERROR)
+            return n == 0;
+        CF_WARNING(cfRender).printf("Cutefish texture %s GL error 0x%x", stage, error);
+        if (error == 0x0507 /* GL_CONTEXT_LOST */)
+            std::_Exit(92);
+    }
+    return false;
+}
+
+"""),
+       ("    GLuint name = 0;", '    uploadOk("before allocation");\n'),
+       ("    glBindTexture(GL_TEXTURE_2D, name);", """    if (!name) {
+        uploadOk("allocation");
+        return nullptr;
+    }
+"""),
+       ("    return std::make_unique<GlTexture>(name,", """    if (!uploadOk("allocation")) {
+        glDeleteTextures(1, &name);
+        return nullptr;
+    }
+"""))
+replace(texture, """    glBindTexture(GL_TEXTURE_2D, glTexture->name());
+    // A few rectangles go one by one; past that, calls cost more than bytes.
+    if (changed.rectCount() <= 16) {
+        for (const base::Rect &rect : changed)
+            uploadPixels(glTexture->size(), rect, pixels, stride, /*create=*/false);
+    } else {
+        uploadPixels(glTexture->size(), changed.boundingRect(), pixels, stride,
+                     /*create=*/false);
+    }""", """    uploadOk("before update");
+    glBindTexture(GL_TEXTURE_2D, glTexture->name());
+    uploadPixels(glTexture->size(), changed.boundingRect(), pixels, stride, /*create=*/false);""")
+replace(texture, """    glBindTexture(GL_TEXTURE_2D, 0);
+    return true;""", """    glBindTexture(GL_TEXTURE_2D, 0);
+    return uploadOk("update");""")
+
+# An unsuccessful subimage already retries a full allocation upstream.
+# On allocation failure retain the old texture and exactly one outstanding
+# wl_shm attachment. Bound the retry so an unusable client cannot stall
+# buffer release or force continuous repaints.
+before("src/compositor/surface.h",
+       ("    bool m_uploadAll = true;", "    bool m_luminuxUploadRetry = false;\n"))
+surface = "src/compositor/surface.cpp"
+before(surface, ("    m_textureDirty = false;",
+                 "    const bool retry = std::exchange(m_luminuxUploadRetry, false);\n"))
+replace(surface, """        uploaded = texture != nullptr;
+        m_node->setTexture(std::move(texture));""", """        uploaded = texture != nullptr;
+        if (uploaded)
+            m_node->setTexture(std::move(texture));""")
+replace(surface, """        uploaded = false;
+    }
+
+    buffer->onContentsConsumed();""", """        uploaded = false;
+    } else if (!uploaded) {
+        m_uploadAll = true;
+        if (!retry) {
+            m_uploadBuffer = buffer;
+            m_textureDirty = m_luminuxUploadRetry = true;
+            if (m_compositor)
+                m_compositor->scheduleRepaint();
+            return false;
+        }
+    } else if (retry) {
+        m_node->notifyDamage(base::Rect(base::Point(), contentSize()));
+    }
+
+    buffer->onContentsConsumed();""")
+
+
 # Like the menubar's BarLabel, this placeholder is painted into a faded
 # layer. LCD channel masks baked into that texture no longer match physical
 # subpixels after the Android viewer scales it. Keep greyscale AA local to
@@ -41,6 +128,7 @@ before(
 
 before(
     "src/render/egl_renderer.cpp",
+    ("#include <cmath>", "#include <cstdlib>\n#include <vector>\n"),
     ("std::unique_ptr<EglRenderer> EglRenderer::create(gbm_device *device, uint32_t format)",
      """std::unique_ptr<EglRenderer> EglRenderer::createSurfaceless()
 {
@@ -66,6 +154,23 @@ bool EglRenderer::verifyClientTextures(EglRenderTarget *target)
     setOutputContext({"luminux-probe", base::Rect(base::Point(), size), size, 1, 0, 0, {}});
     if (!beginFrame(target))
         return false;
+
+    // Negative control on disposable CI sessions. The GL implementation
+    // must reject an oversize allocation and accept the next real image.
+    if (std::getenv("LUMINUX_TEST_PBO")) {
+        GLint limit = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+        if (limit < 1 || limit > 1048576) {
+            cancelFrame();
+            return false;
+        }
+        std::vector<uint8_t> row((limit + 1) * 4);
+        if (createTexture(base::Size(limit + 1, 1), row.data(), (limit + 1) * 4, PixelFormat::Bgra8888)
+                || glGetError() != GL_NO_ERROR) {
+            cancelFrame();
+            return false;
+        }
+    }
 
     using Pixel = std::array<uint8_t, 4>;
     static_assert(sizeof(Pixel) == 4);
@@ -243,7 +348,7 @@ before(
         if (!drawHeadless()) {
             CF_CRITICAL(cfWayland) << "Luminux failed to render the headless output";
             stop();
-            mainLoop()->quit();
+            mainLoop()->quit(92);
             return;
         }
 """),

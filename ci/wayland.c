@@ -49,6 +49,7 @@ static uint64_t request_time, copy_time;
 static int streaming, extended, queued;
 static enum { WLR_SHM, EXT_SHM, EXT_DMA, WLR_RECOVERY, EXT_RECOVERY, CUTEFISH_DIRECT } path;
 static int cutefish, shell_fd=-1;
+static unsigned shell_width,shell_height;
 // A direct desktop can remain perfectly still indefinitely. Only time the
 // first frame or an input response, and only once a writable slot is granted.
 static uint64_t direct_deadline;
@@ -341,9 +342,7 @@ static int connect_cutefish(void) {
     return -1;
 }
 
-static void leave_cutefish(void) {
-    close(shell_fd);
-    shell_fd=-1;
+static void pause_cutefish(void) {
     direct_deadline=0;
     direct_input=direct_probed=direct_retiring=0;
     if (direct_stalled) {
@@ -356,8 +355,14 @@ static void leave_cutefish(void) {
     reset_buffers();
 }
 
+static void leave_cutefish(void) {
+    close(shell_fd);
+    shell_fd=-1;
+    pause_cutefish();
+}
+
 static void expect_direct_frame(void) {
-    if (shell_fd<0 || direct_retiring) return;
+    if (shell_fd<0 || path!=CUTEFISH_DIRECT || direct_retiring) return;
     direct_input=1;
     if (pending && !queued && !direct_deadline)
         direct_deadline=now_us()+2000000;
@@ -403,8 +408,21 @@ static void cutefish_event(short events) {
     // One packet per grant, ARM64 little endian. Only the bounds of the
     // visible change are sent, not the older slot's repair rectangle.
     uint32_t frame[6];
-    if (events==POLLIN && pending && !queued &&
-        recv(shell_fd,frame,sizeof(frame),MSG_TRUNC)==sizeof(frame) && frame[0]==slot) {
+    ssize_t n=events==POLLIN ? recv(shell_fd,frame,sizeof(frame),MSG_TRUNC) : -1;
+    if (n==1 && *(unsigned char *)frame=='S' && path==CUTEFISH_DIRECT && !direct_retiring) {
+        // The shell has committed its scaled parent and relinquished any
+        // outstanding grant. No writes to the shared slots until resumed.
+        pause_cutefish();
+        if (pending) queued=1;
+        return;
+    }
+    if (path!=CUTEFISH_DIRECT) {
+        // A paused peer closed. A parent copy may still be in flight.
+        close(shell_fd);
+        shell_fd=-1;
+        return;
+    }
+    if (pending && !queued && n==sizeof(frame) && frame[0]==slot) {
         if (direct_retiring) return; // Late reply. Wait for the parent commit.
         changed=bad_damage=flipped=0;
         memset(tiles,0,sizeof(tiles));
@@ -668,7 +686,19 @@ static int prepare_images(void) {
 
 static void capture_next(void) {
     if (shell_fd>=0) {
-        char grant='0'+slot;
+        const int resume=path==WLR_RECOVERY;
+        // Always complete one full parent capture first. Its ready event
+        // proves there is no old writer and supplies the current geometry.
+        if (resume && (initial || width!=shell_width || height!=shell_height ||
+                       access("/tmp/cutefish.scaled",F_OK)==0 || errno!=ENOENT)) {
+            legacy_capture();
+            return;
+        }
+        if (resume) {
+            reset_buffers();
+            path=CUTEFISH_DIRECT;
+        }
+        char grant=(resume ? 'a' : '0')+slot;
         copy_time=now_us();
         if (send(shell_fd,&grant,1,MSG_NOSIGNAL)==1) {
             if (initial || direct_input) expect_direct_frame();
@@ -760,6 +790,8 @@ static void input(void) {
         streaming=paired=dynamic=with_tiles=1;
         slot=release_slot=held=0;
         if (cutefish && extended) {
+            shell_width=width;
+            shell_height=height;
             shell_fd=connect_cutefish();
             path=shell_fd>=0 ? CUTEFISH_DIRECT : WLR_RECOVERY;
         }

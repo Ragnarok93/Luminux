@@ -8,7 +8,7 @@ apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq build-essen
  gettext qtbase5-private-dev qt6-base-private-dev libgtk-3-dev libpulse-dev libcrypt-dev libxcursor-dev libexpat1-dev \
  libarchive-dev libbz2-dev libcurl4-openssl-dev libfuse3-dev liblzfse-dev liblzma-dev libmtp-dev libsmbclient-dev libssh-dev libzip-dev zlib1g-dev \
  libabsl20240722 libhwy1t64 liblcms2-2 libopenjp2-7 libharfbuzz-subset0 \
- libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
+ libjpeg62-turbo libwebp7 libwebpdemux2 libtiff6 libheif1 libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev libgbm-dev libvulkan-dev libegl-dev libgles-dev \
  libxkbcommon-dev libinput-dev libudev-dev libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
  libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
 url=https://download.cutefish.org/debian
@@ -25,6 +25,8 @@ wayland-scanner client-header /out/sources/cutefish-frame-check.xml luminux-fram
 wayland-scanner private-code /out/sources/cutefish-frame-check.xml luminux-frame-check.c
 gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 -I. luminux-frame-check.c /out/sources/cutefish-client-gl.c \
     $(pkg-config --cflags --libs egl glesv2 wayland-client wayland-egl) -o /out/guest/luminux-client-gl
+gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 -I. luminux-frame-check.c /out/sources/cutefish-client-vk.c \
+    $(pkg-config --cflags --libs vulkan wayland-client) -o /out/guest/luminux-client-vk
 # Exercise Audacity's single-instance protocol without a host IPC namespace.
 gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 \
     /out/sources/cutefish-audacity-ipc.c -ldl -o /out/guest/luminux-audacity-ipc.so
@@ -150,4 +152,4 @@ cp /out/sources/cutefish-menu-notices.txt /out/guest/LICENSE.appmenu
 cat /out/sources/cutefish-decoration-license.txt /usr/share/common-licenses/LGPL-2.1 > /out/guest/LICENSE.kde-decoration
 cd /out/guest
 sha256sum cutefish-compositor cutefish-settings cutefish-filemanager cutefish-system-monitor \
-  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so reaper_luminux.so luminux-client-gl APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums
+  luminux-menu-gtk3.so luminux-menu-qt5.so luminux-menu-qt6.so luminux-audacity-ipc.so reaper_luminux.so luminux-client-gl luminux-client-vk APPMENU-LICENSE APPMENU-GPL-3 SETTINGS-LICENSE FILEMANAGER-LICENSE MONITOR-LICENSE LICENSE* > checksums

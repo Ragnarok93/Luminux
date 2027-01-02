@@ -164,7 +164,7 @@ internal data class CutefishReport(val detail:String,val startupHz:Int?=null,val
 
 // Describe the tested launch route separately from the shell and per-app
 // reports. An application may still select its own renderer.
-internal fun cutefishClientSummary(raw:String):String {
+internal fun cutefishClientSummary(raw:String,vk:String=""):String {
     val unknown="Unverified"
     return when(raw) {
         "software disabled\n" -> "Software · GPU acceleration off"
@@ -181,11 +181,18 @@ internal fun cutefishClientSummary(raw:String):String {
                 "zink-sync\n" -> "Zink frames passed after synchronized GPU retry"
                 "zink-wsi\n" -> if(gpu=="Xclipse") "Zink frames passed with RADV Wayland presentation" else return unknown
                 "zink-linear\n" -> if(gpu=="Xclipse") "Zink frames passed with linear GPU images" else return unknown
+                "zink-cold-unverified\n" -> "App frames unverified · Hardware retry with shader cache disabled"
+                "zink-wsi-unverified\n","zink-linear-unverified\n" ->
+                    if(gpu=="Xclipse") "App frames unverified · Alternate hardware presentation" else return unknown
+                "zink-off-cold\n" -> "Zink disabled · Vulkan cache disabled"
                 "zink-unverified\n" -> "App frames unverified · Zink requested. Some windows may be blank."
                 "zink-off\n" -> "Zink disabled"
                 else -> return unknown
             }
-            "$gpu Vulkan passed · $gl"
+            when(vk) {
+                "hardware\n" -> "$gpu Vulkan frames passed · $gl"
+                else -> "$gpu Vulkan frames unverified · $gl"
+            }
         }
     }
 }
@@ -312,7 +319,7 @@ internal class BrowserReport private constructor(val name:String,val detail:Stri
                 else -> return null
             }
             val renderer=when(fields[2]) {
-                "vulkan" -> "ANGLE Vulkan requested for WebGL · Shared memory compositing · Check chrome://gpu"
+                "vulkan" -> "ANGLE Vulkan requested for WebGL and GPU compositing · Check chrome://gpu"
                 "software" -> "Software rendering requested"
                 "retry" -> "Software rendering retry"
                 "restricted" -> "GPU sandbox startup failed · Check chrome://gpu for fallback"
@@ -756,7 +763,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 while(isActive && !status.exists()) delay(500)
                 if(isActive) {
                     applyShellReport(runCatching { readGuestReport(status) }.getOrDefault(""))
-                    clientProbes=cutefishClientSummary(runCatching { readGuestReport(File(dir,"clients.status")) }.getOrDefault(""))
+                    clientProbes=cutefishClientSummary(
+                        runCatching { readGuestReport(File(dir,"clients.status")) }.getOrDefault(""),
+                        runCatching { readGuestReport(File(dir,"clients.vk")) }.getOrDefault(""))
                 }
             }
         }

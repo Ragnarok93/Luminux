@@ -213,6 +213,8 @@ class Desktop(unittest.TestCase):
                 ("xclipse zink-sync", "xclipse", True), ("adreno zink-sync", "adreno", True),
                 ("xclipse zink-wsi", "xclipse", True), ("xclipse zink-linear", "xclipse", True),
                 ("xclipse zink-unverified", "xclipse", True), ("adreno zink-unverified", "adreno", True),
+                ("xclipse zink-cold-unverified", "xclipse", True),
+                ("xclipse zink-wsi-unverified", "xclipse", True),
                 ("xclipse zink-off", "xclipse", False), ("software vk-failed", None, False),
                 ("software disabled", None, False), ("software missing", None, False)):
             policy.write_text(selection + "\n")
@@ -223,16 +225,19 @@ class Desktop(unittest.TestCase):
             self.assertEqual(argument, document)
             sync = selection.endswith("zink-sync")
             self.assertEqual(env.get("ZINK_DEBUG"), "flushsync,noreorder" if sync else None)
-            self.assertEqual(env.get("MESA_SHADER_CACHE_DISABLE"), "true" if sync else None)
+            self.assertEqual(env.get("MESA_SHADER_CACHE_DISABLE"), "true" if sync or "-cold-" in selection else None)
             self.assertNotIn("LUMINUX_REQUIRE_ZINK", env)
             for name in ("LUMINUX_ARTCRAFT_GPU", "LUMINUX_BROWSER_GPU", "LUMINUX_REEF_GPU"):
                 self.assertEqual(env.get(name), gpu)
             self.assertEqual("LIBGL_ALWAYS_SOFTWARE" in env, not gl)
             self.assertEqual(env.get("GALLIUM_DRIVER"), "zink" if gl else None)
-            self.assertEqual(env.get("LUMINUX_CLIENT_GL"), "zink" if gl else "software")
+            verified = gl and not selection.endswith("-unverified")
+            self.assertEqual(env.get("LUMINUX_CLIENT_GL"), ("zink" if verified else "unverified") if gl else "software")
+            self.assertEqual(env.get("LUMINUX_REEF_GL"), "zink" if verified else None)
+            self.assertEqual(env.get("__EGL_VENDOR_LIBRARY_FILENAMES"), "/tmp/luminux-egl.json" if gl else None)
             self.assertEqual(env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json", bool(gpu))
             wsi = {"xclipse zink-wsi": "noshm", "xclipse zink-linear": "noshm,linear"}.get(
-                selection, {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+                selection.removesuffix("-unverified"), {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
             self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), wsi)
 
         for bad in ("xclipse gl-failed", "xclipse gl-blank", "adreno zink junk",
@@ -300,6 +305,13 @@ class Desktop(unittest.TestCase):
                     self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw,noshm")
                 with patch.dict(os.environ, LUMINUX_CLIENT_GL="software"):
                     self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw,noshm")
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="unverified",
+                        __EGL_VENDOR_LIBRARY_FILENAMES="/tmp/luminux-egl.json"):
+            env = graphics("filmcraft")[1]
+            self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+            self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+            self.assertNotEqual(env.get("GSK_RENDERER"), "cairo")
+            self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
         with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", WGPU_BACKEND="gl"):
             route, gl = graphics("effectcraft")
             self.assertEqual((route, gl["GALLIUM_DRIVER"], gl["WGPU_BACKEND"]), ("manual", "zink", "gl"))
@@ -509,11 +521,15 @@ probe_vk() {
     case "$MESA_VK_WSI_DEBUG" in
         noshm|noshm,linear)
             echo "vk-$MESA_VK_WSI_DEBUG" >> calls
+            if [ "$fault" = vk ]; then return 1; fi
             if [ "$fault" = no-shm ]; then vk_buffer=dmabuf; fi
             return 0 ;;
     esac
     echo "vk-${MESA_SHADER_CACHE_DISABLE:-normal}" >> calls
-    [ "$fault" != vk ] && { [ "$fault" != transient ] || [ "${MESA_SHADER_CACHE_DISABLE:-}" = true ]; }
+    case "$fault" in
+      vk|alternate) return 1 ;;
+      transient|cold-blank) [ "${MESA_SHADER_CACHE_DISABLE:-}" = true ] ;;
+    esac
 }
 timeout() {
     [ "$GALLIUM_DRIVER" = zink ] && [ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ] || return 7
@@ -521,12 +537,12 @@ timeout() {
         noshm|noshm,linear)
             echo "egl-$MESA_VK_WSI_DEBUG" >> calls
             [ -z "${ZINK_DEBUG:-}${MESA_SHADER_CACHE_DISABLE:-}" ] || return 7
-            if [ "$fault" = "$MESA_VK_WSI_DEBUG" ]; then echo zink; return 0; fi
+            if [ "$fault" = "$MESA_VK_WSI_DEBUG" ] || [ "$fault" = alternate ]; then echo zink; return 0; fi
             return 10 ;;
     esac
     echo "egl-${ZINK_DEBUG:-normal}" >> calls
     case "$fault" in
-        noshm|noshm,linear|no-shm|permanent|adreno-blank) return 10 ;;
+        noshm|noshm,linear|no-shm|permanent|cold-blank|adreno-blank) return 10 ;;
         cpu-blank) echo unverified; return 10 ;;
     esac
     if [ "$fault" = blank ] && [ -z "${ZINK_DEBUG:-}" ]; then return 10; fi
@@ -553,7 +569,10 @@ stop_attempt() { echo stop >> calls; }
                 ("first", 0, "xclipse zink", "zink-verified stop zink-synchronized vk-normal egl-normal"),
                 ("shell", 92, None, "zink-verified stop zink-synchronized stop"),
                 ("outer", 91, None, ""),
-                ("vk", 91, None, "zink-verified vk-normal vk-true stop"),
+                ("vk", 91, None, "zink-verified vk-normal vk-true vk-noshm vk-noshm,linear stop"),
+                ("alternate", 0, "xclipse zink-wsi", "zink-verified vk-normal vk-true vk-noshm egl-noshm"),
+                ("cold-blank", 0, "xclipse zink-cold-unverified",
+                 "zink-verified vk-normal vk-true " + sync + " vk-noshm egl-noshm vk-noshm,linear egl-noshm,linear"),
                 ("transient", 0, "adreno zink-sync", "zink-verified vk-normal vk-true " + sync),
                 ("blank", 0, "xclipse zink-sync", retry),
                 ("noshm", 0, "xclipse zink-wsi", wsi),
@@ -561,8 +580,8 @@ stop_attempt() { echo stop >> calls; }
                 ("permanent", 0, "xclipse zink-unverified", linear),
                 ("no-shm", 0, "xclipse zink-unverified", retry + " vk-noshm vk-noshm,linear"),
                 ("adreno-blank", 0, "adreno zink-unverified", retry),
-                ("cpu", 93, None, normal + " " + sync + " stop"),
-                ("cpu-blank", 93, None, normal + " " + sync + " stop"),
+                ("cpu", 93, None, linear + " stop"),
+                ("cpu-blank", 93, None, linear + " stop"),
                 ("disabled", 0, "software disabled", "software-disabled"),
                 ("off", 0, "xclipse zink-off", "software-zink-off vk-normal")):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:

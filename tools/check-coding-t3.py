@@ -191,17 +191,35 @@ class Session(unittest.TestCase):
     @patch.object(Path, "is_file", return_value=True)
     @patch("subprocess.Popen")
     def test_retry_only_protected_graphics(self, popen, files):
-        env = {"LUMINUX_BROWSER_GPU": "xclipse"}
+        env = {"LUMINUX_BROWSER_GPU": "xclipse", "WAYLAND_DISPLAY": "cutefish-0",
+               "MESA_VK_WSI_DEBUG": "noshm,linear", "__EGL_VENDOR_LIBRARY_FILENAMES": "/tmp/luminux-egl.json",
+               "LIBGL_ALWAYS_SOFTWARE": "1", "VK_DRIVER_FILES": "/tmp/unrelated.json"}
         child = popen.return_value.__enter__.return_value
         child.stderr.read1.side_effect = [b"GPU process launch failed", b"", b""]
         child.wait.side_effect = [1, 0]
         self.assertTrue(t3._desktop(APP, env))
         self.assertEqual(popen.call_count, 2)
-        self.assertIn("--use-angle=vulkan", popen.call_args_list[0].args[0])
-        self.assertIn("--disable-gpu", popen.call_args_list[1].args[0])
-        for call in popen.call_args_list:
+        for retry, call in enumerate(popen.call_args_list):
+            self.assertIn("--use-angle=vulkan", call.args[0])
+            self.assertNotIn("--disable-gpu", call.args[0])
+            self.assertNotIn("--disable-gpu-compositing", call.args[0])
+            self.assertIn("--disable-software-rasterizer", call.args[0])
             self.assertIn("--gpu-sandbox-failures-fatal", call.args[0])
             self.assertNotIn("--no-sandbox", call.args[0])
+            child_env = call.kwargs["env"]
+            self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", child_env)
+            self.assertNotIn("GALLIUM_DRIVER", child_env)
+            self.assertEqual(child_env["MESA_VK_WSI_DEBUG"], "noshm,linear")
+            self.assertEqual(child_env["VK_DRIVER_FILES"], "/tmp/guest-vk.json")
+            self.assertEqual(child_env["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
+            self.assertEqual("--disable-gpu-shader-disk-cache" in call.args[0], bool(retry))
+            self.assertEqual(child_env.get("MESA_SHADER_CACHE_DISABLE"), "true" if retry else None)
+        popen.reset_mock()
+        child.stderr.read1.side_effect = [b"GPU process launch failed", b""] * 2
+        child.wait.side_effect = [1, 1]
+        with self.assertRaisesRegex(t3.DesktopUnavailable, "graphics process"):
+            t3._desktop(APP, env)
+        self.assertEqual(popen.call_count, 2)
         popen.reset_mock()
         child.stderr.read1.side_effect = [b"No usable sandbox. GPU process failed. secret", b""]
         child.wait.side_effect = [1]
@@ -209,6 +227,11 @@ class Session(unittest.TestCase):
             t3._desktop(APP, env)
         self.assertNotIn("secret", str(error.exception))
         popen.assert_called_once()
+        popen.reset_mock()
+        files.return_value = False
+        with self.assertRaisesRegex(t3.DesktopUnavailable, "GPU driver"):
+            t3._desktop(APP, env)
+        popen.assert_not_called()
 
     @patch("subprocess.Popen")
     def test_interrupted_desktop_stops_only_owned_child(self, popen):
@@ -459,6 +482,40 @@ elif sys.argv[1:] == ["auth", "pairing", "create", "--base-url", "http://127.0.0
 
 
 class WebApps(unittest.TestCase):
+    def test_known_gpu_path_survives_browser_and_opencode_cleanup(self):
+        import coding_tools
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "HOME": tmp, "WAYLAND_DISPLAY": "cutefish-0", "LUMINUX_BROWSER_GPU": "xclipse",
+                "LIBGL_ALWAYS_SOFTWARE": "1", "D3D_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe",
+                "VK_ADD_DRIVER_FILES": "/untrusted", "VK_DRIVER_FILES": "/foreign",
+                "__EGL_VENDOR_LIBRARY_DIRS": "/foreign", "__EGL_VENDOR_LIBRARY_FILENAMES": "/tmp/luminux-egl.json",
+                "MESA_VK_WSI_DEBUG": "noshm,linear", "MESA_SHADER_CACHE_DISABLE": "true",
+                "ZINK_DEBUG": "flushsync,noreorder", "MOZ_DISABLE_CONTENT_SANDBOX": "1"
+        }), patch.object(Path, "is_file", return_value=True), patch.object(os, "access", return_value=True), \
+                patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            for state in ("zink", "unverified"):
+                os.environ["LUMINUX_CLIENT_GL"] = state
+                self.assertEqual(apps.launch("chatgpt", CHAT_URLS["chatgpt"]), 0)
+                browser = run.call_args.kwargs["env"]
+                self.assertNotIn("MOZ_DISABLE_CONTENT_SANDBOX", browser)
+                for env in (browser, coding_tools.environment("opencode-desktop")):
+                    self.assertEqual(env["LUMINUX_CLIENT_GL"], state)
+                    self.assertEqual(env["VK_DRIVER_FILES"], "/tmp/guest-vk.json")
+                    self.assertEqual(env["VK_ICD_FILENAMES"], "/tmp/guest-vk.json")
+                    self.assertEqual(env["MESA_VK_WSI_DEBUG"], "noshm,linear")
+                    self.assertEqual(env["ZINK_DEBUG"], "flushsync,noreorder")
+                    self.assertEqual(env["MESA_SHADER_CACHE_DISABLE"], "true")
+                    self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                    self.assertEqual(env["MESA_LOADER_DRIVER_OVERRIDE"], "zink")
+                    self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], "/tmp/luminux-egl.json")
+                    self.assertFalse({"VK_ADD_DRIVER_FILES", "LIBGL_ALWAYS_SOFTWARE", "D3D_ALWAYS_SOFTWARE",
+                                      "__EGL_VENDOR_LIBRARY_DIRS"} & env.keys())
+            os.environ.update(LUMINUX_BROWSER_GPU="adreno", __EGL_VENDOR_LIBRARY_FILENAMES="/untrusted")
+            env = coding_tools.environment("opencode-desktop")
+            self.assertNotIn("__EGL_VENDOR_LIBRARY_FILENAMES", env)
+            self.assertEqual(env["MESA_VK_WSI_DEBUG"], "sw")
+
     def test_persistent_scoped_windows(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp,
                 MOZ_DISABLE_CONTENT_SANDBOX="1", LD_PRELOAD="inherited", MOZ_NO_REMOTE="1",

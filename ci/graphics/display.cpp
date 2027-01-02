@@ -8,6 +8,8 @@
 #include <vector>
 #include <algorithm>
 #include <string>
+#include <utility>
+#include "present_slot.h"
 extern "C" {
 #include "waylandcomp/src/vk_loader.h"
 }
@@ -50,6 +52,13 @@ struct Display {
     VkSemaphore imageAvailable{};
     std::vector<VkImage> images;
     std::vector<VkSemaphore> ready;
+    std::vector<PresentSlot<VkFence>> presents;
+    struct Retired {
+        VkSwapchainKHR chain;
+        std::vector<VkSemaphore> waits;
+    };
+    std::vector<Retired> retired;
+    bool presentFences=false;
     ANativeWindow *window{};
     uint32_t w{},h{};
     std::string renderer;
@@ -106,19 +115,39 @@ struct Display {
         source.id=id;
         return true;
     }
-    // Called only after device idle. A retired swapchain may still have
-    // pending presentation waits even when its copy fence has signalled.
-    void releaseSwapchain() {
+    void releaseRetired() {
+        for (auto& old:retired) {
+            for (auto s:old.waits) vk.DestroySemaphore(device,s,nullptr);
+            vk.DestroySwapchainKHR(device,old.chain,nullptr);
+        }
+        retired.clear();
+    }
+
+    // Device idle covers copies but does not in general retire presentation.
+    // On maintenance1 wait for actual presentation queue operations. Legacy
+    // WSI must keep old waits until a new presented image has been reacquired.
+    void releaseSwapchain(bool replacing=false) {
         if (imageAvailable) vk.DestroySemaphore(device,imageAvailable,nullptr);
         imageAvailable=VK_NULL_HANDLE;
+        if (replacing && !presentFences && swap) {
+            retired.push_back({swap,std::move(ready)});
+            swap=VK_NULL_HANDLE;
+            ready.clear();
+        }
+        for (auto& p:presents) p.retire(
+            [&](VkFence f) { vk.WaitForFences(device,1,&f,VK_TRUE,UINT64_MAX); },
+            [&](VkFence f) { vk.DestroyFence(device,f,nullptr); });
+        presents.clear();
         for (auto sem:ready) if (sem) vk.DestroySemaphore(device,sem,nullptr);
         ready.clear();
         images.clear();
         if (swap) vk.DestroySwapchainKHR(device,swap,nullptr);
         swap=VK_NULL_HANDLE;
+        // No further acquisitions are possible on final legacy teardown.
+        if (!replacing) releaseRetired();
     }
 
-    ~Display() {
+    void releaseDevice() {
         if (device) {
             vk.DeviceWaitIdle(device);
             for(auto &source:sources) drop(source);
@@ -129,7 +158,15 @@ struct Display {
             if (buffer) vk.DestroyBuffer(device,buffer,nullptr);
             if (memory) vk.FreeMemory(device,memory,nullptr);
             vk.DestroyDevice(device,nullptr);
+            device=VK_NULL_HANDLE;
+            pool=VK_NULL_HANDLE;
+            fence=VK_NULL_HANDLE;
+            copyImage=nullptr;
+            presentFences=false;
         }
+    }
+    ~Display() {
+        releaseDevice();
         if (surface) vk.DestroySurfaceKHR(instance,surface,nullptr);
         if (instance) vk.DestroyInstance(instance,nullptr);
         if (window) ANativeWindow_release(window);
@@ -139,7 +176,9 @@ struct Display {
         if (!window || ANativeWindow_setBuffersGeometry(window,w,h,WINDOW_FORMAT_RGBA_8888)) return false;
         unsetenv("LUMINUX_LOADED_HAL");
         if (vk_loader_open(*dir ? dir : nullptr,lib,nativeDir)) return false;
-        const char *ext[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+        const char *ext[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
+                           VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+                           VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME,"VK_KHR_surface_maintenance1"};
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         auto version=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
             vk_loader_gipa()(nullptr,"vkEnumerateInstanceVersion"));
@@ -149,8 +188,35 @@ struct Display {
         app.apiVersion=std::min(api,uint32_t(VK_API_VERSION_1_1));
         ci.pApplicationInfo=&app;
         ci.enabledExtensionCount=2;
+        bool extSurface=false,khrSurface=false;
+        uint32_t count=0;
+        if (app.apiVersion>=VK_API_VERSION_1_1 && g_vk.EnumerateInstanceExtensionProperties &&
+            g_vk.EnumerateInstanceExtensionProperties(nullptr,&count,nullptr)==VK_SUCCESS && count && count<=4096) {
+            std::vector<VkExtensionProperties> available(count);
+            if (g_vk.EnumerateInstanceExtensionProperties(nullptr,&count,available.data())==VK_SUCCESS) {
+                const auto has=[&](const char* name) {
+                    return std::any_of(available.begin(),available.end(),[&](const auto& e) {
+                        return strcmp(name,e.extensionName)==0;
+                    });
+                };
+                if (has(ext[2])) {
+                    extSurface=has(ext[3]);
+                    khrSurface=has(ext[4]);
+                    if (extSurface || khrSurface) {
+                        ci.enabledExtensionCount=3;
+                        if (extSurface) ++ci.enabledExtensionCount;
+                        if (khrSurface) ext[ci.enabledExtensionCount++]=ext[4];
+                    }
+                }
+            }
+        }
         ci.ppEnabledExtensionNames=ext;
-        OK(createHandle(instance,g_vk.CreateInstance,&ci,nullptr));
+        if (createHandle(instance,g_vk.CreateInstance,&ci,nullptr)!=VK_SUCCESS) {
+            if (ci.enabledExtensionCount==2) return false;
+            ci.enabledExtensionCount=2;
+            extSurface=khrSurface=false;
+            OK(createHandle(instance,g_vk.CreateInstance,&ci,nullptr));
+        }
         vk_loader_load_instance(instance);
         vk=g_vk;
         const char *loaded=getenv("LUMINUX_LOADED_HAL");
@@ -163,7 +229,17 @@ struct Display {
         if (!n || n>16) return false;
         std::vector<VkPhysicalDevice> phys(n);
         OK(vk.EnumeratePhysicalDevices(instance,&n,phys.data()));
-        gpu=phys[0];
+        for (uint32_t i=0;i<n;++i) {
+            gpu=phys[i];
+            if (tryDevice(family,app.apiVersion,extSurface,khrSurface)) return true;
+            // Failures after logical-device creation own partial resources.
+            releaseDevice();
+        }
+        return false;
+    }
+
+    bool tryDevice(int family,uint32_t api,bool extSurface,bool khrSurface) {
+        uint32_t n=0;
         VkPhysicalDeviceProperties props{};
         vk.GetPhysicalDeviceProperties(gpu,&props);
         if (props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU) return false;
@@ -178,8 +254,8 @@ struct Display {
         uint32_t index=0;
         for (;index<n;index++) {
             VkBool32 present=0;
-            OK(vk.GetPhysicalDeviceSurfaceSupportKHR(gpu,index,surface,&present));
-            if (present && (families[index].queueFlags&VK_QUEUE_GRAPHICS_BIT)) break;
+            if (families[index].queueCount && (families[index].queueFlags&VK_QUEUE_GRAPHICS_BIT) &&
+                vk.GetPhysicalDeviceSurfaceSupportKHR(gpu,index,surface,&present)==VK_SUCCESS && present) break;
         }
         if (index==n) return false;
         float priority=1;
@@ -190,7 +266,7 @@ struct Display {
         familyIndex=index;
         const char *extensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME,
             VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
-            VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
+            VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,nullptr};
         OK(vk.EnumerateDeviceExtensionProperties(gpu,nullptr,&n,nullptr));
         if (!n || n>4096) return false;
         std::vector<VkExtensionProperties> features(n);
@@ -200,7 +276,8 @@ struct Display {
                 return !strcmp(f.extensionName,name);
             });
         };
-        bool allowImport=app.apiVersion>=VK_API_VERSION_1_1 && props.apiVersion>=VK_API_VERSION_1_1 &&
+        if (!supported(extensions[0])) return false;
+        bool allowImport=api>=VK_API_VERSION_1_1 && props.apiVersion>=VK_API_VERSION_1_1 &&
             supported(extensions[1]) && supported(extensions[2]);
         VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         di.pQueueCreateInfos=&qi;
@@ -220,9 +297,36 @@ struct Display {
             allowImport=vk.GetPhysicalDeviceImageFormatProperties2(gpu,&query,&result)==VK_SUCCESS &&
                 (external.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
         } else allowImport=false;
+        // The KHR feature and fence structures alias their EXT predecessors.
+        // Query support, including instance dependencies, before opting in.
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+        const char *opt=nullptr;
+        if (khrSurface && supported("VK_KHR_swapchain_maintenance1")) opt="VK_KHR_swapchain_maintenance1";
+        else if (extSurface && supported(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+            opt=VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        if (opt && props.apiVersion>=VK_API_VERSION_1_1) {
+            auto query=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                vk_loader_gipa()(instance,"vkGetPhysicalDeviceFeatures2"));
+            VkPhysicalDeviceFeatures2 flags{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            flags.pNext=&maintenance;
+            if (query) query(gpu,&flags);
+            presentFences=maintenance.swapchainMaintenance1;
+        }
         di.enabledExtensionCount=allowImport?3:1;
+        if (presentFences) {
+            di.pNext=&maintenance;
+            extensions[di.enabledExtensionCount++]=opt;
+        }
         di.ppEnabledExtensionNames=extensions;
-        if (createHandle(device,vk.CreateDevice,gpu,&di,nullptr)!=VK_SUCCESS) {
+        VkResult created=createHandle(device,vk.CreateDevice,gpu,&di,nullptr);
+        if (created!=VK_SUCCESS && presentFences) {
+            presentFences=false;
+            di.pNext=nullptr;
+            --di.enabledExtensionCount;
+            created=createHandle(device,vk.CreateDevice,gpu,&di,nullptr);
+        }
+        if (created!=VK_SUCCESS) {
             if (!allowImport) return false;
             di.enabledExtensionCount=1;
             allowImport=false;
@@ -271,26 +375,33 @@ struct Display {
         sc.imageExtent={w,h};
         sc.imageArrayLayers=1;
         sc.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        sc.preTransform=caps.currentTransform;
+        // We copy unrotated Android pixels. Ask WSI to apply any rotation.
+        sc.preTransform=(caps.supportedTransforms&VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)?
+            VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR:caps.currentTransform;
         sc.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?
             VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
         sc.presentMode=VK_PRESENT_MODE_FIFO_KHR;
         sc.clipped=VK_TRUE;
         VkSwapchainKHR replacement{};
         OK(vk.CreateSwapchainKHR(device,&sc,nullptr,&replacement));
-        releaseSwapchain();
+        releaseSwapchain(true);
         swap=replacement;
-        transform=sc.preTransform;
+        transform=caps.currentTransform;
         OK(vk.GetSwapchainImagesKHR(device,swap,&n,nullptr));
         if (!n || n>32) return false;
         images.resize(n);
         OK(vk.GetSwapchainImagesKHR(device,swap,&n,images.data()));
         ready.resize(n);
+        presents.resize(n);
         VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         // One submission per output is in flight. Its completion fence
         // retires the acquire wait. Present waits are per swapchain image.
         OK(createHandle(imageAvailable,vk.CreateSemaphore,device,&sem,nullptr));
         for (auto &s:ready) OK(createHandle(s,vk.CreateSemaphore,device,&sem,nullptr));
+        if (presentFences) {
+            VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            for (auto& p:presents) OK(createHandle(p.fence,vk.CreateFence,device,&fi,nullptr));
+        }
         return true;
     }
 
@@ -362,6 +473,11 @@ struct Display {
         auto acquired=vk.AcquireNextImageKHR(device,swap,timeout,imageAvailable,VK_NULL_HANDLE,&idx);
         if (acquired==VK_ERROR_OUT_OF_DATE_KHR) return mayRebuild && recover(source,true);
         if (acquired!=VK_SUCCESS && acquired!=VK_SUBOPTIMAL_KHR) return false;
+        auto& last=presents.at(idx);
+        const bool reacquired=last.pending;
+        if (!last.reuse(
+            [&](VkFence f) { return vk.WaitForFences(device,1,&f,VK_TRUE,timeout)==VK_SUCCESS; },
+            [&](VkFence f) { return vk.ResetFences(device,1,&f)==VK_SUCCESS; })) return false;
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         OK(vk.BeginCommandBuffer(cmd,&begin));
@@ -424,10 +540,21 @@ struct Display {
         present.pWaitSemaphores=&ready[idx];
         present.pSwapchains=&swap;
         present.pImageIndices=&idx;
+        VkSwapchainPresentFenceInfoEXT completion{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
+        if (last.fence) {
+            completion.swapchainCount=1;
+            completion.pFences=&last.fence;
+            present.pNext=&completion;
+        }
         auto rc=vk.QueuePresentKHR(queue,&present);
+        // A presentation-engine rejection still enqueues the semaphore wait.
+        last.pending=rc==VK_SUCCESS || rc==VK_SUBOPTIMAL_KHR ||
+            rc==VK_ERROR_OUT_OF_DATE_KHR || rc==VK_ERROR_SURFACE_LOST_KHR;
         // Keep the input lease until the copy and FOREIGN release complete,
         // including when presentation is rejected. Errors close this output.
         OK(vk.WaitForFences(device,1,&fence,VK_TRUE,timeout));
+        // The copy fence also proves the acquire semaphore was waited on.
+        if (reacquired && !retired.empty()) releaseRetired();
         OK(vk.ResetFences(device,1,&fence));
         if (rc==VK_ERROR_OUT_OF_DATE_KHR) return mayRebuild && recover(source,true);
         if (rc!=VK_SUCCESS && rc!=VK_SUBOPTIMAL_KHR) return false;
