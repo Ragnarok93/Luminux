@@ -532,12 +532,19 @@ probe_vk() {
     esac
 }
 timeout() {
+    if [ "$4" = ./luminux-client-vk ]; then
+        case "$fault:$MESA_VK_WSI_DEBUG" in
+            vk-pixels:sw,noshm|vk-pattern:*) return 10 ;;
+        esac
+        echo hardware
+        return
+    fi
     [ "$GALLIUM_DRIVER" = zink ] && [ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ] || return 7
     case "$MESA_VK_WSI_DEBUG" in
         noshm|noshm,linear)
             echo "egl-$MESA_VK_WSI_DEBUG" >> calls
             [ -z "${ZINK_DEBUG:-}${MESA_SHADER_CACHE_DISABLE:-}" ] || return 7
-            if [ "$fault" = "$MESA_VK_WSI_DEBUG" ] || [ "$fault" = alternate ]; then echo zink; return 0; fi
+            if [ "$fault" = "$MESA_VK_WSI_DEBUG" ] || [ "$fault" = alternate ] || [ "$fault" = vk-pixels ]; then echo zink; return 0; fi
             return 10 ;;
     esac
     echo "egl-${ZINK_DEBUG:-normal}" >> calls
@@ -561,7 +568,7 @@ stop_attempt() { echo stop >> calls; }
         script += section("  start_gpu_shell() {", '  echo "Cutefish client probes:')
         normal = "zink-verified vk-normal egl-normal"
         sync = "egl-flushsync,noreorder"
-        retry = normal + " " + sync
+        retry = normal + " vk-true " + sync
         wsi = retry + " vk-noshm egl-noshm"
         linear = wsi + " vk-noshm,linear egl-noshm,linear"
         for fault, code, decision, calls in (
@@ -575,6 +582,8 @@ stop_attempt() { echo stop >> calls; }
                  "zink-verified vk-normal vk-true " + sync + " vk-noshm egl-noshm vk-noshm,linear egl-noshm,linear"),
                 ("transient", 0, "adreno zink-sync", "zink-verified vk-normal vk-true " + sync),
                 ("blank", 0, "xclipse zink-sync", retry),
+                ("vk-pixels", 0, "xclipse zink-wsi", wsi),
+                ("vk-pattern", 0, "xclipse zink", linear),
                 ("noshm", 0, "xclipse zink-wsi", wsi),
                 ("noshm,linear", 0, "xclipse zink-linear", linear),
                 ("permanent", 0, "xclipse zink-unverified", linear),
@@ -603,6 +612,38 @@ stop_attempt() { echo stop >> calls; }
                     self.assertFalse(report.exists())
                 else:
                     self.assertEqual(report.read_text(), decision + "\n")
+                    if fault != "disabled":
+                        self.assertEqual((root / "clients.vk").read_text(),
+                                         ("unverified" if fault == "vk-pattern" else "hardware") + "\n")
+
+    def test_compositor_loss_is_not_logout(self):
+        source = Path(__file__).with_name("desktop.sh").read_text()
+        begin = source.index('  while kill -0 "$server" 2>/dev/null && kill -0 "$nested"')
+        script = "set -eu\n"
+        for name in ("gpu_start_failed", "cutefish_logout"):
+            start = source.index(name + "() {")
+            script += source[start:source.index("\n}", start) + 2] + "\n"
+        # Keep the bridge alive while the real shell dispatch reaps its
+        # child. A clean exit alone should take the logout path.
+        script += '(exit "$code") &\nnested=$!\n'
+        script += source[begin:source.index("\nfi\n", begin)]
+        for code in (0, 92, 1):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+                with subprocess.Popen(["sleep", "15"]) as bridge:
+                    try:
+                        result = subprocess.run(["/bin/sh", "-c", script.replace("/tmp/", "./")],
+                                                cwd=folder, env=dict(server=str(bridge.pid), code=str(code)),
+                                                capture_output=True, text=True, timeout=5)
+                        self.assertEqual(result.returncode, code, result.stderr)
+                        self.assertEqual("Cutefish logged out." in result.stdout, code == 0)
+                        self.assertEqual((Path(folder) / "cutefish-gpu-92").is_dir(), code == 92)
+                        if code == 0:
+                            self.assertEqual(bridge.wait(timeout=2), -signal.SIGTERM)
+                        else:
+                            self.assertIsNone(bridge.poll())
+                    finally:
+                        if bridge.poll() is None:
+                            bridge.terminate()
 
 
 if __name__ == "__main__":

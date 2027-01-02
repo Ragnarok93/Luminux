@@ -1120,6 +1120,31 @@ sync_zink() {
   # Retry in a new process, avoiding stale shaders and submission reordering.
   export ZINK_DEBUG=flushsync,noreorder MESA_SHADER_CACHE_DISABLE=true
 }
+# Require a hardware cube and SHM before considering a route. Rank the
+# pixels received by the compositor separately. A failed diagnostic must
+# not discard an independently working GL route or stop a live GPU shell.
+consider_client() {
+  pixels=unverified
+  if sample=$(timeout -k 1 4 /tmp/luminux-client-vk) && [ "$sample" = hardware ]; then
+    pixels=hardware
+  fi
+  score=0
+  if [ "$pixels" = hardware ]; then score=1; fi
+  candidate=$1
+  if [ "$zink" != off ]; then
+    if probe_client_frames; then
+      score=$((score + 2))
+    else
+      candidate=$2
+    fi
+  fi
+  echo "Cutefish client trial: $candidate, Vulkan frames $pixels" >&2
+  if [ "$score" -gt "$best" ]; then
+    selected=$candidate
+    selected_vk=$pixels
+    best=$score
+  fi
+}
 probe_cutefish_clients() (
   unset LUMINUX_REQUIRE_ZINK EGL_PLATFORM VK_ADD_DRIVER_FILES ZINK_DEBUG MESA_SHADER_CACHE_DISABLE
   if [ "$gpu" != auto ]; then echo "software disabled"; return; fi
@@ -1136,61 +1161,50 @@ probe_cutefish_clients() (
   export __EGL_VENDOR_LIBRARY_FILENAMES=/tmp/luminux-egl.json
   if [ "$vk_choice" = xclipse ]; then export MESA_VK_WSI_DEBUG=sw,noshm; fi
   selected=
+  best=-1
   client_nonhardware=no
+  zink=${zink:-on}
+  if [ "$zink" != off ]; then enable_zink; fi
   if probe_client_vulkan; then
-    selected=zink-unverified
-  else
+    if [ "$zink" = off ]; then
+      consider_client zink-off zink-off
+    else
+      consider_client zink zink-unverified
+    fi
+  fi
+  # A cache-disabled trial changes both clients' environments. Recheck
+  # Vulkan before accepting it, even if the original cube worked.
+  if [ "$best" -lt 3 ] && { [ "$zink" != off ] || [ -z "$selected" ]; }; then
     export MESA_SHADER_CACHE_DISABLE=true
     if probe_client_vulkan; then
-      selected=zink-cold-unverified
-      sync_zink
+      if [ "$zink" = off ]; then
+        consider_client zink-off-cold zink-off-cold
+      else
+        echo "Verifying submitted frames with synchronized Zink on $vk_choice." >&2
+        sync_zink
+        consider_client zink-sync zink-cold-unverified
+      fi
     fi
-  fi
-  if [ "${zink:-on}" = off ]; then
-    case "$selected" in
-      "") echo "software vk-failed" ;;
-      zink-cold-unverified) echo "$vk_choice zink-off-cold" ;;
-      *) echo "$vk_choice zink-off" ;;
-    esac
-    return
-  fi
-  enable_zink
-  if [ -n "$selected" ]; then
-    # The compositor validates both committed buffers. An attach alone can
-    # carry all-zero pixels, and reading the client before swap forces a sync.
-    if [ -z "${ZINK_DEBUG:-}" ] && probe_client_frames; then
-      echo "$vk_choice zink"
-      return
-    fi
-    echo "Verifying submitted frames with synchronized Zink on $vk_choice." >&2
-    sync_zink
-    if probe_client_frames; then echo "$vk_choice zink-sync"; return; fi
-
   fi
   # Xclipse RADV 1fb017bd has its own wl_shm fallback on displays without
-  # DMA-BUF. Let it choose coherent staging without forcing HOST_CACHED.
-  # The linear option also avoids the image-to-buffer blit. Require the
-  # same hardware Vulkan and two received EGL frames on each new route.
-  if [ "$vk_choice" = xclipse ]; then
+  # DMA-BUF. The linear option also avoids the image-to-buffer blit.
+  if [ "$vk_choice" = xclipse ] && [ "$zink" != off ] && [ "$best" -lt 3 ]; then
     unset ZINK_DEBUG MESA_SHADER_CACHE_DISABLE
     for route in zink-wsi zink-linear; do
       case "$route" in
-        zink-wsi|zink-wsi-unverified) export MESA_VK_WSI_DEBUG=noshm ;;
-        zink-linear|zink-linear-unverified) export MESA_VK_WSI_DEBUG=noshm,linear ;;
+        zink-wsi) export MESA_VK_WSI_DEBUG=noshm ;;
+        zink-linear) export MESA_VK_WSI_DEBUG=noshm,linear ;;
       esac
       echo "Checking Xclipse Wayland presentation ($route)." >&2
       if probe_client_vulkan; then
-        if [ -z "$selected" ]; then selected="$route-unverified"; fi
-        if probe_client_frames; then echo "xclipse $route"; return; fi
+        consider_client "$route" "$route-unverified"
+        if [ "$best" = 3 ]; then break; fi
       fi
     done
   fi
-  # A failed window test by itself must never bring down the independently
-  # verified GPU compositor. Preserve the first passing Vulkan profile,
-  # including cache settings, even if every EGL attempt was inconclusive.
   if [ -z "$selected" ]; then echo "software vk-failed"; return; fi
-  if [ "$client_nonhardware" = yes ]; then echo "$vk_choice gl-failed"; return; fi
-  echo "App frames unverified. Keeping hardware Vulkan with $selected." >&2
+  if [ "$best" -lt 2 ] && [ "$client_nonhardware" = yes ]; then echo "$vk_choice gl-failed"; return; fi
+  echo "$selected_vk" > /tmp/clients.vk || exit 1
   echo "$vk_choice $selected"
 )
 
@@ -1244,7 +1258,7 @@ if [ "${native_cutefish:-off}" = on ]; then
   printf '%s\n' '{"file_format_version":"1.0.0","ICD":{"library_path":"/tmp/libEGL_luminux.so.0"}}' >/tmp/luminux-egl.json
   # Shell, Files, services and launchers share an atomic client decision.
   # Never source a session report or reinterpret application arguments.
-  rm -f /tmp/clients.status /tmp/clients.status.tmp
+  rm -f /tmp/clients.status /tmp/clients.status.tmp /tmp/clients.vk
   cat > /tmp/luminux-client-env <<'CLIENT_ENV'
 #!/bin/sh
 unset LUMINUX_REQUIRE_ZINK EGL_PLATFORM GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
@@ -1408,14 +1422,7 @@ CLIENT_ENV
   printf '%s\n' "$decision" > /tmp/clients.status.tmp
   mv -Tf /tmp/clients.status.tmp /tmp/clients.status
   echo "Cutefish client probes: $(cat /tmp/clients.status)"
-  # Independent Vulkan pixels with the exact client launcher's selected
-  # WSI and cache mode. Never terminate a live GPU shell on a probe error.
-  if [ "$cf_gpu_required" = yes ]; then
-    vk_result=$(timeout -k 1 8 /tmp/luminux-client-env /tmp/luminux-client-vk) || vk_result=failed
-    case "$vk_result" in hardware) ;; *) vk_result=unverified ;; esac
-    echo "Cutefish Vulkan app frames: $vk_result"
-    echo "$vk_result" > /tmp/clients.vk
-  fi
+  if [ "$cf_gpu_required" = yes ]; then echo "Cutefish Vulkan app frames: $(cat /tmp/clients.vk)"; fi
   {
     printf '%s\n%s\n' "$cf_mode" "$cf_reason"
     head -n 1 /tmp/cutefish.frame
