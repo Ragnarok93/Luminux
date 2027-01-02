@@ -188,6 +188,7 @@ change(launcher, "std::string ApplicationLauncher::newToken() const",
     struct stat info {};
     const auto valid = [&info](const char *path) {
         return ::lstat(path, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1
+                && info.st_uid == ::geteuid()
                 && info.st_size > 0 && !(info.st_mode & (S_ISUID | S_ISGID | S_IWGRP | S_IWOTH));
     };
     return valid(clientStatus) && info.st_size <= 128 && ::access(clientStatus, R_OK) == 0

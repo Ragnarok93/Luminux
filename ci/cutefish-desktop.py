@@ -89,7 +89,9 @@ change(shell, """}
 shell::ScreenCaptureServices CompositorShell::screenCaptureServices""", """    if (m_options.noDrm && m_options.socketName == "cutefish-0") {
         // Files owns all subsequent browser windows and dialogs. Its first
         // EGL context must use the same verified route as later launches.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        // Allow for the first frame, wayland-info and both timed client
+        // probes with retries, including PRoot scheduling overhead.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
         const auto startWhenReady = [this, deadline] {
             const bool ready = shell::ApplicationLauncher::clientReady();
             if (!ready && std::chrono::steady_clock::now() < deadline)

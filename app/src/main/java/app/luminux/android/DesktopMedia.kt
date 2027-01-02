@@ -43,6 +43,7 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
     }
     val detail=when {
         hardware && zink -> "Mesa Zink · OpenGL over hardware Vulkan"
+        reason=="zink-failed" && name.isEmpty() -> "Outer GLX unverified. Check the separate Cutefish and app results."
         reason=="zink-off" -> "Software fallback · Zink disabled"
         reason=="zink-failed" -> "Software fallback · Zink could not confirm acceleration"
         zink -> "Zink hardware rendering unverified"

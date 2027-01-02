@@ -1153,6 +1153,19 @@ TEST_REEF
     test "$status" = 10
     grep -Fx 'Cutefish rejected EGL frame 2 after swap' /tmp/egl.trace
     grep -Eq '^software (disabled|missing|vk-failed)$' /tmp/clients.status
+    # Exercise the retry settings with Debian's actual Zink driver. Even
+    # two good frames via Lavapipe must never count as hardware.
+    (
+      set -- /usr/share/vulkan/icd.d/lvp*.json
+      test -f "$1"
+      export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1" NODEVICE_SELECT=1 MESA_VK_WSI_DEBUG=sw,noshm
+      enable_zink
+      sync_zink
+      result=$(timeout -k 1 15 /tmp/luminux-client-gl 2>/tmp/egl.trace) || { cat /tmp/egl.trace; exit 1; }
+      grep -Ei '^Cutefish client GL renderer: .*zink.*(llvmpipe|lavapipe)' /tmp/egl.trace
+      test "$result" = unverified
+      echo "Verified synchronized Zink presentation over Lavapipe and rejected it as hardware"
+    )
     rm /tmp/egl.trace
     echo "Verified two received EGL frames, blank second frame rejection and software detection"
   )

@@ -547,6 +547,9 @@ class SessionsTest {
         val fallback="zink-failed\nllvmpipe\nXvnc\n"+gpu
         assertEquals("CPU rendering",graphicsReport(fallback,true).verdict)
         assertTrue(vulkanReport(fallback,true).hardware)
+        val unused=graphicsReport("zink-failed\n\nlabwc\n"+gpu,true)
+        assertEquals("Unverified",unused.verdict)
+        assertFalse(unused.detail.contains("Software"))
     }
 
     @Test fun autoRefreshTracksResolutionAndSimultaneousOutputs() {

@@ -74,6 +74,7 @@ int main(int argc, char **argv)
         !eglMakeCurrent(display, target, target, context) || !eglSwapInterval(display, 0)) return 6;
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     if (!renderer) return 7;
+    fprintf(stderr, "Cutefish client GL renderer: %.150s\n", renderer);
     int hardware = strcasestr(renderer, "zink") != NULL;
     const char *software[] = { "llvmpipe", "lavapipe", "swiftshader", "softpipe", "swrast", "software", NULL };
     for (int i = 0; software[i]; ++i)
