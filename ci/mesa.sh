@@ -58,6 +58,21 @@ text = text.replace(anchor, """
     }
 """ + anchor)
 file.write_text(text)
+# A CPU-visible Wayland/XCB copy must never read before a successful GPU
+# wait. Preserve the per-swapchain error for the final VkResult too.
+wsi = Path("src/vulkan/wsi/wsi_common.c")
+text = wsi.read_text()
+old = """      if (swapchain->sw) {
+         wsi->WaitForFences(vk_device_to_handle(dev),
+                            1, &swapchain->fences[image_index], true, ~0ull);
+      }"""
+assert text.count(old) == 1
+wsi.write_text(text.replace(old, """      if (swapchain->sw) {
+         results[i] = wsi->WaitForFences(vk_device_to_handle(dev), 1,
+                                         &swapchain->fences[image_index], true, ~0ull);
+         if (results[i] != VK_SUCCESS)
+            continue;
+      }"""))
 PY
 fi
 ninja -C out -j4 -k5 "$target"
