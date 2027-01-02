@@ -1127,7 +1127,7 @@ TEST_REEF
         attempt = '  if [ "$cf_mode" = zink ] && ! start_nested; then'
         assert desktop.count(attempt) == 1
         desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
-        if audacity:
+        if audacity or name == "debian-cutefish-native":
             # Check a real client on the inner display, independently of
             # the compositor renderer. Software must never qualify as Zink.
             ready = '  : > /tmp/native-cutefish.ready'
@@ -1135,13 +1135,17 @@ TEST_REEF
             desktop = desktop.replace(ready, r"""
   (
     unset LD_LIBRARY_PATH
-    result=$(WAYLAND_DEBUG=client timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl 2>/tmp/egl.trace)
+    result=$(timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl)
     test "$result" = unverified
-    grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' /tmp/egl.trace
-    grep -Eq 'wl_surface.*[.]attach[(]wl_buffer' /tmp/egl.trace
+    # Same EGL display, shader and real Wayland submissions. A blank
+    # second frame must be rejected even though both swaps succeeded.
+    status=0
+    timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl --blank-second 2>/tmp/egl.trace || status=$?
+    test "$status" = 10
+    grep -Fx 'Cutefish rejected EGL frame 2 after swap' /tmp/egl.trace
     grep -Eq '^software (disabled|missing|vk-failed)$' /tmp/clients.status
     rm /tmp/egl.trace
-    echo "Verified nested EGL readback, wl_shm submission and software rejection"
+    echo "Verified two received EGL frames, blank second frame rejection and software detection"
   )
 """ + ready)
 

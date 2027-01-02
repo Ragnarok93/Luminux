@@ -32,7 +32,9 @@ before(
 before(
     "src/render/egl_renderer.h",
     ("    void releaseTarget(EglRenderTarget *target);",
-     "    bool bindForReadback() { return m_context->isCurrent() || makeContextCurrent(); }\n"),
+     """    bool bindForReadback() { return m_context->isCurrent() || makeContextCurrent(); }
+    bool verifyClientTextures(EglRenderTarget *target);
+"""),
     ("    static std::unique_ptr<EglRenderer> create(gbm_device *device, uint32_t format);",
      "    static std::unique_ptr<EglRenderer> createSurfaceless();\n"),
 )
@@ -49,6 +51,68 @@ before(
     if (!renderer->initPrograms())
         return nullptr;
     return renderer;
+}
+
+// Shell chrome can render even when all wl_shm windows are transparent or
+// black. Exercise the same uploader and mapped shader as Surface::updateTexture
+// and SurfaceNode::paint, once on the real output before any host submission.
+bool EglRenderer::verifyClientTextures(EglRenderTarget *target)
+{
+    const base::Size size = target->size();
+    if (size.width() < 40 || size.height() < 16)
+        return false;
+    // Ignore errors from unrelated optional extension probes.
+    for (int n = 0; n < 16 && glGetError() != GL_NO_ERROR; ++n) {}
+    setOutputContext({"luminux-probe", base::Rect(base::Point(), size), size, 1, 0, 0, {}});
+    if (!beginFrame(target))
+        return false;
+
+    using Pixel = std::array<uint8_t, 4>;
+    static_assert(sizeof(Pixel) == 4);
+    // Padded rows exercise unpack stride. BGRX must ignore its zero X
+    // byte. The foreground contains premultiplied, half-transparent BGRA.
+    constexpr int pitch = 20;
+    std::array<Pixel, pitch * 16> source;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(source.data());
+    const base::Size tile(16, 16);
+    source.fill({182, 110, 64, 0});
+    auto background = createTexture(tile, bytes, pitch * 4, PixelFormat::Bgrx8888);
+    source.fill({21, 83, 120, 128});
+    auto window = createTexture(tile, bytes, pitch * 4, PixelFormat::Bgra8888);
+    if (!background || !window) {
+        cancelFrame();
+        return false;
+    }
+    drawTextureMapped(background.get(), base::Rect(0, 0, 40, 16), 1, {});
+    drawTextureMapped(window.get(), base::Rect(8, 0, 16, 16), 1, {});
+
+    // Keep both versions side by side for a single synchronous read.
+    for (int y = 4; y < 12; ++y)
+        std::fill_n(source.begin() + y * pitch + 4, 8, Pixel{190, 42, 16, 255});
+    const bool updated = updateTexture(window.get(), bytes, pitch * 4, PixelFormat::Bgra8888,
+                                       base::Region(base::Rect(4, 4, 8, 8)));
+    drawTextureMapped(window.get(), base::Rect(24, 0, 16, 16), 1, {});
+    std::array<Pixel, 40> row{};
+    glReadPixels(0, size.height() - 8, 40, 1, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
+    // Remove every probe pixel and invalidate retained damage. The first
+    // real scene still gets its usual full repaint and frame number.
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, size.height() - 16, 40, 16);
+    clear({0, 0, 0, 1});
+    cancelFrame();
+    const auto matches = [&](int x, Pixel expected) {
+        for (int channel = 0; channel < 4; ++channel) {
+            if (std::abs(int(row[x][channel]) - int(expected[channel])) > 3) {
+                CF_WARNING(cfRender).printf("Luminux texture probe at %d channel %d got %d expected %d",
+                                             x, channel, row[x][channel], expected[channel]);
+                return false;
+            }
+        }
+        return true;
+    };
+    const Pixel blend{152, 138, 112, 255};
+    return glGetError() == GL_NO_ERROR && updated && matches(4, {64, 110, 182, 255})
+            && matches(16, blend) && matches(26, blend) && matches(32, {16, 42, 190, 255});
 }
 
 """),
@@ -128,6 +192,13 @@ before(
             renderer.releaseTarget(m_luminuxTarget.get());
         next->retainForReadback();
         m_luminuxTarget = std::move(next);
+        if (m_luminuxFrame == 0) {
+            if (!renderer.verifyClientTextures(m_luminuxTarget.get())) {
+                CF_CRITICAL(cfWayland) << "Luminux client texture draw or damage check failed";
+                return false;
+            }
+            CF_INFO(cfWayland) << "Luminux client texture draw and damage verified";
+        }
         m_luminuxDirty = true;
     }
 

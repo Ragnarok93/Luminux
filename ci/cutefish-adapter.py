@@ -10,6 +10,21 @@ def change(path, old, new):
         raise ValueError(f"Unexpected Cutefish source in {path}")
     target.write_text(text.replace(old, new))
 
+# Verify post-swap pixels on this socket. Unlike a Wayland protocol trace,
+# the result also catches an attached buffer full of zeros or stale pixels.
+change("CMakeLists.txt", "cutefish_wayland_protocol(appmenu ",
+       "cutefish_wayland_protocol(luminux-frame-check ${CMAKE_CURRENT_SOURCE_DIR}/protocols/luminux-frame-check.xml)\n"
+       "cutefish_wayland_protocol(appmenu ")
+change("CMakeLists.txt", "    ${appmenu_SOURCES}\n",
+       "    ${luminux-frame-check_SOURCES}\n    ${appmenu_SOURCES}\n")
+compositor_protocol = "src/wayland/protocols/wl_compositor.cpp"
+change(compositor_protocol, '#include "wayland/protocols/wl_compositor.h"',
+       '#include "wayland/protocols/wl_compositor.h"\n#include "wayland/protocols/luminux_frame_check.h"')
+change(compositor_protocol, "    return wl_global_create(display, &wl_compositor_interface,",
+       """    if (!wl_global_create(display, &luminux_frame_check_v1_interface, 1, nullptr, bindFrameCheck))
+        return nullptr;
+    return wl_global_create(display, &wl_compositor_interface,""")
+
 shell = "src/core/compositor_shell.cpp"
 # Upstream's headless mode is a test backend. It creates the dock but skips
 # exporting /Dock. Settings then updates only its local controls. Publish the

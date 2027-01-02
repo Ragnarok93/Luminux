@@ -1073,16 +1073,17 @@ probe_cutefish_clients() (
   fi
   if [ "${zink:-on}" = off ]; then echo "$vk_choice zink-off"; return; fi
   enable_zink
-  # Only trace this disposable window. Require a real buffer submission.
-  trace=/tmp/client-egl.trace
-  if result=$(WAYLAND_DEBUG=client timeout -k 1 5 /tmp/luminux-client-gl 2>"$trace") &&
-      [ "$result" = zink ] && grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' "$trace" &&
-      grep -Eq 'wl_surface.*[.]attach[(]wl_buffer' "$trace"; then
+  # The compositor validates both committed buffers. An attach alone can
+  # carry all-zero pixels, and reading the client before swap forces a sync.
+  status=0
+  result=$(timeout -k 1 5 /tmp/luminux-client-gl) || status=$?
+  if [ "$status" = 0 ] && [ "$result" = zink ]; then
     echo "$vk_choice zink"
+  elif [ "$status" = 10 ]; then
+    echo "$vk_choice gl-blank"
   else
     echo "$vk_choice gl-failed"
   fi
-  rm -f "$trace"
 )
 
 if [ "${native_cutefish:-off}" = on ]; then
@@ -1143,11 +1144,17 @@ driver=software
 gl=unverified
 if [ -f /tmp/clients.status ]; then read -r driver gl < /tmp/clients.status || driver=software; fi
 case "$driver $gl" in
-  xclipse\ zink|xclipse\ gl-failed|xclipse\ zink-off|adreno\ zink|adreno\ gl-failed|adreno\ zink-off)
+  xclipse\ zink|xclipse\ gl-blank|xclipse\ gl-failed|xclipse\ zink-off|adreno\ zink|adreno\ gl-blank|adreno\ gl-failed|adreno\ zink-off)
     export VK_DRIVER_FILES=/tmp/guest-vk.json VK_ICD_FILENAMES=/tmp/guest-vk.json NODEVICE_SELECT=1
     export MESA_VK_WSI_DEBUG=sw
     if [ "$driver" = xclipse ]; then export MESA_VK_WSI_DEBUG=sw,noshm; fi
     export LUMINUX_ARTCRAFT_GPU="$driver" LUMINUX_BROWSER_GPU="$driver" LUMINUX_REEF_GPU="$driver"
+    # Cutefish's Skia windows use retained offscreen layers and partial
+    # updates. Keep the stable Mesa path on Xclipse even if a short client
+    # test succeeds. The compositor and verified Vulkan remain independent.
+    case "$driver:${1##*/}" in
+      xclipse:cutefish-*) gl=software ;;
+    esac
     if [ "$gl" = zink ]; then
       unset LIBGL_ALWAYS_SOFTWARE
       export GALLIUM_DRIVER=zink MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=true
