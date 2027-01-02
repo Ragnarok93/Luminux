@@ -11,7 +11,7 @@ import subprocess
 import time
 import wave
 
-from PIL import ImageChops
+from PIL import ImageChops, ImageOps
 
 
 # Run in the disposable desktop user's session. Install and initial launch
@@ -185,13 +185,19 @@ def evaluation_button(image, window):
     x, y, width, height = window["contentBounds"]
     right, bottom = x + width, y + height
     # SWELL places this control at the lower right of About REAPER.
-    region = image.crop((right - 153, bottom - 38, right - 16, bottom - 14))
-    buffer = io.BytesIO()
-    region.resize((region.width * 3, region.height * 3)).save(buffer, format="PNG")
-    text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "7"],
-                                   input=buffer.getvalue(), timeout=8).decode().strip()
-    if text.casefold() == "still evaluating":
-        return right - 84, bottom - 26
+    region = image.crop((right - 145, bottom - 35, right - 23, bottom - 16)).convert("L")
+    # The full Linux install also themes SWELL dialogs. Normalize the
+    # button's background before OCR without relaxing the trial label check.
+    if region.getpixel((1, 1)) < 128:
+        region = ImageOps.invert(region)
+    region = ImageOps.expand(ImageOps.autocontrast(region), 5, 255)
+    for scale in (3, 5):
+        buffer = io.BytesIO()
+        region.resize((region.width * scale, region.height * scale)).save(buffer, format="PNG")
+        text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "7"],
+                                       input=buffer.getvalue(), timeout=8).decode().strip()
+        if text.casefold() == "still evaluating":
+            return right - 84, bottom - 26
     print("Trial button not ready", repr(text), flush=True)
 
 
