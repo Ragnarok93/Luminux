@@ -416,7 +416,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             stageExecutable(checkNotNull(profile?.waylandClient),"luminux-wl")
             if(nativeCutefish) {
                 stageExecutable("guest/glibc/cutefish-compositor","cutefish-compositor")
-                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","luminux-client-gl")) {
+                for(module in listOf("luminux-menu-gtk3.so","luminux-menu-qt5.so","luminux-menu-qt6.so","luminux-audacity-ipc.so","reaper_luminux.so","luminux-client-gl")) {
                     stageExecutable("guest/glibc/$module",module)
                     check(File(tmp,module).setReadOnly())
                 }
@@ -437,6 +437,8 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                 stageExecutable("cutefish-defaults.py","luminux-defaults")
                 stageExecutable("cutefish-chromium.py","luminux-browser")
                 stageExecutable("cutefish-store.py","luminux-store")
+                stageExecutable("reaper_runtime.py","luminux-reaper-runtime")
+                check(File(tmp,"luminux-reaper-runtime").setReadOnly())
                 val braveIcon=File(tmp,"brave.svg")
                 val bytes=context.assets.open("brave.svg").use { Files.copy(it,braveIcon.toPath()) }
                 check(bytes>0 && braveIcon.setReadOnly()) { "Could not stage the Brave icon." }
@@ -447,7 +449,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())
                 }
-                for(asset in listOf("artcraft.py","artcraft_launch.py","artcraft_delivery.py","deb_installer.py","coding_tools.py","coding_sources.py",
+                for(asset in listOf("reaper_store.py","artcraft.py","artcraft_launch.py","artcraft_delivery.py","deb_installer.py","coding_tools.py","coding_sources.py",
                     "coding_t3.py","coding_firefox.py","coding_desktop.py","coding_chat.py")) {
                     stageExecutable(asset,asset)
                     check(File(tmp,asset).setReadOnly())

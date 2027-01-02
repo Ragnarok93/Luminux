@@ -5,6 +5,7 @@ import contextlib
 import fcntl
 import hashlib
 import html
+import http.client
 import json
 import lzma
 import os
@@ -24,27 +25,28 @@ import urllib.request
 DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 ROOT = DATA / "luminux-store/reaper"
 CURRENT = ROOT / "current"
+ICON = CURRENT / "REAPER/Resources/main.png"
 DESKTOP = DATA / "applications/reaper.desktop"
 RUNTIME = Path("/tmp/luminux-reaper-runtime")
 HASH_PAGE = "https://www.reaper.fm/download.php?hashes=1"
 # Minimum reviewed release. Never allow an old page to downgrade an installation.
 MINIMUM = "7.86"
 MINIMUM_SHA = "5b33b51db5dac1f74172b449eb765b9778df4dbdcb164d930a947d8cb3476656"
-VERSION = r"[1-9][0-9]?\.[0-9]{2,3}"
+VERSION = r"[1-9][0-9]?\.[0-9]{1,3}"
 DIGEST = r"[0-9a-f]{64}"
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_UNPACKED = 256 * 1024 * 1024
-ENTRY = b"""[Desktop Entry]
+ENTRY = f"""[Desktop Entry]
 Type=Application
 Name=REAPER
 Comment=Record, edit and mix audio and MIDI
 Exec=/usr/bin/python3 -I /tmp/reaper_store.py open %F
-Icon=audio-x-generic
+Icon={ICON if str(ICON).isprintable() and chr(92) not in str(ICON) else "audio-x-generic"}
 Terminal=false
 StartupWMClass=REAPER
 Categories=AudioVideo;Audio;Midi;Recorder;
 X-Luminux-Reaper=true
-"""
+""".encode()
 
 
 class Error(ValueError):
@@ -128,11 +130,13 @@ def extract(archive, folder):
                     with target.open("xb") as dest, source.extractfile(item) as src:
                         shutil.copyfileobj(src, dest)
                     target.chmod(0o700 if item.mode & 0o111 else 0o600)
-    binary = folder / "REAPER/reaper"
-    with binary.open("rb") as stream:
-        header = stream.read(20)
-    if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\0" or not os.access(binary, os.X_OK):
-        raise Error("The REAPER archive does not contain a Linux ARM64 executable.")
+    for basename in ("reaper", "libSwell.so"):
+        binary = folder / "REAPER" / basename
+        with binary.open("rb") as stream:
+            header = stream.read(20)
+        if (header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\0"
+                or (basename == "reaper" and not os.access(binary, os.X_OK))):
+            raise Error("The REAPER archive does not contain a compatible Linux ARM64 build.")
 
 
 def directory(path):
@@ -218,6 +222,17 @@ def retire(folder):
     with contextlib.suppress(OSError, Error):
         if read(folder / ".contents") == tree_digest(folder):
             shutil.rmtree(folder)
+
+
+def remove_extension():
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    link = config / "REAPER/UserPlugins/reaper_luminux.so"
+    managed = ROOT / "reaper_luminux.so"
+    with contextlib.suppress(OSError):
+        if link.is_symlink() and os.readlink(link) == str(managed):
+            link.unlink()
+            if not managed.is_symlink():
+                managed.unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -310,6 +325,7 @@ def manage(action, args=()):
                 with locked("lock"):
                     DESKTOP.unlink(missing_ok=True)
                     CURRENT.unlink()
+                    remove_extension()
                 retire(old_folder)
             return
         if os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
@@ -348,7 +364,7 @@ def main(args):
     except Error as error:
         print(error, file=sys.stderr)
         return 1
-    except (OSError, ValueError, tarfile.TarError, lzma.LZMAError) as error:
+    except (OSError, ValueError, tarfile.TarError, lzma.LZMAError, http.client.HTTPException) as error:
         print(f"REAPER operation failed: {error}", file=sys.stderr)
         return 1
     return 0

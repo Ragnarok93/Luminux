@@ -48,7 +48,8 @@ class Reaper(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        env = mock.patch.dict(os.environ, HOME=temp.name, XDG_DATA_HOME=temp.name, LUMINUX_CATALOG_INSTALL="1")
+        env = mock.patch.dict(os.environ, HOME=temp.name, XDG_DATA_HOME=temp.name,
+                              XDG_CONFIG_HOME=str(self.home / ".config"), LUMINUX_CATALOG_INSTALL="1")
         env.start()
         self.addCleanup(env.stop)
         account = mock.patch("os.geteuid", return_value=1000)
@@ -143,6 +144,38 @@ class Reaper(unittest.TestCase):
             m.manage("open", ["project name.rpp"])
         execute.assert_called_once_with(str(m.RUNTIME), [str(m.RUNTIME), str(m.CURRENT.resolve() / "REAPER/reaper"),
                                                        "project name.rpp"])
+
+    def test_menu_profile_policy_and_uninstall(self):
+        m = self.manager
+        m.manage("install")
+        menus = load("menu_integration")
+        profile = menus.discover(m.DESKTOP, "reaper.desktop", None, {})
+        self.assertEqual(profile["version"], "7.87")
+        self.assertEqual(profile["route"], "dbusmenu")
+        self.assertEqual(profile["aliases"], [menus.key("reaper")])
+        events = {menus.key("reaper"): [(profile["since"] + 1, "activated")]}
+        self.assertEqual(menus.describe(profile, True, True, events)["status"], menus.PARTIAL)
+        self.assertEqual(menus.run("allowed", "reaper.desktop"), 0)
+        menus.write(menus.CONFIG, dict(schema=1, automatic=True, disabled=["reaper.desktop"]))
+        self.assertEqual(menus.run("allowed", "reaper.desktop"), 1)
+        self.assertEqual(menus.run("allowed", "other.desktop"), 0)
+        self.publish("7.88")
+        m.manage("update")
+        updated = menus.discover(m.DESKTOP, "reaper.desktop", None, profile)
+        self.assertEqual(updated["version"], "7.88")
+        self.assertEqual(menus.run("allowed", "reaper.desktop"), 1)
+        managed = m.ROOT / "reaper_luminux.so"
+        managed.write_bytes(b"test")
+        link = self.home / ".config/REAPER/UserPlugins/reaper_luminux.so"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(managed)
+        m.manage("remove")
+        self.assertFalse(link.is_symlink())
+        self.assertFalse(managed.exists())
+        m.manage("install")
+        link.write_bytes(b"personal")
+        m.manage("remove")
+        self.assertEqual(link.read_bytes(), b"personal")
 
     def test_update_failure_keeps_installed_release(self):
         m = self.manager

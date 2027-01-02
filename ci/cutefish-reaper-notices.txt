@@ -1,0 +1,40 @@
+Luminux REAPER menu extension
+Copyright (c) Luminux contributors
+SPDX-License-Identifier: Zlib
+
+The independently written extension reaper_luminux.so bridges REAPER's Linux
+menu API to Cutefish's AppMenu registrar and DBusMenu importer. Its source is
+ci/cutefish-reaper.cpp in Luminux. It dynamically uses the distribution's GDK 3
+and GIO libraries (LGPL-2.1-or-later) and the host's SWELL API. REAPER and its
+bundled libraries are proprietary publisher downloads subject to the terms
+distributed by Cockos. This extension does not contain the DAW, alter its
+executable or provide a REAPER license.
+
+The extension's abbreviated, adapted interface declarations are based on
+these public interfaces from Cockos, Inc.
+
+  REAPER Plugin SDK 0x20e, sdk/reaper_plugin.h
+  Copyright (C) 2006-2015, Cockos Incorporated
+  https://github.com/justinfrankel/reaper-sdk/tree/61cc0d4ada1e4d8438186ed8ba5e5f9d72b148b9/sdk
+
+  WDL SWELL 0x100, WDL/swell/swell-types.h and swell-functions.h
+  Copyright (C) 2006 and later, Cockos, Inc.
+  https://github.com/justinfrankel/WDL/tree/7e63ee35806a28d44cf02e7236a5c20ab34a5b2e/WDL/swell
+
+The extension and these interfaces use the following license.
+
+    This software is provided 'as-is', without any express or implied
+    warranty.  In no event will the authors be held liable for any damages
+    arising from the use of this software.
+
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.

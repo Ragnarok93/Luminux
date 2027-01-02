@@ -67,6 +67,8 @@ MENU_STATES = {"Native", "Fully integrated", "Partially integrated", "Unsupporte
 # Only the session copy of the Store has the APK's coding manager. Index
 # rebuilds and older installation bundles can operate independently.
 CODING_MANAGER = Path(__file__).resolve().with_name("coding_tools.py")
+REAPER_MANAGER = Path(__file__).resolve().with_name("reaper_store.py")
+REAPER = "cockos:reaper"
 CODING_DEPS = "install-luminux-coding-deps"
 KVM_INSTALL = "install-luminux-kvm"
 CODING = {
@@ -719,6 +721,8 @@ class App:
     architecture: str = ""
     tool: Tool | None = None
     local_deb: bool = False
+    reaper_latest: str = ""
+    reaper_automatic: bool = True
 
     @property
     def artcraft(self):
@@ -726,6 +730,8 @@ class App:
 
     @property
     def source(self):
+        if self.id == REAPER:
+            return "Cockos · ARM64"
         if self.local_deb:
             return f"Local .deb · {self.architecture.upper()}"
         if self.artcraft:
@@ -760,6 +766,8 @@ class App:
 
     @property
     def installed(self):
+        if self.id == REAPER:
+            return bool(self.version)
         if self.local_deb:
             return True  # Only populated from an installed dpkg record.
         if self.tool:
@@ -787,6 +795,8 @@ class App:
 
     @property
     def launcher(self):
+        if self.id == REAPER:
+            return APPS / "reaper.desktop"
         return APPS / f"luminux-store-{self.id}.desktop"
 
     @property
@@ -795,7 +805,7 @@ class App:
 
     @property
     def icon_path(self):
-        if self.tool or self.artcraft:
+        if self.tool or self.artcraft or self.id == REAPER:
             return self.icon
         if self.repo:
             # The signed third-party package has no Debian AppStream art.
@@ -812,6 +822,8 @@ class App:
         return self.icon
 
     def entry(self):
+        if self.id == REAPER:
+            return reaper_manager()["ENTRY"]
         return (
             "[Desktop Entry]\nType=Application\n"
             f"Name={self.name}\nIcon={self.icon_path}\n"
@@ -943,6 +955,36 @@ def tool_version(app):
     return version
 
 
+@functools.lru_cache(maxsize=1)
+def reaper_manager():
+    # Never load a desktop helper into the guest-root package indexer.
+    if os.geteuid() != 0 and REAPER_MANAGER.is_file():
+        return runpy.run_path(str(REAPER_MANAGER))
+
+
+def reaper_catalog():
+    manager = reaper_manager()
+    if not manager:
+        return {}
+    try:
+        state = manager["status"]()
+    except (OSError, ValueError):
+        # Keep other apps usable. Install will report a damaged receipt.
+        state = dict(installed_version="", latest_version="", auto_update=True)
+    if os.getenv("LUMINUX_CATALOG_INSTALL") != "1" and not state["installed_version"]:
+        return {}
+    icon = str(manager["ICON"]) if state["installed_version"] and manager["ICON"].is_file() else "audio-x-generic"
+    app = App(REAPER, "REAPER", "Record, edit and mix audio and MIDI · DAW", icon,
+              "Audio & Video", bundled=False, architecture="arm64", version=state["installed_version"],
+              reaper_latest=state["latest_version"], reaper_automatic=state["auto_update"],
+              details="Cockos REAPER is a digital audio workstation for recording, editing, mixing and "
+              "mastering. Download the Linux ARM64 release directly from reaper.fm. Luminux checks the "
+              "publisher’s SHA-256 before installing. Allow 512 MiB free. REAPER is proprietary software. "
+              "After the 60-day evaluation you need a license from Cockos. Your projects, preferences and "
+              "license stay in your account across updates.")
+    return {REAPER: app}
+
+
 def catalog():
     entries = json.loads((STORE / "catalog.json").read_text(encoding="utf8"))
     apps = {app.id: app for app in repository()}
@@ -985,6 +1027,7 @@ def catalog():
                              "Luminux verifies both downloads from GitHub. Manage automatic Windows Apps updates in session settings.")
     apps.update(artcraft_catalog())
     apps.update(coding_catalog())
+    apps.update(reaper_catalog())
     if DEB:
         for key in DEB["tracked"]():
             if key not in installed_versions() or key in RUNTIMES:
@@ -1086,6 +1129,10 @@ def remove(app):
 
 
 def launch_args(app):
+    if app.id == REAPER:
+        if not app.installed:
+            raise StoreError("Install REAPER first.")
+        return "/usr/bin/python3", ["-I", str(REAPER_MANAGER), "open"]
     if app.tool:
         if not app.installed:
             raise StoreError(f"Install {app.name} from AI first.")
@@ -1124,6 +1171,14 @@ def perform(app, action):
     if action == "open":
         executable, args = launch_args(app)
         os.execv(executable, [executable, *args])
+    if app.id == REAPER:
+        result = subprocess.run(["/usr/bin/python3", "-I", str(REAPER_MANAGER), action],
+                                capture_output=True, text=True, errors="replace", timeout=480)
+        if result.returncode:
+            raise StoreError(result.stderr.strip()[:240] or "REAPER operation failed.")
+        if action in ("install", "remove", "update"):
+            sync_menus()
+        return
     if app.tool:
         raise StoreError("Manage AI apps in the App Store.")
     if app.repo:
@@ -1282,7 +1337,7 @@ def app_icon(app, size, *, runtime_icons=None):
         else:
             # Prefer exact Cutefish theme matches. A dashed package name
             # must not accidentally select a generic prefix icon.
-            key = app.icon if app.bundled else app.id
+            key = app.icon if app.bundled or (app.id == REAPER and not path.startswith("/")) else app.id
             icon = application_art(key)
             if icon.isNull() and path.startswith("/"):
                 icon = QIcon(path)
@@ -2298,6 +2353,9 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             if windows:
                 rows.addWidget(self.row(apps[HANGOVER], False))
             installed_tools = [app for app in apps.values() if app.has_package]
+            if REAPER in apps and apps[REAPER].installed:
+                rows.addWidget(label("REAPER updates from Cockos", "groupHeading"))
+                rows.addWidget(self.row(apps[REAPER], False))
             if installed_tools:
                 self.tool_summary(rows)
                 for app in installed_tools:
@@ -2531,6 +2589,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             subtitle = app.category if compact else app.description
             if self.search.text() or self.current == "Installed":
                 subtitle = f"{app.source}  ·  {subtitle}"
+            if app.id == REAPER and app.installed:
+                subtitle = f"{app.source}  ·  {app.version}"
+                if app.reaper_latest and app.reaper_latest != app.version:
+                    subtitle += " → " + app.reaper_latest
             if app.tool:
                 subtitle = tool_version(app) or app.description
                 if app.tool.chat:
@@ -2571,6 +2633,16 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     note.setContentsMargins(11, 0, 0, 0)
                     card.addWidget(note)
             elif app.installed and not app.bundled and not app.repo:
+                if app.id == REAPER and allow_install:
+                    if self.on_updates():
+                        toggle = QCheckBox("Automatic updates")
+                        toggle.setAccessibleName("Automatic updates for REAPER")
+                        toggle.setChecked(app.reaper_automatic)
+                        toggle.toggled.connect(lambda checked: self.request(app, "auto-on" if checked else "auto-off"))
+                        line.addWidget(toggle)
+                        line.addWidget(self.action(app, "Check"))
+                    if app.reaper_latest and app.reaper_latest != app.version:
+                        line.addWidget(self.action(app, "Update"))
                 line.addWidget(self.action(app, "Remove"))
             line.addWidget(self.action(app))
             return item
@@ -2649,6 +2721,17 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             text = label((app.details or app.description)[:520])
             text.setWordWrap(True)
             box.addWidget(text)
+            if app.id == REAPER and app.installed and allow_install:
+                box.addWidget(label(f"Installed version   {app.version}", "sub"))
+                toggle = QCheckBox("Check and update daily at session startup")
+                toggle.setChecked(app.reaper_automatic)
+                toggle.toggled.connect(lambda checked: self.request(app, "auto-on" if checked else "auto-off"))
+                toggle.toggled.connect(dialog.accept)
+                box.addWidget(toggle)
+                check = self.action(app, "Check")
+                check.setText("Check for updates")
+                check.clicked.connect(dialog.accept)
+                box.addWidget(check)
             if app.tool and not app.tool.web:
                 def option(title):
                     button = self.action(app, title)
@@ -2802,7 +2885,8 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
                 if choice != QMessageBox.StandardButton.Yes:
                     return
-            progress = {"install": "Requesting" if app.repo else "Installing", "remove": "Removing", "open": "Opening"}
+            progress = {"install": "Requesting" if app.repo else "Installing", "remove": "Removing", "open": "Opening",
+                        "check": "Checking", "update": "Updating", "auto-on": "Configuring", "auto-off": "Configuring"}
             self.hint(f"{progress[action]} {app.name}…")
             self.scroll.setEnabled(False)
             self.job = Transaction(app, action)
@@ -2815,9 +2899,16 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             if job.action != "open":
                 if job.error:
                     self.awaiting = None
+                if job.app.id == REAPER:
+                    apps.update(reaper_catalog())
                 self.redraw()
-            result = {"install": "installed", "remove": "removed", "open": "launched"}
+            result = {"install": "installed", "remove": "removed", "open": "launched", "update": "updated",
+                      "check": "checked", "auto-on": "automatic updates enabled", "auto-off": "automatic updates disabled"}
             message = f"{job.app.name} {result[job.action]}"
+            if job.app.id == REAPER and job.action == "check":
+                current = apps[REAPER]
+                message = ("REAPER is up to date." if current.version == current.reaper_latest
+                           else f"REAPER {current.reaper_latest} is available.")
             if job.action == "open" and job.app.artcraft:
                 message = f"Starting {job.app.name}…"
             if job.action == "open" and job.app.repo and job.app.id in BROWSERS:
