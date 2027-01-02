@@ -223,6 +223,7 @@ int main(int argc, char **argv) {
     int shared = 0, notify = -1, bound = 0;
     if (desktop) {
         int phone=share ? android_storage(st.st_uid) : -1;
+        if (share && phone<0) perror("Android emulated storage unavailable to the chroot helper");
         if (requested) {
             notify=try_browser_root(path,argv[3],&fd,&temp,&st,&port);
             if (notify<0) fputs("Browser namespaces unavailable. Keeping standard chroot.\n",stderr);
@@ -248,8 +249,8 @@ int main(int argc, char **argv) {
         if (phone>=0) {
             bound=android_bind(fd,phone,st.st_uid);
             close(phone);
+            if (!bound) fputs("Could not attach Android files at the private desktop mount point.\n",stderr);
         }
-        if (share && !bound) fputs("Android shared storage unavailable for this desktop.\n",stderr);
     } else if (apt) {
         // APT index and download operations have their own lease, private
         // scratch, read-only procfs and no access to Home or render nodes.

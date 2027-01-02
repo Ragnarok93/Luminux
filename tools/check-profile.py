@@ -929,7 +929,8 @@ def check_profile(profile, environment):
     geometry = "1920x1080" if reaper else "1280x720"
     desktop = prefix + f"geometry={geometry}\naudio=on\n" + Path("tools/desktop.sh").read_text()
     if name == "debian-cutefish-native":
-        desktop = "android_files=on\n" + desktop
+        share = PHONE.stat()
+        desktop = f"android_files=on\nandroid_identity={share.st_dev}:{share.st_ino}\n" + desktop
     if wayland:
         desktop = "wayland=on\n" + desktop
     if environment == "cutefish":

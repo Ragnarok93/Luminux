@@ -32,9 +32,17 @@ export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runt
 # A missing grant or failed optional chroot mount leaves the desktop usable.
 unset LUMINUX_ANDROID_STORAGE
 if [ "$profile:$environment:${LUMINUX_CATALOG_INSTALL:-0}:${android_files:-off}" = debian:cutefish:1:on ] &&
-   { [ "${LUMINUX_PIDS:-proot}" = proot ] || [ "${LUMINUX_ANDROID_BOUND:-0}" = 1 ]; } &&
    [ -d /mnt/Android ] && [ ! -L /mnt/Android ] && [ -r /mnt/Android ] && [ -x /mnt/Android ]; then
-  export LUMINUX_ANDROID_STORAGE=1
+  if [ "${LUMINUX_PIDS:-proot}" = proot ]; then
+    if [ -n "${android_identity:-}" ] &&
+       [ "$(stat -c '%d:%i' /mnt/Android 2>/dev/null || :)" = "$android_identity" ]; then
+      export LUMINUX_ANDROID_STORAGE=1
+    else
+      echo "PRoot did not attach the selected Android storage." >&2
+    fi
+  elif [ "${LUMINUX_ANDROID_BOUND:-0}" = 1 ]; then
+    export LUMINUX_ANDROID_STORAGE=1
+  fi
 fi
 if [ "$profile" != alpine ]; then
   # Run under the PRoot account or chroot's mapped app UID. Keep HOME

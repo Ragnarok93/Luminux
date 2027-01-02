@@ -320,7 +320,13 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     // PRoot and matching app UID together, only for an opted-in desktop.
     // An unavailable account mapping leaves the ordinary launcher intact.
     val uid=android.os.Process.myUid()
-    val sharedFiles=if(services) androidFilesRoot(context,item)?.takeIf { androidMountPoint(root) } else null
+    val phone=if(services) androidFilesRoot(context,item) else null
+    // PRoot can warn and continue if a bind disappears during startup.
+    // Pass only the numeric identity to the guest for a positive check.
+    val phoneIdentity=if(phone!=null && mode==Mode.PROOT) runCatching {
+        android.system.Os.stat(phone.path).let { "${it.st_dev}:${it.st_ino.toULong()}" }
+    }.getOrNull() else null
+    val sharedFiles=phone?.takeIf { (mode==Mode.CHROOT || phoneIdentity!=null) && androidMountPoint(root) }
     val prootAccount=if(cutefishStore && options?.darlingProot==true && item.canSelectDarlingProot(mode,environment))
         runCatching { sessionAccount(root,uid) }.getOrNull() else null
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
@@ -375,6 +381,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             val worker=if(kvm) "export LUMINUX_KVM=1\n" else ""
             target.scriptHeader(environment)+catalog+darling+worker+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
                 "android_files=${if(sharedFiles!=null) "on" else "off"}\n"+
+                "android_identity=${phoneIdentity.orEmpty()}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
                 "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }

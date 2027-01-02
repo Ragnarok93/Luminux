@@ -172,6 +172,7 @@ static int android_storage(uid_t uid) {
     struct statfs fs;
     if (fd>=0 && (fstatfs(fd,&fs) || fs.f_type!=0x65735546 /* FUSE_SUPER_MAGIC */)) {
         close(fd);
+        errno=ENODEV;
         return -1;
     }
 #endif

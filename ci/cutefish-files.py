@@ -54,7 +54,7 @@ change(model, "void PlacesModel::requestSetup(int row)", '''bool PlacesModel::ch
     if (explain)
         deviceOperationFailed.emit(tr("In Luminux, open Storage settings → Android files. "
                                       "Allow All files access, turn on Share with this desktop, "
-                                      "then end and reopen the desktop."));
+                                      "then restart with Trust this Cutefish desktop enabled."));
     return false;
 }
 

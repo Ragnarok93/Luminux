@@ -69,7 +69,7 @@ internal fun AndroidFilesSettings(item:Installed, enabled:Boolean) {
     Text(when {
         selected && !granted -> "Sharing paused. Restore All files access for Luminux or turn off sharing."
         !granted -> "Allow All files access for Luminux in Android settings, then turn on sharing here."
-        selected -> "Open Files → Favorites → Android. End and reopen the desktop after changing this setting."
+        selected -> "End and reopen with Trust this Cutefish desktop enabled. Open Files → Favorites → Android."
         else -> "Sharing is off for this system. End any running desktop to disconnect its files."
     },style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
     OutlinedButton(onClick={
