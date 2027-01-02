@@ -210,6 +210,7 @@ class Desktop(unittest.TestCase):
         command = ["python3", "-c", "import json,os,sys;print(json.dumps([sys.argv[1],dict(os.environ)]))", document]
         for selection, gpu, gl in (
                 ("xclipse zink", "xclipse", True), ("adreno zink-off", "adreno", False),
+                ("xclipse gl-blank", "xclipse", False), ("adreno gl-blank", "adreno", False),
                 ("xclipse gl-failed", "xclipse", False), ("software vk-failed", None, False),
                 ("adreno zink junk", None, False), (None, None, False)):
             if selection:
@@ -228,6 +229,27 @@ class Desktop(unittest.TestCase):
             self.assertEqual(env.get("LUMINUX_CLIENT_GL"), "zink" if gl else "software")
             self.assertEqual(env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json", bool(gpu))
             self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+
+        # Run the session wrapper with the real executable names and a
+        # reporting child. Check basename handling for all launch routes.
+        for name in ("cutefish-terminal", "cutefish-calculator", "cutefish-settings",
+                     "cutefish-filemanager", "cutefish-system-monitor", "photocraft"):
+            client = self.root / name
+            client.symlink_to(sys.executable)
+            for driver in ("xclipse", "adreno"):
+                policy.write_text(driver + " zink\n")
+                child = subprocess.check_output(["/bin/sh", "-c", wrapper, "client", str(client), *command[1:]],
+                    env=dict(os.environ, GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink",
+                             LIBGL_KOPPER_DRI2="true", LUMINUX_REQUIRE_ZINK="1"))
+                argument, env = json.loads(child)
+                self.assertEqual(argument, document)
+                self.assertEqual(env["VK_DRIVER_FILES"], "/tmp/guest-vk.json")
+                self.assertEqual(env["LUMINUX_ARTCRAFT_GPU"], driver)
+                safe = name.startswith("cutefish-") and driver == "xclipse"
+                self.assertEqual(env["LUMINUX_CLIENT_GL"], "software" if safe else "zink")
+                self.assertEqual(env.get("LIBGL_ALWAYS_SOFTWARE"), "1" if safe else None)
+                for key in ("GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2"):
+                    self.assertEqual(key in env, not safe)
 
     def test_graphics_is_local_and_requires_a_verified_icd(self):
         graphics = self.adapter["graphics"]

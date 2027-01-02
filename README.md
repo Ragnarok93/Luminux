@@ -1075,10 +1075,19 @@ temporary profile. The next launch tries the sandbox again.
    and first frame. It retries with software EGL if startup fails. **Session
    details** shows the result separately from outer labwc and Xwayland.
    **App graphics check** tests a Vulkan presentation on the inner Wayland
-   display and, when enabled, a separate Zink EGL window, pixel readback
-   and buffer submission. Vulkan apps can use the verified route even when
-   OpenGL stays in software. Each application can still choose its own
-   renderer. The shell, client checks and Android viewer can differ.
+   display. With Zink enabled, Cutefish checks the colors and alpha of two
+   successive frames received from a hidden 760×450 EGL client. If either
+   frame is missing, blank or stale, apps keep software OpenGL. The shell
+   checks opaque and transparent window textures and partial updates before
+   the desktop appears. If GPU composition fails this check it retries in
+   software. These checks run once at startup and do not capture user windows.
+   On Xclipse, native Cutefish apps such as Terminal and Calculator keep
+   software OpenGL even when the startup check passes. Programs launched
+   from Terminal may inherit this choice. The shell, Vulkan applications,
+   other launchers and Android viewer keep their separate graphics settings.
+   If you still see blank windows, save your work, end the session and
+   turn off **Use Zink for Cutefish and OpenGL** for a comparison. Leave
+   **Try GPU acceleration** on to keep the independent Vulkan checks.
    The shell follows the session refresh target, including display changes.
    The target alone cannot tell you how many frames reached the screen.
 2. **Direct Cutefish frames** is on by default for the native shell.

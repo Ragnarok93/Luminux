@@ -142,14 +142,19 @@ class SessionsTest {
     }
 
     @Test fun cutefishClientsDistinguishVulkanFromWindowedGL() {
-        assertEquals("Xclipse Vulkan passed · Zink EGL passed",cutefishClientSummary("xclipse zink\n"))
+        assertEquals("Xclipse Vulkan passed · Zink frames passed · Cutefish apps use software GL",
+            cutefishClientSummary("xclipse zink\n"))
+        assertEquals("Adreno Vulkan passed · Zink frames passed",cutefishClientSummary("adreno zink\n"))
+        assertEquals("Xclipse Vulkan passed · Software GL · Cutefish could not verify the submitted pixels",
+            cutefishClientSummary("xclipse gl-blank\n"))
         assertEquals("Adreno Vulkan passed · Software GL · Zink EGL unverified",
             cutefishClientSummary("adreno gl-failed\n"))
         assertTrue(cutefishClientSummary("xclipse zink-off\n").endsWith("Zink disabled"))
         for(reason in listOf("vk-failed","disabled","missing")) {
             assertTrue(cutefishClientSummary("software $reason\n").startsWith("Software · "))
         }
-        for(raw in listOf("","software zink\n","xclipse zink","llvmpipe zink\n","adreno zink\nprivate\n")) {
+        for(raw in listOf("","software zink\n","xclipse zink","llvmpipe zink\n","adreno zink\nprivate\n",
+            "software gl-blank\n","adreno gl-blank\nprivate\n")) {
             assertEquals("Unverified",cutefishClientSummary(raw))
         }
     }

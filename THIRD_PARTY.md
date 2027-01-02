@@ -333,8 +333,10 @@ script are in the Cutefish sources archive. The extension dynamically
 uses Debian's GDK 3 and GIO libraries. Debian supplies XWayland and
 PulseAudio in the guest.
 
-The [Audacity launcher adapter](ci/cutefish-audacity-ipc.c) and
-[Wayland EGL check](ci/cutefish-client-gl.c) are Luminux sources under
+The [Audacity launcher adapter](ci/cutefish-audacity-ipc.c),
+[Wayland EGL check](ci/cutefish-client-gl.c), its
+[test protocol](ci/cutefish-frame-check.xml) and
+[compositor check](ci/cutefish-frame-check.h) are Luminux sources under
 GPL-3.0-or-later, included in the native source archive. Audacity is
 installed through Debian. Its binary is unchanged and distributed separately.
 The adapter implements the lock and shared port operations used by

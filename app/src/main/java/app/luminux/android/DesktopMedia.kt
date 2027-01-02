@@ -176,9 +176,11 @@ internal fun cutefishClientSummary(raw:String):String {
                 else -> return unknown
             }
             val gl=when(raw.substringAfter(' ')) {
-                "zink\n" -> "Zink EGL passed"
+                "zink\n" -> if(gpu=="Xclipse") "Zink frames passed · Cutefish apps use software GL"
+                    else "Zink frames passed"
                 "zink-off\n" -> "Zink disabled"
                 "gl-failed\n" -> "Software GL · Zink EGL unverified"
+                "gl-blank\n" -> "Software GL · Cutefish could not verify the submitted pixels"
                 else -> return unknown
             }
             "$gpu Vulkan passed · $gl"
