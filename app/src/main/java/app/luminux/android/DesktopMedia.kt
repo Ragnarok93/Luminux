@@ -589,6 +589,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             gearsMetrics?.let { appendLine(it) }
         }
         appendLine("Audio · $audioState")
+        routeMessage?.let { appendLine("Output · $it") }
         if(audioEnabled) append("Sound · ${soundStatus ?: "Not run"}")
     }.trimEnd()
 
@@ -810,6 +811,25 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
         var count=0
         var track:AudioTrack?=null
         var appliedId:Int?=null
+        var accepted=true
+        var route=PlaybackRoute()
+        var nextObservation=0L
+        var retryAfter=0L
+        val devices=object:AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices:Array<out AudioDeviceInfo>) {
+                val preferred=preferredOutput ?: return
+                if(removedDevices.any { it.id==preferred.id }) preferredOutput=null
+            }
+        }
+        fun applyRoute(output:AudioTrack) {
+            val target=preferredOutput
+            if(appliedId==target?.id) return
+            accepted=runCatching { output.setPreferredDevice(target) }.getOrDefault(false)
+            if(!accepted) runCatching { output.setPreferredDevice(null) }
+            appliedId=target?.id
+            route=PlaybackRoute()
+            nextObservation=0
+        }
         var lastSound=0L
         var writtenFrames=0L
         var focus:AudioFocusRequest?=null
@@ -820,11 +840,16 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
             track?.release()
             track=null
             appliedId=null
+            accepted=true
+            routeMessage=null
+            route=PlaybackRoute()
+            nextObservation=0
             focus?.let { manager.abandonAudioFocusRequest(it) }
             focus=null
             focused.set(false)
         }
         audioState="Ready · 48 kHz stereo"
+        manager.registerAudioDeviceCallback(devices,null)
         try {
             while(currentCoroutineContext().isActive) {
                 if(track!=null && (muted || !focused.get() || SystemClock.elapsedRealtime()-lastSound>1500)) {
@@ -841,7 +866,7 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                 if(audible) test?.received=true
                 if(audible && !muted) {
                     lastSound=SystemClock.elapsedRealtime()
-                    if(track==null) {
+                    if(track==null && lastSound>=retryAfter) {
                         val request=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                             .setAudioAttributes(attributes)
                             .setOnAudioFocusChangeListener { change ->
@@ -853,27 +878,47 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                         } else {
                             focus=request
                             focused.set(true)
-                            track=newTrack()
-                            track?.play()
+                            val created=newTrack()
+                            track=created
+                            // Send the preference before the first frame, also
+                            // when resuming from silence or a USB disconnect.
+                            applyRoute(created)
+                            created.play()
                             audioState="Playing · 48 kHz stereo"
                         }
                     }
                 }
                 val output=track
                 if(output!=null && !muted) {
-                    val target=preferredOutput
-                    if(appliedId!=target?.id) {
-                        val accepted=runCatching { output.setPreferredDevice(target) }.getOrDefault(false)
-                        if(!accepted) runCatching { output.setPreferredDevice(null) }
-                        appliedId=target?.id
-                        routeMessage=if(accepted) "Preference sent. Android selects the active route."
-                            else "Android declined the selected output."
-                    }
+                    applyRoute(output)
                     var sent=0
+                    var stalledAt=0L
                     while(sent<buffer.size && currentCoroutineContext().isActive && !muted) {
                         val wrote=output.write(buffer,sent,buffer.size-sent,AudioTrack.WRITE_NON_BLOCKING)
-                        check(wrote>=0)
-                        if(wrote==0) delay(3) else sent+=wrote
+                        if(wrote>0) {
+                            sent+=wrote
+                            stalledAt=0
+                            continue
+                        }
+                        val now=SystemClock.elapsedRealtime()
+                        if(stalledAt==0L) stalledAt=now
+                        if(wrote==AudioTrack.ERROR_DEAD_OBJECT || (wrote==0 && now-stalledAt>=500)) {
+                            // A removed output can invalidate the track. Keep
+                            // draining the guest and reopen on fresh PCM.
+                            release()
+                            retryAfter=now+150
+                            audioState="Reconnecting Android audio"
+                            break
+                        }
+                        check(wrote==0)
+                        delay(3)
+                    }
+                    if(track==null) continue
+                    val now=SystemClock.elapsedRealtime()
+                    if(now>=nextObservation) {
+                        val device=runCatching { output.routedDevice }.getOrNull()
+                        routeMessage=route.observe(appliedId,accepted,device?.id,device?.type,output.playbackHeadPosition)
+                        nextObservation=now+250
                     }
                     writtenFrames+=sent/4
                     if(test!=null) {
@@ -884,6 +929,9 @@ internal class DesktopMedia(context:Context,private val dir:File,val audioEnable
                     }
                 }
             }
-        } finally { release() }
+        } finally {
+            manager.unregisterAudioDeviceCallback(devices)
+            release()
+        }
     }
 }

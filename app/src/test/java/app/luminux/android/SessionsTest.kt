@@ -1,5 +1,6 @@
 package app.luminux.android
 
+import android.media.AudioDeviceInfo
 import java.io.*
 import java.nio.file.Files
 import org.junit.Assert.*
@@ -426,6 +427,26 @@ class SessionsTest {
         test.observe(-1) { error("Before wrap") }
         test.observe(32) { "USB audio" }
         assertEquals("USB audio",test.playedOn)
+    }
+
+    @Test fun usbPreferenceRequiresActualRouteAndPlaybackProgress() {
+        val route=PlaybackRoute()
+        val usb=AudioDeviceInfo.TYPE_USB_HEADSET
+        val hdmi=AudioDeviceInfo.TYPE_HDMI
+        assertFalse(route.observe(7,true,null,null,0).contains("advancing"))
+        assertTrue(route.observe(7,true,4,hdmi,1000).contains("different output"))
+        assertTrue(route.observe(7,true,4,hdmi,1480).contains("advancing · HDMI"))
+        assertFalse(route.observe(7,true,7,usb,1960).contains("advancing"))
+        assertFalse(route.observe(7,true,7,usb,1960).contains("advancing"))
+        assertEquals("Playback advancing · USB audio",route.observe(7,true,7,usb,2440))
+        assertTrue(route.observe(7,false,4,hdmi,2920).contains("declined"))
+        assertEquals("Playback advancing · HDMI",route.observe(null,true,4,hdmi,3400))
+        val fresh=PlaybackRoute()
+        assertFalse(fresh.observe(null,true,7,usb,-30).contains("advancing"))
+        assertTrue(fresh.observe(null,true,7,usb,50).contains("advancing"))
+        assertEquals("USB audio",outputLabel(AudioDeviceInfo.TYPE_USB_DEVICE))
+        assertEquals("USB audio",outputLabel(AudioDeviceInfo.TYPE_USB_ACCESSORY))
+        assertEquals("HDMI",outputLabel(AudioDeviceInfo.TYPE_HDMI_EARC))
     }
 
     @Test fun audioTestContainsStereoPcmAt48kHz() {
