@@ -16,7 +16,7 @@ from PIL import ImageChops
 # come solely from Store clicks. Hand a project to the running DAW using
 # REAPER's supported -nonewinst option, through the same Store launcher.
 GUEST = r"""
-import json, os, subprocess, time
+import ctypes, json, os, subprocess, time
 from pathlib import Path
 
 assert os.geteuid() and os.getenv("WAYLAND_DISPLAY") == "cutefish-0"
@@ -28,6 +28,24 @@ with (tmp / "store.log").open("wb") as log:
     store = subprocess.Popen(["/tmp/luminux-store", "--search", "reaper"],
                              env=dict(os.environ, LUMINUX_MENU_TRACE="1"), stdout=log, stderr=log)
     while store.poll() is None:
+        if (tmp / "probe-pointer").exists():
+            (tmp / "probe-pointer").unlink()
+            cfg = json.loads((tmp / "w/reaper-x11.json").read_text())
+            os.environ.update(cfg)
+            lib = ctypes.CDLL("libX11.so.6")
+            lib.XOpenDisplay.restype = ctypes.c_void_p
+            display = ctypes.c_void_p(lib.XOpenDisplay(None))
+            if display:
+                lib.XDefaultRootWindow.restype = ctypes.c_ulong
+                root = ctypes.c_ulong(lib.XDefaultRootWindow(display))
+                for _ in range(2):
+                    values = [ctypes.c_ulong() for _ in range(7)]
+                    lib.XQueryPointer(display, root, *(ctypes.byref(x) for x in values))
+                    print("XWayland pointer", root.value, [v.value for v in values], flush=True)
+                    root = values[1]
+                    if not root.value:
+                        break
+                lib.XCloseDisplay(display)
         if (tmp / "query-reaper").exists():
             (tmp / "query-reaper").unlink()
             reply = subprocess.check_output(["dbus-send", "--session", "--print-reply=literal",
@@ -177,16 +195,37 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
             previous = windows
         return next((w for w in windows if w["active"]), {})
 
+    attempts = 0
     def editor():
+        nonlocal attempts
         window = active()
         assert all(w["title"] != "Error opening devices" for w in previous), "REAPER audio device error"
         about = next((w for w in previous if w["title"].startswith("About REAPER v")), None)
         if about:
             button_position = evaluation_button(capture("03-first-run"), about)
-            if button_position:
-                click(*button_position)
+            if button_position and about["active"]:
+                attempts += 1
+                print("Still Evaluating button", button_position, attempts, flush=True)
+                if attempts == 1:
+                    x, y = button_position
+                    point(x - 8, y)
+                    point(x, y)
+                    (tmp / "probe-pointer").touch()
+                    time.sleep(.55)
+                    point(x, y, 1)
+                    time.sleep(.35)
+                    point(x, y)
+                    time.sleep(.55)
+                elif attempts == 2:
+                    # The evaluation dialog also supports Escape once
+                    # the countdown has finished and the button is enabled.
+                    key(0xff1b)
+                elif attempts == 3:
+                    click(*button_position)
+                else:
+                    raise AssertionError("Still Evaluating button did not respond")
         elif ("REAPER" in window.get("title", "") and window["contentBounds"][2] >= 620
-              and window["contentBounds"][3] >= 360 and status() == "hidden"):
+              and window["contentBounds"][3] >= 360):
             return window["id"]
 
     try:
@@ -199,41 +238,49 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
         wait_for(lambda: button("02-open"), 30, "Missing Store Open button")
         click(1055, 163)
         time.sleep(8)
-        original = wait_for(editor, 90, "No active REAPER editor with hidden local menu")
+        original = wait_for(editor, 55, "No active REAPER editor")
+        print("REAPER main window", original, status(), flush=True)
+        deadline = time.monotonic() + 12
+        while status() != "hidden" and time.monotonic() < deadline:
+            time.sleep(.3)
         integrated = capture("04-editor")
 
-        # Locate File after the active app name, as in the ArtCraft checks.
-        groups = []
-        for x in range(44, 755):
-            if any(min(integrated.getpixel((x, y))[:3]) > 180 for y in range(8, 25)):
-                if not groups or x - groups[-1][-1] > 10:
-                    groups.append([])
-                groups[-1].append(x)
-        assert len(groups) >= 5, "No global REAPER menu"
-        x = (groups[1][0] + groups[1][-1]) // 2
-        click(x, 16)
-        popup = capture("05-file", x + 40, 51)
-        diff = ImageChops.difference(integrated, popup).crop((x, 32, x + 220, 365))
-        assert sum(diff.convert("L").histogram()[20:]) > 1100, "No visible File menu"
-        rows = tmp / "reaper-menu.rows"
-        wait_for(rows.is_file, 8, "No File menu data")
-        # Cutefish uses 26 px rows and 12 px separators. Only click a
-        # known, non-destructive action that opens a verifiable dialog.
-        y = 51
-        for label in rows.read_text().splitlines():
-            if label.lower().startswith("project settings"):
-                break
-            y += 26 if label else 12
+        hidden = status() == "hidden"
+        if hidden:
+            # Locate File after the active app name, as in the ArtCraft checks.
+            groups = []
+            for x in range(44, 755):
+                if any(min(integrated.getpixel((x, y))[:3]) > 180 for y in range(8, 25)):
+                    if not groups or x - groups[-1][-1] > 10:
+                        groups.append([])
+                    groups[-1].append(x)
+            assert len(groups) >= 5, "No global REAPER menu"
+            x = (groups[1][0] + groups[1][-1]) // 2
+            click(x, 16)
+            popup = capture("05-file", x + 40, 51)
+            diff = ImageChops.difference(integrated, popup).crop((x, 32, x + 220, 365))
+            assert sum(diff.convert("L").histogram()[20:]) > 1100, "No visible File menu"
+            rows = tmp / "reaper-menu.rows"
+            wait_for(rows.is_file, 8, "No File menu data")
+            # Cutefish uses 26 px rows and 12 px separators. Only click a
+            # known, non-destructive action that opens a verifiable dialog.
+            y = 51
+            for label in rows.read_text().splitlines():
+                if label.lower().startswith("project settings"):
+                    break
+                y += 26 if label else 12
+            else:
+                raise AssertionError(("Missing Project settings", rows.read_text()))
+            assert y < 700
+            click(x + 40, y)
+            wait_for(lambda: "project settings" in active().get("title", "").lower(), 15,
+                     "File action did not open Project Settings")
+            capture("06-project-settings")
+            assert (tmp / "reaper-menu.activated").read_text().strip() == label
+            key(0xff1b)
+            wait_for(lambda: active().get("id") == original, 12, "Editor did not regain focus")
         else:
-            raise AssertionError(("Missing Project settings", rows.read_text()))
-        assert y < 700
-        click(x + 40, y)
-        wait_for(lambda: "project settings" in active().get("title", "").lower(), 15,
-                 "File action did not open Project Settings")
-        capture("06-project-settings")
-        assert (tmp / "reaper-menu.activated").read_text().strip() == label
-        key(0xff1b)
-        wait_for(lambda: active().get("id") == original, 12, "Editor did not regain focus")
+            print("Global menu unavailable", status(), flush=True)
         (tmp / "load-project").touch()
         wait_for(lambda: "LuminuxStereo" in active().get("title", ""), 30, "Project not opened")
         assert active()["id"] == original, "A second REAPER window was launched"
@@ -248,6 +295,7 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
             key(ord(" "))
             measure(pcm, False)
         capture("09-stopped")
+        assert hidden, "REAPER in-window menu was not replaced"
         print("Verified REAPER Store install, Open, File action, stereo playback and stop", runtime, flush=True)
     except Exception:
         capture("failure")

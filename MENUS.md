@@ -84,8 +84,10 @@ Use the compositor’s native main menu first, then compatible surface-bound
 DBusMenu or GTK models. Importers follow actual focus, including dialogs,
 and invalidate commands after model replacement, owner loss or a focus
 change. Never use PID alone to identify a window. X11 needs a matching
-XID and owner. The normal nested session still starts with `--no-xwayland`.
-An Xvfb importer run cannot establish XWayland desktop behavior.
+XID and owner. Cutefish publishes its private XWayland display and
+authority in the session runtime directory. Only REAPER's launcher reads
+them. The compositor starts XWayland on first use and can stop it on idle.
+The rest of the desktop continues to run without a DISPLAY variable.
 
 The GTK 3 client attaches only to a mapped, non-transient GtkMenuBar
 without an existing application export. A private object identifies the
@@ -101,10 +103,31 @@ acknowledgement causes a local fallback. Qt itself can hide a native menu
 before the acknowledgement. Bundled Qt versions, toolkits overriding
 plugin lookup and custom platform themes need independent checks.
 
+### Cockos REAPER
+
+The publisher's Linux SWELL library uses GDK on X11 and draws its own menu.
+The Luminux extension reads the main window's attached menu, prepares
+submenus through WM_INITMENUPOPUP and exports them through DBusMenu.
+It checks the registrar's unique bus owner, the window's XID and the live
+menu path before dispatching WM_COMMAND. It removes the non-client menu
+height only after Cutefish acknowledges the import. Losing the registrar
+restores the original menu. An unknown plugin ABI or incompatible frame
+keeps the local interface. The extension is independent of the publisher's
+binary and is refreshed when you open the app after a Luminux update.
+
+The [REAPER workflow](.github/workflows/reaper.yml) uses the actual Store
+and the Cockos evaluation build on ARM64. Launch it manually with a valid
+evaluation or license. It exercises the File menu and Project Settings,
+then opens a temporary project. A playback check looks for distinct
+640 Hz left and 1030 Hz right signals in the 48 kHz stereo PCM stream
+and silence after stopping. This check ends at the guest audio socket.
+Android routing, physical output fidelity and latency need device tests.
+
 ## Toolkit matrix
 
 | Family | Route and limit |
 |---|---|
+| REAPER / SWELL | XWayland, the AppMenu registrar and a per-window DBusMenu extension. Separate plug-in windows retain their own controls. |
 | Native Cutefish | Existing main-menu protocol. The application owns commands, labels and state. |
 | GTK 3, wxGTK 3 | Per-window GtkMenuBar conversion, or an existing GMenuModel. No toolbar removal. |
 | GTK 2 | No GTK 3 module injection. Requires a separate X11 exporter and XWayland session. |
