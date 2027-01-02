@@ -211,6 +211,8 @@ class Desktop(unittest.TestCase):
         for selection, gpu, gl in (
                 ("xclipse zink", "xclipse", True), ("adreno zink-off", "adreno", False),
                 ("xclipse zink-sync", "xclipse", True), ("adreno zink-sync", "adreno", True),
+                ("xclipse zink-wsi", "xclipse", True), ("xclipse zink-linear", "xclipse", True),
+                ("xclipse zink-unverified", "xclipse", True), ("adreno zink-unverified", "adreno", True),
                 ("xclipse zink-off", "xclipse", False), ("software vk-failed", None, False),
                 ("software disabled", None, False), ("software missing", None, False)):
             policy.write_text(selection + "\n")
@@ -229,9 +231,12 @@ class Desktop(unittest.TestCase):
             self.assertEqual(env.get("GALLIUM_DRIVER"), "zink" if gl else None)
             self.assertEqual(env.get("LUMINUX_CLIENT_GL"), "zink" if gl else "software")
             self.assertEqual(env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json", bool(gpu))
-            self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+            wsi = {"xclipse zink-wsi": "noshm", "xclipse zink-linear": "noshm,linear"}.get(
+                selection, {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+            self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), wsi)
 
-        for bad in ("xclipse gl-failed", "xclipse gl-blank", "adreno zink junk", "", None):
+        for bad in ("xclipse gl-failed", "xclipse gl-blank", "adreno zink junk",
+                    "adreno zink-linear", "adreno zink-wsi", "xclipse zink-unverified extra", "", None):
             if bad is None:
                 policy.unlink()
             else:
@@ -281,6 +286,20 @@ class Desktop(unittest.TestCase):
             self.assertEqual((route, env["WGPU_BACKEND"], env["PHOTOCRAFT_TITLEBAR"]), ("manual", "gl", "app"))
         with patch.dict(os.environ, LUMINUX_ARTCRAFT_GPU="adreno"):
             self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw")
+        for wsi, expected in (("noshm", "noshm"), ("noshm,linear", "noshm,linear"),
+                              ("noshm,linear,buffer", "sw,noshm")):
+            with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", MESA_VK_WSI_DEBUG=wsi):
+                for key in api["RELEASES"]:
+                    for retry in (False, True):
+                        env = graphics(key, retry=retry)[1]
+                        self.assertEqual(env["MESA_VK_WSI_DEBUG"], expected)
+                        self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                with patch.dict(os.environ, LUMINUX_ARTCRAFT_GPU="adreno"):
+                    self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw")
+                with patch.dict(os.environ, WAYLAND_DISPLAY="wayland-0"):
+                    self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw,noshm")
+                with patch.dict(os.environ, LUMINUX_CLIENT_GL="software"):
+                    self.assertEqual(graphics("filmcraft")[1]["MESA_VK_WSI_DEBUG"], "sw,noshm")
         with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink", WGPU_BACKEND="gl"):
             route, gl = graphics("effectcraft")
             self.assertEqual((route, gl["GALLIUM_DRIVER"], gl["WGPU_BACKEND"]), ("manual", "zink", "gl"))
@@ -486,13 +505,30 @@ VK_DRIVER_FILES=/tmp/guest-vk.json
 vkcube() { :; }
 hardware_vk() { return 0; }
 probe_vk() {
-    echo "vk-${MESA_SHADER_CACHE_DISABLE:-normal}" >> calls
     vk_buffer=shm
+    case "$MESA_VK_WSI_DEBUG" in
+        noshm|noshm,linear)
+            echo "vk-$MESA_VK_WSI_DEBUG" >> calls
+            if [ "$fault" = no-shm ]; then vk_buffer=dmabuf; fi
+            return 0 ;;
+    esac
+    echo "vk-${MESA_SHADER_CACHE_DISABLE:-normal}" >> calls
     [ "$fault" != vk ] && { [ "$fault" != transient ] || [ "${MESA_SHADER_CACHE_DISABLE:-}" = true ]; }
 }
 timeout() {
-    echo "egl-${ZINK_DEBUG:-normal}" >> calls
     [ "$GALLIUM_DRIVER" = zink ] && [ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ] || return 7
+    case "$MESA_VK_WSI_DEBUG" in
+        noshm|noshm,linear)
+            echo "egl-$MESA_VK_WSI_DEBUG" >> calls
+            [ -z "${ZINK_DEBUG:-}${MESA_SHADER_CACHE_DISABLE:-}" ] || return 7
+            if [ "$fault" = "$MESA_VK_WSI_DEBUG" ]; then echo zink; return 0; fi
+            return 10 ;;
+    esac
+    echo "egl-${ZINK_DEBUG:-normal}" >> calls
+    case "$fault" in
+        noshm|noshm,linear|no-shm|permanent|adreno-blank) return 10 ;;
+        cpu-blank) echo unverified; return 10 ;;
+    esac
     if [ "$fault" = blank ] && [ -z "${ZINK_DEBUG:-}" ]; then return 10; fi
     if [ "$fault" = cpu ]; then echo unverified; else echo zink; fi
 }
@@ -509,6 +545,9 @@ stop_attempt() { echo stop >> calls; }
         script += section("  start_gpu_shell() {", '  echo "Cutefish client probes:')
         normal = "zink-verified vk-normal egl-normal"
         sync = "egl-flushsync,noreorder"
+        retry = normal + " " + sync
+        wsi = retry + " vk-noshm egl-noshm"
+        linear = wsi + " vk-noshm,linear egl-noshm,linear"
         for fault, code, decision, calls in (
                 ("none", 0, "xclipse zink", normal),
                 ("first", 0, "xclipse zink", "zink-verified stop zink-synchronized vk-normal egl-normal"),
@@ -516,8 +555,14 @@ stop_attempt() { echo stop >> calls; }
                 ("outer", 91, None, ""),
                 ("vk", 91, None, "zink-verified vk-normal vk-true stop"),
                 ("transient", 0, "adreno zink-sync", "zink-verified vk-normal vk-true " + sync),
-                ("blank", 0, "xclipse zink-sync", normal + " " + sync),
+                ("blank", 0, "xclipse zink-sync", retry),
+                ("noshm", 0, "xclipse zink-wsi", wsi),
+                ("noshm,linear", 0, "xclipse zink-linear", linear),
+                ("permanent", 0, "xclipse zink-unverified", linear),
+                ("no-shm", 0, "xclipse zink-unverified", retry + " vk-noshm vk-noshm,linear"),
+                ("adreno-blank", 0, "adreno zink-unverified", retry),
                 ("cpu", 93, None, normal + " " + sync + " stop"),
+                ("cpu-blank", 93, None, normal + " " + sync + " stop"),
                 ("disabled", 0, "software disabled", "software-disabled"),
                 ("off", 0, "xclipse zink-off", "software-zink-off vk-normal")):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
@@ -525,7 +570,7 @@ stop_attempt() { echo stop >> calls; }
                 for suffix in ("so", "json"):
                     (root / ("guest-vk." + suffix)).write_text("fixture")
                 (root / "calls").touch()
-                driver = "adreno" if fault in ("outer", "transient") else "xclipse"
+                driver = "adreno" if fault in ("outer", "transient", "adreno-blank") else "xclipse"
                 env = dict(fault=fault, gpu="off" if fault == "disabled" else "auto", native_cutefish="on",
                            vk_choice=driver, vk_status="unavailable" if fault == "outer" else driver,
                            zink="off" if fault == "off" else "on", LIBGL_ALWAYS_SOFTWARE="1")

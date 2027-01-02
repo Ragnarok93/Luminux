@@ -190,6 +190,7 @@ def backend_guard(key, gpu):
 
 def graphics(key, retry=False, args=()):
     env = os.environ.copy()
+    wsi = env.pop("MESA_VK_WSI_DEBUG", None)
     manual = (any(arg.startswith("-") for arg in args)
               or any(env.get(k) for k in ("WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"))
               or any(env.get(key.upper() + suffix) for suffix in (
@@ -199,7 +200,7 @@ def graphics(key, retry=False, args=()):
     # GTK helpers must still be able to show an error if the GPU failed.
     for k in ("LD_LIBRARY_PATH", "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM", "GALLIUM_DRIVER",
               "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2", "LIBGL_ALWAYS_SOFTWARE",
-              "MESA_VK_WSI_DEBUG", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
+              "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(k, None)
     native = env.get("WAYLAND_DISPLAY") == "cutefish-0"
     if native:
@@ -234,6 +235,9 @@ def graphics(key, retry=False, args=()):
         # and explicit OpenGL backends. Never inherit the shell's GL state.
         if native and env.get("LUMINUX_CLIENT_GL") == "zink":
             env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
+            # Keep the selected Xclipse presentation path on editor retries.
+            if gpu == "xclipse" and wsi in ("noshm", "noshm,linear"):
+                env["MESA_VK_WSI_DEBUG"] = wsi
         elif native and env.get("LUMINUX_CLIENT_GL") == "software":
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         if retry:

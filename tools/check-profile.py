@@ -1144,14 +1144,17 @@ TEST_REEF
             desktop = desktop.replace(ready, r"""
   (
     unset LD_LIBRARY_PATH
+    # Exercise a rejected first swap as well as a bad repaint, then
+    # require a fresh client to present both frames on the same shell.
+    for phase in first second; do
+      if [ "$phase" = first ]; then frame=1; else frame=2; fi
+      status=0
+      timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl "--blank-$phase" 2>/tmp/egl.trace || status=$?
+      test "$status" = 10
+      grep -Fx "Cutefish rejected EGL frame $frame after swap (clear frame)" /tmp/egl.trace
+    done
     result=$(timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl)
     test "$result" = unverified
-    # Same EGL display, shader and real Wayland submissions. A blank
-    # second frame must be rejected even though both swaps succeeded.
-    status=0
-    timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl --blank-second 2>/tmp/egl.trace || status=$?
-    test "$status" = 10
-    grep -Fx 'Cutefish rejected EGL frame 2 after swap' /tmp/egl.trace
     grep -Eq '^software (disabled|missing|vk-failed)$' /tmp/clients.status
     # Exercise the retry settings with Debian's actual Zink driver. Even
     # two good frames via Lavapipe must never count as hardware.
@@ -1170,7 +1173,7 @@ TEST_REEF
       echo "Verified synchronized Zink presentation over Lavapipe and rejected it as hardware"
     )
     rm /tmp/egl.trace
-    echo "Verified two received EGL frames, blank second frame rejection and software detection"
+    echo "Verified blank first and second frame rejection, two good EGL frames and software detection"
   )
 """ + ready)
 

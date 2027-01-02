@@ -135,7 +135,7 @@ internal fun Command.cutefishGpuFailure(status:Int?):String? {
     val reason=when(status) {
         91 -> "Cutefish could not verify hardware Vulkan."
         92 -> "The Cutefish compositor could not draw a valid GPU frame."
-        93 -> "Cutefish could not verify GPU frames from apps."
+        93 -> "Cutefish could not select a hardware OpenGL renderer for apps."
         else -> return null
     }
     return "$reason Check the log below, then tap Done and start the desktop again."

@@ -1079,11 +1079,15 @@ temporary profile. The next launch tries the sandbox again.
    display. With Zink enabled, Cutefish checks the colors and alpha of two
    successive frames received from a hidden 760×450 EGL client. The shell
    checks opaque and transparent window textures and partial updates before
-   the desktop appears. Failed GPU checks retry on the same driver with
-   cached shaders disabled and stricter Zink synchronization. With both
-   options enabled and an Xclipse or Adreno driver selected, persistent
-   failure stops startup and identifies the failed stage. Files, Terminal,
-   Calculator and other launchers inherit the verified client settings.
+   the desktop appears. If frames fail, Luminux retries with cached shaders
+   disabled and stricter Zink synchronization. On Xclipse it can also try
+   RADV's built-in Wayland presentation and linear GPU images. Each new
+   path must pass both the Vulkan and received-frame checks. Files, Terminal,
+   Calculator and other launchers share the selected client settings.
+   If the app frame check still fails, the desktop stays on the original GPU
+   settings. **App frames unverified** in Session details means windows may
+   still be blank. Hardware Vulkan, the compositor's first frame and rejection
+   of a detected software renderer remain independent startup checks.
    These checks run only at startup and do not capture user windows.
    Without a supported GPU the software desktop remains available.
    Shared memory transports pixels between processes even with GPU rendering.
