@@ -10,13 +10,13 @@ import lzma
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import sys
 import tarfile
 import tempfile
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -164,7 +164,7 @@ def current():
     if not CURRENT.is_symlink():
         raise Error("Unexpected REAPER installation. Your files have been kept.")
     target = os.readlink(CURRENT)
-    match = re.fullmatch(rf"release-({VERSION})-({DIGEST})", target)
+    match = re.fullmatch(rf"release-({VERSION})-({DIGEST})-[a-f0-9]{{12}}", target)
     if (not match or (ROOT / target).is_symlink()
             or read(CURRENT / ".luminux") != target.encode()
             or not os.access(CURRENT / "REAPER/reaper", os.X_OK)):
@@ -189,8 +189,51 @@ def status():
                 auto_update=not (ROOT / "manual").exists())
 
 
+def tree_digest(folder):
+    """Keep old releases if they contain personal files or local changes."""
+    digest = hashlib.sha256()
+    size = 0
+    for index, path in enumerate(sorted(folder.rglob("*"))):
+        if path.name == ".contents" and path.parent == folder:
+            continue
+        if index > 16384 or path.is_symlink():
+            raise Error("Unexpected files in REAPER.")
+        digest.update(os.fsencode(path.relative_to(folder)) + b"\0")
+        if path.is_dir():
+            digest.update(b"D")
+            continue
+        with os.fdopen(os.open(path, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK), "rb") as src:
+            info = os.fstat(src.fileno())
+            size += info.st_size
+            if not stat.S_ISREG(info.st_mode) or size > MAX_UNPACKED + 1024:
+                raise Error("Unexpected files in REAPER.")
+            file_digest = hashlib.sha256()
+            while block := src.read(128 * 1024):
+                file_digest.update(block)
+            digest.update(b"F" + file_digest.digest())
+    return digest.hexdigest().encode()
+
+
+def retire(folder):
+    with contextlib.suppress(OSError, Error):
+        if read(folder / ".contents") == tree_digest(folder):
+            shutil.rmtree(folder)
+
+
+@contextlib.contextmanager
+def locked(name, shared=False):
+    with os.fdopen(os.open(ROOT / name, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+b") as lock:
+        try:
+            fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Error("Close REAPER or let the current update finish, then retry.") from None
+        yield lock
+
+
 def install(version, digest, url):
-    name = f"release-{version}-{digest}"
+    # Unique generations keep reinstalls possible even after an interrupted
+    # upgrade or when an old tree has been preserved for a user's edits.
+    name = f"release-{version}-{digest}-{secrets.token_hex(6)}"
     dest = ROOT / name
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         stage = Path(temp)
@@ -200,14 +243,20 @@ def install(version, digest, url):
             archive.seek(0)
             extract(archive, stage)
         (stage / ".luminux").write_text(name)
-        stage.rename(dest)
+        (stage / ".contents").write_bytes(tree_digest(stage))
+        with locked("lock"):
+            stage.rename(dest)
+            activate(dest)
+
+
+def activate(dest):
     # The desktop entry is stable across releases. Switch the entire binary
     # tree with one rename, retaining the previous tree until this succeeds.
     created = False
     try:
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             link = Path(temp) / "current"
-            link.symlink_to(name)
+            link.symlink_to(dest.name)
             if not os.path.lexists(DESKTOP):
                 with DESKTOP.open("xb") as entry:
                     created = True
@@ -229,14 +278,13 @@ def manage(action, args=()):
         return
     directory(ROOT)
     directory(DESKTOP.parent)
-    with os.fdopen(os.open(ROOT / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+b") as lock:
-        shared = action in ("open", "check", "auto-on", "auto-off")
-        try:
-            fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Error("Close REAPER or let the current update finish, then retry.") from None
+    # A daily network check must not stop a launch. Each running REAPER
+    # inherits a shared descriptor. Only activation/removal needs it exclusive.
+    opening = action == "open"
+    with locked("lock" if opening else "transaction", shared=opening) as lock:
         old, old_digest = current()
-        if action == "open":
+        old_folder = ROOT / os.readlink(CURRENT) if old else None
+        if opening:
             if not old:
                 raise Error("Install REAPER from the App Store first.")
             binary = str((CURRENT / "REAPER/reaper").resolve(strict=True))
@@ -259,9 +307,10 @@ def manage(action, args=()):
             raise Error("A different reaper.desktop exists. Your launcher has been kept.")
         if action == "remove":
             if old:
-                DESKTOP.unlink(missing_ok=True)
-                CURRENT.unlink()
-                shutil.rmtree(ROOT / f"release-{old}-{old_digest}")
+                with locked("lock"):
+                    DESKTOP.unlink(missing_ok=True)
+                    CURRENT.unlink()
+                retire(old_folder)
             return
         if os.environ.get("LUMINUX_CATALOG_INSTALL") != "1":
             raise Error("Install REAPER from the Luminux Cutefish session.")
@@ -277,7 +326,7 @@ def manage(action, args=()):
             if old_digest != digest:
                 install(version, digest, url)
                 if old:
-                    shutil.rmtree(ROOT / f"release-{old}-{old_digest}", ignore_errors=True)
+                    retire(old_folder)
             elif not DESKTOP.exists():
                 with DESKTOP.open("xb") as entry:
                     entry.write(ENTRY)

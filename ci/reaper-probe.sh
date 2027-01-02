@@ -12,29 +12,33 @@ tar -tvf release.tar.xz | sed -n '1,25p'
 tar -xf release.tar.xz
 cat reaper_linux_aarch64/readme-linux.txt
 ls -la reaper_linux_aarch64{,/REAPER}
+grep -i png reaper_linux_aarch64/install-reaper.sh | head -18 || :
 find reaper_linux_aarch64 -iname '*license*' -o -name '*reaper*.png'
 strings reaper_linux_aarch64/REAPER/reaper | grep -Ei 'pulse|jack_|alsa_|linux_audio|audiomode|audmode|audio_mode' |head -110 || :
+python3 -I tools/check-reaper-store.py || :
 export HOME=$PWD/home XDG_RUNTIME_DIR=$PWD/runtime GDK_BACKEND=x11 LUMINUX_CATALOG_INSTALL=1
 mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"
 pulseaudio --start --exit-idle-time=-1
 pactl list short sinks
 python3 -I app/src/main/assets/reaper_store.py install || true
 python3 -I app/src/main/assets/reaper_store.py status
-for i in 2 1 3; do
-  conf="$HOME/.config/REAPER"
+strings reaper_linux_aarch64/REAPER/reaper | grep -iE "audioconfig|audiodev|audiomode|reaper.ini" | head -24 || :
+for i in 2 1 3 0; do
+  export XDG_CONFIG_HOME="$HOME/.cfg$i"
+  conf="$XDG_CONFIG_HOME/REAPER"
   mkdir -p "$conf"
-  printf '[REAPER]\nlinux_audio_mode=%s\nlinux_audio_nch_in=0\nlinux_audio_nch_out=2\nlinux_audio_srate=48000\nlinux_audio_bsize=512\n' "$i" > "$conf/reaper.ini"
+  printf '[audioconfig]\nlinux_audio_mode=%s\nlinux_audio_nch_in=0\nlinux_audio_nch_out=2\nlinux_audio_srate=48000\nlinux_audio_bsize=512\n' "$i" > "$conf/reaper.ini"
   export mode=$i
   xvfb-run -a -s '-screen 0 1440x900x24' bash -c '
   echo "Trying audio $mode"
-  reaper_linux_aarch64/REAPER/reaper -newinst -nosplash >out 2>err &
+  reaper_linux_aarch64/REAPER/reaper -cfgfile "$XDG_CONFIG_HOME/REAPER/reaper.ini" -newinst -nosplash >out 2>err &
   pid=$!
-  sleep 7
+  sleep 6
   cat out err | tail -10
   grep -E "libgdk-|libgtk-|libjack|libpulse" /proc/$pid/maps | cut -c74- | sort -u
   xdotool search --onlyvisible --name "." getwindowname %@
   pactl list short sink-inputs
   scrot "mode$mode.png"
-  kill "$pid"
+  find "$HOME" -name "reaper.ini" -print; kill "$pid"
   '
 done
