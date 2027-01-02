@@ -179,6 +179,9 @@ internal fun cutefishClientSummary(raw:String):String {
             val gl=when(raw.substringAfter(' ')) {
                 "zink\n" -> "Zink frames passed"
                 "zink-sync\n" -> "Zink frames passed after synchronized GPU retry"
+                "zink-wsi\n" -> if(gpu=="Xclipse") "Zink frames passed with RADV Wayland presentation" else return unknown
+                "zink-linear\n" -> if(gpu=="Xclipse") "Zink frames passed with linear GPU images" else return unknown
+                "zink-unverified\n" -> "App frames unverified · Zink requested. Some windows may be blank."
                 "zink-off\n" -> "Zink disabled"
                 else -> return unknown
             }

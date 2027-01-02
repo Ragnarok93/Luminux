@@ -295,7 +295,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
                     if(nativeCutefish) Text(if(gpu && zink)
-                        "Cutefish checks Vulkan and Zink on a compatible GPU. If the GPU checks still fail after a retry, startup stops and shows the log."
+                        "Cutefish checks Vulkan and Zink on a compatible GPU. If the app frame test fails, the GPU desktop stays open. See Session details for the result."
                         else "Cutefish uses software EGL. Enable GPU acceleration and Zink to try the GPU for the shell.",
                         style=MaterialTheme.typography.bodyMedium)
                     else if(!alpine) Text(if(wayland) "Pixman composes the desktop on the CPU. Linux apps can use the GPU."

@@ -53,11 +53,12 @@ def report(state, route="none"):
 
 def graphics(force_cpu=False):
     env = os.environ.copy()
+    wsi = env.pop("MESA_VK_WSI_DEBUG", None)
     # Use Reef's matching distribution toolkit, never the private shell's ABI.
     for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LUMINUX_REQUIRE_ZINK", "EGL_PLATFORM",
                 "MESA_LOADER_DRIVER_OVERRIDE", "GALLIUM_DRIVER", "LIBGL_KOPPER_DRI2",
                 "LIBGL_ALWAYS_SOFTWARE", "NODEVICE_SELECT", "VK_DRIVER_FILES",
-                "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "MESA_VK_WSI_DEBUG"):
+                "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
         env.pop(key, None)
     gpu = env.get("LUMINUX_REEF_GPU")
     # Reef translates Metal to OpenGL. A Vulkan device alone cannot
@@ -67,6 +68,9 @@ def graphics(force_cpu=False):
         env.update(VK_DRIVER_FILES=str(ICD), VK_ICD_FILENAMES=str(ICD), NODEVICE_SELECT="1",
                    MESA_VK_WSI_DEBUG="sw,noshm" if gpu == "xclipse" else "sw")
         env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
+        if (gpu == "xclipse" and env.get("WAYLAND_DISPLAY") == "cutefish-0"
+                and env.get("LUMINUX_CLIENT_GL") == "zink" and wsi in ("noshm", "noshm,linear")):
+            env["MESA_VK_WSI_DEBUG"] = wsi
         return gpu, env
     env["LIBGL_ALWAYS_SOFTWARE"] = "1"
     software = next(Path("/usr/share/vulkan/icd.d").glob("lvp*.json"), None)

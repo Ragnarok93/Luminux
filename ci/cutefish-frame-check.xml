@@ -11,8 +11,17 @@
       <arg name="phase" type="uint"/>
     </request>
     <request name="destroy" type="destructor"/>
+    <enum name="status">
+      <entry name="unavailable" value="0" summary="no readable committed probe buffer"/>
+      <entry name="matched" value="1" summary="expected colors and alpha received"/>
+      <entry name="format" value="2" summary="unsupported pixel format"/>
+      <entry name="geometry" value="3" summary="unexpected size or stride"/>
+      <entry name="clear" value="4" summary="all samples are transparent black"/>
+      <entry name="alpha" value="5" summary="missing or incorrect alpha"/>
+      <entry name="color" value="6" summary="incorrect colors or stale frame"/>
+    </enum>
     <event name="result">
-      <arg name="matched" type="uint"/>
+      <arg name="status" type="uint" enum="status"/>
     </event>
   </interface>
 </protocol>

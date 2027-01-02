@@ -14,11 +14,23 @@
 
 static struct wl_compositor *compositor;
 static struct luminux_frame_check_v1 *check;
-static int matched;
+static uint32_t frame_status;
 
-static void result(void *data, struct luminux_frame_check_v1 *proxy, uint32_t ok)
+static void result(void *data, struct luminux_frame_check_v1 *proxy, uint32_t status)
 {
-    matched = ok == 1;
+    frame_status = status;
+}
+
+static const char *rejection(uint32_t status)
+{
+    switch (status) {
+    case LUMINUX_FRAME_CHECK_V1_STATUS_FORMAT: return "unsupported format";
+    case LUMINUX_FRAME_CHECK_V1_STATUS_GEOMETRY: return "unexpected size or stride";
+    case LUMINUX_FRAME_CHECK_V1_STATUS_CLEAR: return "clear frame";
+    case LUMINUX_FRAME_CHECK_V1_STATUS_ALPHA: return "missing or incorrect alpha";
+    case LUMINUX_FRAME_CHECK_V1_STATUS_COLOR: return "color mismatch";
+    default: return "probe buffer unavailable";
+    }
 }
 
 static const struct luminux_frame_check_v1_listener response = {result};
@@ -47,9 +59,11 @@ static GLuint shader(GLenum type, const char *source)
 
 int main(int argc, char **argv)
 {
-    // Negative control used in CI. It can only make a probe fail.
-    int blank = argc == 2 && !strcmp(argv[1], "--blank-second");
-    if (argc != 1 && !blank) return 1;
+    // Negative controls used in CI. They can only make a probe fail.
+    int blank = -1;
+    if (argc == 2 && !strcmp(argv[1], "--blank-first")) blank = 0;
+    else if (argc == 2 && !strcmp(argv[1], "--blank-second")) blank = 1;
+    else if (argc != 1) return 1;
     struct wl_display *wl = wl_display_connect(NULL);
     if (!wl) return 1;
     struct wl_registry *registry = wl_display_get_registry(wl);
@@ -79,6 +93,12 @@ int main(int argc, char **argv)
     const char *software[] = { "llvmpipe", "lavapipe", "swiftshader", "softpipe", "swrast", "software", NULL };
     for (int i = 0; software[i]; ++i)
         if (strcasestr(renderer, software[i])) hardware = 0;
+    // Record a non-hardware context even if its later swap fails. Only
+    // announce a hardware pass after both committed frames match.
+    if (!hardware) {
+        puts("unverified");
+        fflush(stdout);
+    }
 
     // Exercise texture sampling, alpha and two independent back buffers.
     GLuint program = glCreateProgram();
@@ -109,13 +129,20 @@ int main(int argc, char **argv)
     glViewport(0,0,width,height);
     for (int phase = 0; phase < 2; ++phase) {
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,colors[phase]);
-        if (phase == 1 && blank) glClear(GL_COLOR_BUFFER_BIT);
-        else glDrawArrays(GL_TRIANGLES,0,3);
+        if (phase == blank) {
+            glClearColor(0,0,0,0);
+            glClear(GL_COLOR_BUFFER_BIT);
+        } else {
+            glDrawArrays(GL_TRIANGLES,0,3);
+        }
         if (glGetError() || !eglSwapBuffers(display,target)) return 9;
-        matched = 0;
+        frame_status = LUMINUX_FRAME_CHECK_V1_STATUS_UNAVAILABLE;
         luminux_frame_check_v1_verify(check, surface, phase);
-        if (wl_display_roundtrip(wl) < 0 || !matched) {
-            fprintf(stderr, "Cutefish rejected EGL frame %d after swap\n", phase + 1);
+        if (wl_display_roundtrip(wl) < 0)
+            frame_status = LUMINUX_FRAME_CHECK_V1_STATUS_UNAVAILABLE;
+        if (frame_status != LUMINUX_FRAME_CHECK_V1_STATUS_MATCHED) {
+            fprintf(stderr, "Cutefish rejected EGL frame %d after swap (%s)\n",
+                    phase + 1, rejection(frame_status));
             return 10;
         }
     }
@@ -133,6 +160,6 @@ int main(int argc, char **argv)
     wl_compositor_destroy(compositor);
     wl_registry_destroy(registry);
     wl_display_disconnect(wl);
-    puts(hardware ? "zink" : "unverified");
+    if (hardware) puts("zink");
     return 0;
 }

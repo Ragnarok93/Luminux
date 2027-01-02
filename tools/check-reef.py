@@ -270,6 +270,16 @@ class Reef(unittest.TestCase):
                 self.assertEqual(env["VK_DRIVER_FILES"], str(reef.ICD))
                 self.assertEqual(env["GALLIUM_DRIVER"], "zink")
                 self.assertEqual(reef.graphics(force_cpu=True)[0], "software")
+                for wsi, xclipse in (("noshm", "noshm"), ("noshm,linear", "noshm,linear"),
+                                     ("linear", "sw,noshm")):
+                    with patch.dict(os.environ, WAYLAND_DISPLAY="cutefish-0", LUMINUX_CLIENT_GL="zink",
+                                    MESA_VK_WSI_DEBUG=wsi):
+                        expected = "sw" if vendor == "adreno" else xclipse
+                        self.assertEqual(reef.graphics()[1]["MESA_VK_WSI_DEBUG"], expected)
+                        self.assertNotIn("MESA_VK_WSI_DEBUG", reef.graphics(force_cpu=True)[1])
+            with patch.dict(os.environ, LUMINUX_REEF_GPU="xclipse", LUMINUX_CLIENT_GL="zink",
+                            MESA_VK_WSI_DEBUG="noshm"):
+                self.assertEqual(reef.graphics()[1]["MESA_VK_WSI_DEBUG"], "sw,noshm")
             del os.environ["LUMINUX_REEF_GL"]
             self.assertEqual(reef.graphics()[0], "software")
             self.assertEqual(reef.graphics()[1]["LIBGL_ALWAYS_SOFTWARE"], "1")

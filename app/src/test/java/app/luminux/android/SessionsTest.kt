@@ -66,7 +66,7 @@ class SessionsTest {
         for(mode in listOf(Mode.PROOT,Mode.CHROOT)) {
             val command=Command(emptyList(),emptyList(),mode=mode,environment=DesktopEnvironment.CUTEFISH,
                 nativeCutefish=true,gpu=true,zink=true)
-            for((code,stage) in mapOf(91 to "hardware Vulkan",92 to "compositor",93 to "frames from apps")) {
+            for((code,stage) in mapOf(91 to "hardware Vulkan",92 to "compositor",93 to "hardware OpenGL")) {
                 val message=checkNotNull(command.cutefishGpuFailure(code))
                 assertTrue(stage in message)
                 assertTrue("tap Done" in message)
@@ -164,8 +164,16 @@ class SessionsTest {
             assertEquals("$label Vulkan passed · Zink frames passed",cutefishClientSummary("$gpu zink\n"))
             assertEquals("$label Vulkan passed · Zink frames passed after synchronized GPU retry",
                 cutefishClientSummary("$gpu zink-sync\n"))
+            val unverified=cutefishClientSummary("$gpu zink-unverified\n")
+            assertTrue("App frames unverified" in unverified)
+            assertFalse("Zink frames passed" in unverified)
+            assertFalse("Software" in unverified)
             assertTrue(cutefishClientSummary("$gpu zink-off\n").endsWith("Zink disabled"))
             for(old in listOf("gl-blank","gl-failed")) assertEquals("Unverified",cutefishClientSummary("$gpu $old\n"))
+        }
+        for(route in listOf("zink-wsi","zink-linear")) {
+            assertTrue("Zink frames passed" in cutefishClientSummary("xclipse $route\n"))
+            assertEquals("Unverified",cutefishClientSummary("adreno $route\n"))
         }
         for(reason in listOf("vk-failed","disabled","missing")) {
             assertTrue(cutefishClientSummary("software $reason\n").startsWith("Software · "))
