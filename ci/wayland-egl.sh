@@ -7,7 +7,7 @@ echo "deb-src http://deb.debian.org/debian trixie main" >/etc/apt/sources.list.d
 apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
 apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends build-essential dpkg-dev python3-mako python3-yaml \
  python3-packaging python3-ply python3-pycparser bison flex meson ninja-build pkg-config libglvnd-dev libvulkan-dev \
- libexpat1-dev libdrm-dev libelf-dev zlib1g-dev libzstd-dev libwayland-dev wayland-protocols libwayland-bin \
+ libexpat1-dev libdrm-dev libelf-dev zlib1g-dev libzstd-dev libwayland-dev libwayland-egl-backend-dev wayland-protocols libwayland-bin \
  libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev libxcb-present-dev \
  libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb-randr0-dev libxshmfence-dev libxext-dev libxfixes-dev libxrandr-dev libxxf86vm-dev
 cd /out/sources
