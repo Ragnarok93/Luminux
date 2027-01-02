@@ -25,13 +25,16 @@ static void fail(const char *step) {
 // The app declares android.permission.INTERNET. A root manager may replace
 // its groups entirely, so never copy the root shell's supplementary groups.
 // Only the networked Android guest gets the corresponding AID_INET group.
-static void drop_identity(const struct stat *st, int network) {
+static void drop_identity(const struct stat *st, int network, int storage) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) fail("no_new_privs");
     int has_inet=0;
 #ifdef __ANDROID__
-    const gid_t inet=3003;
+    // Restore the app user's AID_EVERYBODY only for the opted-in FUSE
+    // share. No media_rw, sdcard_rw or root-manager groups are inherited.
+    const gid_t groups[]={3003,(st->st_uid/100000)*100000+9997};
     if (network) {
-        has_inet=setgroups(1,&inet)==0;
+        has_inet=setgroups(storage ? 2 : 1,groups)==0;
+        if (!has_inet && storage) has_inet=setgroups(1,groups)==0;
         if (!has_inet) perror("Android Internet group unavailable");
     }
 #endif
@@ -53,7 +56,7 @@ static void drop_identity(const struct stat *st, int network) {
 }
 
 static void drop(const struct stat *st) {
-    drop_identity(st,0);
+    drop_identity(st,0,0);
 }
 
 // No connections, DNS lookups or packets. A denied socket should be visible
@@ -151,7 +154,7 @@ static void home_browser_probe(int root, int notify, const struct stat *st) {
         if (!same_directory(root,copy)) _exit(125);
         enter_browser_root(copy);
         close_browser_fds(-1);
-        drop_identity(st,1);
+        drop_identity(st,1,0);
         _exit(browser_namespace_probe() ? 0 : 125);
     }
     if (home_wait(probe,10000)!=0 || write(notify,"Y",1)!=1) _exit(125);
@@ -174,6 +177,8 @@ int main(int argc, char **argv) {
         if (!valid_id(port.name+5)) return 125;
     }
     if (migration && !port.name) return 125;
+    int share=requested && argc>4 && !strcmp(argv[argc-1],"android-files");
+    if (share) --argc;
     // Never permit a host directory or mount descriptor to become guest
     // standard input/output, including when the caller closed a stream.
     if (requested || kvm || apt || port.name) for (int i=0;i<3;++i) {
@@ -215,7 +220,7 @@ int main(int argc, char **argv) {
         close(pinned);
     }
     if (fstat(fd, &st) || st.st_uid % 100000 < 10000 || st.st_gid != st.st_uid) return 125;
-    int shared = 0, notify = -1;
+    int shared = 0, notify = -1, bound = 0;
     if (desktop) {
         if (requested) {
             notify=try_browser_root(path,argv[3],&fd,&temp,&st,&port);
@@ -238,6 +243,17 @@ int main(int argc, char **argv) {
             return result(status);
         }
         private_mounts(fd,temp,render,shared,notify>=0,0,requested);
+        if (share) {
+            // try_browser_root can enter a second private mount namespace.
+            // A bind source pinned in the original namespace is invalid there.
+            int phone=android_storage(st.st_uid);
+            if (phone<0) perror("Android emulated storage unavailable to the chroot helper");
+            else {
+                bound=android_bind(fd,phone,st.st_uid);
+                close(phone);
+                if (!bound) fputs("Could not attach Android files at the private desktop mount point.\n",stderr);
+            }
+        }
     } else if (apt) {
         // APT index and download operations have their own lease, private
         // scratch, read-only procfs and no access to Home or render nodes.
@@ -264,7 +280,7 @@ int main(int argc, char **argv) {
     close(fd);
     if (browser || kvm || apt) close_browser_fds(kvm ? accelerator : notify);
     int network=desktop || shell || apt;
-    drop_identity(&st,network);
+    drop_identity(&st,network,bound);
     if (network) {
         check_socket(SOCK_DGRAM,"Native chroot IPv4 UDP socket");
         check_socket(SOCK_STREAM,"Native chroot IPv4 TCP socket");
@@ -280,7 +296,7 @@ int main(int argc, char **argv) {
         for (long i=3; i<max; ++i) close((int)i);
     }
     char *env[] = {"HOME=/home/luminux","PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL,NULL};
+                   "TERM=xterm-256color","LC_ALL=C.UTF-8","SHELL=/bin/sh","USER=luminux",NULL,NULL,NULL,NULL};
     if (apt) {
         if (!getuid() || !geteuid() || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) return 125;
         env[0]="HOME=/tmp";
@@ -314,6 +330,7 @@ int main(int argc, char **argv) {
         } else if (requested) {
             env[7]="LUMINUX_BROWSER_NS=unavailable";
         }
+        if (bound) env[8]="LUMINUX_ANDROID_BOUND=1";
         char *args[]={"/bin/sh","/tmp/desktop.sh",NULL};
         return supervise(env,shared,args);
     }

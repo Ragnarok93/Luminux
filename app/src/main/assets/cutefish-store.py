@@ -723,6 +723,7 @@ class App:
     local_deb: bool = False
     reaper_latest: str = ""
     reaper_automatic: bool = True
+    reapertino: bool = False
 
     @property
     def artcraft(self):
@@ -977,11 +978,12 @@ def reaper_catalog():
     app = App(REAPER, "REAPER", "Record, edit and mix audio and MIDI · DAW", icon,
               "Audio & Video", bundled=False, architecture="arm64", version=state["installed_version"],
               reaper_latest=state["latest_version"], reaper_automatic=state["auto_update"],
-              details="Cockos REAPER is a digital audio workstation for recording, editing, mixing and "
-              "mastering. Download the Linux ARM64 release directly from reaper.fm. Luminux checks the "
-              "publisher’s SHA-256 before installing. Allow 512 MiB free. REAPER is proprietary software. "
-              "After the 60-day evaluation you need a license from Cockos. Your projects, preferences and "
-              "license stay in your account across updates.")
+              reapertino=state.get("reapertino", False),
+              details="Record, edit and mix audio and MIDI. Luminux downloads REAPER for Linux ARM64 "
+              "from Cockos at reaper.fm and ReaPertino Dark 13 from GitHub (about 32 MiB extra). "
+              "It verifies both downloads with SHA-256. Allow 512 MiB free. New profiles start with "
+              "the Dark 13 layout, panels and toolbars. REAPER is proprietary and requires a Cockos "
+              "license after the 60-day evaluation. Updates keep your projects, preferences and license.")
     return {REAPER: app}
 
 
@@ -1168,6 +1170,9 @@ def launch_args(app):
 
 
 def perform(app, action):
+    if action in ("apply-layout", "restore-layout") and (
+            app.id != REAPER or not app.installed or os.geteuid() == 0 or os.getenv("LUMINUX_CATALOG_INSTALL") != "1"):
+        raise StoreError("Manage the layout from REAPER’s installed details in the Luminux Cutefish session.")
     if action == "open":
         executable, args = launch_args(app)
         os.execv(executable, [executable, *args])
@@ -2723,6 +2728,10 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
             box.addWidget(text)
             if app.id == REAPER and app.installed and allow_install:
                 box.addWidget(label(f"Installed version   {app.version}", "sub"))
+                change = QPushButton("Restore previous layout" if app.reapertino else "Apply ReaPertino Dark 13")
+                change.setEnabled(not self.working() and not self.job)
+                change.clicked.connect(lambda: dialog.done(2))
+                box.addWidget(change)
                 toggle = QCheckBox("Check and update daily at session startup")
                 toggle.setChecked(app.reaper_automatic)
                 toggle.toggled.connect(lambda checked: self.request(app, "auto-on" if checked else "auto-off"))
@@ -2824,8 +2833,23 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 button.clicked.connect(dialog.accept)
                 actions.addWidget(button)
             outer.addLayout(actions)
-            dialog.exec()
+            choice = dialog.exec()
             dialog.deleteLater()
+            if choice == 2 and app.id == REAPER and app.installed and allow_install:
+                if app.reapertino:
+                    title = "Restore previous layout?"
+                    note = ("Close REAPER first. ReaPertino will use its backup to restore your earlier layout, "
+                            "panels, startup scripts, toolbars and context menus. Your keyboard shortcuts, "
+                            "mouse and audio settings stay unchanged.")
+                    action = "restore-layout"
+                else:
+                    title = "Apply ReaPertino Dark 13?"
+                    note = ("Close REAPER first. ReaPertino will back up your current settings and apply the "
+                            "Dark 13 layout, panels, startup scripts, custom toolbars and context menus. "
+                            "Your keyboard shortcuts, mouse and audio settings stay unchanged.")
+                    action = "apply-layout"
+                if self.approve_package(title, note):
+                    self.request(app, action)
 
         def approve_package(self, title, message):
             # A request stays inside this window until explicitly accepted.
@@ -2886,6 +2910,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                 if choice != QMessageBox.StandardButton.Yes:
                     return
             progress = {"install": "Requesting" if app.repo else "Installing", "remove": "Removing", "open": "Opening",
+                        "apply-layout": "Applying ReaPertino to", "restore-layout": "Restoring the layout for",
                         "check": "Checking", "update": "Updating", "auto-on": "Configuring", "auto-off": "Configuring"}
             self.hint(f"{progress[action]} {app.name}…")
             self.scroll.setEnabled(False)
@@ -2903,6 +2928,7 @@ def window(apps, updates=False, query=None, reef_office=False, compatibility=Fal
                     apps.update(reaper_catalog())
                 self.redraw()
             result = {"install": "installed", "remove": "removed", "open": "launched", "update": "updated",
+                      "apply-layout": "now uses ReaPertino Dark 13.", "restore-layout": "layout restored.",
                       "check": "checked", "auto-on": "automatic updates enabled", "auto-off": "automatic updates disabled"}
             message = f"{job.app.name} {result[job.action]}"
             if job.app.id == REAPER and job.action == "check":

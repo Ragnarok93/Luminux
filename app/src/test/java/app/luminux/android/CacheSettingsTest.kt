@@ -77,12 +77,40 @@ class CacheSettingsTest {
         }
         ui.onNodeWithText("Storage settings").performClick()
         ui.onNodeWithText("Home").assertExists()
+        ui.onNodeWithText("Android files").assertDoesNotExist()
         ui.waitUntil(5000) { ui.onAllNodesWithText("4 GB").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("12 gigabytes").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("12 GB").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Done").performClick()
         assertEquals(12,StorageCache(ui.activity,item).snapshot().limitGB)
         assertEquals(DEFAULT_CACHE_GB,defaultCacheLimit(ui.activity))
+    }
+
+    @Test fun androidFilesAreOptInPerInstallationAndCanBeDisabledAfterRevocation() {
+        val item=Installed(ui.activity.filesDir.resolve("linux-files"),"Cutefish",Mode.PROOT,0L,cutefishBase.sha)
+        val other=item.copy(folder=ui.activity.filesDir.resolve("linux-other"))
+        val prefs=storagePreferences(ui.activity,item)
+        val saved=storagePreferences(ui.activity,other)
+        saved.edit().putBoolean(ANDROID_FILES,true).apply()
+        val current=mutableStateOf(item)
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        AndroidFilesSettings(current.value,enabled=true)
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("Share with this desktop").assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText("Open All files access").performScrollTo().assertIsEnabled()
+        assertEquals(false,prefs.contains(ANDROID_FILES))
+        ui.runOnIdle { current.value=other }
+        ui.onNodeWithText("Sharing paused",substring=true).assertExists()
+        ui.onNodeWithText("Share with this desktop").performScrollTo().assertIsOn().performClick()
+        ui.onNodeWithText("Share with this desktop").assertIsOff()
+        assertEquals(false,saved.getBoolean(ANDROID_FILES,true))
+        assertEquals(false,prefs.contains(ANDROID_FILES))
     }
 
     @Test fun activityCanBeResetEvenAfterAndroidEvictsTheFiles() {

@@ -9,6 +9,7 @@ on:
       - 'app/src/main/assets/menu_integration.py'
       - 'tools/check_reaper.py'
       - 'tools/check-reaper-store.py'
+      - 'tools/check-reaper-layout.py'
       - 'tools/check-wayland.py'
       - 'tools/check-profile.py'
       - 'tools/desktop.sh'
@@ -23,6 +24,9 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -I tools/check-reaper-store.py
+      - name: Verify upstream ReaPertino setup and rollback
+        if: github.event_name == 'workflow_dispatch' || (github.ref != 'refs/heads/main' && contains(github.event.head_commit.message, '[reaper-live]'))
+        run: python3 -I tools/check-reaper-layout.py
   # Keep the publisher download and licensed GUI evaluation opt-in.
   # Ordinary Store changes run the offline update and recovery tests above.
   wayland:

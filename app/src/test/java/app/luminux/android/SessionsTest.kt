@@ -11,6 +11,47 @@ import org.junit.rules.TemporaryFolder
 class SessionsTest {
     @get:Rule val temp=TemporaryFolder()
 
+    @Test fun onlyTheCutefishDesktopCanRequestTheFixedAndroidMount() {
+        val helper=GuestRuntime(File("/lib"),temp.root)
+        val display=java.util.UUID.randomUUID()
+        val home=java.util.UUID.randomUUID()
+        val requested=helper.chroot(temp.root,"desktop-browser",display,RenderNode.FIRST,home,androidFiles=true)
+        assertTrue(requested.last().endsWith(" $display 128 android-files home-$home"))
+        assertFalse(requested.last().contains("/storage/"))
+        assertFalse(helper.chroot(temp.root,"desktop-browser",display).last().contains("android-files"))
+        for(action in listOf("apt","desktop","kvm","kvm-system","shell","probe","check","home")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                helper.chroot(temp.root,action,display,androidFiles=true)
+            }
+        }
+        assertEquals(listOf("-b","/storage/emulated/10:/mnt/Android!"),
+            androidFilesBind(File("/storage/emulated/10"),1010001))
+        assertThrows(IllegalArgumentException::class.java) {
+            androidFilesBind(File("/storage/emulated/0"),1010001)
+        }
+    }
+
+    @Test fun androidMountNeverCoversUserFilesOrFollowsGuestAliases() {
+        val root=temp.newFolder("guest")
+        val other=temp.newFolder("unrelated")
+        val mnt=File(root,"mnt")
+        val target=File(mnt,"Android")
+        Files.createSymbolicLink(mnt.toPath(),other.toPath())
+        assertFalse(androidMountPoint(root))
+        assertFalse(File(other,"Android").exists())
+        Files.delete(mnt.toPath())
+        assertTrue(mnt.mkdir())
+        Files.createSymbolicLink(target.toPath(),other.toPath())
+        assertFalse(androidMountPoint(root))
+        Files.delete(target.toPath())
+        assertTrue(androidMountPoint(root))
+        assertTrue(androidMountPoint(root))
+        val note=File(target,"keep")
+        note.writeText("user content")
+        assertFalse(androidMountPoint(root))
+        assertEquals("user content",note.readText())
+    }
+
     @Test fun onlyCleanCutefishLogoutSkipsTheTerminal() {
         assertTrue(isCutefishLogout(Task.DESKTOP,DesktopEnvironment.CUTEFISH,0))
         for(status in listOf(1,125,137,-9))

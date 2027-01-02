@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
 ELF = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0"
@@ -45,6 +46,17 @@ def archive(version, extra=None, binary=ELF):
     return data.getvalue()
 
 
+def setup_archive(extra=None):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as package:
+        for filename in ("install.py", extra):
+            if filename:
+                entry = zipfile.ZipInfo("reapertino-v1.0.7/" + filename)
+                entry.external_attr = 0o100644 << 16
+                package.writestr(entry, b"# setup fixture")
+    return data.getvalue()
+
+
 class Reaper(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -59,12 +71,19 @@ class Reaper(unittest.TestCase):
         self.addCleanup(account.stop)
         self.manager = m = load("reaper_store")
         self.requests = []
+        self.theme = setup_archive()
+        m.THEME_SHA = hashlib.sha256(self.theme).hexdigest()
+        setup = mock.patch.object(m, "run_setup", side_effect=self.simulate_setup)
+        self.setup = setup.start()
+        self.addCleanup(setup.stop)
         self.publish("7.87")
 
         def fetch(url, timeout):
             self.requests.append(url)
             if url == m.HASH_PAGE:
                 data = self.html
+            elif url == m.THEME_URL:
+                data = self.theme
             else:
                 self.assertEqual(url, self.url)
                 data = self.package
@@ -75,6 +94,23 @@ class Reaper(unittest.TestCase):
         opener = mock.patch.object(m.urllib.request, "build_opener", return_value=mock.Mock(open=fetch))
         opener.start()
         self.addCleanup(opener.stop)
+
+    def simulate_setup(self, source, profile, restore=False):
+        # Exercise the Store transaction without executing downloaded code.
+        # The real upstream setup runs in the two ARM64 desktop sessions.
+        m = self.manager
+        self.assertEqual((source / "install.py").read_bytes(), b"# setup fixture")
+        prefs = profile / "reaper.ini"
+        theme = profile / m.THEME.relative_to(m.PROFILE)
+        if restore:
+            prefs.write_bytes(self.original)
+            theme.unlink()
+        else:
+            self.original = prefs.read_bytes()
+            theme.parent.mkdir(parents=True, exist_ok=True)
+            theme.write_bytes(b"full theme")
+            with prefs.open("a") as stream:
+                stream.write(f"transport_dock_pos=3\nlastthemefn5={m.THEME}\n")
 
     def publish(self, version, **kwargs):
         self.package = archive(version, **kwargs)
@@ -127,6 +163,156 @@ class Reaper(unittest.TestCase):
         self.assertFalse(m.CURRENT.is_symlink())
         m.manage("install")
         self.assertEqual(prefs.read_text(), "[reaper]\nmy_prefs=1\n")
+        self.setup.assert_not_called()
+        self.assertNotIn(m.THEME_URL, self.requests)
+
+    def test_theme_integrity_and_redirect_isolation(self):
+        m = self.manager
+        upstream = load("reaper_store")  # unmodified release pin, independent of fixture
+        self.assertEqual(upstream.THEME_URL,
+                         "https://github.com/mtunix/reapertino/releases/download/v1.0.7/reapertino-v1.0.7.zip")
+        self.assertEqual(upstream.THEME_SHA, "a5cddf58881712ce6f3a34528432c9fce1e76f4e3da3d39441142abdff1318cf")
+        for handler, url in ((m.ThemeRedirect, "https://github.com.invalid/look"),
+                             (m.ThemeRedirect, "http://release-assets.githubusercontent.com/look"),
+                             (m.ThemeRedirect, "https://www.reaper.fm/look"),
+                             (m.Redirect, m.THEME_URL)):
+            with self.assertRaises(m.Error):
+                handler().redirect_request(None, None, 302, "", {}, url)
+        self.theme += b"bad"
+        with self.assertRaisesRegex(m.Error, "ReaPertino"):
+            m.manage("install")
+        self.setup.assert_not_called()
+        self.assertFalse(m.CURRENT.is_symlink())
+        self.assertFalse(m.THEME.exists())
+        self.assertFalse(m.DESKTOP.exists())
+        self.assertFalse((m.PROFILE / "reaper.ini").exists())
+
+    def test_invalid_layout_archive_never_reaches_setup(self):
+        m = self.manager
+        for payload in (b"invalid zip", setup_archive("../outside")):
+            self.theme = payload
+            m.THEME_SHA = hashlib.sha256(payload).hexdigest()
+            with self.assertRaises(m.Error):
+                m.manage("install")
+            self.setup.assert_not_called()
+            self.assertFalse(m.PROFILE.exists())
+            self.assertFalse(m.CURRENT.is_symlink())
+            self.assertFalse(m.DESKTOP.exists())
+
+    def test_interrupted_setup_keeps_fresh_install_retryable(self):
+        m = self.manager
+
+        def interrupted(source, profile, restore=False):
+            self.simulate_setup(source, profile)
+            raise m.Error("interrupted")
+
+        self.setup.side_effect = interrupted
+        with self.assertRaises(m.Error):
+            m.manage("install")
+        self.assertFalse(m.PROFILE.exists())
+        self.assertFalse(m.CURRENT.is_symlink())
+        self.assertFalse(m.DESKTOP.exists())
+        self.setup.side_effect = self.simulate_setup
+        m.manage("install")
+        self.assertTrue(m.status()["reapertino"])
+        self.assertEqual(m.THEME.read_bytes(), b"full theme")
+
+    def test_layout_applied_once_across_upgrade_and_reinstall(self):
+        m = self.manager
+        m.manage("install")
+        self.assertEqual(self.requests, [m.HASH_PAGE, self.url, m.THEME_URL])
+        self.assertTrue(m.status()["reapertino"])
+        ini = configparser.ConfigParser()
+        prefs = m.PROFILE / "reaper.ini"
+        ini.read(prefs)
+        self.assertEqual(ini["reaper"]["transport_dock_pos"], "3")
+        self.assertEqual(ini["reaper"]["lastthemefn5"], str(m.THEME))
+        self.assertEqual(ini["reaper"]["mixwnd_dock"], "1")
+        self.assertEqual(ini["reaper"]["mixwnd_vis"], "1")
+        self.assertEqual(ini["reaper"]["projtimemode"], "6")
+        self.assertEqual(ini["reaper"]["linux_audio_mode"], "3")
+        self.assertEqual(ini["reaper"]["linux_audio_srate"], "48000")
+        personal = "[reaper]\nlastthemefn5=/my/custom.ReaperThemeZip\n"
+        prefs.write_text(personal)
+        m.THEME.write_bytes(b"my changes")
+        self.publish("7.88")
+        m.manage("update")
+        m.manage("remove")
+        m.manage("install")
+        m.manage("schedule")
+        self.assertEqual(self.requests.count(m.THEME_URL), 1)
+        self.setup.assert_called_once()
+        self.assertEqual(prefs.read_text(), personal)
+        self.assertEqual(m.THEME.read_bytes(), b"my changes")
+
+    def test_concurrent_profile_creation_wins(self):
+        m = self.manager
+        prefs = m.PROFILE / "reaper.ini"
+
+        def save_during_setup(source, profile, restore=False):
+            self.simulate_setup(source, profile)
+            m.PROFILE.mkdir()
+            prefs.write_text("[reaper]\ncustom=mine\n")
+
+        self.setup.side_effect = save_during_setup
+        m.manage("install")
+        self.assertEqual(prefs.read_text(), "[reaper]\ncustom=mine\n")
+        self.assertFalse(m.THEME.exists())
+        self.assertFalse(m.status()["reapertino"])
+        self.assertEqual(m.status()["installed_version"], "7.87")
+
+    def test_explicit_layout_and_restore_require_closed_editor(self):
+        m = self.manager
+        m.PROFILE.mkdir(parents=True)
+        prefs = m.PROFILE / "reaper.ini"
+        original = "[reaper]\nlinux_audio_srate=44100\ncustom=mine\n"
+        prefs.write_text(original)
+        m.manage("install")
+        m.manage("schedule")
+        self.assertFalse(m.status()["reapertino"])
+        self.setup.assert_not_called()
+        with m.locked("lock", shared=True), self.assertRaises(m.Error):
+            m.manage("apply-layout")
+        self.setup.assert_not_called()
+        m.manage("apply-layout")
+        self.assertTrue(m.status()["reapertino"])
+        self.assertIn(original, prefs.read_text())
+        self.assertEqual(m.THEME.read_bytes(), b"full theme")
+        with self.assertRaises(m.Error):
+            m.manage("apply-layout")
+        with m.locked("lock", shared=True), self.assertRaises(m.Error):
+            m.manage("restore-layout")
+        self.assertTrue(m.status()["reapertino"])
+        self.setup.assert_called_once()
+        m.manage("restore-layout")
+        self.assertFalse(m.status()["reapertino"])
+        self.assertFalse(m.THEME.exists())
+        self.assertEqual(prefs.read_text(), original)
+        self.assertEqual(m.status()["installed_version"], "7.87")
+        with self.assertRaises(m.Error):
+            m.manage("restore-layout")
+        self.assertEqual(self.setup.call_count, 2)
+
+    def test_existing_theme_files_stay_untouched(self):
+        m = self.manager
+        m.THEME.parent.mkdir(parents=True)
+        m.THEME.write_bytes(b"personal theme")
+        m.manage("install")
+        self.setup.assert_not_called()
+        self.assertNotIn(m.THEME_URL, self.requests)
+        self.assertFalse((m.PROFILE / "reaper.ini").exists())
+        m.RUNTIME = self.home / "luminux-reaper-runtime"
+        m.RUNTIME.touch()
+        with mock.patch("os.execv", side_effect=SystemExit), self.assertRaises(SystemExit):
+            m.manage("open")
+        ini = configparser.ConfigParser()
+        ini.read(m.PROFILE / "reaper.ini")
+        self.assertEqual(ini["reaper"]["linux_audio_mode"], "3")
+        self.assertNotIn("lastthemefn5", ini["reaper"])
+        self.publish("7.88")
+        m.manage("update")
+        m.manage("remove")
+        self.assertEqual(m.THEME.read_bytes(), b"personal theme")
 
     def test_store_and_desktop_dispatch(self):
         m = self.manager
@@ -134,9 +320,18 @@ class Reaper(unittest.TestCase):
         app = store.reaper_catalog()[store.REAPER]
         self.assertTrue(app.matches("reaper"))
         self.assertFalse(app.installed)
+        self.assertFalse(app.reapertino)
+        with self.assertRaises(store.StoreError):
+            store.perform(app, "apply-layout")
         m.manage("install")
         app = store.reaper_catalog()[store.REAPER]
         self.assertTrue(app.installed)
+        self.assertTrue(app.reapertino)
+        with mock.patch.dict(os.environ, LUMINUX_CATALOG_INSTALL="0"), self.assertRaises(store.StoreError):
+            store.perform(app, "restore-layout")
+        with mock.patch("subprocess.run", return_value=mock.Mock(returncode=0)) as run:
+            store.perform(app, "restore-layout")
+            self.assertEqual(run.call_args.args[0][-2:], [str(store.REAPER_MANAGER), "restore-layout"])
         self.assertEqual(store.menu_desktop_id(app), "reaper.desktop")
         self.assertEqual(store.shell_launcher(app), m.DESKTOP)
         self.assertEqual(store.launch_args(app)[1][-1], "open")
@@ -147,6 +342,7 @@ class Reaper(unittest.TestCase):
         m.RUNTIME.touch()
         with mock.patch("os.execv", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
             m.manage("open", ["project name.rpp"])
+        self.assertEqual(m.THEME.read_bytes(), b"full theme")
         execute.assert_called_once_with(str(m.RUNTIME), [str(m.RUNTIME), str(m.CURRENT.resolve() / "REAPER/reaper"),
                                                        "project name.rpp"])
 
@@ -192,6 +388,8 @@ class Reaper(unittest.TestCase):
 
     def test_first_run_preserves_settings_and_respects_menu_opt_out(self):
         runtime = load("reaper_runtime")
+        m = self.manager
+        m.manage("install")
         auth = self.home / "Xauthority"
         auth.touch(mode=0o600)
         (self.home / "reaper-x11.json").write_text(json.dumps(dict(DISPLAY=":25", XAUTHORITY=str(auth))))
@@ -209,11 +407,6 @@ class Reaper(unittest.TestCase):
             extension.assert_not_called()
             self.assertNotIn("LUMINUX_REAPER_MENU", os.environ)
             self.assertEqual(os.environ["DISPLAY"], ":25")
-            # Verify that defaults are an actual, multi-line INI file.
-            ini = configparser.ConfigParser()
-            ini.read(prefs)
-            self.assertEqual(ini["reaper"]["linux_audio_mode"], "3")
-            self.assertEqual(ini["reaper"]["linux_audio_srate"], "48000")
             personal = "[reaper]\ncustom=mine\n"
             prefs.write_text(personal)
             policy.return_value.returncode = 0

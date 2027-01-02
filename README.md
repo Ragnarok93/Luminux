@@ -46,12 +46,30 @@ built for ARM64 with a private Wayland output inside labwc.
 
 **Files and Favorites** are included in the APK. End your desktop session,
 update Luminux in place and start Cutefish again. Files shows Home, Desktop,
-Photos, Videos and Documents above Trash. Photos opens your existing Pictures
+Photos, Videos, Documents and Android above Trash. Photos opens your existing Pictures
 folder. To pin another folder, open it and click **+** beside **Favorites**
 or press **Ctrl+D**. You can also right-click a folder and choose **Add to
 Favorites**. Right-click a shortcut and choose **Remove from Favorites**,
 or press **Ctrl+Shift+D** in that folder. Removing a shortcut keeps the
 folder and its files. Each installation saves its own list in Home.
+
+**Android** opens the phone's shared **Internal storage** in Files. This is
+a live folder. When enabled, all apps on that desktop can read, change and
+delete shared files. Android's restrictions on private app data still apply.
+To connect a Debian 13 Cutefish desktop in PRoot or chroot, do the following.
+
+1. End the desktop session. In Luminux open the system's **Storage settings
+   → Android files → Open All files access**. Grant Luminux access in Android.
+2. Return to Luminux and turn on **Share with this desktop**. The Android
+   permission applies to Luminux, while this switch belongs to one installation.
+3. Launch with **Trust this Cutefish desktop** enabled. Choose
+   **Files → Favorites → Android**. The desktop path is `/mnt/Android`.
+
+To disconnect, end the session and turn off sharing. You can also revoke
+the Android grant under **Review All files access**. The share is off by
+default and is separate from the `~/Android` inbox for individual transfers.
+Removing a pin only changes the sidebar. Use **Ctrl+D** in `/mnt/Android`
+to pin it again. Package setup and terminal-only sessions do not get this bind.
 
 **Upgrading from 0.7.107?** End the desktop session, install the APK over
 Luminux, then start Cutefish. For an existing Windows Apps installation,
@@ -511,6 +529,24 @@ Debian 13 Cutefish desktop. In **App Store**, search for **REAPER**, select
 from [Cockos](https://www.reaper.fm/download.php?hashes=1) and compares it
 with the publisher’s SHA-256. REAPER is proprietary. Cockos offers a
 60-day evaluation and sells licenses separately.
+
+New profiles open with the **ReaPertino Dark 13 workspace**. The Store
+downloads the [full Linux release](https://github.com/mtunix/reapertino/releases/tag/v1.0.7)
+(32 MiB) and verifies its pinned SHA-256 before running the Python installer
+as your desktop user. It adds the top transport, inspector, track icons,
+toolbars, context menus, Linux window colors and Lua panels. Keyboard and
+mouse bindings and the audio device stay yours. The inspector can be
+toggled with its button in the top bar. Maximize REAPER for the most room.
+The colored tracks, regions and meters in example screenshots belong to
+the open project. Your first project starts empty.
+
+If you already have a REAPER profile, close REAPER and open its installed
+details in **App Store**. Choose **Apply ReaPertino Dark 13** and confirm.
+To undo the workspace changes, close REAPER and choose **Restore previous
+layout** in the same place. Both actions download the verified installer.
+Keep the `ReaPertino-Backups` folder in your REAPER profile for undo.
+Changing only the color theme leaves the panels and toolbars installed.
+REAPER updates and reinstalls preserve existing profiles.
 
 On **Updates**, choose **Check** to look for a release or **Update** to
 install one. **Automatic updates** is on by default. At desktop startup

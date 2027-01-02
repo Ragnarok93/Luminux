@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-user REAPER installs from Cockos. No vendor installer or root helper."""
+"""Install REAPER and ReaPertino as the desktop user in a trusted Cutefish session."""
 import contextlib
+import ctypes
+import errno
 import fcntl
 import hashlib
 import html
@@ -14,12 +16,14 @@ import re
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 
 
 DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -29,6 +33,25 @@ ICON = CURRENT / "REAPER/Resources/main.png"
 DESKTOP = DATA / "applications/reaper.desktop"
 RUNTIME = Path("/tmp/luminux-reaper-runtime")
 HASH_PAGE = "https://www.reaper.fm/download.php?hashes=1"
+# The full Linux workspace needs the startup helper, scripts and toolbars.
+# Pin the complete upstream archive independently of Cockos updates.
+PROFILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "REAPER"
+THEME = PROFILE / "ColorThemes/ReaPertinoDark13.ReaperThemeZip"
+LAYOUT = ".luminux-reapertino"
+PACKAGE = "reapertino-v1.0.7"
+THEME_URL = f"https://github.com/mtunix/reapertino/releases/download/v1.0.7/{PACKAGE}.zip"
+THEME_SHA = "a5cddf58881712ce6f3a34528432c9fce1e76f4e3da3d39441142abdff1318cf"
+MAX_THEME = 40 * 1024 * 1024
+AUDIO = b"""[reaper]
+linux_audio_mode=3
+linux_audio_nch_in=0
+linux_audio_nch_out=2
+linux_audio_srate=48000
+linux_audio_bsize=512
+linux_audio_bufs=4
+linux_audio_bits=32
+linux_audio_srateor=1
+"""
 # Minimum reviewed release. Never allow an old page to downgrade an installation.
 MINIMUM = "7.86"
 MINIMUM_SHA = "5b33b51db5dac1f74172b449eb765b9778df4dbdcb164d930a947d8cb3476656"
@@ -78,19 +101,26 @@ def release(page):
 
 
 class Redirect(urllib.request.HTTPRedirectHandler):
+    hosts = ("www.reaper.fm", "reaper.fm", "dlcf.reaper.fm")
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         url = urllib.parse.urlsplit(newurl)
-        if url.scheme != "https" or url.netloc not in ("www.reaper.fm", "reaper.fm", "dlcf.reaper.fm"):
-            raise Error("Cockos redirected this download to an unrecognized location.")
+        if url.scheme != "https" or url.netloc not in self.hosts:
+            raise Error("Download redirected to an unrecognized location.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class ThemeRedirect(Redirect):
+    hosts = ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
 
 def fetch(url, output, maximum):
     digest = hashlib.sha256()
     deadline = time.monotonic() + 180
-    with urllib.request.build_opener(Redirect).open(url, timeout=25) as response:
+    redirect = ThemeRedirect if url == THEME_URL else Redirect
+    with urllib.request.build_opener(redirect).open(url, timeout=25) as response:
         if response.status != 200:
-            raise Error("Cockos returned an incomplete download.")
+            raise Error("The publisher returned an incomplete download.")
         while block := response.read(128 * 1024):
             maximum -= len(block)
             if maximum < 0 or time.monotonic() > deadline:
@@ -190,7 +220,7 @@ def status():
     version, _ = current()
     latest, checked = last_check()
     return dict(installed_version=version, latest_version=latest, checked=checked,
-                auto_update=not (ROOT / "manual").exists())
+                auto_update=not (ROOT / "manual").exists(), reapertino=has_layout())
 
 
 def tree_digest(folder):
@@ -245,6 +275,124 @@ def locked(name, shared=False):
         yield lock
 
 
+def has_layout():
+    try:
+        return read(PROFILE / LAYOUT) == PACKAGE.encode()
+    except (OSError, ValueError):
+        return False
+
+
+@contextlib.contextmanager
+def setup_files():
+    # The archive contains Python and Lua. Authenticate the entire download
+    # before opening the ZIP. Only import from this private, short-lived copy.
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        with tempfile.TemporaryFile(dir=ROOT) as archive:
+            if fetch(THEME_URL, archive, MAX_THEME) != THEME_SHA:
+                raise Error("ReaPertino failed SHA-256 verification. Please retry installation.")
+            try:
+                with zipfile.ZipFile(archive) as package:
+                    files = package.infolist()
+                    if len(files) > 1200 or sum(f.file_size for f in files) > MAX_THEME * 2:
+                        raise Error("Unexpected ReaPertino package size.")
+                    for item in files:
+                        path = Path(item.filename)
+                        if (not path.is_relative_to(PACKAGE) or ".." in path.parts
+                                or stat.S_ISLNK(item.external_attr >> 16)):
+                            raise Error("Unexpected ReaPertino package path.")
+                    package.extractall(tmp)
+            except zipfile.BadZipFile as error:
+                raise Error("Damaged ReaPertino release.") from error
+        source = Path(tmp) / PACKAGE
+        if not (source / "install.py").is_file():
+            raise Error("ReaPertino setup is missing.")
+        yield source
+
+
+# The installer records the absolute theme path both in its rollback
+# manifest and in reaper.ini. Give it the final location even when preparing
+# a new profile privately. The reviewed installer on disk stays untouched.
+SETUP = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import install
+preferences = install.preferences
+def relocated(args, resource, theme):
+    return preferences(args, resource, os.path.join(sys.argv[2], theme) if theme else None)
+install.preferences = relocated
+sys.exit(install.main(sys.argv[3:]))
+"""
+
+
+def run_setup(source, profile, restore=False):
+    # Use upstream's own backups and merge logic. --no-keys still registers
+    # the actions called by the toolbar without rebinding keyboard shortcuts.
+    options = ["uninstall"] if restore else [
+        "install", "--variant", "dark13", "--panels", "--startup", "--menus",
+        "--no-keys", "--no-mouse", "--no-prefs"]
+    try:
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", "-S", "-B", "-c", SETUP, source, PROFILE,
+             *options, "--resource", profile], cwd=source, capture_output=True,
+            stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=75)
+    except subprocess.TimeoutExpired as error:
+        raise Error("ReaPertino setup timed out. Close REAPER and retry.") from error
+    if result.returncode:
+        raise Error("ReaPertino setup failed. " + result.stderr.strip()[:200])
+    if not restore:
+        required = ("Scripts/__startup.lua", "Scripts/ReaPertino/reapertino_control_bar_state.lua",
+                    "reaper-kb.ini", "reaper-menu.ini", "libSwell-user.colortheme",
+                    THEME.relative_to(PROFILE))
+        if any(not (profile / file).is_file() for file in required):
+            raise Error("ReaPertino did not install all panel and toolbar files.")
+
+
+def new_profile():
+    # An existing resource directory can contain personal files even when
+    # reaper.ini is absent. Offer the layout in Store details in that case.
+    if os.path.lexists(PROFILE):
+        return
+    directory(PROFILE.parent)
+    with setup_files() as source, tempfile.TemporaryDirectory(dir=PROFILE.parent) as tmp:
+        staged = Path(tmp) / "REAPER"
+        staged.mkdir(mode=0o700)
+        # Match the docked mixer and bars ruler in the upstream Dark 13 example.
+        (staged / "reaper.ini").write_bytes(AUDIO + b"mixwnd_vis=1\nmixwnd_dock=1\ndockheight=300\nprojtimemode=6\n")
+        run_setup(source, staged)
+        (staged / LAYOUT).write_bytes(PACKAGE.encode())
+        # Publish the complete workspace in one step. A concurrent first
+        # launch or manual setup always wins, even under PRoot.
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        if rename(-100, os.fsencode(staged), -100, os.fsencode(PROFILE), 1):  # RENAME_NOREPLACE
+            code = ctypes.get_errno()
+            if code != errno.EEXIST:
+                raise OSError(code, os.strerror(code), str(PROFILE))
+
+
+def ensure_audio():
+    # Older Store installations and profiles reset by their owner.
+    directory(PROFILE)
+    try:
+        with (PROFILE / "reaper.ini").open("xb") as ini:
+            ini.write(AUDIO)
+    except FileExistsError:
+        pass
+
+
+def change_layout(restore):
+    if restore != has_layout():
+        raise Error("REAPER layout changed. Reopen the App Store and check the installed layout.")
+    if not restore and os.path.lexists(PROFILE / LAYOUT):
+        raise Error("Another ReaPertino installation is present. Your files have been kept.")
+    with locked("lock"), setup_files() as source:
+        ensure_audio()
+        run_setup(source, PROFILE, restore)
+        if restore:
+            (PROFILE / LAYOUT).unlink()
+        else:
+            atomic(PROFILE / LAYOUT, PACKAGE.encode())
+
+
 def install(version, digest, url):
     # Unique generations keep reinstalls possible even after an interrupted
     # upgrade or when an old tree has been preserved for a user's edits.
@@ -257,6 +405,8 @@ def install(version, digest, url):
                 raise Error("REAPER download failed Cockos SHA-256 verification.")
             archive.seek(0)
             extract(archive, stage)
+        if not CURRENT.is_symlink():
+            new_profile()
         (stage / ".luminux").write_text(name)
         (stage / ".contents").write_bytes(tree_digest(stage))
         with locked("lock"):
@@ -317,6 +467,7 @@ def manage(action, args=()):
             binary = str((CURRENT / "REAPER/reaper").resolve(strict=True))
             command = [binary, *open_args(args)]
             if RUNTIME.is_file():
+                ensure_audio()
                 command.insert(0, str(RUNTIME))
             os.set_inheritable(lock.fileno(), True)
             os.execv(command[0], command)
@@ -328,7 +479,9 @@ def manage(action, args=()):
             return
         if action == "schedule":
             age = time.time() - last_check()[1]
-            if not old or (ROOT / "manual").exists() or 0 <= age < 86400:
+            if not old or (ROOT / "manual").exists():
+                return
+            if 0 <= age < 86400:
                 return
         if os.path.lexists(DESKTOP) and (not old or read(DESKTOP) != ENTRY):
             raise Error("A different reaper.desktop exists. Your launcher has been kept.")
@@ -344,6 +497,9 @@ def manage(action, args=()):
             raise Error("Install REAPER from the Luminux Cutefish session.")
         if action != "install" and not old:
             raise Error("Install REAPER first.")
+        if action in ("apply-layout", "restore-layout"):
+            change_layout(action == "restore-layout")
+            return
         with tempfile.TemporaryFile(dir=ROOT) as page:
             fetch(HASH_PAGE, page, 2 * 1024 * 1024)
             page.seek(0)
@@ -367,7 +523,8 @@ def manage(action, args=()):
 
 def main(args):
     action = args[0] if args else ""
-    if action not in ("install", "check", "update", "remove", "status", "open", "schedule", "auto-on", "auto-off"):
+    if action not in ("install", "check", "update", "remove", "status", "open", "schedule",
+                      "auto-on", "auto-off", "apply-layout", "restore-layout"):
         return 2
     try:
         result = manage(action, args[1:])

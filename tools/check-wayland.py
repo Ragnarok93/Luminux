@@ -19,7 +19,11 @@ assert not (tmp/"wsi.trace").exists() and not (tmp/"wl-accepted").exists()
 s=socket.socket(socket.AF_UNIX)
 s.settimeout(25 if native else 8)
 s.connect(str(tmp/"screen"))
-w,h=1280,720
+# A live output resize scales the nested desktop rather than giving the
+# editor more space. Start REAPER at the native full-HD mode in check-profile.
+modes=[(1280,720),(1600,900),(1920,1080)]
+initial_mode=2 if native and "--reaper" in sys.argv else 0
+w,h=modes[initial_mode]
 fd=os.memfd_create("luminux",os.MFD_ALLOW_SEALING)
 slot_bytes=1920*1080*4
 capacity=2*slot_bytes
@@ -35,7 +39,6 @@ slots=[None]*3
 pending=[[full]*rows for _ in slots]
 order=[0,1,2,1,0,2]
 frames=partial=copied=0
-modes=[(1280,720),(1600,900),(1920,1080)]
 def packet_bytes(n):
     packet=bytearray()
     while len(packet)<n:
@@ -73,17 +76,17 @@ def check_retained():
         start=slot*slot_bytes
         assert pixels[start:start+len(data)]==data,("Overwrote an unreleased image",slot)
 
-def cutefish_frame(mode=0,first=False):
+def cutefish_frame(mode=initial_mode,first=False):
     if len(retained)==2:
         check_retained()
         release,_=retained.pop(0)
         s.sendall(bytes([10+release]))
     slot=1-retained[0][0] if retained else 0
-    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==0 else 3)
+    data,rearm,masks,tag=stream_packet(slot,mode,5 if mode==initial_mode else 3)
     check_retained()
     if not retained: assert rearm==0
     retained.append((slot,data))
-    if mode==0: assert tag==64,tag
+    if mode==initial_mode: assert tag==64,tag
     if first: assert min(masks)==(1<<(modes[mode][0]//32))-1,masks
     image=Image.frombytes("RGB",modes[mode],data,"raw","RGBX" if tag&2 else "BGRX",0,-1 if tag&1 else 1)
     return image,masks
@@ -118,7 +121,7 @@ def paired_frame(expected,full_frame):
 
 def frame():
     global frames,partial,copied
-    image,masks=(cutefish_frame if native else paired_frame)(0,not frames)
+    image,masks=(cutefish_frame if native else paired_frame)(initial_mode,not frames)
     # Different release times on two screens make reuse order unpredictable.
     for history in pending:
         for y,bits in enumerate(masks): history[y]|=bits
@@ -668,6 +671,9 @@ open("/tmp/login-returned", "w").close()
 
     folders=("Desktop","Pictures","Videos","Documents","Projects")
     defaults=["file:///home/luminux"]+[f"file:///home/luminux/{folder}" for folder in folders]
+    # The phone shortcut is added after legacy favorites, even when the
+    # existing list already includes user pins. A restart must not duplicate it.
+    defaults.append("file:///mnt/Android")
     studio=defaults[0]+"/Studio%20Files"
     if runtime=="chroot":
         assert favorites()==defaults+[studio], ("Missing saved favorites",favorites())
@@ -745,6 +751,38 @@ open("/tmp/login-returned", "w").close()
     capture_files("undo")
     assert not copied_note.exists() and (home/"Studio Files/Notes.txt").is_file()
     print("Verified Files copy and undo",runtime,flush=True)
+
+    # Use actual sidebar and file-grid clicks. Read the host source from
+    # outside the guest, so an empty mount point or ~/Android cannot pass.
+    phone=Path("/storage/emulated/0")
+    def copy_across(source_y,dest_y,source,target,label):
+        assert source.is_file() and not target.exists()
+        content=source.read_bytes()
+        click(286,source_y)
+        time.sleep(.8)
+        if label=="android-read":
+            capture_files("android")
+        click(484,170)
+        control("c")
+        click(286,dest_y)
+        time.sleep(.8)
+        control("v")
+        for _ in range(80):
+            if target.is_file() and target.read_bytes()==content: break
+            time.sleep(.1)
+        capture_files(label)
+        assert target.is_file() and target.read_bytes()==content, (runtime,label)
+        control("z")
+        for _ in range(80):
+            if not target.exists(): break
+            time.sleep(.1)
+        assert not target.exists() and source.read_bytes()==content, (runtime,label,"undo")
+
+    # At 720p, the Projects, Android and Studio Files rows are 35 px apart.
+    copy_across(387,352,phone/"Phone note.txt",home/"Projects/Phone note.txt","android-read")
+    copy_across(422,387,home/"Studio Files/Notes.txt",phone/"Notes.txt","android-write")
+    assert (home/"Android/Transfer.txt").read_text()=="Keep the file exchange separate.\n"
+    print("Verified Android favorite, read/write, undo and separate ~/Android",runtime,flush=True)
     control("w")
     for _ in range(60):
         if (tmp/"files-exit").is_file(): break

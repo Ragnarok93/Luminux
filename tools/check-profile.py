@@ -1,4 +1,5 @@
 """Exercise one catalog desktop with both real ARM64 launchers in Actions."""
+import contextlib
 import fcntl
 import math
 import wave
@@ -15,6 +16,30 @@ import time
 import uuid
 
 from PIL import Image, ImageChops
+
+
+PHONE = Path("/storage/emulated/0")
+
+
+@contextlib.contextmanager
+def phone_storage():
+    # Only on a disposable Actions runner. Refuse any pre-existing /storage,
+    # even an empty directory. Never clean up recursively or mount host data.
+    subprocess.run(["sudo", "mkdir", "/storage"], check=True)
+    note = PHONE / "Phone note.txt"
+    try:
+        subprocess.run(["sudo", "mkdir", PHONE.parent, PHONE], check=True)
+        subprocess.run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", PHONE], check=True)
+        PHONE.chmod(0o700)
+        note.write_text(f"Android shared storage test {uuid.uuid4()}\n")
+        identity = note.stat()
+        yield
+        assert os.path.samestat(note.stat(), identity)
+        assert list(PHONE.iterdir()) == [note]
+    finally:
+        note.unlink(missing_ok=True)
+        (PHONE / "Notes.txt").unlink(missing_ok=True)
+        subprocess.run(["sudo", "rmdir", PHONE, PHONE.parent, "/storage"], check=True)
 
 
 def await_status(base, status, seconds):
@@ -218,7 +243,8 @@ def check_desktop(command, panel, directory, name, expected, wayland, lease=None
                 if live:
                     # Run package work as the app UID, outside the desktop's
                     # chroot. Only expose the exact test helper and inputs.
-                    root = command[-2] if lease else command[command.index("-r") + 1]
+                    # sudo helper desktop[-browser] ROOT UUID [options...]
+                    root = command[3] if lease else command[command.index("-r") + 1]
                     for path in ("tools/check_live_store.py", "tools/apt.sh", "luminux-apt.so",
                                  "proot/src/proot", "proot/src/loader/loader",
                                  "app/src/main/assets/cutefish-store.py"):
@@ -800,6 +826,7 @@ test "$HOME" = /tmp
 grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 grep -Eq '^[^ ]+ /proc proc ro[, ]' /proc/mounts
 test ! -e /dev/kvm && test ! -e /dev/dri && test ! -d /home/luminux
+test ! -e "/mnt/Android/Phone note.txt"
 test -z "${LUMINUX_KVM_FD:-}" && test -z "${PROOT_LOADER:-}"
 """
     if store:
@@ -899,7 +926,11 @@ def check_profile(profile, environment):
         panel = {"cutefish": "lxqt-panel", "lxqt": "lxqt-panel", "xfce": "xfce4-panel", "plasma": "plasmashell"}[environment]
     prefix = f"profile={profile}\nenvironment={environment}\n"
     provision = prefix + Path("tools/apt.sh").read_text() + "\n" + Path("tools/provision.sh").read_text()
-    desktop = prefix + "geometry=1280x720\naudio=on\n" + Path("tools/desktop.sh").read_text()
+    geometry = "1920x1080" if reaper else "1280x720"
+    desktop = prefix + f"geometry={geometry}\naudio=on\n" + Path("tools/desktop.sh").read_text()
+    if name == "debian-cutefish-native":
+        share = PHONE.stat()
+        desktop = f"android_files=on\nandroid_identity={share.st_dev}:{share.st_ino}\n" + desktop
     if wayland:
         desktop = "wayland=on\n" + desktop
     if environment == "cutefish":
@@ -1591,6 +1622,9 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
             (guest / "opt/luminux-cutefish/current/usr/bin" / tool).write_text("#!/bin/sh\nexit 42\n")
         (home / "Studio Files").mkdir()
         (home / "Studio Files/Notes.txt").write_text("Keep my notes.\n")
+        (home / "Android").mkdir(exist_ok=True)
+        (home / "Android/Transfer.txt").write_text("Keep the file exchange separate.\n")
+        (guest / "mnt/Android").mkdir(mode=0o700)
         (home / "Projects").mkdir()
         (home / "Mac Downloads").mkdir()
         shutil.copyfile(Path(os.environ["RUNNER_TEMP"]) / "CotEditor.dmg",
@@ -1627,6 +1661,8 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
             (session / "guest-vk.so").write_bytes(b"invalid")
         (session / "desktop.sh").write_text(f"gpu=auto\nvk_choice={choice}\n" + desktop)
         user = ["-i", "1000:1000"]
+        if name == "debian-cutefish-native":
+            user.extend(["-b", f"{PHONE}:/mnt/Android!"])
         desktop_proot = proot
         if darling:
             desktop_proot = ["proot-darwin/src/proot", *proot[1:]]
@@ -1693,15 +1729,23 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
                 apt_stage = prepare_native_apt(base, root, helper, b"\n".join(accounts) + b"\n", native)
             else:
                 subprocess.run(["sudo", "chown", "-hR", "11001:11001", base], check=True)
-            check_desktop(["sudo", helper, "desktop-browser" if environment == "cutefish" else "desktop", root, token], panel, session, name + "-chroot",
-                          "software-disabled", wayland, lease)
+            command = ["sudo", helper, "desktop-browser" if environment == "cutefish" else "desktop", root, token]
+            if name == "debian-cutefish-native":
+                subprocess.run(["sudo", "chown", "-h", "11001:11001", PHONE, PHONE / "Phone note.txt"], check=True)
+                command.append("android-files")
+            check_desktop(command, panel, session, name + "-chroot", "software-disabled", wayland, lease)
     finally:
+        if name == "debian-cutefish-native":
+            subprocess.run(["sudo", "chown", "-h", owner, PHONE, PHONE / "Phone note.txt"], check=True)
         subprocess.run(["sudo", "chown", "-hR", owner, base], check=True)
         if wayland:
             save_frames(session, name + "-chroot")
     if menus and menu_error:
         raise menu_error
     if name == "debian-cutefish-native":
+        for tree in (guest, root):
+            target = tree / "mnt/Android"
+            assert not os.path.ismount(target) and not any(target.iterdir())
         check_native_apply(proot, shell, root, apt_stage)
     if browser:
         assert (session / "graphics").read_text().splitlines()[5] == ("shared" if shared else "private")
@@ -1733,5 +1777,8 @@ print("Verified Cutefish-only browser routing, privacy, sandbox-first arguments 
 if __name__ == "__main__":
     if sys.argv[1] == "--capture":
         capture(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+    elif sys.argv[1:] == ["debian", "cutefish-native"]:
+        with phone_storage():
+            check_profile(*sys.argv[1:])
     else:
         check_profile(*sys.argv[1:])

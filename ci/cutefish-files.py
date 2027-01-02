@@ -16,7 +16,53 @@ def change(name, old, new):
 # the actual XDG Pictures directory in place on internal and external Home.
 change("core/standardfolders.cpp", 'trNoop("Pictures")', 'trNoop("Photos")')
 
+# Android is the desktop's optional share, separate from the document
+# exchange in ~/Android. Treat its root like Home for navigation, rename,
+# move and trash protection. Never create the mount point from Files.
+change("core/standardfolders.h", "namespace fm {", '''namespace fm {
+
+inline constexpr char kAndroidStorage[] = "/mnt/Android";''')
+change("core/standardfolders.cpp", '            {"/Applications",',
+       '''            {kAndroidStorage, {trNoop("Android"), "phone"}},
+            {"/Applications",''')
+change("core/standardfolders.cpp", "    if (!isStandardFolder(sourcePath))",
+       '''    if (cleanPath(sourcePath) == kAndroidStorage)
+        return false;
+    if (!isStandardFolder(sourcePath))''')
+change("model/pathbarmodel.cpp", '        if (home != "/" && directory == home) {',
+       '''        if (directory == kAndroidStorage) {
+            crumbs.push_back({standardFolderName(directory), directory});
+            break;
+        }
+        if (home != "/" && directory == home) {''')
+
 model = "model/places.cpp"
+change(model, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>\n#include <string_view>")
+change(model, '    place.iconName = icon.empty() ? "folder" : icon;',
+       '''    place.iconName = path == kAndroidStorage ? standardFolderIconName(path)
+                                              : icon.empty() ? "folder" : icon;''')
+change("model/places.h", "    int favoriteCount() const;", '''    int favoriteCount() const;
+    bool checkStorage(const std::string& path, bool explain = true);''')
+change(model, "void PlacesModel::requestSetup(int row)", '''bool PlacesModel::checkStorage(const std::string& path, bool explain)
+{
+    if (path != kAndroidStorage && !path.starts_with(std::string(kAndroidStorage) + '/'))
+        return true;
+    const char* shared = std::getenv("LUMINUX_ANDROID_STORAGE");
+    if (shared && std::string_view(shared) == "1" && isDirectory(kAndroidStorage)
+        && ::access(kAndroidStorage, R_OK | X_OK) == 0)
+        return true;
+    if (explain)
+        deviceOperationFailed.emit(tr("In Luminux, open Storage settings → Android files. "
+                                      "Allow All files access, turn on Share with this desktop, "
+                                      "then restart with Trust this Cutefish desktop enabled."));
+    return false;
+}
+
+void PlacesModel::requestSetup(int row)''')
+change(model, "        if (moving && !files::canMoveStandardFolderTo(",
+       '''        if (moving && cleanPath(*local) == kAndroidStorage)
+            return false;
+        if (moving && !files::canMoveStandardFolderTo(''')
 change(model, 'static constexpr const char* kFavorites =', '''// Each browser window has its own PlacesModel.
 static base::Signal<const PlacesModel*> savedPlaces;
 
@@ -87,6 +133,10 @@ change(model, "void PlacesModel::saveFavorites()", '''void PlacesModel::loadFavo
         }
         pins.push_back(place);
     }
+    // Upgrade even a previously customized sidebar, preserving every
+    // existing pin's position. Once edited, honor moves and removal.
+    if (!settings.boolValue("Sidebar/luminuxAndroid") && !seen.contains(kAndroidStorage))
+        pins.push_back(folderPlace(kAndroidStorage));
     for (auto& pin : pins)
         pin.category = kFavorites;
     m_items.erase(m_items.begin(), m_items.begin() + favoriteCount());
@@ -98,6 +148,7 @@ change(model, '''    settings.setValue("Sidebar/favorites", urls);
     settings.sync();
     favoritesChanged.emit();''', '''    settings.setValue("Sidebar/favorites", urls);
     settings.setValue("Sidebar/luminuxFolders", true);
+    settings.setValue("Sidebar/luminuxAndroid", true);
     if (settings.sync())
         savedPlaces.emit(this);
     else {
@@ -110,6 +161,18 @@ change("model/places.h", "    base::Signal<> favoritesChanged;", """    base::Si
 
 # Use the same button and layout metrics as the native new-tab control.
 sidebar = "views/sidebar.cpp"
+change(sidebar, "        else if (m_sidebar->onClicked)",
+       "        else if (m_sidebar->onClicked && places.checkStorage(place.path()))")
+for action in ("onOpenInNewTab", "onOpenInNewWindow"):
+    change(sidebar, f"            if (m_sidebar->{action})",
+           f"            if (m_sidebar->{action} && m_sidebar->places().checkStorage(target))")
+change(sidebar, "                    if (m_drop->local())",
+       '''                    if (!places.checkStorage(places.at(row).path(), false))
+                        m_dropAnswer = ui::NoAction;
+                    else if (m_drop->local())''')
+change("chooser/chooserwindow.cpp", '''        else
+            m_chooser.navigate(place.path());''', '''        else if (m_places.checkStorage(place.path()))
+            m_chooser.navigate(place.path());''')
 change(sidebar, '#include "ui/icon.h"', '#include "ui/icon.h"\n#include "ui/header_button.h"')
 change("views/sidebar.h", "    void connectToServer();", """    void connectToServer();
     std::function<void()> onAddFavorite;""")
