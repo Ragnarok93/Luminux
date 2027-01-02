@@ -59,12 +59,16 @@ class Reaper(unittest.TestCase):
         self.addCleanup(account.stop)
         self.manager = m = load("reaper_store")
         self.requests = []
+        self.theme = b"standalone-theme-fixture"
+        m.THEME_SHA = hashlib.sha256(self.theme).hexdigest()
         self.publish("7.87")
 
         def fetch(url, timeout):
             self.requests.append(url)
             if url == m.HASH_PAGE:
                 data = self.html
+            elif url == m.THEME_URL:
+                data = self.theme
             else:
                 self.assertEqual(url, self.url)
                 data = self.package
@@ -106,9 +110,9 @@ class Reaper(unittest.TestCase):
         m.manage("install")
         self.assertEqual(m.DESKTOP.read_bytes(), m.ENTRY)
         self.assertEqual(m.status()["installed_version"], "7.87")
-        self.assertEqual(self.requests, [m.HASH_PAGE, self.url])
+        self.assertEqual(self.requests, [m.HASH_PAGE, self.url, m.THEME_URL])
         m.manage("schedule")
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), 3)
         m.manage("install")
         self.assertEqual(self.requests.count(self.url), 1)
         self.publish("7.871")
@@ -127,6 +131,54 @@ class Reaper(unittest.TestCase):
         self.assertFalse(m.CURRENT.is_symlink())
         m.manage("install")
         self.assertEqual(prefs.read_text(), "[reaper]\nmy_prefs=1\n")
+
+    def test_theme_integrity_and_redirect_isolation(self):
+        m = self.manager
+        for handler, url in ((m.ThemeRedirect, "https://github.com.invalid/look"),
+                             (m.ThemeRedirect, "http://release-assets.githubusercontent.com/look"),
+                             (m.ThemeRedirect, "https://www.reaper.fm/look"),
+                             (m.Redirect, m.THEME_URL)):
+            with self.assertRaises(m.Error):
+                handler().redirect_request(None, None, 302, "", {}, url)
+        self.theme += b"bad"
+        with self.assertRaisesRegex(m.Error, "ReaPertino"):
+            m.manage("install")
+        self.assertFalse(m.CURRENT.is_symlink())
+        self.assertFalse(m.THEME.exists())
+        self.assertFalse(m.DESKTOP.exists())
+        self.assertFalse((m.PROFILE / "reaper.ini").exists())
+
+    def test_theme_added_to_older_install_without_resetting_preferences(self):
+        m = self.manager
+        m.manage("install")
+        # Simulate an earlier Store install with today's Cockos check cached.
+        m.THEME.unlink()
+        (m.ROOT / "theme-offered").unlink()
+        prefs = m.PROFILE / "reaper.ini"
+        personal = "[reaper]\nlastthemefn5=/my/custom.ReaperThemeZip\n"
+        prefs.write_text(personal)
+        self.requests.clear()
+        m.manage("schedule")
+        self.assertEqual(self.requests, [m.THEME_URL])
+        self.assertEqual(m.THEME.read_bytes(), self.theme)
+        self.assertIsNone(m.first_theme())
+        self.assertEqual(prefs.read_text(), personal)
+        m.THEME.unlink()
+        m.manage("schedule")
+        self.assertFalse(m.THEME.exists())
+        self.assertEqual(self.requests, [m.THEME_URL])
+
+    def test_existing_theme_files_stay_untouched(self):
+        m = self.manager
+        m.THEME.parent.mkdir(parents=True)
+        m.THEME.write_bytes(b"personal theme")
+        m.manage("install")
+        self.assertIsNone(m.first_theme())
+        self.assertNotIn(m.THEME_URL, self.requests)
+        self.publish("7.88")
+        m.manage("update")
+        m.manage("remove")
+        self.assertEqual(m.THEME.read_bytes(), b"personal theme")
 
     def test_store_and_desktop_dispatch(self):
         m = self.manager
@@ -147,6 +199,8 @@ class Reaper(unittest.TestCase):
         m.RUNTIME.touch()
         with mock.patch("os.execv", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
             m.manage("open", ["project name.rpp"])
+        self.assertEqual(os.environ["LUMINUX_REAPER_THEME"], str(m.THEME))
+        self.assertEqual(m.THEME.read_bytes(), self.theme)
         execute.assert_called_once_with(str(m.RUNTIME), [str(m.RUNTIME), str(m.CURRENT.resolve() / "REAPER/reaper"),
                                                        "project name.rpp"])
 
@@ -192,13 +246,16 @@ class Reaper(unittest.TestCase):
 
     def test_first_run_preserves_settings_and_respects_menu_opt_out(self):
         runtime = load("reaper_runtime")
+        m = self.manager
+        m.manage("install")
+        self.assertEqual(m.first_theme(), m.THEME)
         auth = self.home / "Xauthority"
         auth.touch(mode=0o600)
         (self.home / "reaper-x11.json").write_text(json.dumps(dict(DISPLAY=":25", XAUTHORITY=str(auth))))
         prefs = self.home / ".config/REAPER/reaper.ini"
         argv = ["/publisher/reaper", "/path/to/project.rpp"]
         with mock.patch.dict(os.environ, WAYLAND_DISPLAY="cutefish-0", XDG_RUNTIME_DIR=str(self.home),
-                             DISPLAY=":1", LUMINUX_REAPER_MENU="1"), \
+                             DISPLAY=":1", LUMINUX_REAPER_MENU="1", LUMINUX_REAPER_THEME=str(m.THEME)), \
                 mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)) as policy, \
                 mock.patch.object(runtime, "extension") as extension, \
                 mock.patch("os.execv", side_effect=SystemExit) as execute:
@@ -212,6 +269,8 @@ class Reaper(unittest.TestCase):
             # Verify that defaults are an actual, multi-line INI file.
             ini = configparser.ConfigParser()
             ini.read(prefs)
+            self.assertEqual(ini["reaper"]["lastthemefn5"], str(m.THEME))
+            self.assertNotIn("LUMINUX_REAPER_THEME", os.environ)
             self.assertEqual(ini["reaper"]["linux_audio_mode"], "3")
             self.assertEqual(ini["reaper"]["linux_audio_srate"], "48000")
             personal = "[reaper]\ncustom=mine\n"

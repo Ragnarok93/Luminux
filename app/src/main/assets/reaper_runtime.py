@@ -46,6 +46,7 @@ def launch(argv):
     home = Path.home()
     profile = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "REAPER"
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    theme = os.environ.pop("LUMINUX_REAPER_THEME", "")
     # First run only. Android supplies a PulseAudio monitor at 48 kHz.
     # REAPER defaults to JACK, which the guest does not run.
     try:
@@ -53,6 +54,8 @@ def launch(argv):
             ini.write("[reaper]\nlinux_audio_mode=3\nlinux_audio_nch_in=0\n"
                       "linux_audio_nch_out=2\nlinux_audio_srate=48000\nlinux_audio_bsize=512\n"
                       "linux_audio_bufs=4\nlinux_audio_bits=32\nlinux_audio_srateor=1\n")
+            if theme:
+                ini.write(f"lastthemefn5={theme}\n")
     except FileExistsError:
         pass
     # Avoid the default 200 ms PulseAudio queue in front of the desktop

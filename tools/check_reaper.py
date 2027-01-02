@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise REAPER through Cutefish and measure its stereo output at the Android bridge."""
+"""Exercise the REAPER Store install, theme, menus and stereo output in Cutefish."""
+from collections import Counter
 import io
 import json
 import math
@@ -25,7 +26,9 @@ data = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
 cli = ["/usr/bin/python3", "-I", "/tmp/reaper_store.py"]
 assert not json.loads(subprocess.check_output([*cli, "status"], timeout=10)).get("installed_version")
 # A real project template should appear in a submenu created on demand.
-templates = Path(os.environ["XDG_CONFIG_HOME"]) / "REAPER/ProjectTemplates"
+profile = Path(os.environ["XDG_CONFIG_HOME"]) / "REAPER"
+assert not (profile / "reaper.ini").exists(), "Expected a fresh REAPER profile"
+templates = profile / "ProjectTemplates"
 templates.mkdir(parents=True, exist_ok=True)
 (templates / "Stereo fixture.RPP").write_bytes((tmp / "LuminuxStereo.rpp").read_bytes())
 with (tmp / "store.log").open("wb") as log:
@@ -41,6 +44,14 @@ with (tmp / "store.log").open("wb") as log:
                      for w in json.loads(reply) if w["visible"]]
             (tmp / "reaper.writing").write_text(json.dumps(shown))
             (tmp / "reaper.writing").replace(tmp / "reaper.windows")
+        if (tmp / "query-theme").exists():
+            (tmp / "query-theme").unlink()
+            theme = profile / "ColorThemes/ReaPertinoDark13.ReaperThemeZip"
+            selected = [line.partition("=")[2] for line in (profile / "reaper.ini").read_text(
+                errors="replace").splitlines() if line.lower().startswith("lastthemefn5=")]
+            print("REAPER theme selection", [Path(s).name for s in selected], flush=True)
+            assert selected == [str(theme)] and theme.is_file(), "Missing first-run ReaPertino selection"
+            (tmp / "reaper.theme").touch()
         if not (tmp / "reaper.installed").exists() and (data / "luminux-store/reaper/checked").is_file():
             status = json.loads(subprocess.check_output([*cli, "status"], timeout=10))
             if status.get("installed_version"):
@@ -127,6 +138,19 @@ def evaluation_button(image, window):
     if text.casefold() == "still evaluating":
         return right - 84, bottom - 26
     print("Trial button not ready", repr(text), flush=True)
+
+
+def check_dark13(image, bounds):
+    # Dark 13's col_arrangebg is #141414 (theme/palettes/dark13.toml).
+    # Sample the empty timeline away from the track list, transport and
+    # ruler. Permit grid lines, the edit cursor and rounding on readback.
+    x, y, width, height = bounds
+    grid = image.crop((x + width // 2, y + height // 5,
+                       x + width * 9 // 10, y + height // 3)).convert("RGB")
+    colors = Counter(grid.getdata())
+    matching = sum(n for rgb, n in colors.items() if all(18 <= c <= 22 for c in rgb))
+    print("ReaPertino Dark 13 timeline", colors.most_common(3), flush=True)
+    assert matching > grid.width * grid.height // 2, "REAPER did not render the Dark 13 timeline"
 
 
 def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
@@ -224,6 +248,12 @@ def check_reaper(tmp, runtime, point, click, frame, type_command, stream):
         while status() != "hidden" and time.monotonic() < deadline:
             time.sleep(.3)
         integrated = capture("04-editor")
+        (tmp / "query-theme").touch()
+        wait_for((tmp / "reaper.theme").is_file, 8, "ReaPertino was not selected on first launch")
+        window = active()
+        assert window.get("id") == original, "REAPER lost focus before the theme check"
+        check_dark13(integrated, window["contentBounds"])
+        print("Verified ReaPertino Dark 13 on first launch", runtime, flush=True)
 
         hidden = status() == "hidden"
         if hidden:

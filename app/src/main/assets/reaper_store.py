@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-user REAPER installs from Cockos. No vendor installer or root helper."""
+"""Per-user REAPER and ReaPertino installs. No vendor installer or root helper."""
 import contextlib
 import fcntl
 import hashlib
@@ -29,6 +29,14 @@ ICON = CURRENT / "REAPER/Resources/main.png"
 DESKTOP = DATA / "applications/reaper.desktop"
 RUNTIME = Path("/tmp/luminux-reaper-runtime")
 HASH_PAGE = "https://www.reaper.fm/download.php?hashes=1"
+# The Linux ReaPack "Look" asset has no scripts, key maps or menu overrides.
+# Pin it independently so Cockos updates never replace a user's theme.
+PROFILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "REAPER"
+THEME = PROFILE / "ColorThemes/ReaPertinoDark13.ReaperThemeZip"
+THEME_URL = ("https://github.com/mtunix/reapertino/releases/download/v1.0.7/"
+             "reapack-look-Dark13-linux.ReaperThemeZip")
+THEME_SHA = "2d7e1b2ca1216dd72b73996f6bbe802f88480a9d08f6a085a001489543e7c010"
+MAX_THEME = 8 * 1024 * 1024
 # Minimum reviewed release. Never allow an old page to downgrade an installation.
 MINIMUM = "7.86"
 MINIMUM_SHA = "5b33b51db5dac1f74172b449eb765b9778df4dbdcb164d930a947d8cb3476656"
@@ -78,19 +86,26 @@ def release(page):
 
 
 class Redirect(urllib.request.HTTPRedirectHandler):
+    hosts = ("www.reaper.fm", "reaper.fm", "dlcf.reaper.fm")
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         url = urllib.parse.urlsplit(newurl)
-        if url.scheme != "https" or url.netloc not in ("www.reaper.fm", "reaper.fm", "dlcf.reaper.fm"):
-            raise Error("Cockos redirected this download to an unrecognized location.")
+        if url.scheme != "https" or url.netloc not in self.hosts:
+            raise Error("Download redirected to an unrecognized location.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class ThemeRedirect(Redirect):
+    hosts = ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
 
 def fetch(url, output, maximum):
     digest = hashlib.sha256()
     deadline = time.monotonic() + 180
-    with urllib.request.build_opener(Redirect).open(url, timeout=25) as response:
+    redirect = ThemeRedirect if url == THEME_URL else Redirect
+    with urllib.request.build_opener(redirect).open(url, timeout=25) as response:
         if response.status != 200:
-            raise Error("Cockos returned an incomplete download.")
+            raise Error("The publisher returned an incomplete download.")
         while block := response.read(128 * 1024):
             maximum -= len(block)
             if maximum < 0 or time.monotonic() > deadline:
@@ -245,6 +260,35 @@ def locked(name, shared=False):
         yield lock
 
 
+def install_theme():
+    # Copy the verified archive as a unit. REAPER reads it directly. A
+    # pre-existing theme, including a user's edit, is never overwritten.
+    if os.path.lexists(THEME):
+        return
+    directory(THEME.parent)
+    with tempfile.TemporaryDirectory(dir=THEME.parent) as tmp:
+        staged = Path(tmp) / THEME.name
+        with staged.open("xb") as out:
+            if fetch(THEME_URL, out, MAX_THEME) != THEME_SHA:
+                raise Error("ReaPertino failed SHA-256 verification. Please retry installation.")
+        if not os.path.lexists(THEME):
+            staged.rename(THEME)
+
+
+def first_theme():
+    # Verify again once, when seeding a new profile. Never reset a
+    # previous choice on upgrade, reinstall or subsequent launches.
+    if os.path.lexists(PROFILE / "reaper.ini"):
+        return None
+    try:
+        if not THEME.is_symlink() and THEME.is_file() and THEME.stat().st_size <= MAX_THEME:
+            if hashlib.sha256(THEME.read_bytes()).hexdigest() == THEME_SHA:
+                return THEME
+    except OSError:
+        pass
+    return None
+
+
 def install(version, digest, url):
     # Unique generations keep reinstalls possible even after an interrupted
     # upgrade or when an old tree has been preserved for a user's edits.
@@ -257,6 +301,9 @@ def install(version, digest, url):
                 raise Error("REAPER download failed Cockos SHA-256 verification.")
             archive.seek(0)
             extract(archive, stage)
+        if not CURRENT.is_symlink():
+            install_theme()
+            atomic(ROOT / "theme-offered", b"")
         (stage / ".luminux").write_text(name)
         (stage / ".contents").write_bytes(tree_digest(stage))
         with locked("lock"):
@@ -317,6 +364,10 @@ def manage(action, args=()):
             binary = str((CURRENT / "REAPER/reaper").resolve(strict=True))
             command = [binary, *open_args(args)]
             if RUNTIME.is_file():
+                os.environ.pop("LUMINUX_REAPER_THEME", None)
+                theme = first_theme()
+                if theme and str(theme).isprintable():
+                    os.environ["LUMINUX_REAPER_THEME"] = str(theme)
                 command.insert(0, str(RUNTIME))
             os.set_inheritable(lock.fileno(), True)
             os.execv(command[0], command)
@@ -328,7 +379,18 @@ def manage(action, args=()):
             return
         if action == "schedule":
             age = time.time() - last_check()[1]
-            if not old or (ROOT / "manual").exists() or 0 <= age < 86400:
+            if not old or (ROOT / "manual").exists():
+                return
+            # Offer the Look to installations from before theme support,
+            # even if their Cockos release was checked earlier today.
+            if (os.environ.get("LUMINUX_CATALOG_INSTALL") == "1"
+                    and not os.path.lexists(THEME) and not (ROOT / "theme-offered").exists()):
+                try:
+                    install_theme()
+                    atomic(ROOT / "theme-offered", b"")
+                except (OSError, ValueError, http.client.HTTPException) as error:
+                    print(f"ReaPertino unavailable: {error}", file=sys.stderr)
+            if 0 <= age < 86400:
                 return
         if os.path.lexists(DESKTOP) and (not old or read(DESKTOP) != ENTRY):
             raise Error("A different reaper.desktop exists. Your launcher has been kept.")
