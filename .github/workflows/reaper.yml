@@ -1,0 +1,25 @@
+name: REAPER on native Cutefish
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/reaper.yml'
+      - 'ci/reaper-probe.sh'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Probe upstream ARM64 release on native Wayland
+        run: bash ci/reaper-probe.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: REAPER-preflight
+          path: '*.png'
+          if-no-files-found: warn
