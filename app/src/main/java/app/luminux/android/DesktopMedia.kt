@@ -43,6 +43,7 @@ internal fun graphicsReport(raw:String,requested:Boolean):GraphicsReport {
     }
     val detail=when {
         hardware && zink -> "Mesa Zink · OpenGL over hardware Vulkan"
+        reason=="zink-failed" && name.isEmpty() -> "Outer GLX unverified. Check the separate Cutefish and app results."
         reason=="zink-off" -> "Software fallback · Zink disabled"
         reason=="zink-failed" -> "Software fallback · Zink could not confirm acceleration"
         zink -> "Zink hardware rendering unverified"
@@ -176,9 +177,9 @@ internal fun cutefishClientSummary(raw:String):String {
                 else -> return unknown
             }
             val gl=when(raw.substringAfter(' ')) {
-                "zink\n" -> "Zink EGL passed"
+                "zink\n" -> "Zink frames passed"
+                "zink-sync\n" -> "Zink frames passed after synchronized GPU retry"
                 "zink-off\n" -> "Zink disabled"
-                "gl-failed\n" -> "Software GL · Zink EGL unverified"
                 else -> return unknown
             }
             "$gpu Vulkan passed · $gl"
@@ -196,17 +197,20 @@ internal fun cutefishReport(raw:String,zinkRequested:Boolean,hardwareVulkan:Bool
     val hz=rate.toIntOrNull()?.takeIf { it in 1..500 && it.toString()==rate } ?: return unknown
     val name=renderer.trim().takeIf { it.isNotEmpty() }
     if(mode=="zink") {
-        if(reason!="verified" || !zinkRequested || !hardwareVulkan || name==null ||
-            !name.contains("zink",true) || softwareRenderer(name)) return unknown
-        return CutefishReport("GPU verified · Mesa Zink over Vulkan",hz,true)
+        if(!zinkRequested || !hardwareVulkan || name==null || !name.contains("zink",true) ||
+            softwareRenderer(name)) return unknown
+        val detail=when(reason) {
+            "verified" -> "GPU verified · Mesa Zink over Vulkan"
+            "synchronized" -> "GPU verified · Mesa Zink over Vulkan · Synchronized retry"
+            else -> return unknown
+        }
+        return CutefishReport(detail,hz,true)
     }
     if(mode!="software") return unknown
     val explanation=when(reason) {
         "disabled" -> "GPU acceleration off"
         "zink-off" -> "Zink disabled"
         "unverified" -> "Hardware Vulkan unverified"
-        "failed" -> "Zink startup failed"
-        "timeout" -> "Zink startup timed out"
         else -> return unknown
     }
     val driver=when {
@@ -350,7 +354,8 @@ internal fun artcraftSummary(raw:String):String? {
         "xclipse" -> "Xclipse Vulkan requested"
         "adreno" -> "Adreno Vulkan requested"
         "software" -> "Software rendering requested"
-        "retry" -> "Fallback requested"
+        "retry" -> "Software retry requested"
+        "gpu-retry" -> "GPU retry requested"
         "manual" -> "Custom renderer requested"
         else -> return null
     }
@@ -374,7 +379,7 @@ internal fun artcraftSummary(raw:String):String? {
         else -> return null
     }
     val active=state=="starting" || state=="mapped"
-    val firstAttempt=active && route=="retry"
+    val firstAttempt=active && (route=="retry" || route=="gpu-retry")
     if(active && !firstAttempt && (exit!=0 || reason!="none")) return null
     return buildString {
         append("$name · $status · $request")

@@ -72,6 +72,17 @@ case "$gpu" in
 esac
 wayland=${wayland:-off}
 vk_choice=${vk_choice:-none}
+cf_gpu_required=no
+case "${native_cutefish:-off}:$gpu:${zink:-on}:$vk_choice" in
+  on:auto:on:xclipse|on:auto:on:adreno) cf_gpu_required=yes ;;
+esac
+# labwc returns its own status, even when the nested session failed. Use
+# only fixed names in the private session directory to report the stage.
+gpu_start_failed() {
+  echo "Cutefish GPU check failed ($1). No software desktop was started." >&2
+  mkdir "/tmp/cutefish-gpu-$1" || :
+  exit "$1"
+}
 vk_wsi=xcb
 vk_buffer=unknown
 composition=${LUMINUX_COMPOSITION:-pixman}
@@ -203,6 +214,14 @@ RULES
       fi
     fi
     echo "Starting labwc with a private headless Wayland output"
+    if [ "$cf_gpu_required" = yes ]; then
+      rc=0
+      dbus-run-session -- labwc -C /tmp/labwc -S "/bin/sh /tmp/desktop.sh" || rc=$?
+      for code in 91 92 93; do
+        if [ -d "/tmp/cutefish-gpu-$code" ]; then exit "$code"; fi
+      done
+      exit "$rc"
+    fi
     exec dbus-run-session -- labwc -C /tmp/labwc -S "/bin/sh /tmp/desktop.sh"
   fi
 else
@@ -336,9 +355,14 @@ if [ "$wayland" = on ]; then
   done
   [ -S /tmp/screen ] || exit 1
   # GLX and gears still use Xwayland, independent of the cube's WSI.
-  export LIBGL_ALWAYS_SOFTWARE=1
   reason=driver
-  probe_gl
+  if [ "$cf_gpu_required" = yes ]; then
+    # The native desktop never uses the outer GLX software baseline.
+    renderer=
+  else
+    export LIBGL_ALWAYS_SOFTWARE=1
+    probe_gl
+  fi
 elif [ -n "$node" ]; then
   reason=driver
   if start_server -rendernode "$node"; then
@@ -390,6 +414,11 @@ elif command -v vkcube >/dev/null; then
           export MESA_VK_WSI_DEBUG=sw
           if probe_platform /tmp/guest-vk.json && hardware_vk; then
             vk_status=$vk_choice
+          elif [ "$cf_gpu_required" = yes ]; then
+            # A new process and a cold shader cache, on the same pinned ICD.
+            echo "Retrying hardware Vulkan without cached shaders."
+            export MESA_SHADER_CACHE_DISABLE=true
+            if probe_platform /tmp/guest-vk.json && hardware_vk; then vk_status=$vk_choice; fi
           fi
         fi
         ;;
@@ -398,6 +427,7 @@ elif command -v vkcube >/dev/null; then
     esac
   fi
   if [ "$vk_status" != adreno ] && [ "$vk_status" != xclipse ]; then
+    if [ "$cf_gpu_required" = yes ]; then gpu_start_failed 91; fi
     unset MESA_VK_WSI_DEBUG
     vk_device=
     # LLVM's shader compiler can exceed the musl default thread stack. This
@@ -413,6 +443,8 @@ elif command -v vkcube >/dev/null; then
       unset VK_DRIVER_FILES VK_ICD_FILENAMES LD_PRELOAD
     fi
   fi
+elif [ "$cf_gpu_required" = yes ]; then
+  gpu_start_failed 91
 fi
 # Keep the original GLX renderer until the replacement passes. Zink uses
 # the same single Vulkan ICD as the presentation probe above. Xvnc may
@@ -439,7 +471,7 @@ if [ "$reason" != accelerated ] && { [ "$vk_status" = xclipse ] || [ "$vk_status
     reason=zink
   else
     reason=zink-failed
-    echo "Zink did not confirm accelerated GLX. Keeping the software renderer."
+    echo "Zink did not confirm accelerated GLX on the outer display."
     head -c 1000 /tmp/zink.txt || true
   fi
 fi
@@ -1010,15 +1042,27 @@ wait_cutefish_service() {
   return 1
 }
 
+start_cutefish_helper() {
+  if [ "${native_cutefish:-off}" = on ]; then
+    exec /tmp/luminux-client-env "$@"
+  fi
+  # The legacy panel session has no nested rendering check.
+  export LIBGL_ALWAYS_SOFTWARE=1
+  exec "$@"
+}
 start_cutefish_services() {
   if [ -x "$cf/libexec/cutefish-filemanager-daemon" ]; then
-    "$cf/libexec/cutefish-filemanager-daemon" &
+    if [ "${native_cutefish:-off}" = on ]; then
+      /tmp/luminux-client-env "$cf/libexec/cutefish-filemanager-daemon" &
+    else
+      "$cf/libexec/cutefish-filemanager-daemon" &
+    fi
     wait_cutefish_service org.cutefish.FileOperations 30 || echo "Cutefish file operations failed to start."
   else
     echo "Repeat Install Cutefish preview to restore the file operations service."
   fi
   if [ -x "$cf/bin/cutefish-services" ]; then
-    LIBGL_ALWAYS_SOFTWARE=1 cutefish-services &
+    start_cutefish_helper cutefish-services &
     preferences=$!
     for attempt in $(seq 1 40); do
       if dbus-send --session --print-reply --reply-timeout=500 --dest=org.freedesktop.DBus \
@@ -1034,7 +1078,7 @@ start_cutefish_services() {
     # The compositor starts Files with the desktop connection. If the kernel
     # cannot pass that descriptor, keep dialogs and the dock usable.
     if ! wait_cutefish_service org.cutefish.FileManager 30; then
-      LUMINUX_FILE_DIALOGS=1 cutefish-filemanager --daemon &
+      LUMINUX_FILE_DIALOGS=1 /tmp/luminux-client-env cutefish-filemanager --daemon &
     fi
   else
     LUMINUX_FILE_DIALOGS=1 cutefish-filemanager --daemon --desktop-window &
@@ -1045,17 +1089,27 @@ start_cutefish_services() {
   # Use the same private bus and session lifetime as the foreground apps.
   for helper in cutefish-clock-alarms cutefish-calendar-reminders; do
     if [ -x "$cf/bin/$helper" ]; then
-      LIBGL_ALWAYS_SOFTWARE=1 "$cf/bin/$helper" &
+      start_cutefish_helper "$cf/bin/$helper" &
     fi
   done
 }
 
 # A GLX context on the outer X display and a surfaceless EGL context in the
 # shell say nothing about presenting on the inner wl_shm-only display. Use
-# the same ICD, WSI and EGL options as real clients. Keep the outer report
-# intact, and never gate a working Vulkan client on the separate GL test.
+# the same ICD, WSI and EGL options as real clients. Mesa's sw,noshm
+# selects SHM presentation on Xclipse, not the rendering device.
+probe_client_frames() {
+  result=$(timeout -k 1 5 /tmp/luminux-client-gl) && [ "$result" = zink ]
+}
+probe_client_vulkan() {
+  probe_vk /tmp/guest-vk.json wayland >&2 && hardware_vk && [ "$vk_buffer" = shm ]
+}
+sync_zink() {
+  # Retry in a new process, avoiding stale shaders and submission reordering.
+  export ZINK_DEBUG=flushsync,noreorder MESA_SHADER_CACHE_DISABLE=true
+}
 probe_cutefish_clients() (
-  unset LD_LIBRARY_PATH LUMINUX_REQUIRE_ZINK EGL_PLATFORM VK_ADD_DRIVER_FILES
+  unset LUMINUX_REQUIRE_ZINK EGL_PLATFORM VK_ADD_DRIVER_FILES ZINK_DEBUG MESA_SHADER_CACHE_DISABLE
   if [ "$gpu" != auto ]; then echo "software disabled"; return; fi
   case "$vk_choice" in
     adreno|xclipse) ;;
@@ -1067,22 +1121,25 @@ probe_cutefish_clients() (
   fi
   export NODEVICE_SELECT=1 MESA_VK_WSI_DEBUG=sw
   if [ "$vk_choice" = xclipse ]; then export MESA_VK_WSI_DEBUG=sw,noshm; fi
-  if ! probe_vk /tmp/guest-vk.json wayland >&2 || ! hardware_vk || [ "$vk_buffer" != shm ]; then
-    echo "software vk-failed"
-    return
+  if ! probe_client_vulkan; then
+    export MESA_SHADER_CACHE_DISABLE=true
+    if ! probe_client_vulkan; then
+      echo "software vk-failed"
+      return
+    fi
+    sync_zink
   fi
   if [ "${zink:-on}" = off ]; then echo "$vk_choice zink-off"; return; fi
   enable_zink
-  # Only trace this disposable window. Require a real buffer submission.
-  trace=/tmp/client-egl.trace
-  if result=$(WAYLAND_DEBUG=client timeout -k 1 5 /tmp/luminux-client-gl 2>"$trace") &&
-      [ "$result" = zink ] && grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' "$trace" &&
-      grep -Eq 'wl_surface.*[.]attach[(]wl_buffer' "$trace"; then
+  # The compositor validates both committed buffers. An attach alone can
+  # carry all-zero pixels, and reading the client before swap forces a sync.
+  if [ -z "${ZINK_DEBUG:-}" ] && probe_client_frames; then
     echo "$vk_choice zink"
-  else
-    echo "$vk_choice gl-failed"
+    return
   fi
-  rm -f "$trace"
+  echo "Verifying submitted frames with synchronized Zink on $vk_choice." >&2
+  sync_zink
+  if probe_client_frames; then echo "$vk_choice zink-sync"; else echo "$vk_choice gl-failed"; fi
 )
 
 if [ "${native_cutefish:-off}" = on ]; then
@@ -1130,34 +1187,38 @@ if [ "${native_cutefish:-off}" = on ]; then
       export GSETTINGS_SCHEMA_DIR="$defaults"
     fi
   fi
-  # The shell and Files are already running by the time the inner display
-  # can be tested. Read a small, atomic decision at exec time. Never source
-  # a session report or reinterpret desktop entry arguments as shell code.
+  # Shell, Files, services and launchers share an atomic client decision.
+  # Never source a session report or reinterpret application arguments.
+  rm -f /tmp/clients.status /tmp/clients.status.tmp
   cat > /tmp/luminux-client-env <<'CLIENT_ENV'
 #!/bin/sh
 unset LUMINUX_REQUIRE_ZINK EGL_PLATFORM GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
-unset VK_ADD_DRIVER_FILES MESA_VK_WSI_DEBUG NODEVICE_SELECT
+unset VK_ADD_DRIVER_FILES MESA_VK_WSI_DEBUG NODEVICE_SELECT ZINK_DEBUG MESA_SHADER_CACHE_DISABLE
 unset LUMINUX_BROWSER_GPU LUMINUX_REEF_GPU LUMINUX_REEF_GL LUMINUX_ARTCRAFT_GPU
-export LIBGL_ALWAYS_SOFTWARE=1 LUMINUX_CLIENT_GL=software
-driver=software
-gl=unverified
-if [ -f /tmp/clients.status ]; then read -r driver gl < /tmp/clients.status || driver=software; fi
+unset LIBGL_ALWAYS_SOFTWARE LUMINUX_CLIENT_GL
+read -r driver gl < /tmp/clients.status || exit 93
 case "$driver $gl" in
-  xclipse\ zink|xclipse\ gl-failed|xclipse\ zink-off|adreno\ zink|adreno\ gl-failed|adreno\ zink-off)
+  xclipse\ zink|xclipse\ zink-sync|xclipse\ zink-off|adreno\ zink|adreno\ zink-sync|adreno\ zink-off)
     export VK_DRIVER_FILES=/tmp/guest-vk.json VK_ICD_FILENAMES=/tmp/guest-vk.json NODEVICE_SELECT=1
     export MESA_VK_WSI_DEBUG=sw
     if [ "$driver" = xclipse ]; then export MESA_VK_WSI_DEBUG=sw,noshm; fi
     export LUMINUX_ARTCRAFT_GPU="$driver" LUMINUX_BROWSER_GPU="$driver" LUMINUX_REEF_GPU="$driver"
-    if [ "$gl" = zink ]; then
-      unset LIBGL_ALWAYS_SOFTWARE
+    if [ "$gl" = zink-off ]; then
+      export LIBGL_ALWAYS_SOFTWARE=1 LUMINUX_CLIENT_GL=software
+    else
+      if [ "$gl" = zink-sync ]; then
+        export ZINK_DEBUG=flushsync,noreorder MESA_SHADER_CACHE_DISABLE=true
+      fi
       export GALLIUM_DRIVER=zink MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=true
       export LUMINUX_CLIENT_GL=zink LUMINUX_REEF_GL=zink
     fi ;;
-  *)
+  software\ disabled|software\ missing|software\ vk-failed)
+    export LIBGL_ALWAYS_SOFTWARE=1 LUMINUX_CLIENT_GL=software
     export VK_DRIVER_FILES=/dev/null VK_ICD_FILENAMES=/dev/null
     for manifest in /usr/share/vulkan/icd.d/lvp*.json; do
       if [ -f "$manifest" ]; then export VK_DRIVER_FILES="$manifest" VK_ICD_FILENAMES="$manifest"; break; fi
     done ;;
+  *) exit 93 ;;
 esac
 exec "$@"
 CLIENT_ENV
@@ -1197,12 +1258,15 @@ CLIENT_ENV
       cf_reason=verified
     fi
   fi
+  if [ "$cf_gpu_required" = yes ] && [ "$cf_mode" != zink ]; then gpu_start_failed 91; fi
   start_nested() {
     (
       if [ "${cutefish_direct:-off}" = on ]; then export LUMINUX_CUTEFISH_DIRECT=1; fi
       export LUMINUX_REFRESH="$refresh" LUMINUX_GEOMETRY="$geometry" LUMINUX_PARENT_DISPLAY="$parent"
       if [ "$cf_mode" = zink ]; then
         enable_zink
+        unset ZINK_DEBUG
+        if [ "$cf_reason" = synchronized ]; then sync_zink; fi
         export LUMINUX_REEF_GL=zink
         # Require GL_RENDERER in the actual EGL context to identify hardware
         # Zink before accepting a frame. The outer GLX probe is independent.
@@ -1228,7 +1292,7 @@ CLIENT_ENV
       fi
       sleep .25
     done
-    cf_reason=timeout
+    echo "Timed out waiting for Cutefish's first rendered frame." >&2
     return 1
   }
   stop_attempt() {
@@ -1242,21 +1306,36 @@ CLIENT_ENV
     fi
     wait "$nested" 2>/dev/null || true
     # Only pre-client retries in this session's private runtime directory.
-    rm -f "$XDG_RUNTIME_DIR/cutefish-0" "$XDG_RUNTIME_DIR/cutefish-0.lock" \
+    rm -f "$XDG_RUNTIME_DIR/cutefish-0" "$XDG_RUNTIME_DIR/cutefish-0.lock" "$XDG_RUNTIME_DIR/reaper-x11.json" \
           /tmp/cutefish.frames /tmp/cutefish.frame /tmp/cutefish.frame.new /tmp/cutefish.stats /tmp/cutefish.stats.new
   }
-  if [ "$cf_mode" = zink ] && ! start_nested; then
-    echo "Cutefish did not verify Zink and a working first frame. Retrying with software EGL."
+  start_gpu_shell() {
+    if start_nested; then return 0; fi
     stop_attempt
-    cf_mode=software
-    if [ "$cf_reason" != timeout ]; then cf_reason=failed; fi
-  fi
-  if [ "$cf_mode" = software ] && ! start_nested; then
+    echo "Cutefish did not verify the first frame. Retrying on the GPU with synchronized Zink."
+    cf_reason=synchronized
+    if start_nested; then return 0; fi
+    stop_attempt
+    return 1
+  }
+  if [ "$cf_mode" = zink ]; then
+    start_gpu_shell || gpu_start_failed 92
+  elif ! start_nested; then
     stop_attempt
     echo "Native Cutefish could not start. Turn off Native Cutefish shell and dock and retry." >&2
     exit 1
   fi
-  probe_cutefish_clients > /tmp/clients.status.tmp
+  # Publishing this file permits Files and the launcher to start clients.
+  # Never publish a failed probe as an instruction to use software GL.
+  decision=$(probe_cutefish_clients) || decision=error
+  if [ "$cf_gpu_required" = yes ]; then
+    case "$decision" in
+      "$vk_choice zink"|"$vk_choice zink-sync") ;;
+      "software vk-failed"|"software missing") stop_attempt; gpu_start_failed 91 ;;
+      *) stop_attempt; gpu_start_failed 93 ;;
+    esac
+  fi
+  printf '%s\n' "$decision" > /tmp/clients.status.tmp
   mv -Tf /tmp/clients.status.tmp /tmp/clients.status
   echo "Cutefish client probes: $(cat /tmp/clients.status)"
   {
@@ -1266,10 +1345,6 @@ CLIENT_ENV
   } > /tmp/cutefish.status.tmp
   mv -Tf /tmp/cutefish.status.tmp /tmp/cutefish.status
   echo "Native Cutefish on $WAYLAND_DISPLAY · $cf_mode · $geometry · $refresh Hz target"
-  # Services keep their existing software policy. Foreground applications
-  # use the inner display probe through the same wrapper as the dock.
-  unset GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE LIBGL_KOPPER_DRI2
-  export LIBGL_ALWAYS_SOFTWARE=1
   # GTK 4 has no GTK_MODULES. Publish its per-session sheet only if a
   # user stylesheet does not already exist. Never edit an existing theme.
   if [ -s /tmp/w/luminux-controls/current/gtk4.css ] && mkdir -p "$XDG_CONFIG_HOME/gtk-4.0" &&

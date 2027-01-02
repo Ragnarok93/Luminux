@@ -205,7 +205,9 @@ def graphics(key, retry=False, args=()):
     if native:
         if not env.get("CRAFT_TITLEBAR"):
             env.setdefault(key.upper() + "_TITLEBAR", "system")
-        env.update(GDK_BACKEND="wayland", GTK_USE_PORTAL="1", GSK_RENDERER="cairo")
+        env.update(GDK_BACKEND="wayland", GTK_USE_PORTAL="1")
+        if env.get("LUMINUX_CLIENT_GL") != "zink":
+            env.setdefault("GSK_RENDERER", "cairo")
     gpu = env.get("LUMINUX_ARTCRAFT_GPU")
     if native and not retry and gpu in DRIVERS and key in ("filmcraft", "effectcraft"):
         # FilmCraft needs an actual software adapter in this mode. Exposing
@@ -220,7 +222,7 @@ def graphics(key, retry=False, args=()):
         if preference == "software":
             gpu = None
         manual = manual or preference != "auto"
-    if not retry and gpu in DRIVERS and ICD.is_file() and ICD.with_suffix(".so").is_file():
+    if gpu in DRIVERS and ICD.is_file() and ICD.with_suffix(".so").is_file():
         # Nested Cutefish presents wl_shm, even when the outer compositor
         # imports DMA-BUF. On Xclipse don't import wl_shm as GPU host memory.
         env.update(VK_DRIVER_FILES=str(ICD), VK_ICD_FILENAMES=str(ICD), NODEVICE_SELECT="1",
@@ -234,23 +236,29 @@ def graphics(key, retry=False, args=()):
             env.update(GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink", LIBGL_KOPPER_DRI2="true")
         elif native and env.get("LUMINUX_CLIENT_GL") == "software":
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        if retry:
+            # Drop only our backend preference. Keep the hardware ICD even
+            # when the editor elects to use its OpenGL backend on retry.
+            env.update(ZINK_DEBUG="flushsync,noreorder", MESA_SHADER_CACHE_DISABLE="true")
+            if env.get("LUMINUX_CLIENT_GL") == "zink":
+                if key == "pdfcraft":
+                    env["PDFCRAFT_RENDERER"] = "gl"
+                elif key == "lightcraft":
+                    env["LIGHTCRAFT_GPU_BACKEND"] = "glow"
+            return "gpu-retry", env
         prefer = key == "photocraft" or (not args and key in ("filmcraft", "effectcraft", "designcraft"))
         if native and prefer and not manual and not backend_guard(key, gpu).exists():
             env["WGPU_BACKEND"] = "vulkan"
         return "manual" if manual else gpu, env
+    if retry or (gpu in DRIVERS and native and env.get("LUMINUX_CLIENT_GL") == "zink"):
+        # A session file disappeared after preflight. Don't start an
+        # editor with a different device or let it persist that choice.
+        return "gpu-retry" if retry else gpu, None
     # The full desktop already installs Mesa. Keep an unverified hardware ICD
     # out of discovery even if there is no Lavapipe manifest.
     lvp = next(Path("/usr/share/vulkan/icd.d").glob("lvp*.json"), None)
     env.update(LIBGL_ALWAYS_SOFTWARE="1", VK_DRIVER_FILES=str(lvp or "/dev/null"),
                VK_ICD_FILENAMES=str(lvp or "/dev/null"))
-    if retry:
-        if key == "pdfcraft":
-            env["PDFCRAFT_RENDERER"] = "gl"
-        elif key == "lightcraft":
-            env["LIGHTCRAFT_GPU_BACKEND"] = "glow"
-        elif key == "photocraft":
-            env["PHOTOCRAFT_CPU_CANVAS"] = "1"
-        return "retry", env
     return "manual" if manual else "software", env
 
 
@@ -381,6 +389,10 @@ def launch(key, args):
     previous = (0, "none")
     for retry in (False, True):
         route, env = graphics(key, retry, args)
+        if env is None:
+            report(key, route, "failed", 1, "graphics")
+            notify(key, "GPU driver unavailable. Save your work and restart the desktop.")
+            return 1
         report(key, route, "starting", *previous)
         start = time.monotonic()
         try:
@@ -394,6 +406,8 @@ def launch(key, args):
                     raise
                 # Restore the user's resource paths for the publisher retry.
                 _, env = graphics(key, retry, args)
+                if env is None:
+                    raise
                 env.pop("LUMINUX_ARTCRAFT_MENU", None)
                 env.pop("LUMINUX_ARTCRAFT_KEY", None)
                 child = subprocess.Popen(["/usr/bin/" + key, *args], env=env, stdin=subprocess.DEVNULL,
@@ -422,7 +436,7 @@ def launch(key, args):
                 backend_guard(key, route).touch(mode=0o600, exist_ok=False)
         if failed_graphics and time.monotonic() - start < 30:
             previous = code, reason
-            notify(key, "Startup failed. Retrying once with software graphics.")
+            notify(key, "Startup failed. Retrying once on the GPU.")
             continue
         report(key, route, "failed", code, reason)
         if code not in (-signal.SIGTERM, -signal.SIGINT):

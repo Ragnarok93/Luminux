@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<protocol name="luminux_frame_check">
+  <interface name="luminux_frame_check_v1" version="1">
+    <description summary="verify the two frames of the nested EGL startup test">
+      Check a fixed test pattern on the caller's own roleless surface.
+      No pixels, handles or information about other windows are returned.
+    </description>
+    <request name="verify">
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="phase" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+    <event name="result">
+      <arg name="matched" type="uint"/>
+    </event>
+  </interface>
+</protocol>

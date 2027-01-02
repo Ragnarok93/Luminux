@@ -27,12 +27,14 @@ class ArtCraftReportTest {
     }
 
     @Test fun retryPreservesFirstFailureUntilItFailsItself() {
-        assertEquals("PhotoCraft · Starting · Fallback requested · First attempt signal 11",
-            artcraftSummary("photocraft retry starting -11 signal\n"))
-        assertEquals("PhotoCraft · Window opened · Fallback requested · First attempt exit 1 · Graphics error",
-            artcraftSummary("photocraft retry mapped 1 graphics\n"))
-        assertEquals("PhotoCraft · Launch failed · Fallback requested · exit 127 · Library error",
-            artcraftSummary("photocraft retry failed 127 library\n"))
+        for((route,label) in listOf("retry" to "Software", "gpu-retry" to "GPU")) {
+            assertEquals("PhotoCraft · Starting · $label retry requested · First attempt signal 11",
+                artcraftSummary("photocraft $route starting -11 signal\n"))
+            assertEquals("PhotoCraft · Window opened · $label retry requested · First attempt exit 1 · Graphics error",
+                artcraftSummary("photocraft $route mapped 1 graphics\n"))
+            assertEquals("PhotoCraft · Launch failed · $label retry requested · exit 127 · Library error",
+                artcraftSummary("photocraft $route failed 127 library\n"))
+        }
         assertEquals("TextureCraft · Launch failed · Software rendering requested · signal 9 · Memory error",
             artcraftSummary("texturecraft software failed -9 memory\n"))
         for(reason in listOf("wayland","panic","other")) {
@@ -47,6 +49,7 @@ class ArtCraftReportTest {
             "/home/user/project xclipse failed 1 other\n","photocraft user-driver failed 1 other\n",
             "photocraft xclipse other 0 none\n","photocraft xclipse failed 1 /home/user\n",
             "photocraft  xclipse mapped 0 none\n","photocraft xclipse mapped 1 none\n",
+            "photocraft gpu-retry mapped 1 /home/user\n","photocraft gpu-retry-x mapped 1 graphics\n",
             "photocraft software starting 0 graphics\n","a".repeat(512)+"\n")) {
             assertNull(artcraftSummary(bad))
         }

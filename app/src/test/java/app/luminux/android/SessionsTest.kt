@@ -62,6 +62,24 @@ class SessionsTest {
             assertFalse(isCutefishLogout(Task.DESKTOP,environment,0))
     }
 
+    @Test fun onlyNativeGpuStartupFailuresExplainTheFailedGraphicsCheck() {
+        for(mode in listOf(Mode.PROOT,Mode.CHROOT)) {
+            val command=Command(emptyList(),emptyList(),mode=mode,environment=DesktopEnvironment.CUTEFISH,
+                nativeCutefish=true,gpu=true,zink=true)
+            for((code,stage) in mapOf(91 to "hardware Vulkan",92 to "compositor",93 to "frames from apps")) {
+                val message=checkNotNull(command.cutefishGpuFailure(code))
+                assertTrue(stage in message)
+                assertTrue("tap Done" in message)
+                assertFalse(isCutefishLogout(Task.DESKTOP,command.environment,code))
+                assertNull(command.copy(gpu=false).cutefishGpuFailure(code))
+                assertNull(command.copy(zink=false).cutefishGpuFailure(code))
+                assertNull(command.copy(nativeCutefish=false).cutefishGpuFailure(code))
+                assertNull(command.copy(environment=DesktopEnvironment.LXQT).cutefishGpuFailure(code))
+            }
+            for(other in listOf(null,0,1,90,94,125,137,-9)) assertNull(command.cutefishGpuFailure(other))
+        }
+    }
+
     @Test fun nativeDriversAndDesktopPackagesMatchTheGuestAbi() {
         assertEquals(6,DesktopProfile.DEBIAN.freeGiB(DesktopEnvironment.CUTEFISH))
         assertEquals(3,DesktopProfile.DEBIAN.freeGiB(DesktopEnvironment.CUTEFISH,includeWindows=false))
@@ -142,36 +160,46 @@ class SessionsTest {
     }
 
     @Test fun cutefishClientsDistinguishVulkanFromWindowedGL() {
-        assertEquals("Xclipse Vulkan passed · Zink EGL passed",cutefishClientSummary("xclipse zink\n"))
-        assertEquals("Adreno Vulkan passed · Software GL · Zink EGL unverified",
-            cutefishClientSummary("adreno gl-failed\n"))
-        assertTrue(cutefishClientSummary("xclipse zink-off\n").endsWith("Zink disabled"))
+        for((gpu,label) in mapOf("xclipse" to "Xclipse","adreno" to "Adreno")) {
+            assertEquals("$label Vulkan passed · Zink frames passed",cutefishClientSummary("$gpu zink\n"))
+            assertEquals("$label Vulkan passed · Zink frames passed after synchronized GPU retry",
+                cutefishClientSummary("$gpu zink-sync\n"))
+            assertTrue(cutefishClientSummary("$gpu zink-off\n").endsWith("Zink disabled"))
+            for(old in listOf("gl-blank","gl-failed")) assertEquals("Unverified",cutefishClientSummary("$gpu $old\n"))
+        }
         for(reason in listOf("vk-failed","disabled","missing")) {
             assertTrue(cutefishClientSummary("software $reason\n").startsWith("Software · "))
         }
-        for(raw in listOf("","software zink\n","xclipse zink","llvmpipe zink\n","adreno zink\nprivate\n")) {
+        for(raw in listOf("","software zink\n","xclipse zink","llvmpipe zink\n","adreno zink\nprivate\n",
+            "software zink-sync\n","adreno zink-sync\nprivate\n","xclipse zink-sync")) {
             assertEquals("Unverified",cutefishClientSummary(raw))
         }
     }
 
     @Test fun cutefishRequiresItsOwnZinkEvidenceAndVerifiedHardware() {
-        val sample="zink\nverified\nzink Vulkan 1.4 (RADV Xclipse)\n120\n"
-        assertTrue(cutefishReport(sample,true,true).hardware)
-        assertEquals(120,cutefishReport(sample,true,true).startupHz)
-        assertFalse(cutefishReport(sample,false,true).hardware)
-        assertFalse(cutefishReport(sample,true,false).hardware)
-        for(bad in listOf(sample.dropLast(1),sample+"path\n",sample.replace("120","501"),
-            sample.replace("120","0"),sample.replace("verified","failed"),sample.replace("zink Vulkan","Vulkan"),
-            sample.replace("Xclipse","llvmpipe"),sample.replace("Xclipse","SwiftShader"),
-            sample.replace("Xclipse","x".repeat(151)),sample.replace("Xclipse","X\u0000"))) {
-            assertEquals("Renderer unverified",cutefishReport(bad,true,true).detail)
+        for(reason in listOf("verified","synchronized")) {
+            val sample="zink\n$reason\nzink Vulkan 1.4 (RADV Xclipse)\n120\n"
+            val report=cutefishReport(sample,true,true)
+            assertTrue(report.hardware)
+            assertEquals(120,report.startupHz)
+            assertEquals(reason=="synchronized","Synchronized retry" in report.detail)
+            assertFalse(cutefishReport(sample,false,true).hardware)
+            assertFalse(cutefishReport(sample,true,false).hardware)
+            for(bad in listOf(sample.dropLast(1),sample+"path\n",sample.replace("120","501"),
+                sample.replace("120","0"),sample.replace(reason,"failed"),sample.replace("zink Vulkan","Vulkan"),
+                sample.replace("Xclipse","llvmpipe"),sample.replace("Xclipse","SwiftShader"),
+                sample.replace("Xclipse","x".repeat(151)),sample.replace("Xclipse","X\u0000"))) {
+                assertEquals("Renderer unverified",cutefishReport(bad,true,true).detail)
+            }
         }
-        for(reason in listOf("disabled","zink-off","unverified","failed","timeout")) {
+        for(reason in listOf("disabled","zink-off","unverified")) {
             val fallback=cutefishReport("software\n$reason\n\n90\n",true,true)
             assertTrue(fallback.detail.startsWith("Software EGL"))
             assertEquals(90,fallback.startupHz)
             assertFalse(fallback.hardware)
         }
+        for(reason in listOf("failed","timeout","synchronized","verified"))
+            assertEquals("Renderer unverified",cutefishReport("software\n$reason\n\n90\n",true,true).detail)
     }
 
     @Test fun cutefishReadbackCountersAreBoundedAndSeparateFromDisplayUpdates() {
@@ -519,6 +547,9 @@ class SessionsTest {
         val fallback="zink-failed\nllvmpipe\nXvnc\n"+gpu
         assertEquals("CPU rendering",graphicsReport(fallback,true).verdict)
         assertTrue(vulkanReport(fallback,true).hardware)
+        val unused=graphicsReport("zink-failed\n\nlabwc\n"+gpu,true)
+        assertEquals("Unverified",unused.verdict)
+        assertFalse(unused.detail.contains("Software"))
     }
 
     @Test fun autoRefreshTracksResolutionAndSimultaneousOutputs() {

@@ -1121,13 +1121,22 @@ TEST_REEF
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
         # Only this disposable guest receives the software test override.
         desktop = "export LUMINUX_TEST_PBO=1\n" + desktop
-        # In the disposable chroot only, offer Mesa's CPU Vulkan driver
-        # as a candidate. Exercise the actual EGL gate, cleanup and retry
-        # without ever accepting the CI runner as hardware accelerated.
-        attempt = '  if [ "$cf_mode" = zink ] && ! start_nested; then'
+        # Force both Zink attempts against the CPU-only runner. They must
+        # fail. Only this test explicitly requests a fresh software launch.
+        attempt = '  if [ "$cf_mode" = zink ]; then\n    start_gpu_shell || gpu_start_failed 92'
         assert desktop.count(attempt) == 1
-        desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
-        if audacity:
+        desktop = desktop.replace(attempt, """
+  if [ "$gpu" = off ]; then
+    cf_mode=zink
+    cf_reason=verified
+    if start_gpu_shell; then echo "Unexpected hardware on CPU runner"; exit 1; fi
+    test "$cf_reason" = synchronized && test ! -e /tmp/clients.status || exit 1
+    echo "Rejected both CPU-backed Zink attempts before starting any apps"
+    cf_mode=software
+    cf_reason=failed
+  fi
+""" + attempt)
+        if audacity or name == "debian-cutefish-native":
             # Check a real client on the inner display, independently of
             # the compositor renderer. Software must never qualify as Zink.
             ready = '  : > /tmp/native-cutefish.ready'
@@ -1135,13 +1144,33 @@ TEST_REEF
             desktop = desktop.replace(ready, r"""
   (
     unset LD_LIBRARY_PATH
-    result=$(WAYLAND_DEBUG=client timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl 2>/tmp/egl.trace)
+    result=$(timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl)
     test "$result" = unverified
-    grep -Eq 'wl_shm_pool.*[.]create_buffer[(]' /tmp/egl.trace
-    grep -Eq 'wl_surface.*[.]attach[(]wl_buffer' /tmp/egl.trace
+    # Same EGL display, shader and real Wayland submissions. A blank
+    # second frame must be rejected even though both swaps succeeded.
+    status=0
+    timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl --blank-second 2>/tmp/egl.trace || status=$?
+    test "$status" = 10
+    grep -Fx 'Cutefish rejected EGL frame 2 after swap' /tmp/egl.trace
     grep -Eq '^software (disabled|missing|vk-failed)$' /tmp/clients.status
+    # Exercise the retry settings with Debian's actual Zink driver. Even
+    # two good frames via Lavapipe must never count as hardware.
+    (
+      set -- /usr/share/vulkan/icd.d/lvp*.json
+      test -f "$1"
+      export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1" NODEVICE_SELECT=1 MESA_VK_WSI_DEBUG=sw,noshm
+      enable_zink
+      sync_zink
+      # Mesa filters out CPU devices unless explicitly requested, as in
+      # read-frame.py. This scope is confined to the CI negative control.
+      export LIBGL_ALWAYS_SOFTWARE=1
+      result=$(timeout -k 1 15 /tmp/luminux-client-gl 2>/tmp/egl.trace) || { cat /tmp/egl.trace; exit 1; }
+      grep -Ei '^Cutefish client GL renderer: .*zink.*(llvmpipe|lavapipe)' /tmp/egl.trace
+      test "$result" = unverified
+      echo "Verified synchronized Zink presentation over Lavapipe and rejected it as hardware"
+    )
     rm /tmp/egl.trace
-    echo "Verified nested EGL readback, wl_shm submission and software rejection"
+    echo "Verified two received EGL frames, blank second frame rejection and software detection"
   )
 """ + ready)
 

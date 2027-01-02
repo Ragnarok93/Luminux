@@ -21,7 +21,9 @@ c++ -std=c++17 -O2 -Wall -Werror /out/sources/cutefish-direct-test.cpp -o check-
 ./check-direct
 c++ -std=c++17 -O2 -Wall -Werror /out/sources/cutefish-controls-css-test.cpp $(pkg-config --cflags --libs gtk+-3.0) -o check-css
 ./check-css
-gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 /out/sources/cutefish-client-gl.c \
+wayland-scanner client-header /out/sources/cutefish-frame-check.xml luminux-frame-check-client-protocol.h
+wayland-scanner private-code /out/sources/cutefish-frame-check.xml luminux-frame-check.c
+gcc -O2 -Wall -Werror -Wl,-z,relro,-z,now,-z,max-page-size=16384 -I. luminux-frame-check.c /out/sources/cutefish-client-gl.c \
     $(pkg-config --cflags --libs egl glesv2 wayland-client wayland-egl) -o /out/guest/luminux-client-gl
 # Exercise Audacity's single-instance protocol without a host IPC namespace.
 gcc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,defs,-z,relro,-z,now,-z,max-page-size=16384 \
@@ -85,6 +87,8 @@ ldconfig
   cp LICENSE /out/guest/MONITOR-LICENSE
 )
 tar -xzf /out/sources/compositor.tar.gz
+cp /out/sources/cutefish-frame-check.xml protocols/luminux-frame-check.xml
+cp /out/sources/cutefish-frame-check.h src/wayland/protocols/luminux_frame_check.h
 # Ship just the 26.12 GtkMenuShell parser and the per-window client. The
 # upstream module hides on registrar presence, before validating any actions.
 (

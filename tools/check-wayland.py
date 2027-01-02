@@ -659,6 +659,37 @@ open("/tmp/login-returned", "w").close()
         frame()  # Clock changes alone must stay on the direct path.
         print("Applied nested refresh",runtime,values,flush=True)
 
+    # A transparent terminal can still accept input and write /tmp/wlcheck.
+    # Hold each ANSI row until its pixels reach the Android-facing stream.
+    # Repaint the same cells so a stale first frame cannot pass both checks.
+    (tmp/"paint").write_text(r"""
+for color in 41 44; do
+    printf '\033[2J\033[H\033[30;%sm%-48s\033[0m\n' "$color" '  Cutefish Terminal'
+    read -r line || exit 1
+done
+printf '\033[2J\033[H'
+""")
+    type_command("sh /tmp/paint")
+    for name,channel in (("red",0),("blue",2)):
+        deadline=time.monotonic()+10
+        tick=0
+        while True:
+            point(80+tick%8,115)
+            shot=frame()
+            # First text row of the centered 760×450 Terminal at 720p.
+            row=shot.crop((270,145,640,172))
+            colored=sum(rgb[channel]>rgb[2-channel]+45 and rgb[channel]>rgb[1]+20
+                        for rgb in row.getdata())
+            edges=sharp_edges(row)
+            visible=colored>1800 and edges>90
+            if visible or time.monotonic()>=deadline:
+                shot.save(tmp/f"wayland-terminal-{name}.png")
+                assert visible,("Missing Terminal content",runtime,name,colored,edges)
+                break
+            tick+=1
+        type_command("")
+    print("Verified visible Terminal text and color repaint",runtime,flush=True)
+
     # Open a folder with a space in its name using the running terminal.
     # The chroot session starts from the home saved by the PRoot session.
     from configparser import ConfigParser

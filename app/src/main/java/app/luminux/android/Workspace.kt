@@ -295,7 +295,7 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                     SettingSwitch("Desktop audio",audio){audio=it}
                     SettingSwitch("Try GPU acceleration",gpu){gpu=it}
                     if(nativeCutefish) Text(if(gpu && zink)
-                        "Cutefish tries Zink after Linux verifies hardware Vulkan. If startup fails, the shell retries with software EGL."
+                        "Cutefish checks Vulkan and Zink on a compatible GPU. If the GPU checks still fail after a retry, startup stops and shows the log."
                         else "Cutefish uses software EGL. Enable GPU acceleration and Zink to try the GPU for the shell.",
                         style=MaterialTheme.typography.bodyMedium)
                     else if(!alpine) Text(if(wayland) "Pixman composes the desktop on the CPU. Linux apps can use the GPU."
@@ -844,7 +844,10 @@ fun Workspace(console:Console) {
                     Modifier.padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=colors.onSurface)
             }
         }
-        if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
+        val graphicsFailure=console.graphicsFailure
+        if(graphicsFailure!=null) {
+            Text(graphicsFailure,Modifier.padding(12.dp),color=colors.onSurface)
+        } else if(ended && console.exit!=0 && console.mode==Mode.CHROOT && link!=null) {
             Text(if(console.externalHome) "Native chroot stopped. Check the log below and reconnect the original Home drive before retrying."
                 else "Native chroot stopped. Check the log below for the cause. To use this installation without root, tap Done and choose PRoot compatibility mode when you start the desktop.",
                 Modifier.padding(12.dp),color=colors.onSurface)
