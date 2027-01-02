@@ -177,8 +177,9 @@ def native_preview():
     # outer labwc bridge alone does not imply the nested shell has started.
     runtime="proot" if report[5]=="proot" else "chroot"
     print("Waiting for native Cutefish",runtime,flush=True)
-    deadline=time.monotonic()+70
-    while not (tmp/"native-cutefish.ready").is_file():
+    deadline=time.monotonic()+110
+    done="native-probes.done" if (tmp/"libEGL_luminux.so.0").is_file() or "--audacity" in sys.argv else "native-cutefish.ready"
+    while not (tmp/done).is_file():
         assert time.monotonic()<deadline,"Native Cutefish did not signal readiness"
         time.sleep(.25)
     assert (tmp/"w"/"cutefish-0").is_socket(),"Missing nested Cutefish socket"
@@ -690,6 +691,51 @@ printf '\033[2J\033[H'
             tick+=1
         type_command("")
     print("Verified visible Terminal text and color repaint",runtime,flush=True)
+
+    # Start the staged binary from the live terminal. Clip off the menu,
+    # title bar, dock and pointer. A black window or just compositor blur
+    # cannot supply the process list and the changing charts.
+    if (tmp/"libEGL_luminux.so.0").is_file():
+        (tmp/"monitor").write_text("""
+LD_DEBUG=libs /tmp/cutefish-system-monitor 2>/tmp/monitor.libs &
+pid=$!
+while kill -0 "$pid" && [ ! -e /tmp/monitor-close ]; do sleep .2; done
+kill "$pid" 2>/dev/null || :
+wait "$pid" || :
+touch /tmp/monitor-done
+""")
+        type_command("sh /tmp/monitor")
+        previous=None
+        deadline=time.monotonic()+35
+        tick=0
+        while time.monotonic()<deadline:
+            point(70+tick%12,112)
+            tick+=1
+            monitor=frame()
+            content=monitor.crop((215,156,1005,554))
+            libs=tmp/"monitor.libs"
+            if libs.is_file() and "calling init: /tmp/libEGL_luminux.so.0" in libs.read_text(errors="replace"):
+                if sharp_edges(content)>1600 and sharp_edges(content.crop((0,0,155,300)))>150:
+                    if previous is not None:
+                        delta=ImageChops.difference(previous,content).convert("L")
+                        if sum(delta.histogram()[20:])>100:
+                            monitor.save(tmp/"wayland-system-monitor.png")
+                            break
+                    else:
+                        previous=content
+                        monitor.save(tmp/"wayland-system-monitor-first.png")
+                time.sleep(.3)
+        else:
+            monitor.save(tmp/"wayland-monitor-failed.png")
+            raise AssertionError(("No live System Monitor with private EGL",runtime,sharp_edges(content)))
+        (tmp/"monitor-close").touch()
+        for tick in range(50):
+            if (tmp/"monitor-done").is_file(): break
+            point(90+tick,115)
+            frame()
+        assert (tmp/"monitor-done").is_file()
+        time.sleep(.6)
+        print("Verified loaded private EGL and live System Monitor content",runtime,flush=True)
 
     # Open a folder with a space in its name using the running terminal.
     # The chroot session starts from the home saved by the PRoot session.

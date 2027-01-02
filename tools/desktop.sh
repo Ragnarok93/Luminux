@@ -1486,9 +1486,9 @@ if [ "$environment" = plasma ]; then
     cache=kbuildsycoca$KDE_SESSION_VERSION
     if command -v "$cache" >/dev/null; then timeout -k 1 15 "$cache" --noincremental || true; fi
     konsole --separate &
-    if [ "${GALLIUM_DRIVER:-}" = zink ]; then exec plasmashell; fi
+    case "$1" in accelerated|zink) exec plasmashell ;; esac
     exec env QT_QUICK_BACKEND=software plasmashell
-  '
+  ' plasma "$reason"
   exit $?
 fi
 if [ "$environment" = xfce ]; then

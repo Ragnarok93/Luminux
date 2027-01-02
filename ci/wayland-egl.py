@@ -26,6 +26,14 @@ change(platform, """   if (disp->Options.Zink) {
 # metadata only, after dri2_create_screen already selected Vulkan via Kopper.
 change(platform, "if (!dri2_setup_device(disp, disp->Options.ForceSoftware)) {",
        "if (!dri2_setup_device(disp, shm_kopper || disp->Options.ForceSoftware)) {")
+# A failed explicit Zink initialization must not retry with drisw and
+# a Zink GL context that cannot deliver frames to the native window.
+change("src/egl/main/eglapi.c",
+       """      if (!_eglDriver.Initialize(disp)) {
+         if (disp->Options.ForceSoftware)""",
+       """      if (!_eglDriver.Initialize(disp)) {
+         if (disp->Options.ForceSoftware ||
+             (disp->Options.Zink && disp->Platform == _EGL_PLATFORM_WAYLAND))""")
 # Private SONAME and relative lookup avoid any LD_LIBRARY_PATH changes.
 change("src/gallium/targets/dri/meson.build",
        "libgallium_name = 'gallium-@0@'.format(meson.project_version())",

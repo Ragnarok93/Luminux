@@ -1156,7 +1156,7 @@ fi
             # the compositor renderer. Software must never qualify as Zink.
             ready = '  : > /tmp/native-cutefish.ready'
             assert desktop.count(ready) == 1
-            desktop = desktop.replace(ready, r"""
+            desktop = desktop.replace(ready, ready + r"""
   (
     unset LD_LIBRARY_PATH
     # Exercise a rejected first swap as well as a bad repaint, then
@@ -1165,7 +1165,7 @@ fi
       if [ "$phase" = first ]; then frame=1; else frame=2; fi
       status=0
       timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl "--blank-$phase" 2>/tmp/egl.trace || status=$?
-      test "$status" = 10
+      if [ "$status" != 10 ]; then cat /tmp/egl.trace; exit 1; fi
       grep -Fx "Cutefish rejected EGL frame $frame after swap (clear frame)" /tmp/egl.trace
     done
     result=$(timeout -k 1 10 /tmp/luminux-client-env /tmp/luminux-client-gl)
@@ -1223,11 +1223,12 @@ fi
     rm /tmp/egl.trace
     echo "Verified blank first and second frame rejection, two good EGL frames and software detection"
   )
-""" + ready)
+  : > /tmp/native-probes.done
+""")
 
     def stage_bridge(directory):
-        for name in ("darwin_bundle.py", "darwin_runtime.py", "darwin_setup.py", "darwin_install.py"):
-            shutil.copyfile(Path("app/src/main/assets") / name, directory / name)
+        for module in ("darwin_bundle.py", "darwin_runtime.py", "darwin_setup.py", "darwin_install.py"):
+            shutil.copyfile(Path("app/src/main/assets") / module, directory / module)
         if wayland:
             shutil.copy("bridge/luminux-wl", directory)
         if native:
