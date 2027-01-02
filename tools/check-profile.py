@@ -1121,12 +1121,21 @@ TEST_REEF
         # Exercise GLES readback on llvmpipe without declaring it a GPU.
         # Only this disposable guest receives the software test override.
         desktop = "export LUMINUX_TEST_PBO=1\n" + desktop
-        # In the disposable chroot only, offer Mesa's CPU Vulkan driver
-        # as a candidate. Exercise the actual EGL gate, cleanup and retry
-        # without ever accepting the CI runner as hardware accelerated.
-        attempt = '  if [ "$cf_mode" = zink ] && ! start_nested; then'
+        # Force both Zink attempts against the CPU-only runner. They must
+        # fail. Only this test explicitly requests a fresh software launch.
+        attempt = '  if [ "$cf_mode" = zink ]; then\n    start_gpu_shell || gpu_start_failed 92'
         assert desktop.count(attempt) == 1
-        desktop = desktop.replace(attempt, '  if [ "$gpu" = off ]; then cf_mode=zink; fi\n' + attempt)
+        desktop = desktop.replace(attempt, """
+  if [ "$gpu" = off ]; then
+    cf_mode=zink
+    cf_reason=verified
+    if start_gpu_shell; then echo "Unexpected hardware on CPU runner"; exit 1; fi
+    test "$cf_reason" = synchronized && test ! -e /tmp/clients.status || exit 1
+    echo "Rejected both CPU-backed Zink attempts before starting any apps"
+    cf_mode=software
+    cf_reason=failed
+  fi
+""" + attempt)
         if audacity or name == "debian-cutefish-native":
             # Check a real client on the inner display, independently of
             # the compositor renderer. Software must never qualify as Zink.

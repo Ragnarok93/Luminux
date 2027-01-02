@@ -172,21 +172,34 @@ change(shell, '    m_headless =\n', '''    const auto size = backend::HeadlessBa
     }
     m_headless =
 ''')
-# Direct dock and Launchpad children inherit the compositor environment.
-# The inner socket has shared memory only. Keep renderer overrides in the
-# shell, just as for Terminal in desktop.sh. Pass the original argv without
-# interpreting .desktop data as shell commands or env assignments.
+# The inner socket and the compositor have separate renderer checks. Wait
+# for the session's atomic client decision and use the same launcher as
+# Terminal. Never pass compositor overrides straight to an application.
 launcher = "src/shell/common/app_launcher.cpp"
-change(launcher, '#include <chrono>', '#include <chrono>\n#include <unistd.h>')
+change("src/shell/common/app_launcher.h", "    using Done = std::function<void(bool started)>;",
+       """    static constexpr const char *clientLauncher = "/tmp/luminux-client-env";
+    static constexpr const char *clientStatus = "/tmp/clients.status";
+    static bool clientReady();
+    using Done = std::function<void(bool started)>;""")
+change(launcher, '#include <chrono>', '#include <chrono>\n#include <sys/stat.h>\n#include <unistd.h>')
+change(launcher, "std::string ApplicationLauncher::newToken() const",
+       """bool ApplicationLauncher::clientReady()
+{
+    struct stat info {};
+    const auto valid = [&info](const char *path) {
+        return ::lstat(path, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1
+                && info.st_size > 0 && !(info.st_mode & (S_ISUID | S_ISGID | S_IWGRP | S_IWOTH));
+    };
+    return valid(clientStatus) && info.st_size <= 128 && ::access(clientStatus, R_OK) == 0
+            && valid(clientLauncher) && ::access(clientLauncher, R_OK | X_OK) == 0;
+}
+
+std::string ApplicationLauncher::newToken() const""")
 change(launcher, "    const std::vector<std::string> arguments(command.begin() + 1, command.end());",
-       """    if (command.front().find('=') != std::string::npos)
+       """    if (!ApplicationLauncher::clientReady() || command.front().front() == '-'
+        || command.front().find('=') != std::string::npos)
         return false;
-    std::vector<std::string> arguments{
-        "-u", "LUMINUX_REQUIRE_ZINK", "-u", "NODEVICE_SELECT", "-u", "GALLIUM_DRIVER",
-        "-u", "MESA_LOADER_DRIVER_OVERRIDE", "-u", "LIBGL_KOPPER_DRI2",
-        "--", "LIBGL_ALWAYS_SOFTWARE=1"};
-    if (::access("/tmp/luminux-client-env", X_OK) == 0)
-        arguments.emplace_back("/tmp/luminux-client-env");
+    std::vector<std::string> arguments;
     // Only redirect exact vendor commands. Never send another browser to a
     // 0.7.98 launcher, which understands Chromium only.
     const auto &exe = command.front();
@@ -243,13 +256,22 @@ change(launcher, "    const std::vector<std::string> arguments(command.begin() +
         arguments.insert(arguments.end(), command.begin(), command.end());
     }""")
 change(launcher, "base::Process::startDetached(command.front(), arguments, workingDirectory, environment)",
-       'base::Process::startDetached("/usr/bin/env", arguments, workingDirectory, environment)')
+       'base::Process::startDetached(ApplicationLauncher::clientLauncher, arguments, workingDirectory, environment)')
+change(launcher, "    const std::vector<std::string> command = entry.commandForArguments(arguments);",
+       """    if (!clientReady()) {
+        if (done)
+            done(false);
+        return;
+    }
+    const std::vector<std::string> command = entry.commandForArguments(arguments);""")
+change(launcher, "    if (command.empty() || command.front().empty()) {",
+       "    if (!clientReady() || command.empty() || command.front().empty()) {")
 
 # Notification links normally use the toolkit's implicit MIME fallback,
 # which can skip both the user's first-open choice and the browser guard.
 # Hand local URIs to Files first to preserve folder and executable handling.
 change(launcher, "    base::mimeapps::openUri(uri, token, [uri, token](bool started) {",
-       '''    if (uri.empty() || uri.front() == '-')
+       '''    if (!clientReady() || uri.empty() || uri.front() == '-')
         return;
     const auto colon = uri.find(':');
     if (colon != std::string::npos) {
@@ -683,7 +705,7 @@ change("src/shell/dock/dock_model.cpp", '"cutefish-settings",     "cutefish-cloc
 # through to a host picker, including on an older installation.
 center = "src/shell/controlcenter/control_center_view.cpp"
 change(center, '#include "shell/controlcenter/control_center_view.h"',
-       '#include "shell/controlcenter/control_center_view.h"\n#include "base/process.h"')
+       '#include "shell/controlcenter/control_center_view.h"\n#include "base/process.h"\n#include "shell/common/app_launcher.h"')
 for card, panel, old_handler, detail in [
     ("wireless", "wlan", "m_services.enableWireless(!m_wireless->isChecked());", "Wireless"),
     ("bluetooth", "bluetooth", "m_services.setBluetoothEnabled(!m_services.bluetoothEnabled());", "Bluetooth")
@@ -696,7 +718,8 @@ for card, panel, old_handler, detail in [
             on{detail}Detail();
     }};''', f'''    m_{card}->setHasDetail(true);
     m_{card}->onClicked = m_{card}->onDetail = [this] {{
-        if (cutefish::base::Process::startDetached("/tmp/luminux-client-env",
+        if (!cutefish::shell::ApplicationLauncher::clientReady()
+            || cutefish::base::Process::startDetached(cutefish::shell::ApplicationLauncher::clientLauncher,
                 {{"/tmp/cutefish-settings", "-m", "{panel}"}}, {{}}, {{}}) <= 0)
             m_{card}->setStatus(tr("Unavailable"));
     }};''')
@@ -734,7 +757,8 @@ for device in ("camera", "microphone"):
     change(center,
            f"m_{device}->onClicked = [this] {{ m_services.set{device.title()}Enabled(!m_{device}->isChecked()); }};",
            f"""m_{device}->onClicked = [this] {{
-        if (cutefish::base::Process::startDetached("/tmp/luminux-client-env",
+        if (!cutefish::shell::ApplicationLauncher::clientReady()
+            || cutefish::base::Process::startDetached(cutefish::shell::ApplicationLauncher::clientLauncher,
                 {{"/tmp/cutefish-settings", "-m", "privacy"}}, {{}}, {{}}) <= 0)
             m_{device}->setStatus(tr("Unavailable"));
     }};""")

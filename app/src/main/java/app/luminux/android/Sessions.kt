@@ -128,6 +128,19 @@ object Sessions {
 internal fun isCutefishLogout(task:Task,environment:DesktopEnvironment,status:Int)=
     task==Task.DESKTOP && environment==DesktopEnvironment.CUTEFISH && status==0
 
+// Only the native Cutefish GPU launcher reserves these exit codes.
+// Keep the session log available in either runtime after a failed check.
+internal fun Command.cutefishGpuFailure(status:Int?):String? {
+    if(!nativeCutefish || !gpu || !zink || environment!=DesktopEnvironment.CUTEFISH) return null
+    val reason=when(status) {
+        91 -> "Cutefish could not verify hardware Vulkan."
+        92 -> "The Cutefish compositor could not draw a valid GPU frame."
+        93 -> "Cutefish could not verify GPU frames from apps."
+        else -> return null
+    }
+    return "$reason Check the log below, then tap Done and start the desktop again."
+}
+
 class Console(private val app:Context,val item:Installed,val task:Task,private val cmd:Command,
               private val options:LaunchOptions?=null):
     TerminalSessionClient,TerminalViewClient {
@@ -137,6 +150,7 @@ class Console(private val app:Context,val item:Installed,val task:Task,private v
     private val session=TerminalSession(cmd.args.first(),app.filesDir.path,cmd.args.toTypedArray(),
         (if(aptCache!=null) cmd.env+"LUMINUX_APT_CACHE=1" else cmd.env).toTypedArray(),4000,this)
     var exit by mutableStateOf<Int?>(null)
+    internal val graphicsFailure get()=cmd.cutefishGpuFailure(exit)
     var terminal:TerminalView?=null
     val title=task.label(cmd.environment)
     val mode=cmd.mode

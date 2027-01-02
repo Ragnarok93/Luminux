@@ -66,22 +66,46 @@ if roles.count("case ") != 1 or "case CUTEFISH_SHELL_SURFACE_V1_ROLE_DESKTOP:" n
 
 header = "core/compositor_shell.h"
 shell = "core/compositor_shell.cpp"
-change(header, '#include "base/dbus.h"', '#include "base/dbus.h"\n#include "base/process.h"')
+change(header, '#include "base/dbus.h"',
+       '#include "base/dbus.h"\n#include "base/file_watcher.h"\n#include "base/process.h"')
 change(header, "    void initShell();", """    void initShell();
     bool startDesktopFiles();
+    base::FileWatch m_filesWatch;
+    base::Timer m_filesTimer {mainLoop()};
     std::unique_ptr<base::Process> m_desktopFiles;""")
 change(shell, "#include <malloc.h>", "#include <malloc.h>\n#include <sys/stat.h>")
 change(shell, "    if (!m_options.shellControlSocket.empty()) {",
        "    if (!m_options.noDrm && !m_options.shellControlSocket.empty()) {")
-change(shell, "    m_shell.reset();", "    m_desktopFiles.reset();\n    m_shell.reset();")
+change(shell, "    m_shell.reset();", """    m_filesWatch.reset();
+    m_filesTimer.stop();
+    m_desktopFiles.reset();
+    m_shell.reset();""")
 
 # Only the private nested session uses this launcher. The login shell exits
 # initShell early. The session script can still start Files without icons if
 # the kernel or toolkit cannot pass the descriptor.
 change(shell, """}
 
-shell::ScreenCaptureServices CompositorShell::screenCaptureServices""", """    if (m_options.noDrm && m_options.socketName == "cutefish-0" && !startDesktopFiles())
-        CF_WARNING(cfWayland) << "Files desktop unavailable, continuing without icons";
+shell::ScreenCaptureServices CompositorShell::screenCaptureServices""", """    if (m_options.noDrm && m_options.socketName == "cutefish-0") {
+        // Files owns all subsequent browser windows and dialogs. Its first
+        // EGL context must use the same verified route as later launches.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        const auto startWhenReady = [this, deadline] {
+            const bool ready = shell::ApplicationLauncher::clientReady();
+            if (!ready && std::chrono::steady_clock::now() < deadline)
+                return;
+            m_filesWatch.reset();
+            m_filesTimer.stop();
+            if (!ready || !startDesktopFiles())
+                CF_WARNING(cfWayland) << "Files desktop unavailable, continuing without icons";
+        };
+        // Register before testing so the atomic rename cannot be missed.
+        // Keep a bounded backup for PRoot or kernels without file events.
+        m_filesWatch = base::FileWatch::file(shell::ApplicationLauncher::clientStatus, startWhenReady, mainLoop());
+        m_filesTimer.onTimeout = startWhenReady;
+        m_filesTimer.start(std::chrono::milliseconds(m_filesWatch.isActive() ? 1000 : 100));
+        startWhenReady();
+    }
 }
 
 bool CompositorShell::startDesktopFiles()
@@ -103,7 +127,6 @@ bool CompositorShell::startDesktopFiles()
                 || entry.starts_with("MESA_LOADER_DRIVER_OVERRIDE=") || entry.starts_with("LIBGL_KOPPER_DRI2=")
                 || entry.starts_with("LIBGL_ALWAYS_SOFTWARE=");
     });
-    environment.emplace_back("LIBGL_ALWAYS_SOFTWARE=1");
     environment.emplace_back("LUMINUX_FILE_DIALOGS=1");
 
     auto files = std::make_unique<base::Process>(mainLoop());
@@ -112,11 +135,11 @@ bool CompositorShell::startDesktopFiles()
     const int connection = m_globals->privileged()->createDesktopConnection();
     if (connection < 0)
         return false;
-    // Process closes unrelated descriptors on exec. Files marks its own
-    // end close-on-exec before opening the desktop or launching other apps.
+    // The session wrapper only sets the environment and execs the fixed
+    // binary. Files marks the socket close-on-exec before opening windows.
     files->setInheritedFd(connection);
-    const bool started = files->start(program, {"--daemon", "--desktop-socket",
-                                               std::to_string(base::Process::kInheritedFd)});
+    const bool started = files->start(shell::ApplicationLauncher::clientLauncher,
+            {program, "--daemon", "--desktop-socket", std::to_string(base::Process::kInheritedFd)});
     close(connection);
     if (started)
         m_desktopFiles = std::move(files);

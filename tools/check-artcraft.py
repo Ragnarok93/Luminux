@@ -210,17 +210,18 @@ class Desktop(unittest.TestCase):
         command = ["python3", "-c", "import json,os,sys;print(json.dumps([sys.argv[1],dict(os.environ)]))", document]
         for selection, gpu, gl in (
                 ("xclipse zink", "xclipse", True), ("adreno zink-off", "adreno", False),
-                ("xclipse gl-blank", "xclipse", False), ("adreno gl-blank", "adreno", False),
-                ("xclipse gl-failed", "xclipse", False), ("software vk-failed", None, False),
-                ("adreno zink junk", None, False), (None, None, False)):
-            if selection:
-                policy.write_text(selection + "\n")
-            else:
-                policy.unlink()
+                ("xclipse zink-sync", "xclipse", True), ("adreno zink-sync", "adreno", True),
+                ("xclipse zink-off", "xclipse", False), ("software vk-failed", None, False),
+                ("software disabled", None, False), ("software missing", None, False)):
+            policy.write_text(selection + "\n")
             child = subprocess.check_output(["/bin/sh", "-c", wrapper, "client", *command],
-                                            env=dict(os.environ, GALLIUM_DRIVER="zink", LUMINUX_REQUIRE_ZINK="1"))
+                                            env=dict(os.environ, GALLIUM_DRIVER="zink", LUMINUX_REQUIRE_ZINK="1",
+                                                     ZINK_DEBUG="stale", MESA_SHADER_CACHE_DISABLE="true"))
             argument, env = json.loads(child)
             self.assertEqual(argument, document)
+            sync = selection.endswith("zink-sync")
+            self.assertEqual(env.get("ZINK_DEBUG"), "flushsync,noreorder" if sync else None)
+            self.assertEqual(env.get("MESA_SHADER_CACHE_DISABLE"), "true" if sync else None)
             self.assertNotIn("LUMINUX_REQUIRE_ZINK", env)
             for name in ("LUMINUX_ARTCRAFT_GPU", "LUMINUX_BROWSER_GPU", "LUMINUX_REEF_GPU"):
                 self.assertEqual(env.get(name), gpu)
@@ -229,6 +230,14 @@ class Desktop(unittest.TestCase):
             self.assertEqual(env.get("LUMINUX_CLIENT_GL"), "zink" if gl else "software")
             self.assertEqual(env["VK_DRIVER_FILES"] == "/tmp/guest-vk.json", bool(gpu))
             self.assertEqual(env.get("MESA_VK_WSI_DEBUG"), {"xclipse": "sw,noshm", "adreno": "sw"}.get(gpu))
+
+        for bad in ("xclipse gl-failed", "xclipse gl-blank", "adreno zink junk", "", None):
+            if bad is None:
+                policy.unlink()
+            else:
+                policy.write_text(bad + "\n")
+            child = subprocess.run(["/bin/sh", "-c", wrapper, "client", *command], capture_output=True)
+            self.assertEqual((child.returncode, child.stdout), (93, b""))
 
         # Run the session wrapper with the real executable names and a
         # reporting child. Check basename handling for all launch routes.
@@ -239,17 +248,17 @@ class Desktop(unittest.TestCase):
             for driver in ("xclipse", "adreno"):
                 policy.write_text(driver + " zink\n")
                 child = subprocess.check_output(["/bin/sh", "-c", wrapper, "client", str(client), *command[1:]],
-                    env=dict(os.environ, GALLIUM_DRIVER="zink", MESA_LOADER_DRIVER_OVERRIDE="zink",
-                             LIBGL_KOPPER_DRI2="true", LUMINUX_REQUIRE_ZINK="1"))
+                    env=dict(os.environ, GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="1",
+                             LUMINUX_REQUIRE_ZINK="1"))
                 argument, env = json.loads(child)
                 self.assertEqual(argument, document)
                 self.assertEqual(env["VK_DRIVER_FILES"], "/tmp/guest-vk.json")
                 self.assertEqual(env["LUMINUX_ARTCRAFT_GPU"], driver)
-                safe = name.startswith("cutefish-") and driver == "xclipse"
-                self.assertEqual(env["LUMINUX_CLIENT_GL"], "software" if safe else "zink")
-                self.assertEqual(env.get("LIBGL_ALWAYS_SOFTWARE"), "1" if safe else None)
-                for key in ("GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "LIBGL_KOPPER_DRI2"):
-                    self.assertEqual(key in env, not safe)
+                self.assertEqual(env["LUMINUX_CLIENT_GL"], "zink")
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", env)
+                self.assertEqual(env["GALLIUM_DRIVER"], "zink")
+                self.assertEqual(env["MESA_LOADER_DRIVER_OVERRIDE"], "zink")
+                self.assertEqual(env["LIBGL_KOPPER_DRI2"], "true")
 
     def test_graphics_is_local_and_requires_a_verified_icd(self):
         graphics = self.adapter["graphics"]
@@ -276,12 +285,23 @@ class Desktop(unittest.TestCase):
             route, gl = graphics("effectcraft")
             self.assertEqual((route, gl["GALLIUM_DRIVER"], gl["WGPU_BACKEND"]), ("manual", "zink", "gl"))
             self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", gl)
-            self.assertNotIn("GALLIUM_DRIVER", graphics("effectcraft", retry=True)[1])
+            self.assertEqual(graphics("effectcraft", retry=True)[1]["GALLIUM_DRIVER"], "zink")
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink"):
+            for key in api["RELEASES"]:
+                route, retry = graphics(key, retry=True)
+                self.assertEqual((route, retry["GALLIUM_DRIVER"]), ("gpu-retry", "zink"))
+                self.assertEqual(retry["VK_DRIVER_FILES"], str(self.icd))
+                self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", retry)
+                self.assertNotIn("PHOTOCRAFT_CPU_CANVAS", retry)
+                self.assertNotEqual(retry.get("GSK_RENDERER"), "cairo")
         with patch.dict(os.environ, LUMINUX_CLIENT_GL="software", GALLIUM_DRIVER="zink"):
             route, vk = graphics("filmcraft")
             self.assertEqual((vk["LIBGL_ALWAYS_SOFTWARE"], vk["WGPU_BACKEND"]), ("1", "vulkan"))
             self.assertNotIn("GALLIUM_DRIVER", vk)
         self.icd.with_suffix(".so").unlink()
+        with patch.dict(os.environ, LUMINUX_CLIENT_GL="zink"), patch("subprocess.Popen") as start:
+            self.assertEqual(self.adapter["launch"]("photocraft", []), 1)
+            start.assert_not_called()
         route, env = graphics("photocraft")
         self.assertEqual((route, env["LIBGL_ALWAYS_SOFTWARE"]), ("software", "1"))
         self.assertNotIn("WGPU_BACKEND", env)
@@ -355,7 +375,8 @@ class Desktop(unittest.TestCase):
             self.assertEqual(start.call_count, 2)
             self.assertEqual(start.call_args_list[0].kwargs["env"]["WGPU_BACKEND"], "vulkan")
             self.assertNotIn("WGPU_BACKEND", start.call_args.kwargs["env"])
-            self.assertEqual(start.call_args.kwargs["env"]["LIBGL_ALWAYS_SOFTWARE"], "1")
+            self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", start.call_args.kwargs["env"])
+            self.assertEqual(start.call_args.kwargs["env"]["ZINK_DEBUG"], "flushsync,noreorder")
         route, env = graphics("filmcraft")
         self.assertEqual(route, "xclipse")
         self.assertNotIn("WGPU_BACKEND", env)
@@ -444,9 +465,80 @@ sys.exit(1)
                     self.assertEqual(start.call_count, expected)
                     self.assertEqual(start.call_args.args[0], ["/usr/bin/photocraft", *files])
                     if expected == 2:
-                        self.assertEqual(start.call_args.kwargs["env"]["LIBGL_ALWAYS_SOFTWARE"], "1")
-                        self.assertEqual(self.status.read_text(), f"photocraft retry failed {code} {reason}\n")
+                        self.assertNotIn("LIBGL_ALWAYS_SOFTWARE", start.call_args.kwargs["env"])
+                        self.assertEqual(self.status.read_text(), f"photocraft gpu-retry failed {code} {reason}\n")
                     self.assertNotIn("private", self.status.read_text())
+
+
+class CutefishGpuStartup(unittest.TestCase):
+    def test_gpu_retries_and_publication(self):
+        # Exercise the real shell decisions with deterministic driver results.
+        # The desktop jobs separately exercise actual EGL and Wayland pixels.
+        source = Path(__file__).with_name("desktop.sh").read_text()
+
+        def section(start, end):
+            i = source.index(start)
+            return source[i:source.index(end, i)] + "\n"
+
+        script = r"""
+set -eu
+VK_DRIVER_FILES=/tmp/guest-vk.json
+vkcube() { :; }
+hardware_vk() { return 0; }
+probe_vk() {
+    echo "vk-${MESA_SHADER_CACHE_DISABLE:-normal}" >> calls
+    vk_buffer=shm
+    [ "$fault" != vk ] && { [ "$fault" != transient ] || [ "${MESA_SHADER_CACHE_DISABLE:-}" = true ]; }
+}
+timeout() {
+    echo "egl-${ZINK_DEBUG:-normal}" >> calls
+    [ "$GALLIUM_DRIVER" = zink ] && [ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ] || return 7
+    if [ "$fault" = blank ] && [ -z "${ZINK_DEBUG:-}" ]; then return 10; fi
+    if [ "$fault" = cpu ]; then echo unverified; else echo zink; fi
+}
+start_nested() {
+    echo "$cf_mode-$cf_reason" >> calls
+    [ "$fault" != shell ] && { [ "$fault" != first ] || [ "$cf_reason" = synchronized ]; }
+}
+stop_attempt() { echo stop >> calls; }
+"""
+        script += section("cf_gpu_required=no", "vk_wsi=xcb")
+        script += section("enable_zink() {", "probe_zink() (")
+        script += section("probe_client_frames() {", "\n\nif [")
+        script += section("  cf_mode=software", "  start_nested() {")
+        script += section("  start_gpu_shell() {", '  echo "Cutefish client probes:')
+        normal = "zink-verified vk-normal egl-normal"
+        sync = "egl-flushsync,noreorder"
+        for fault, code, decision, calls in (
+                ("none", 0, "xclipse zink", normal),
+                ("first", 0, "xclipse zink", "zink-verified stop zink-synchronized vk-normal egl-normal"),
+                ("shell", 92, None, "zink-verified stop zink-synchronized stop"),
+                ("outer", 91, None, ""),
+                ("vk", 91, None, "zink-verified vk-normal vk-true stop"),
+                ("transient", 0, "adreno zink-sync", "zink-verified vk-normal vk-true " + sync),
+                ("blank", 0, "xclipse zink-sync", normal + " " + sync),
+                ("cpu", 93, None, normal + " " + sync + " stop"),
+                ("disabled", 0, "software disabled", "software-disabled"),
+                ("off", 0, "xclipse zink-off", "software-zink-off vk-normal")):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for suffix in ("so", "json"):
+                    (root / ("guest-vk." + suffix)).write_text("fixture")
+                (root / "calls").touch()
+                driver = "adreno" if fault in ("outer", "transient") else "xclipse"
+                env = dict(fault=fault, gpu="off" if fault == "disabled" else "auto", native_cutefish="on",
+                           vk_choice=driver, vk_status="unavailable" if fault == "outer" else driver,
+                           zink="off" if fault == "off" else "on", LIBGL_ALWAYS_SOFTWARE="1")
+                result = subprocess.run(["/bin/sh", "-c", script.replace("/tmp/", "./")], cwd=root, env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual((root / "calls").read_text().splitlines(), calls.split())
+                report = root / "clients.status"
+                if code:
+                    self.assertTrue((root / f"cutefish-gpu-{code}").is_dir())
+                    self.assertFalse(report.exists())
+                else:
+                    self.assertEqual(report.read_text(), decision + "\n")
 
 
 if __name__ == "__main__":

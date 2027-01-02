@@ -648,8 +648,9 @@ File requests using the desktop portal open Cutefish Files. GTK helpers
 handle supported fallback dialogs.
 
 The launcher uses the guest's verified graphics path. An early graphics failure
-before the window appears can trigger one software retry when launching without
-a document. If you chose **Keep Using CPU** in PhotoCraft, turn on **Use Graphics
+before the window appears can trigger one retry on the same GPU when launching
+without a document. This releases the launcher's backend preference and
+uses stricter synchronization for Zink. If you chose **Keep Using CPU** in PhotoCraft, turn on **Use Graphics
 Processor** under **Edit → Preferences → Performance**. Restart PhotoCraft and
 check **Image compositor** in **Help → System Info**.
 The launch route in Luminux session details describes the requested
@@ -1072,19 +1073,20 @@ temporary profile. The next launch tries the sandbox again.
 
 1. Enable **Try GPU acceleration** and **Use Zink for Cutefish and OpenGL** to try GPU
    composition. Luminux checks hardware Vulkan, the shell's own EGL renderer
-   and first frame. It retries with software EGL if startup fails. **Session
+   and first frame. **Session
    details** shows the result separately from outer labwc and Xwayland.
    **App graphics check** tests a Vulkan presentation on the inner Wayland
    display. With Zink enabled, Cutefish checks the colors and alpha of two
-   successive frames received from a hidden 760×450 EGL client. If either
-   frame is missing, blank or stale, apps keep software OpenGL. The shell
+   successive frames received from a hidden 760×450 EGL client. The shell
    checks opaque and transparent window textures and partial updates before
-   the desktop appears. If GPU composition fails this check it retries in
-   software. These checks run once at startup and do not capture user windows.
-   On Xclipse, native Cutefish apps such as Terminal and Calculator keep
-   software OpenGL even when the startup check passes. Programs launched
-   from Terminal may inherit this choice. The shell, Vulkan applications,
-   other launchers and Android viewer keep their separate graphics settings.
+   the desktop appears. Failed GPU checks retry on the same driver with
+   cached shaders disabled and stricter Zink synchronization. With both
+   options enabled and an Xclipse or Adreno driver selected, persistent
+   failure stops startup and identifies the failed stage. Files, Terminal,
+   Calculator and other launchers inherit the verified client settings.
+   These checks run only at startup and do not capture user windows.
+   Without a supported GPU the software desktop remains available.
+   Shared memory transports pixels between processes even with GPU rendering.
    If you still see blank windows, save your work, end the session and
    turn off **Use Zink for Cutefish and OpenGL** for a comparison. Leave
    **Try GPU acceleration** on to keep the independent Vulkan checks.
@@ -1123,7 +1125,7 @@ temporary profile. The next launch tries the sandbox again.
    convert** measures CPU access and conversion to Android’s pixel format.
    **Coalesced** counts redraws combined while the queue was busy. **Deferred**
    counts redraws held for an Android slot. The counts may overlap. Android
-   pixel copy measures a separate transfer. Nested apps use software rendering.
+   pixel copy measures a separate transfer. Apps can select their own renderer.
    Cutefish can start an authenticated nested XWayland server on demand for
    REAPER. Other applications keep the native Wayland environment. The cube
    and gears demos, a display manager and system power controls are unavailable
