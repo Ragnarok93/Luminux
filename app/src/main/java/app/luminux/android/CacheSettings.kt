@@ -313,6 +313,7 @@ internal fun InstanceStorage(item:Installed) {
                     val previous=rememberBulkSelection(item)
                     if(item.mode==Mode.CHROOT && previous.isNotEmpty() && choice.token.isEmpty() && choice.pending==null)
                         TextButton({target=previous},enabled=!choosingBulk) { Text("Use previous file transfer folder for Home") }
+                    AndroidFilesSettings(item,enabled=!choosingBulk)
                     HorizontalDivider()
                     CacheSettings(item)
                 }

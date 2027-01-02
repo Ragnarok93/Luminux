@@ -671,6 +671,9 @@ open("/tmp/login-returned", "w").close()
 
     folders=("Desktop","Pictures","Videos","Documents","Projects")
     defaults=["file:///home/luminux"]+[f"file:///home/luminux/{folder}" for folder in folders]
+    # The phone shortcut is added after legacy favorites, even when the
+    # existing list already includes user pins. A restart must not duplicate it.
+    defaults.append("file:///mnt/Android")
     studio=defaults[0]+"/Studio%20Files"
     if runtime=="chroot":
         assert favorites()==defaults+[studio], ("Missing saved favorites",favorites())
@@ -748,6 +751,38 @@ open("/tmp/login-returned", "w").close()
     capture_files("undo")
     assert not copied_note.exists() and (home/"Studio Files/Notes.txt").is_file()
     print("Verified Files copy and undo",runtime,flush=True)
+
+    # Use actual sidebar and file-grid clicks. Read the host source from
+    # outside the guest, so an empty mount point or ~/Android cannot pass.
+    phone=Path("/storage/emulated/0")
+    def copy_across(source_y,dest_y,source,target,label):
+        assert source.is_file() and not target.exists()
+        content=source.read_bytes()
+        click(286,source_y)
+        time.sleep(.8)
+        if label=="android-read":
+            capture_files("android")
+        click(484,170)
+        control("c")
+        click(286,dest_y)
+        time.sleep(.8)
+        control("v")
+        for _ in range(80):
+            if target.is_file() and target.read_bytes()==content: break
+            time.sleep(.1)
+        capture_files(label)
+        assert target.is_file() and target.read_bytes()==content, (runtime,label)
+        control("z")
+        for _ in range(80):
+            if not target.exists(): break
+            time.sleep(.1)
+        assert not target.exists() and source.read_bytes()==content, (runtime,label,"undo")
+
+    # At 720p, the Projects, Android and Studio Files rows are 35 px apart.
+    copy_across(387,352,phone/"Phone note.txt",home/"Projects/Phone note.txt","android-read")
+    copy_across(422,387,home/"Studio Files/Notes.txt",phone/"Notes.txt","android-write")
+    assert (home/"Android/Transfer.txt").read_text()=="Keep the file exchange separate.\n"
+    print("Verified Android favorite, read/write, undo and separate ~/Android",runtime,flush=True)
     control("w")
     for _ in range(60):
         if (tmp/"files-exit").is_file(): break

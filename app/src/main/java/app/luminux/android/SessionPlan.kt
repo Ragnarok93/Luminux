@@ -208,6 +208,25 @@ internal fun prepareHome(root:File) {
     }
 }
 
+// Keep the transfer inbox in ~/Android independent of the live share.
+// Only use an empty mount point in the guest. Never follow a guest link
+// or hide an existing folder's contents behind the phone's files.
+internal fun androidMountPoint(root:File):Boolean = runCatching {
+    val mnt=root.toPath().resolve("mnt")
+    if(!Files.isDirectory(mnt,NOFOLLOW_LINKS)) return false
+    val target=mnt.resolve("Android")
+    if(!Files.exists(target,NOFOLLOW_LINKS)) {
+        Files.createDirectory(target,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+    }
+    Files.isDirectory(target,NOFOLLOW_LINKS) && Files.newDirectoryStream(target).use { !it.iterator().hasNext() }
+}.getOrDefault(false)
+
+internal fun androidFilesBind(source:File,uid:Int):List<String> {
+    require(source.path=="/storage/emulated/${uid/100000}")
+    // PRoot's ! suffix suppresses dereferencing a final guest symlink.
+    return listOf("-b","${source.path}:/mnt/Android!")
+}
+
 // The name is a separate argument to sh, never part of the script.
 internal const val storePackageScript="live_store \"\$1\""
 
@@ -301,6 +320,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
     // PRoot and matching app UID together, only for an opted-in desktop.
     // An unavailable account mapping leaves the ordinary launcher intact.
     val uid=android.os.Process.myUid()
+    val sharedFiles=if(services) androidFilesRoot(context,item)?.takeIf { androidMountPoint(root) } else null
     val prootAccount=if(cutefishStore && options?.darlingProot==true && item.canSelectDarlingProot(mode,environment))
         runCatching { sessionAccount(root,uid) }.getOrNull() else null
     fun script(name:String)=context.assets.open("$name.sh").bufferedReader().use {it.readText()}
@@ -354,6 +374,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             val darling=if(mode==Mode.PROOT) "export LUMINUX_DARLING_PROOT=${if(prootAccount!=null) 1 else 0}\n" else ""
             val worker=if(kvm) "export LUMINUX_KVM=1\n" else ""
             target.scriptHeader(environment)+catalog+darling+worker+"native_cutefish=${if(nativeCutefish) "on" else "off"}\n"+
+                "android_files=${if(sharedFiles!=null) "on" else "off"}\n"+
                 "cutefish_direct=${if(cutefishDirect) "on" else "off"}\n"+
                 "wayland=${if(wayland) "on" else "off"}\nvk_compositor=${if(vulkanComposition && gpu) "on" else "off"}\ngeometry=${resolution.geometry}\nrefresh=$refresh\nzink=${if(zink) "on" else "off"}\nvk_choice=$icd\naudio=${if(audio) "on" else "off"}\ngpu=${if(gpu) "auto" else "off"}\n"+script("desktop")
         }
@@ -499,7 +520,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
             File(dir,"passwd").writeText(sessionAccount(root,uid))
             if(!wayland) File(dir,"desktop.sh").writeText(checkNotNull(command))
             val action=if(cutefish && profile==DesktopProfile.DEBIAN) "desktop-browser" else "desktop"
-            return Command(manager.chroot(root,action,id,node,homeTicket), listOf("PATH=$path","TERM=xterm-256color"),
+            return Command(manager.chroot(root,action,id,node,homeTicket,androidFiles=sharedFiles!=null), listOf("PATH=$path","TERM=xterm-256color"),
                 dir,mode,resolution,holdSession(dir),audio,gpu,gpuPath=gpuPath,refresh=refresh,wayland=wayland,direct=direct,
                 environment=environment,profile=profile,nativeCutefish=nativeCutefish,zink=zink)
         } catch(e:Exception) {
@@ -515,6 +536,7 @@ internal fun plan(context:Context,item:Installed,task:Task,names:String,options:
         val dir=checkNotNull(tmp)
         val identity=if(prootAccount==null) "1000:1000" else "$uid:$uid"
         argv.addAll(listOf("-i",identity,"-b","${dir.path}:/tmp"))
+        if(sharedFiles!=null) argv.addAll(androidFilesBind(sharedFiles,uid))
         if(prootAccount!=null) {
             val passwd=File(dir,"passwd")
             try {

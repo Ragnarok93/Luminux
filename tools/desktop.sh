@@ -28,6 +28,14 @@ refresh=${refresh:-60}
 valid_rate "$refresh" || exit 64
 case "$geometry" in 1280x720|1600x900|1920x1080) ;; *) exit 64 ;; esac
 export HOME=/home/luminux USER=luminux LOGNAME=luminux XDG_RUNTIME_DIR=/tmp/runtime
+# Never treat the old ~/Android document inbox as the phone's storage.
+# A missing grant or failed optional chroot mount leaves the desktop usable.
+unset LUMINUX_ANDROID_STORAGE
+if [ "$profile:$environment:${LUMINUX_CATALOG_INSTALL:-0}:${android_files:-off}" = debian:cutefish:1:on ] &&
+   { [ "${LUMINUX_PIDS:-proot}" = proot ] || [ "${LUMINUX_ANDROID_BOUND:-0}" = 1 ]; } &&
+   [ -d /mnt/Android ] && [ ! -L /mnt/Android ] && [ -r /mnt/Android ] && [ -x /mnt/Android ]; then
+  export LUMINUX_ANDROID_STORAGE=1
+fi
 if [ "$profile" != alpine ]; then
   # Run under the PRoot account or chroot's mapped app UID. Keep HOME
   # stable when an image already supplied a user for UID 1000.

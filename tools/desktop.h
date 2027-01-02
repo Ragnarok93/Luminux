@@ -153,6 +153,69 @@ static int same_directory(int a, int b) {
            x.st_dev==y.st_dev && x.st_ino==y.st_ino;
 }
 
+// Pin the Android-user-specific public view before pivoting the browser
+// namespace. No path is supplied by Linux or passed through the root shell.
+// Never fall back to /data/media, another user's storage or a removable drive.
+static int android_storage(uid_t uid) {
+    char user[16];
+    snprintf(user,sizeof(user),"%u",(unsigned)(uid/100000));
+    int flags=O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC;
+    int storage=open("/storage",flags);
+    if (storage<0) return -1;
+    int emulated=openat(storage,"emulated",flags);
+    close(storage);
+    if (emulated<0) return -1;
+    int fd=openat(emulated,user,flags);
+    close(emulated);
+#ifdef __ANDROID__
+    // MediaProvider enforces scoped storage access on this FUSE mount.
+    struct statfs fs;
+    if (fd>=0 && (fstatfs(fd,&fs) || fs.f_type!=0x65735546 /* FUSE_SUPER_MAGIC */)) {
+        close(fd);
+        return -1;
+    }
+#endif
+    return fd;
+}
+
+// An optional non-recursive bind in the disposable desktop namespace.
+// Pin both ends and remount the new mount, not its underlying directory.
+static int android_bind(int root, int phone, uid_t uid) {
+    int mnt=openat(root,"mnt",O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (mnt<0) return 0;
+    int target=openat(mnt,"Android",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat st;
+    int ready=0;
+    if (target<0 || fstat(target,&st) || st.st_uid!=uid) goto done;
+    DIR *dir=fdopendir(target);
+    if (!dir) goto done;
+    struct dirent *entry;
+    errno=0;
+    while ((entry=readdir(dir))) {
+        if (strcmp(entry->d_name,".") && strcmp(entry->d_name,"..")) break;
+    }
+    if (!entry && !errno) {
+        char from[64], to[64];
+        fd_path(phone,from);
+        fd_path(target,to);
+        if (!mount(from,to,NULL,MS_BIND,NULL)) {
+            int attached=openat(mnt,"Android",O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+            if (attached<0 || !same_directory(attached,phone)) fail("verify Android mount");
+            fd_path(attached,to);
+            unsigned long flags=MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC;
+            if (!mount(NULL,to,NULL,flags,NULL)) ready=1;
+            else if (umount2(to,MNT_DETACH)) fail("detach Android mount");
+            close(attached);
+        }
+    }
+    closedir(dir);
+    target=-1;
+done:
+    if (target>=0) close(target);
+    close(mnt);
+    return ready;
+}
+
 // Only inside a second MS_PRIVATE namespace. Give the pinned installation
 // its own mount for pivot_root. A non-recursive bind deliberately excludes
 // all host submounts. No scratch directories are created in Android or Linux.

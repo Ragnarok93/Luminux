@@ -236,6 +236,9 @@ fun SystemSheet(item:Installed, dismiss:()->Unit, check:()->Unit) {
                         Text("While visible, any desktop app can adjust media volume, brightness and sleep, and install Linux packages, including local .deb files, through PRoot. Package scripts can change Linux files and repositories."+
                             if(mode==Mode.CHROOT) " Apps can also start KVM using existing root access. They can read and change all of Home, including credentials." else "",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                        if(desktopServices && storagePreferences(context,item).getBoolean(ANDROID_FILES,false))
+                            Text("Android files sharing is selected. With All files access, desktop apps can read, edit and delete files in Internal storage.",
+                                style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     Text("Display server",style=MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

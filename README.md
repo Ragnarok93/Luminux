@@ -46,12 +46,30 @@ built for ARM64 with a private Wayland output inside labwc.
 
 **Files and Favorites** are included in the APK. End your desktop session,
 update Luminux in place and start Cutefish again. Files shows Home, Desktop,
-Photos, Videos and Documents above Trash. Photos opens your existing Pictures
+Photos, Videos, Documents and Android above Trash. Photos opens your existing Pictures
 folder. To pin another folder, open it and click **+** beside **Favorites**
 or press **Ctrl+D**. You can also right-click a folder and choose **Add to
 Favorites**. Right-click a shortcut and choose **Remove from Favorites**,
 or press **Ctrl+Shift+D** in that folder. Removing a shortcut keeps the
 folder and its files. Each installation saves its own list in Home.
+
+**Android** opens the phone's shared **Internal storage** in Files. This is
+a live folder. When enabled, all apps on that desktop can read, change and
+delete shared files. Android's restrictions on private app data still apply.
+To connect a Debian 13 Cutefish desktop in PRoot or chroot, do the following.
+
+1. End the desktop session. In Luminux open the system's **Storage settings
+   → Android files → Open All files access**. Grant Luminux access in Android.
+2. Return to Luminux and turn on **Share with this desktop**. The Android
+   permission applies to Luminux, while this switch belongs to one installation.
+3. Launch with **Trust this Cutefish desktop** enabled. Choose
+   **Files → Favorites → Android**. The desktop path is `/mnt/Android`.
+
+To disconnect, end the session and turn off sharing. You can also revoke
+the Android grant under **Review All files access**. The share is off by
+default and is separate from the `~/Android` inbox for individual transfers.
+Removing a pin only changes the sidebar. Use **Ctrl+D** in `/mnt/Android`
+to pin it again. Package setup and terminal-only sessions do not get this bind.
 
 **Upgrading from 0.7.107?** End the desktop session, install the APK over
 Luminux, then start Cutefish. For an existing Windows Apps installation,
